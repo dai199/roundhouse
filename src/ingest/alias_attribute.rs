@@ -49,9 +49,8 @@ pub(crate) fn claims(model: &Model, schema: &Schema, expr: &Expr) -> bool {
 pub(crate) fn declared_column(body: &[ModelBodyItem], name: &str) -> Option<Symbol> {
     body.iter().find_map(|item| {
         let ModelBodyItem::Unknown { expr, .. } = item else { return None };
-        let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node else { return None };
-        let [new, old] = args.as_slice() else { return None };
-        (method.as_str() == "alias_attribute" && self::name(new)? == name).then(|| self::name(old).map(Symbol::from)).flatten()
+        let (new, old) = declaration(expr)?;
+        (new == name).then(|| Symbol::from(old))
     })
 }
 
@@ -68,15 +67,20 @@ pub(crate) fn aliases(model: &Model, schema: &Schema) -> Vec<(Symbol, Symbol)> {
 }
 
 fn alias(model: &Model, schema: &Schema, expr: &Expr) -> Option<(Symbol, Symbol)> {
-    let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node else { return None };
-    if method.as_str() != "alias_attribute" {
-        return None;
-    }
-    let [new, old] = args.as_slice() else { return None };
-    let (new, old) = (name(new)?, name(old)?);
+    let (new, old) = declaration(expr)?;
     let columns = &schema.tables.get(&model.table.0)?.columns;
     let is_column = |name: &str| columns.iter().any(|c| c.name.as_str() == name);
     (identifier(&new) && identifier(&old) && is_column(&old) && !is_column(&new)).then(|| (Symbol::from(new), Symbol::from(old)))
+}
+
+/// `alias_attribute :new, :old`'s two names, as written.
+fn declaration(expr: &Expr) -> Option<(String, String)> {
+    let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node else { return None };
+    let [new, old] = args.as_slice() else { return None };
+    if method.as_str() != "alias_attribute" {
+        return None;
+    }
+    Some((name(new)?, name(old)?))
 }
 
 fn name(expr: &Expr) -> Option<String> {

@@ -1681,10 +1681,6 @@ pub(crate) fn for_each_test_module_body(tm: &mut crate::dialect::TestModule, f: 
     test_module_roots!(tm, f, iter_mut, as_mut, mut);
 }
 
-pub(crate) fn for_each_test_module_body_ref(tm: &crate::dialect::TestModule, f: &mut impl FnMut(&crate::expr::Expr)) {
-    test_module_roots!(tm, f, iter, as_ref);
-}
-
 pub(crate) fn for_each_forwarding_body(app: &mut crate::App, f: &mut impl FnMut(&mut crate::expr::Expr)) {
     for_each_hook_body(app, f);
     forwarding_roots!(app, f, iter_mut, as_mut, mut);
@@ -1692,6 +1688,15 @@ pub(crate) fn for_each_forwarding_body(app: &mut crate::App, f: &mut impl FnMut(
 
 pub(crate) fn for_each_forwarding_body_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     for_each_hook_body_ref(app, f);
+    forwarding_roots!(app, f, iter, as_ref);
+}
+
+/// The views and test modules [`for_each_forwarding_body`] walks: the bodies no class owns.
+pub(crate) fn for_each_view_and_test_body(app: &mut crate::App, f: &mut impl FnMut(&mut crate::expr::Expr)) {
+    forwarding_roots!(app, f, iter_mut, as_mut, mut);
+}
+
+pub(crate) fn for_each_view_and_test_body_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     forwarding_roots!(app, f, iter, as_ref);
 }
 
