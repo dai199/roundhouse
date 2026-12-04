@@ -177,6 +177,8 @@ mod dirty_will_change_contract;
 mod dirty_will_change;
 #[path = "emit_and_run/partial_writes.rs"]
 mod partial_writes;
+#[path = "emit_and_run/hydration_baseline.rs"]
+mod hydration_baseline;
 #[path = "emit_and_run/will_save_change_to_attribute.rs"]
 mod will_save_change_to_attribute;
 #[path = "emit_and_run/pundit_source.rs"]
