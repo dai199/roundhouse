@@ -86,6 +86,102 @@ puts "ALL OK"
     assert!(out.status.success(), "driver exited {:?}", out.status.code());
 }
 
+/// `render_attrs` writes each attribute's name through `xml_name_escape`
+/// (a regexp, a `to_s`), and a nested `data:`/`aria:` name through three
+/// Strings more. An app writes the same few names on every row (Campfire's
+/// sidebar: 25 tags a request), so the overlay keeps each escaped name and
+/// runs the shared rule only for a name it has not seen. The attributes text
+/// is the shared body's, for a name seen once, twice, or past the cap.
+#[test]
+fn cruby_render_attrs_escapes_an_attribute_name_once() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = r##"
+require_relative "runtime/ruby/action_view/view_helpers"
+VH = ActionView::ViewHelpers
+shared = { render_attrs: VH.method(:render_attrs), xml_name_escape: VH.method(:xml_name_escape), boolean_attr?: VH.method(:boolean_attr?) }
+require_relative "runtime/spinel/scaffold/ruby_overlay/runtime/action_view_helpers_cruby"
+overlay = { render_attrs: VH.method(:render_attrs), xml_name_escape: VH.method(:xml_name_escape), boolean_attr?: VH.method(:boolean_attr?) }
+
+def with(impl)
+  VH.define_singleton_method(:xml_name_escape, impl[:xml_name_escape])
+  VH.define_singleton_method(:boolean_attr?, impl[:boolean_attr?])
+  impl[:render_attrs].call(yield)
+end
+
+cases = [
+  -> { { "aria-hidden": "true", class: "avatar", src: "/u/1" } },
+  -> { { aria: { x: 1 }, data: { x: 1 } } },
+  -> { { data: { user_id: 1, "x onmouseover=a z": "v" }, "a b=c": "w", " " => "blank" } },
+  -> { { "title" => "t", title: "s", hidden: true, open: "false" } },
+  -> { { "é" => "e", :"日" => "j", "x\"y" => "q" } },
+]
+count = 0
+3.times do
+  cases.each do |c|
+    a = with(shared) { c.() }
+    b = with(overlay) { c.() }
+    raise "render_attrs(#{c.().inspect})\n  #{a.inspect}\n  #{b.inspect}" unless a == b && a.encoding == b.encoding
+    count += 1
+  end
+end
+key = +"mutable"
+first = with(overlay) { { key => "1" } }
+key << "-changed"
+again = with(overlay) { { key => "1" } }
+raise "a String key changed after its first use kept its old name: #{again.inspect}" unless again == with(shared) { { key => "1" } }
+600.times { |i| n = with(overlay) { { "k#{i}": i } }; raise "past the cap: #{n.inspect}" unless n == %( k#{i}="#{i}") }
+600.times { |i| with(overlay) { { data: { "n#{i}": i } } } }
+kept = VH.instance_variable_get(:@rh_attribute_names)
+nested = VH.instance_variable_get(:@rh_nested_attribute_names)
+raise "the name memo kept #{kept.size} names, past its cap of 512" unless kept.size <= 512 && kept.frozen?
+raise "the nested name memo kept #{nested[:data].size} names, past its cap of 512" unless nested[:data].size <= 512 && nested.frozen?
+count += 1
+# A String subclass equal to a kept key is a Hash hit by content; its own `to_s` names it, as in the shared body.
+# The memos start empty here: the loops above filled them to the cap, where no new key is kept.
+class Renamed < String
+  def to_s = "renamed"
+end
+VH.instance_variable_set(:@rh_attribute_names, nil)
+VH.instance_variable_set(:@rh_nested_attribute_names, nil)
+with(overlay) { { "plain" => "1", data: { "inner" => 1 }, "outer" => { "x" => 1 } } }
+kept = VH.instance_variable_get(:@rh_attribute_names)
+nested = VH.instance_variable_get(:@rh_nested_attribute_names)
+raise "the names to look up were not kept" unless kept.key?("plain") && kept.key?("outer") && nested[:data].key?("inner") && nested["outer"].key?("x")
+[
+  -> { { Renamed.new("plain") => "1" } },
+  -> { { data: { Renamed.new("inner") => 1 } } },
+  -> { { Renamed.new("outer") => { "x" => 1 } } },
+].each do |c|
+  a = with(shared) { c.() }
+  b = with(overlay) { c.() }
+  raise "a String subclass key took a kept key's name: render_attrs(#{c.().inspect})\n  #{a.inspect}\n  #{b.inspect}" unless a == b
+end
+
+escapes = 0
+counting = overlay.merge(xml_name_escape: ->(n) { escapes += 1; overlay[:xml_name_escape].call(n) })
+with(counting) { cases[0].() }
+with(counting) { cases[1].() }
+escapes = 0
+with(counting) { cases[0].() }
+with(counting) { cases[1].() }
+raise "names already written were escaped again #{escapes} times, want 0" unless escapes.zero?
+puts "ALL OK #{count}"
+"##;
+    let out = Command::new("ruby")
+        .arg("-e")
+        .arg(script)
+        .current_dir(root)
+        .output()
+        .expect("ruby is on PATH");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("ALL OK 16"),
+        "render_attrs diverged or escaped a seen name again\n=== stdout ===\n{stdout}\n=== stderr ===\n{stderr}"
+    );
+    assert!(out.status.success(), "driver exited {:?}", out.status.code());
+}
+
 /// `escape_segment` writes every path param of a route helper (Campfire's
 /// avatar path, once per rendered message). The shared body builds its
 /// answer a byte at a time; the overlay's must answer the same String

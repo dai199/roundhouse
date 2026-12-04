@@ -57,12 +57,60 @@ module ActionView
       s.b.gsub(SEGMENT_ESCAPED_BYTE) { |byte| SEGMENT_PERCENT[byte.ord] }.force_encoding(Encoding::UTF_8)
     end
 
+    # An attribute's escaped name depends on its key alone, and an app writes
+    # the same few names on every row: each is kept, per key, in a frozen Hash
+    # that a miss replaces whole (a lost race only recomputes), up to
+    # ATTRIBUTE_NAMES_CAP keys. Only Symbols and UTF-8 or ASCII Strings are
+    # kept; a String key is copied frozen, so a caller changing its own
+    # String afterwards meets a miss, not the old name. Only such a key is
+    # looked up: a String subclass equal to a kept key is a Hash hit by
+    # content, and its own `to_s` names it.
+    ATTRIBUTE_NAMES_CAP = 512
+
+    def self.attribute_name_key?(k)
+      k.instance_of?(Symbol) || (k.instance_of?(String) && (k.encoding == Encoding::UTF_8 || k.ascii_only?))
+    end
+
+    def self.attribute_name(k)
+      kept = attribute_name_key?(k)
+      names = @rh_attribute_names
+      if kept
+        name = names && names[k]
+        return name unless name.nil?
+      end
+      name = xml_name_escape(k.to_s)
+      if kept && (names.nil? || names.size < ATTRIBUTE_NAMES_CAP)
+        name = name.frozen? ? name : name.dup.freeze
+        @rh_attribute_names = (names || {}).merge((k.is_a?(String) ? k.dup.freeze : k) => name).freeze
+      end
+      name
+    end
+
+    # A nested `data:` / `aria:` name, kept the same way per outer and inner key.
+    def self.nested_attribute_name(k, inner_k)
+      kept = attribute_name_key?(k) && attribute_name_key?(inner_k)
+      names = @rh_nested_attribute_names
+      if kept
+        inner = names && names[k]
+        name = inner && inner[inner_k]
+        return name unless name.nil?
+      end
+      name = xml_name_escape(k.to_s + "-" + inner_k.to_s.tr("_", "-"))
+      if kept &&
+         (names.nil? || names.size < ATTRIBUTE_NAMES_CAP) && (inner.nil? || inner.size < ATTRIBUTE_NAMES_CAP)
+        name = name.frozen? ? name : name.dup.freeze
+        kept_inner = (inner || {}).merge((inner_k.is_a?(String) ? inner_k.dup.freeze : inner_k) => name).freeze
+        @rh_nested_attribute_names = (names || {}).merge((k.is_a?(String) ? k.dup.freeze : k) => kept_inner).freeze
+      end
+      name
+    end
+
     def self.render_attrs(attrs)
       return "" if attrs.empty?
       out = +""
       attrs.each do |k, v|
         next if v.nil?
-        name = xml_name_escape(k.to_s)
+        name = attribute_name(k)
         # A blank name is no attribute, as in the shared body.
         next if name.empty?
         if v.is_a?(Hash) && name == "class"
@@ -70,7 +118,7 @@ module ActionView
         elsif v.is_a?(Hash)
           v.each do |inner_k, inner_v|
             next if inner_v.nil?
-            inner_name = xml_name_escape(k.to_s + "-" + inner_k.to_s.tr("_", "-"))
+            inner_name = nested_attribute_name(k, inner_k)
             next if inner_name.empty?
             out << " " << inner_name << "=\"" << html_escape(inner_v.to_s) << "\""
           end
