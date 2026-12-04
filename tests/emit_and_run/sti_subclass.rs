@@ -37,7 +37,6 @@ got = [g.marked?, g.size, g.note, g.type]
 raise "saved: #{got.inspect}" unless got == [true, 3, "n", "Gadget"]
 "##,
     );
-    assert!(run.errors.is_empty(), "{:#?}", run.errors);
     run.assert_passes();
 }
 

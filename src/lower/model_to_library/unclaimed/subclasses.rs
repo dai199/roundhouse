@@ -19,22 +19,18 @@ use crate::ident::ClassId;
 /// One error per unclaimed class-body call of every subclass of a model.
 pub(crate) fn diagnostics(app: &App) -> Vec<Diagnostic> {
     let bases: crate::det::HashMap<ClassId, ClassId> =
-        crate::lower::sti_bases(app).into_iter().chain(crate::lower::sti_scope::plain_subclass_bases(app)).collect();
+        crate::lower::sti_bases(app).into_iter().chain(crate::lower::plain_subclass_bases(app)).collect();
     let mut out = Vec::new();
     for lc in app.library_classes.iter().filter(|lc| !lc.is_module) {
         let Some(base) = bases.get(&lc.name).and_then(|base| app.models.iter().find(|m| &m.name == base)) else { continue };
         for call in &lc.unknown_calls {
-            if claimed(app, lc, base, call) {
-                continue;
-            }
-            let ExprNode::Send { method, .. } = &*call.node else { continue };
+            let Some(name) = unclaimed(app, lc, base, call) else { continue };
             out.push(Diagnostic::unsupported(
                 call.span,
                 None,
-                method.as_str(),
+                name,
                 format!(
-                    "`{}` in the body of `{}`, a subclass of a model, is not modelled, so its effect would be dropped from the output",
-                    method.as_str(),
+                    "`{name}` in the body of `{}`, a subclass of a model, is not modelled, so its effect would be dropped from the output",
                     lc.name.0.as_str()
                 ),
             ));
@@ -43,31 +39,33 @@ pub(crate) fn diagnostics(app: &App) -> Vec<Diagnostic> {
     out
 }
 
-fn claimed(app: &App, lc: &LibraryClass, base: &crate::dialect::Model, call: &Expr) -> bool {
+/// The method `call` sends, when no pass claims it.
+fn unclaimed<'a>(app: &App, lc: &LibraryClass, base: &crate::dialect::Model, call: &'a Expr) -> Option<&'a str> {
     // An unresolved `include` and the like carry their own diagnostic.
     if call.diagnostic().is_some() {
-        return true;
+        return None;
     }
-    let ExprNode::Send { recv, method, args, .. } = &*call.node else { return true };
+    let ExprNode::Send { recv, method, args, .. } = &*call.node else { return None };
     if recv.as_ref().is_some_and(|r| !matches!(&*r.node, ExprNode::SelfRef)) {
-        return true;
+        return None;
     }
     let name = method.as_str();
     // A visibility keyword marks the `def`s after it; `private_constant` changes nothing for a program that runs.
     if recv.is_none() && matches!(name, "private" | "protected" | "public" | "private_constant") {
-        return true;
+        return None;
     }
     // `self.table_name = "widgets"`, the table the subclass already shares.
     if name == "table_name="
         && matches!(args.as_slice(), [arg] if matches!(&*arg.node,
             ExprNode::Lit { value: Literal::Str { value } } if value.as_str() == base.table.0.as_str()))
     {
-        return true;
+        return None;
     }
-    crate::lower::sti_subclass_callbacks::claims(app, lc, call)
+    let claimed = crate::lower::sti_subclass_callbacks::claims(app, lc, call)
         || crate::lower::sti_scope::models_class_body_setting(app, lc, call)
         || crate::ingest::inherited_alias::carried_by_copy(lc, call)
-        || inherited_class_method(app, lc, name)
+        || inherited_class_method(app, lc, name);
+    (!claimed).then_some(name)
 }
 
 /// A class method one of `lc`'s ancestors defines: Ruby runs the call as the body loads, and the emit replays it.
