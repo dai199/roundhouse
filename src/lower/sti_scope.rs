@@ -646,9 +646,14 @@ fn sti_setting(model: &crate::dialect::Model) -> Option<Option<&'static str>> {
 }
 
 /// `call` is a library class's `inheritance_column = nil` / `false` that
-/// [`model_subclasses`] reads, so it isn't a dropped class-body call.
+/// [`model_subclasses`] reads, or `= "type"`, Rails' own default, so it
+/// isn't a dropped class-body call.
 pub(crate) fn models_class_body_setting(app: &App, lc: &crate::dialect::LibraryClass, call: &Expr) -> bool {
-    if turns_sti_off(call).is_none() {
+    let default = inheritance_setting(call) == Some(None)
+        && matches!(&*call.node, ExprNode::Send { args, .. } if matches!(args.as_slice(), [a] if matches!(&*a.node,
+            ExprNode::Lit { value: Literal::Str { value } } if value == "type")
+            || matches!(&*a.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "type")));
+    if turns_sti_off(call).is_none() && !default {
         return false;
     }
     let subclasses = model_subclasses(app);

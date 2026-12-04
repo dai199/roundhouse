@@ -18,18 +18,20 @@ fn app(type_column: bool, gadget: &str) -> super::emit_and_run::Overlay {
         .write("config/routes.rb", "Rails.application.routes.draw do\nend\n")
 }
 
-/// What a pass models: a constant, `attr_accessor`, `delegate`, `validates`, a bare-symbol callback, `private`, and a
-/// class method the parent defines.
+/// What a pass models or the emit writes back: Rails' own `inheritance_column`, an app module's `extend` and its macro,
+/// a constant, `attr_accessor`, `delegate`, `validates`, a bare-symbol callback, `private`, and a class method the
+/// parent defines.
 #[test]
 fn a_subclasss_modelled_declarations_stay_clean_and_run() {
     let run = app(
         true,
-        "class Gadget < Widget\n  LIMIT = 3\n  attr_accessor :note\n  delegate :size, to: :title\n  validates :title, presence: true\n  after_save :mark\n  labelled :gadget\n\n  def marked? = @marked == true\n\n  private\n\n  def mark = @marked = true\nend\n",
+        "class Gadget < Widget\n  self.inheritance_column = \"type\"\n  extend Tagging\n  tag_with :shiny\n  LIMIT = 3\n  attr_accessor :note\n  delegate :size, to: :title\n  validates :title, presence: true\n  after_save :mark\n  labelled :gadget\n\n  def marked? = @marked == true\n\n  private\n\n  def mark = @marked = true\nend\n",
     )
+    .write("app/models/tagging.rb", "module Tagging\n  def tag_with(name) = (@tags ||= []) << name\n\n  def tags = @tags\nend\n")
     .run_ruby(
         r##"g = Gadget.new
-got = [g.valid?, Gadget::LIMIT]
-raise "new: #{got.inspect}" unless got == [false, 3]
+got = [g.valid?, Gadget::LIMIT, Gadget.tags]
+raise "new: #{got.inspect}" unless got == [false, 3, [:shiny]]
 g.title = "abc"
 g.note = "n"
 g.save!

@@ -23,7 +23,11 @@ pub(crate) fn diagnostics(app: &App) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for lc in app.library_classes.iter().filter(|lc| !lc.is_module) {
         let Some(base) = bases.get(&lc.name).and_then(|base| app.models.iter().find(|m| &m.name == base)) else { continue };
+        let replayed = crate::emit::ruby::replayed_class_body_calls(lc, app, &app.library_classes);
         for call in &lc.unknown_calls {
+            if replayed.iter().any(|kept| std::ptr::eq(*kept, call)) || crate::emit::ruby::models_class_body_call(app, lc, call) {
+                continue;
+            }
             let Some(name) = unclaimed(app, lc, base, call) else { continue };
             out.push(Diagnostic::unsupported(
                 call.span,
@@ -61,14 +65,13 @@ fn unclaimed<'a>(app: &App, lc: &LibraryClass, base: &crate::dialect::Model, cal
     {
         return None;
     }
-    let claimed = crate::lower::sti_subclass_callbacks::claims(app, lc, call)
-        || crate::lower::sti_scope::models_class_body_setting(app, lc, call)
-        || crate::ingest::inherited_alias::carried_by_copy(lc, call)
-        || inherited_class_method(app, lc, name);
+    let claimed = crate::lower::sti_subclass_callbacks::claims(app, lc, call) || inherited_class_method(app, lc, name);
     (!claimed).then_some(name)
 }
 
-/// A class method one of `lc`'s ancestors defines: Ruby runs the call as the body loads, and the emit replays it.
+/// A class method one of `lc`'s model ancestors defines: Ruby runs the call as the body loads, and the emit, where the
+/// model is a library class by then, replays it ([`crate::emit::ruby::replayed_class_body_calls`] finds only library
+/// classes' before lowering).
 fn inherited_class_method(app: &App, lc: &LibraryClass, name: &str) -> bool {
     let mut parent = lc.parent.clone();
     for _ in 0..16 {
