@@ -19,9 +19,17 @@ module ActiveSupport
     class << self
       # The generated document is fresh and unfrozen, as `gsub`'s copy of it
       # would be: with none of the three characters in it, it is the answer.
+      # Looked for with `include?`, not the shared ASCII pattern: CRuby builds
+      # that regexp again for a document in another encoding, and a document
+      # with one non-ASCII character paid it on every encode (1.6 us for a
+      # 515-byte fragment key against 0.09).
       def encode(value)
         json = encode_without_escape(value)
-        json.match?(JsonBuilder::JSON_HTML_ESCAPE_PATTERN) ? JsonBuilder.escape_html_entities(json) : json
+        if json.include?("<") || json.include?(">") || json.include?("&")
+          JsonBuilder.escape_html_entities(json)
+        else
+          json
+        end
       end
 
       def encode_without_escape(value)

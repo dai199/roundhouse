@@ -135,3 +135,61 @@ puts "ALL OK #{count}"
     assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
     assert!(stdout.contains("ALL OK 46"), "{stdout}");
 }
+
+/// The overlay looks for `<`, `>` and `&` without a regexp. The shared
+/// pattern is an ASCII regexp, and CRuby builds it again for a document in
+/// another encoding: once a fragment key's document held a non-ASCII
+/// character, every encode paid that (1.6 us for a 515-byte document, where
+/// three `include?` take 0.09). The answer is still the escaping pass's, for
+/// each of the three characters in a value, a key and a nested element.
+#[test]
+fn the_overlay_encoder_finds_the_characters_to_escape_without_a_regexp() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = r##"
+require "json"
+require_relative "runtime/ruby/json_builder"
+require_relative "runtime/ruby/active_support_ext"
+require_relative "runtime/spinel/scaffold/ruby_overlay/runtime/active_support_json_cruby"
+J = ActiveSupport::JSON
+reference = ->(v) { JsonBuilder.escape_html_entities(J.encode_without_escape(v)) }
+count = 0
+values = []
+["<", ">", "&"].each do |c|
+  values << "a#{c}b" << { "k#{c}" => 1 } << [1, ["x#{c}"]] << { "é" => "Zoë #{c}" } << "日本#{c}"
+end
+values += ["Zoë", { "name" => "Zoë" }, "plain", [1, "日本"], "", "&&&", "<>"]
+J.encode("é")
+values.each do |v|
+  want = reference.(v)
+  got = J.encode(v)
+  raise "FAILED: #{v.inspect} encodes as #{got.inspect}, was #{want.inspect}" unless got == want && got.encoding == want.encoding
+  count += 1
+end
+# Any use of a regexp counts: a Regexp's own methods, and a String method handed a Regexp (index, scan, gsub, …).
+$regexp_uses = 0
+$counting = false
+module CountRegexpArgs
+  %i[match? =~ match index rindex scan gsub gsub! sub sub! split partition rpartition slice [] start_with? end_with?].each do |m|
+    define_method(m) do |*args, **kw, &blk|
+      $regexp_uses += 1 if $counting && args.any? { |a| a.is_a?(Regexp) }
+      kw.empty? ? super(*args, &blk) : super(*args, **kw, &blk)
+    end
+  end
+end
+String.prepend(CountRegexpArgs)
+tp = TracePoint.new(:c_call) { |t| $regexp_uses += 1 if t.defined_class == Regexp }
+$counting = true
+tp.enable { [{ "name" => "Zoë" }, "plain", [1, "日本"], { "id" => 7 }].each { |v| J.encode(v) } }
+$counting = false
+matches = $regexp_uses
+raise "FAILED: encoding four plain documents used a regexp #{matches} times, want 0" unless matches.zero?
+count += 1
+puts "ALL OK #{count}"
+"##;
+    let Some(output) = prerequisite::output_of(Command::new("ruby").args(["-e", script]).current_dir(root)) else {
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(stdout.contains("ALL OK 23"), "{stdout}");
+}
