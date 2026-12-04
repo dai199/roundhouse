@@ -1,5 +1,5 @@
 # frozen_string_literal: true
-# CRuby-only spellings of four shared ViewHelpers hot paths.
+# CRuby-only spellings of five shared ViewHelpers hot paths.
 #
 # The shared bodies are written in the one shape every target emitter
 # lowers (see the comments on `boolean_attr?` and `needs_url_escape?`
@@ -39,6 +39,22 @@ module ActionView
       return name if name.match?(XML_NAME_SAFE)
       return "" if name.match?(XML_NAME_BLANK)
       name[0].gsub(XML_NAME_INVALID_START, "_") + name[1..].gsub(XML_NAME_INVALID_CHAR, "_")
+    end
+
+    # The shared `escape_segment`'s bytes: the unreserved ones, the
+    # sub-delims, `:` and `@` as they are, every other byte as `%XX`.
+    # A segment with nothing to escape (an id, a signed id) is one copy;
+    # the rest is one `gsub` over the bytes, where the shared body adds two
+    # new Strings per byte.
+    SEGMENT_PLAIN = /\A[0-9A-Za-z\-._~!$&'()*+,;=:@]*\z/
+    SEGMENT_ESCAPED_BYTE = /[^0-9A-Za-z\-._~!$&'()*+,;=:@]/n
+    SEGMENT_PERCENT = (0..255).map { |b| format("%%%02X", b).freeze }.freeze
+
+    def self.escape_segment(s)
+      return "" if s.empty?
+      # A plain String copy, as the shared body answers, even for a subclass in (an html_safe buffer stays unsafe).
+      return String.new(s).force_encoding(Encoding::UTF_8) if s.ascii_only? && s.match?(SEGMENT_PLAIN)
+      s.b.gsub(SEGMENT_ESCAPED_BYTE) { |byte| SEGMENT_PERCENT[byte.ord] }.force_encoding(Encoding::UTF_8)
     end
 
     def self.render_attrs(attrs)

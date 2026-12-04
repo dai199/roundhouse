@@ -86,6 +86,71 @@ puts "ALL OK"
     assert!(out.status.success(), "driver exited {:?}", out.status.code());
 }
 
+/// `escape_segment` writes every path param of a route helper (Campfire's
+/// avatar path, once per rendered message). The shared body builds its
+/// answer a byte at a time; the overlay's must answer the same String
+/// (value, encoding, frozen?) on any bytes, and copy a segment with
+/// nothing to escape in one allocation instead of three per byte.
+#[test]
+fn cruby_escape_segment_matches_the_shared_body_and_copies_a_plain_segment_once() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = r##"
+require_relative "runtime/ruby/action_view/view_helpers"
+VH = ActionView::ViewHelpers
+shared = VH.method(:escape_segment)
+require_relative "runtime/spinel/scaffold/ruby_overlay/runtime/action_view_helpers_cruby"
+overlay = VH.method(:escape_segment)
+
+def same!(input, a, b)
+  ok = a == b && a.encoding == b.encoding && a.frozen? == b.frozen? && a.class == b.class
+  raise "escape_segment(#{input.inspect}) #{a.inspect}/#{a.encoding}/#{a.frozen?}/#{a.class} vs #{b.inspect}/#{b.encoding}/#{b.frozen?}/#{b.class}" unless ok
+end
+# A String subclass in (an html_safe buffer, say) is a plain String out, as from the shared body: an answer that kept
+# the subclass would keep its html_safe flag and skip the escaping the view gives a URL.
+class SegmentSub < String; end
+
+rng = Random.new(11)
+alphabet = (0..255).map { |b| b.chr(Encoding::BINARY) }
+fixed = ["", "a", "a/b", "a b", "@:!$&'()*+,;=", "-._~", "%", "é", "日本", "\xff\xfe".b,
+         "eyJfcmFpbHMiOnsiZGF0YSI6MX19--0123456789abcdef0123456789abcdef01234567"]
+fixed += fixed.map { |s| s.dup.force_encoding(Encoding::US_ASCII) }
+fixed += fixed.map { |s| s.dup.force_encoding(Encoding::BINARY) }
+fixed += ["a", "a&b", "a b", "é"].map { |s| SegmentSub.new(s) }
+fixed += fixed.map(&:freeze)
+inputs = fixed + (1..3000).map { (0...rng.rand(0..20)).map { alphabet[rng.rand(256)] }.join.force_encoding(Encoding::UTF_8) }
+inputs.each { |s| same!(s, shared.call(s), overlay.call(s)) }
+
+plain = "eyJfcmFpbHMiOnsiZGF0YSI6MX19--0123456789abcdef0123456789abcdef01234567".freeze
+out = overlay.call(plain)
+raise "a plain segment came back as the caller's own String" if out.equal?(plain)
+out << "x"
+raise "appending to the answer changed the caller's String" unless plain.end_with?("567")
+overlay.call(plain)
+# The empty loop's own objects (the measuring itself) are subtracted.
+empty = GC.stat(:total_allocated_objects)
+100.times { nil }
+empty = GC.stat(:total_allocated_objects) - empty
+before = GC.stat(:total_allocated_objects)
+100.times { overlay.call(plain) }
+per_call = (GC.stat(:total_allocated_objects) - before - empty) / 100.0
+raise "a plain #{plain.bytesize}-byte segment allocates #{per_call} objects per call, want at most 1" if per_call > 1
+puts "ALL OK"
+"##;
+    let out = Command::new("ruby")
+        .arg("-e")
+        .arg(script)
+        .current_dir(root)
+        .output()
+        .expect("ruby is on PATH");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("ALL OK"),
+        "escape_segment diverged or allocated per byte\n=== stdout ===\n{stdout}\n=== stderr ===\n{stderr}"
+    );
+    assert!(out.status.success(), "driver exited {:?}", out.status.code());
+}
+
 /// The overlay's `submit_tag` and `form_tag` (action_view_form_builder_extras.rb)
 /// write option names through `xml_name_escape`, as Rails' `tag_option`
 /// does. The attribute texts are MEASURED against actionview 8.1.4
