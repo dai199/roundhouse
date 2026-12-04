@@ -96,6 +96,8 @@ fn an_unexpanded_store_accessor_stays_an_error() {
         "class Widget < ApplicationRecord\n  store_accessor :preferences, :theme, default: nil\nend\n",
         "class Widget < ApplicationRecord\n  store_accessor :title, :theme\nend\n",
         "class Widget < ApplicationRecord\n  serialize :title, coder: JSON\n  store_accessor :title, :theme\nend\n",
+        // An accessor named like a column: Rails' store takes the name over, `new(title: …)` included.
+        "class Widget < ApplicationRecord\n  store_accessor :preferences, :title\nend\n",
     ];
     for model in cases {
         let errors = widgets(model).check_errors();
@@ -106,6 +108,24 @@ fn an_unexpanded_store_accessor_stays_an_error() {
     }
 }
 
+/// A bare `super` in an override taking a rest parameter passes it splatted (an empty `**options` passes nothing),
+/// and of two definitions of an accessor the last is the one Ruby keeps.
+#[test]
+fn a_rest_parameters_super_splats_and_the_last_definition_wins() {
+    widgets(
+        "class Widget < ApplicationRecord\n  store_accessor :preferences, :theme, :font\n\n  def theme=(*values, **options)\n    super\n  end\n\n  def font\n    \"old\"\n  end\n\n  def font(**options)\n    super || \"sans\"\n  end\nend\n",
+    )
+    .run_ruby(
+        r##"w = Widget.new
+raise "default: #{w.font.inspect}" unless w.font == "sans"
+w.theme = "dark"
+w.font = "mono"
+got = [w.theme, w.font, w.preferences]
+raise "got: #{got.inspect}" unless got == ["dark", "mono", { "theme" => "dark", "font" => "mono" }]
+"##,
+    )
+    .assert_passes();
+}
 
 /// An override's `super(...)` with the store accessor's arguments is the store's whatever the override takes; a bare
 /// `super` in one that takes other arguments passes those, and stays as written: Rails raises ArgumentError, the

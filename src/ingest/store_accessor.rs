@@ -27,8 +27,9 @@
 //! store: here the store's method is written under `_read_store_<name>` /
 //! `_write_store_<name>` and the `super` calls it, as
 //! `column_accessors::rewrite_super` does for a column (a bare `super` only
-//! when the override takes the accessor's own parameters, since it passes
-//! them). Written as source, the methods are typed by the analyzer and
+//! when the override's parameters fit the accessor's, since it passes them).
+//! The model's last definition of the name is the override, as Ruby keeps
+//! it. Written as source, the methods are typed by the analyzer and
 //! lowered by every target like the app's own; the column's reader and writer
 //! already hold its decoded value, so a key written in place is saved. The
 //! declaration stays in the body for the
@@ -38,7 +39,9 @@
 //! Not expanded, and so still reported: `serialize :col, coder: JSON` (Rails
 //! turns its value into a HashWithIndifferentAccess the first time an accessor
 //! runs), a coder class, YAML, any other column, a splatted or computed key
-//! list, and an option other than a literal `prefix:` / `suffix:`. The per-key
+//! list, an option other than a literal `prefix:` / `suffix:`, and an
+//! accessor named like one of the table's columns (Rails' store takes the
+//! name over, down to `new(title: …)` writing the store). The per-key
 //! dirty methods (`theme_changed?`, `saved_change_to_theme?`, …) and
 //! `stored_attributes` are not written: a call to one is reported where it is
 //! made.
@@ -97,13 +100,15 @@ fn accessors(model: &Model, schema: &Schema, expr: &Expr) -> Option<(String, Vec
     if names.is_empty() {
         return None;
     }
+    let columns = &schema.tables.get(&model.table.0)?.columns;
     let mut accessors = Vec::new();
     for key in &names {
         let key = key.as_str();
         let accessor = format!("{prefix}{key}{suffix}");
         // Written into a `def`: a name Ruby would not parse there (`:"dark-mode"`) is defined by Rails through
-        // `define_method`, and stays unexpanded here.
-        if !identifier(key) || !identifier(&accessor) {
+        // `define_method`, and stays unexpanded here. An accessor named like a column takes the name over in Rails,
+        // down to `new(theme: …)` writing the store, and stays unexpanded too.
+        if !identifier(key) || !identifier(&accessor) || columns.iter().any(|c| c.name.as_str() == accessor) {
             return None;
         }
         accessors.push((key.to_string(), accessor));
@@ -149,7 +154,8 @@ pub(super) fn expand(app: &mut App) {
                     if !defined.insert(name.clone()) {
                         continue;
                     }
-                    let own = model.body.iter_mut().find_map(|item| match item {
+                    // The last definition, as Ruby keeps it.
+                    let own = model.body.iter_mut().rev().find_map(|item| match item {
                         ModelBodyItem::Method { method, .. } if method.name.as_str() == name && method.receiver == MethodReceiver::Instance => Some(method),
                         _ => None,
                     });
