@@ -40,9 +40,10 @@
 //! dirty methods (`theme_changed?`, `saved_change_to_theme?`, …) and
 //! `stored_attributes` are not written: a call to one is reported where it is
 //! made.
+use std::fmt::Write;
+
 use crate::App;
 use crate::dialect::{MethodDef, MethodReceiver, Model, ModelBodyItem};
-use crate::ident::{Symbol, VarId};
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::lower::column_slot::ColumnSlot;
 use crate::schema::Schema;
@@ -128,78 +129,45 @@ fn json_column(model: &Model, schema: &Schema, column: &crate::ident::Symbol) ->
 /// it. A method the model defines itself keeps its own body, and its `super` calls the store's.
 pub(super) fn expand(app: &mut App) {
     for model in &mut app.models {
-        // By name, in declaration order: a later declaration's accessor replaces an earlier one's.
-        let mut defined: indexmap::IndexMap<String, (usize, Span, String)> = indexmap::IndexMap::new();
-        for (at, item) in model.body.iter().enumerate() {
-            let ModelBodyItem::Unknown { expr, .. } = item else { continue };
+        // From the last declaration back, so a later declaration's accessor replaces an earlier one's and inserting
+        // after one leaves the earlier positions as they were.
+        let mut defined = std::collections::HashSet::new();
+        for at in (0..model.body.len()).rev() {
+            let ModelBodyItem::Unknown { expr, .. } = &model.body[at] else { continue };
+            let span = expr.span;
             let Some((column, keys)) = accessors(model, &app.schema, expr) else { continue };
+            let mut source = String::new();
             for (key, accessor) in keys {
-                let read = format!("  self.{column} = {{}} if self.{column}.nil?\n  self.{column}[{key:?}]\n");
-                let write = format!(
-                    "  self.{column} = {{}} if self.{column}.nil?\n  self.{column}[{key:?}] = value if value != self.{column}[{key:?}]\n"
-                );
-                defined.shift_remove(&accessor);
-                defined.insert(accessor.clone(), (at, expr.span, read));
-                let writer = format!("{accessor}=");
-                defined.shift_remove(&writer);
-                defined.insert(writer, (at, expr.span, write));
-            }
-        }
-        let mut generated: Vec<(usize, MethodDef)> = Vec::new();
-        for (name, (at, span, body)) in defined {
-            let writer = name.ends_with('=');
-            let base = name.trim_end_matches('=');
-            let own = model.body.iter_mut().find_map(|item| match item {
-                ModelBodyItem::Method { method, .. } if method.name.as_str() == name && method.receiver == MethodReceiver::Instance => Some(method),
-                _ => None,
-            });
-            let def_name = match own {
-                None => name.clone(),
-                Some(method) => {
-                    let store = if writer { format!("_write_store_{base}") } else { format!("_read_store_{base}") };
-                    let param = method.params.first().map(|p| p.name.clone());
-                    if !super_as_store(&mut method.body, &store, writer, param.as_ref()) {
+                let init = format!("  self.{column} = {{}} if self.{column}.nil?\n");
+                let slot = format!("self.{column}[{key:?}]");
+                for (writer, name, store, params, body) in [
+                    (false, accessor.clone(), format!("_read_store_{accessor}"), "", format!("{init}  {slot}\n")),
+                    (true, format!("{accessor}="), format!("_write_store_{accessor}"), "(value)", format!("{init}  {slot} = value if value != {slot}\n")),
+                ] {
+                    if !defined.insert(name.clone()) {
                         continue;
                     }
-                    store
+                    let own = model.body.iter_mut().find_map(|item| match item {
+                        ModelBodyItem::Method { method, .. } if method.name.as_str() == name && method.receiver == MethodReceiver::Instance => Some(method),
+                        _ => None,
+                    });
+                    let def_name = match own {
+                        None => name,
+                        Some(method) => {
+                            let param = method.params.first().map(|p| p.name.clone());
+                            if !super::column_accessors::super_as_call(&mut method.body, &store, writer, param.as_ref()) {
+                                continue;
+                            }
+                            store
+                        }
+                    };
+                    write!(source, "def {def_name}{params}\n{body}end\n\n").unwrap();
                 }
-            };
-            let source = if writer { format!("def {def_name}(value)\n{body}end\n") } else { format!("def {def_name}\n{body}end\n") };
-            generated.extend(methods(&source, span).into_iter().map(|m| (at, m)));
-        }
-        // From the last declaration back, so the earlier positions hold; each one's methods in order.
-        generated.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        let mut index = 0;
-        while index < generated.len() {
-            let at = generated[index].0;
-            let end = generated[index..].iter().position(|(a, _)| *a != at).map_or(generated.len(), |n| index + n);
-            for (offset, (_, method)) in generated[index..end].iter().cloned().enumerate() {
-                model.body.insert(at + 1 + offset, ModelBodyItem::Method { method, leading_comments: Vec::new(), leading_blank_line: false });
             }
-            index = end;
+            let generated = methods(&source, span).into_iter().map(|method| ModelBodyItem::Method { method, leading_comments: Vec::new(), leading_blank_line: false });
+            model.body.splice(at + 1..at + 1, generated);
         }
     }
-}
-
-/// `super` in a model's own accessor as a call to the store's `method`: a writer's bare `super` passes its parameter.
-/// Whether the body calls `super` at all.
-fn super_as_store(e: &mut Expr, method: &str, writer: bool, param: Option<&Symbol>) -> bool {
-    let mut found = false;
-    e.node.for_each_child_mut(&mut |c| found |= super_as_store(c, method, writer, param));
-    let ExprNode::Super { args } = &*e.node else { return found };
-    let span = e.span;
-    let args = match (writer, args) {
-        (true, Some(args)) if args.len() == 1 => args.clone(),
-        (true, None) => match param {
-            Some(p) => vec![Expr::new(span, ExprNode::Var { id: VarId(0), name: p.clone() })],
-            None => return found,
-        },
-        (false, None) => Vec::new(),
-        (false, Some(args)) if args.is_empty() => Vec::new(),
-        _ => return found,
-    };
-    *e = Expr::new(span, ExprNode::Send { recv: None, method: Symbol::from(method), args, block: None, parenthesized: writer });
-    true
 }
 
 /// The `def`s in `source`, every node at the declaration's span.

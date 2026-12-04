@@ -30,32 +30,35 @@ pub(super) fn rewrite_super(app: &mut App) {
             if !columns.iter().any(|c| c == column) || (writer && method.params.len() != 1) || (!writer && !method.params.is_empty()) {
                 continue;
             }
-            let column = column.to_string();
+            let target = if writer { format!("_write_{column}_raw") } else { format!("_read_{column}_raw") };
             let param = method.params.first().map(|p| p.name.clone());
-            super_as_column(&mut method.body, &column, writer, param.as_ref());
+            super_as_call(&mut method.body, &target, writer, param.as_ref());
         }
     }
 }
 
-fn super_as_column(e: &mut Expr, column: &str, writer: bool, param: Option<&Symbol>) {
-    e.node.for_each_child_mut(&mut |c| super_as_column(c, column, writer, param));
-    let ExprNode::Super { args } = &*e.node else { return };
+/// Each `super` in an accessor's body `e` as a call to `method`: a writer's `super(x)` passes `x` and its bare
+/// `super` its parameter, a reader's `super` passes nothing. Whether any `super` was rewritten.
+pub(super) fn super_as_call(e: &mut Expr, method: &str, writer: bool, param: Option<&Symbol>) -> bool {
+    let mut rewrote = false;
+    e.node.for_each_child_mut(&mut |c| rewrote |= super_as_call(c, method, writer, param));
+    let ExprNode::Super { args } = &*e.node else { return rewrote };
     let span = e.span;
-    let node = if writer {
-        let value = match args {
-            Some(args) if args.len() == 1 => args[0].clone(),
+    let args = if writer {
+        match args {
+            Some(args) if args.len() == 1 => args.clone(),
             None => match param {
-                Some(p) => Expr::new(span, ExprNode::Var { id: VarId(0), name: p.clone() }),
-                None => return,
+                Some(p) => vec![Expr::new(span, ExprNode::Var { id: VarId(0), name: p.clone() })],
+                None => return rewrote,
             },
-            _ => return,
-        };
-        ExprNode::Send { recv: None, method: Symbol::from(format!("_write_{column}_raw")), args: vec![value], block: None, parenthesized: true }
+            _ => return rewrote,
+        }
     } else {
         if args.as_ref().is_some_and(|a| !a.is_empty()) {
-            return;
+            return rewrote;
         }
-        ExprNode::Send { recv: None, method: Symbol::from(format!("_read_{column}_raw")), args: vec![], block: None, parenthesized: false }
+        Vec::new()
     };
-    *e = Expr::new(span, node);
+    *e = Expr::new(span, ExprNode::Send { recv: None, method: Symbol::from(method), args, block: None, parenthesized: writer });
+    true
 }
