@@ -4,7 +4,7 @@ fn widgets(model: &str) -> super::emit_and_run::Overlay {
     super::emit_and_run::empty_app()
         .write(
             "db/schema.rb",
-            "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.json \"preferences\"\n    t.json \"details\"\n  end\nend\n",
+            "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.json \"preferences\"\n    t.json \"details\"\n    t.json \"value\"\n  end\nend\n",
         )
         .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
         .write("app/models/widget.rb", model)
@@ -51,14 +51,36 @@ fn a_store_accessor_in_a_concern_is_the_includers() {
         .assert_passes();
 }
 
-/// A model's own method keeps its body: Rails defines the accessors in a module the class includes.
+/// A model's own method keeps its body, and its `super` is the store's: Rails defines the accessors in a module the
+/// class includes.
 #[test]
-fn the_models_own_reader_wins() {
-    widgets("class Widget < ApplicationRecord\n  store_accessor :preferences, :theme\n\n  def theme\n    \"own\"\n  end\nend\n")
+fn the_models_own_accessor_wins_and_its_super_is_the_stores() {
+    widgets(
+        "class Widget < ApplicationRecord\n  store_accessor :preferences, :theme, :font\n\n  def theme = super || \"light\"\n\n  def theme=(value)\n    super(value.upcase)\n  end\n\n  def font\n    \"own\"\n  end\nend\n",
+    )
+    .run_ruby(
+        r##"w = Widget.new
+raise "default: #{w.theme.inspect}" unless w.theme == "light"
+w.theme = "dark"
+w.font = "mono"
+got = [w.theme, w.font, w.preferences]
+raise "own: #{got.inspect}" unless got == ["DARK", "own", { "theme" => "DARK", "font" => "mono" }]
+"##,
+    )
+    .assert_passes();
+}
+
+/// A later declaration of the same accessor replaces the earlier one's, as Rails redefines it; and a column named
+/// `value` is read as the column in the writer, not as its parameter.
+#[test]
+fn a_later_declaration_wins_and_a_column_named_value_is_the_column() {
+    widgets("class Widget < ApplicationRecord\n  store_accessor :preferences, :theme\n  store_accessor :details, :theme\n  store_accessor :value, :mode\nend\n")
         .run_ruby(
-            r##"w = Widget.new(theme: "dark")
-got = [w.theme, w.preferences]
-raise "own: #{got.inspect}" unless got == ["own", { "theme" => "dark" }]
+            r##"w = Widget.new
+w.theme = "dark"
+w.mode = "on"
+got = [w.preferences, w.details, w.theme, w.value, w.mode]
+raise "got: #{got.inspect}" unless got == [nil, { "theme" => "dark" }, "dark", { "mode" => "on" }, "on"]
 "##,
         )
         .assert_passes();
