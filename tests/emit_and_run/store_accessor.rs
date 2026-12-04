@@ -106,3 +106,29 @@ fn an_unexpanded_store_accessor_stays_an_error() {
     }
 }
 
+
+/// An override's `super(...)` with the store accessor's arguments is the store's whatever the override takes; a bare
+/// `super` in one that takes other arguments passes those, and stays as written: Rails raises ArgumentError, the
+/// emitted Ruby NoMethodError.
+#[test]
+fn an_overrides_super_passes_the_stores_arguments() {
+    widgets(
+        "class Widget < ApplicationRecord\n  store_accessor :preferences, :theme, :font\n\n  def theme(fallback = \"light\") = super() || fallback\n\n  def font(fallback = \"sans\")\n    super || fallback\n  end\n\n  def font=(value, other = nil)\n    super(value.upcase)\n  end\nend\n",
+    )
+    .run_ruby(
+        r##"w = Widget.new
+got = [w.theme, w.theme("x")]
+raise "default: #{got.inspect}" unless got == ["light", "x"]
+w.theme = "dark"
+w.font = "mono"
+got = [w.theme, w.preferences]
+raise "set: #{got.inspect}" unless got == ["dark", { "theme" => "dark", "font" => "MONO" }]
+begin
+  w.font
+  raise "a bare super with other arguments ran"
+rescue ArgumentError, NoMethodError
+end
+"##,
+    )
+    .assert_passes();
+}

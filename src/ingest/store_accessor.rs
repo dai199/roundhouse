@@ -26,10 +26,12 @@
 //! model's own method of the same name wins and its `super` reaches the
 //! store: here the store's method is written under `_read_store_<name>` /
 //! `_write_store_<name>` and the `super` calls it, as
-//! `column_accessors::rewrite_super` does for a column. Written as source, the methods
-//! are typed by the analyzer and lowered by every target like the app's own;
-//! the column's reader and writer already hold its decoded value, so a key
-//! written in place is saved. The declaration stays in the body for the
+//! `column_accessors::rewrite_super` does for a column (a bare `super` only
+//! when the override takes the accessor's own parameters, since it passes
+//! them). Written as source, the methods are typed by the analyzer and
+//! lowered by every target like the app's own; the column's reader and writer
+//! already hold its decoded value, so a key written in place is saved. The
+//! declaration stays in the body for the
 //! passes that read the stored keys (`params_wrapper`, `as_json_record`), and
 //! [`claims`] answers for it in the unclaimed report.
 //!
@@ -140,9 +142,9 @@ pub(super) fn expand(app: &mut App) {
             for (key, accessor) in keys {
                 let init = format!("  self.{column} = {{}} if self.{column}.nil?\n");
                 let slot = format!("self.{column}[{key:?}]");
-                for (writer, name, store, params, body) in [
-                    (false, accessor.clone(), format!("_read_store_{accessor}"), "", format!("{init}  {slot}\n")),
-                    (true, format!("{accessor}="), format!("_write_store_{accessor}"), "(value)", format!("{init}  {slot} = value if value != {slot}\n")),
+                for (name, store, params, body) in [
+                    (accessor.clone(), format!("_read_store_{accessor}"), "", format!("{init}  {slot}\n")),
+                    (format!("{accessor}="), format!("_write_store_{accessor}"), "(value)", format!("{init}  {slot} = value if value != {slot}\n")),
                 ] {
                     if !defined.insert(name.clone()) {
                         continue;
@@ -154,8 +156,7 @@ pub(super) fn expand(app: &mut App) {
                     let def_name = match own {
                         None => name,
                         Some(method) => {
-                            let param = method.params.first().map(|p| p.name.clone());
-                            if !super::column_accessors::super_as_call(&mut method.body, &store, writer, param.as_ref()) {
+                            if !super::column_accessors::super_as_call(method, &store) {
                                 continue;
                             }
                             store
