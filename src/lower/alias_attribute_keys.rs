@@ -8,16 +8,21 @@
 //! column before any other lowering reads the key, on the model the call
 //! is made on:
 //!
-//! - a receiverless call or `self`, in one of a model's own bodies;
+//! - a receiverless call or `self`, in one of a model's own bodies, or in
+//!   an association's scope (its target's);
 //! - a constant naming a model;
 //! - a receiver typed as a model, a relation of one, or an array of one;
 //! - the receiver of a chain link whose own type isn't known
 //!   (`where.not(name: …)`), by the chain's root.
 //!
-//! Only a Symbol key or argument is renamed: a String in `order`, `select`
-//! or `where` is SQL text. A listed call that names a declared alias on a
-//! receiver none of the above proves is reported ([`unresolved`], in
-//! `check`): the column would be one the table doesn't have.
+//! A Symbol or a String names the attribute alike, as a Hash key or as an
+//! argument, except a String in `order`/`reorder`, which is SQL text there.
+//! A listed call that names a declared alias on a receiver whose type isn't
+//! known is reported ([`unresolved`], in `check`): the column would be one
+//! the table doesn't have. So is an alias keyed under a table in a nested
+//! condition (`where(widgets: { name: … })`), which isn't renamed. A
+//! receiver known to be something else (a Hash's `[:name]`, `params[:name]`,
+//! a view's own `select`) is left alone.
 
 use crate::app::App;
 use crate::det::{HashMap, HashSet};
@@ -93,8 +98,16 @@ pub fn apply_alias_attribute_keys(app: &mut App) {
     super::for_each_view_and_test_body(app, &mut |body| rename(body, None, &aliases));
     for model in &mut app.models {
         for item in &mut model.body {
-            if let ModelBodyItem::Association { assoc: Association::HasMany { scope: Some(scope), .. } | Association::HasOne { scope: Some(scope), .. }, .. } = item {
-                rename(scope, None, &aliases);
+            // Rails evaluates an association's scope on its target's relation.
+            if let ModelBodyItem::Association {
+                assoc:
+                    Association::BelongsTo { target, scope: Some(scope), .. }
+                    | Association::HasMany { target, scope: Some(scope), .. }
+                    | Association::HasOne { target, scope: Some(scope), .. },
+                ..
+            } = item
+            {
+                rename(scope, Some(target), &aliases);
             }
         }
     }
@@ -111,8 +124,11 @@ pub(crate) fn unresolved(app: &App) -> Vec<Diagnostic> {
     super::for_each_owned_hook_body_ref(app, &mut |owner, body| survey(body, owner, &aliases, &mut spans));
     super::for_each_view_and_test_body_ref(app, &mut |body| survey(body, None, &aliases, &mut spans));
     for assoc in app.models.iter().flat_map(|m| m.associations()) {
-        if let Association::HasMany { scope: Some(scope), .. } | Association::HasOne { scope: Some(scope), .. } = assoc {
-            survey(scope, None, &aliases, &mut spans);
+        if let Association::BelongsTo { target, scope: Some(scope), .. }
+        | Association::HasMany { target, scope: Some(scope), .. }
+        | Association::HasOne { target, scope: Some(scope), .. } = assoc
+        {
+            survey(scope, Some(target), &aliases, &mut spans);
         }
     }
     let mut seen = HashSet::default();
@@ -124,7 +140,7 @@ pub(crate) fn unresolved(app: &App) -> Vec<Diagnostic> {
                 span,
                 None,
                 "alias_attribute",
-                "an attribute alias named here on a receiver that isn't known to be its model, so its column can't be put in its place",
+                "an attribute alias named here on a receiver whose model isn't known, or keyed under a table in a nested condition, so its column can't be put in its place",
             )
         })
         .collect()
@@ -136,38 +152,66 @@ type Named = (usize, Option<usize>, Symbol);
 /// Each attribute name a call's arguments give, when the call is one of the lists.
 fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
     let (conditions, columns, attribute) = (CONDITIONS.contains(&method), COLUMNS.contains(&method), ATTRIBUTE.contains(&method));
+    let sql = matches!(method, "order" | "reorder");
     let mut out = Vec::new();
     for (index, arg) in args.iter().enumerate() {
         match &*arg.node {
             ExprNode::Hash { entries, .. } if conditions || columns => {
                 for (entry, (key, _)) in entries.iter().enumerate() {
-                    if let ExprNode::Lit { value: Literal::Sym { value } } = &*key.node {
-                        out.push((index, Some(entry), value.clone()));
+                    if let Some(name) = name(key) {
+                        out.push((index, Some(entry), name));
                     }
                 }
             }
-            ExprNode::Lit { value: Literal::Sym { value } } if columns || (attribute && index == 0) => out.push((index, None, value.clone())),
-            ExprNode::Lit { value: Literal::Str { value } } if attribute && index == 0 => out.push((index, None, Symbol::from(value.as_str()))),
+            ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
+            _ if columns || (attribute && index == 0) => out.extend(name(arg).map(|name| (index, None, name))),
             _ => {}
         }
     }
     out
 }
 
-/// A call that names a declared alias: the names it gives, and the aliases of the model it is proved to be made on
-/// (`None` when it isn't).
-fn site<'a>(expr: &Expr, owner: Option<&ClassId>, aliases: &'a Aliases) -> Option<(Vec<Named>, Option<&'a HashMap<Symbol, Symbol>>)> {
+fn name(expr: &Expr) -> Option<Symbol> {
+    match &*expr.node {
+        ExprNode::Lit { value: Literal::Sym { value } } => Some(value.clone()),
+        ExprNode::Lit { value: Literal::Str { value } } => Some(Symbol::from(value.as_str())),
+        _ => None,
+    }
+}
+
+/// Whether a condition keys a declared alias under a table (`where(widgets: { name: … })`).
+fn nests_an_alias(method: &str, args: &[Expr], aliases: &Aliases) -> bool {
+    CONDITIONS.contains(&method)
+        && args.iter().any(|arg| match &*arg.node {
+            ExprNode::Hash { entries, .. } => entries.iter().any(|(_, value)| match &*value.node {
+                ExprNode::Hash { entries, .. } => entries.iter().any(|(key, _)| name(key).is_some_and(|n| aliases.any(&n))),
+                _ => false,
+            }),
+            _ => false,
+        })
+}
+
+/// The model a call is made on: proved, proved to be something else, or not known.
+enum Receiver {
+    Model(ClassId),
+    Other,
+    Unknown,
+}
+
+/// A call that names a declared alias: the names it gives, and what it is made on.
+fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<Named>, Receiver)> {
     let ExprNode::Send { recv, method, args, .. } = &*expr.node else { return None };
     let names = attribute_names(method.as_str(), args);
     if !names.iter().any(|(.., name)| aliases.any(name)) {
         return None;
     }
-    Some((names, model_of(recv.as_ref(), owner, aliases).map(|model| &aliases.0[&model])))
+    Some((names, model_of(recv.as_ref(), owner, aliases)))
 }
 
 fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
     expr.node.for_each_child_mut(&mut |c| rename(c, owner, aliases));
-    let Some((names, Some(map))) = site(expr, owner, aliases) else { return };
+    let Some((names, Receiver::Model(model))) = site(expr, owner, aliases) else { return };
+    let map = &aliases.0[&model];
     let ExprNode::Send { args, .. } = &mut *expr.node else { unreachable!("a site is a call") };
     for (index, entry, name) in names {
         let Some(column) = map.get(&name) else { continue };
@@ -188,24 +232,33 @@ fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
 
 fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &mut Vec<Span>) {
     expr.node.for_each_child(&mut |c| survey(c, owner, aliases, unresolved));
-    if let Some((_, None)) = site(expr, owner, aliases) {
+    let nested = matches!(&*expr.node, ExprNode::Send { method, args, .. } if nests_an_alias(method.as_str(), args, aliases));
+    if nested || matches!(site(expr, owner, aliases), Some((_, Receiver::Unknown))) {
         unresolved.push(expr.span);
     }
 }
 
-/// The model a call on `recv` is made on, when it is proved.
-fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> Option<ClassId> {
-    let Some(recv) = recv else { return owner.filter(|o| aliases.is_model(o)).cloned() };
+/// What a call on `recv` is made on.
+fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> Receiver {
+    // A receiverless call is made on its body's own `self`: a model's, a view's or a test's, or, in any other
+    // class's body, possibly a model's (a concern's method runs on the model including it).
+    let own = || match owner {
+        Some(id) if aliases.is_model(id) => Receiver::Model(id.clone()),
+        Some(_) => Receiver::Unknown,
+        None => Receiver::Other,
+    };
+    let Some(recv) = recv else { return own() };
     match &*recv.node {
-        ExprNode::SelfRef => return owner.filter(|o| aliases.is_model(o)).cloned(),
+        ExprNode::SelfRef => return own(),
         ExprNode::Const { path } => {
             let name = ClassId(Symbol::from(path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::")));
-            return aliases.is_model(&name).then_some(name);
+            return if aliases.is_model(&name) { Receiver::Model(name) } else { Receiver::Other };
         }
         _ => {}
     }
-    if let Some(model) = recv.ty.as_ref().and_then(|ty| model_of_ty(ty, aliases)) {
-        return Some(model);
+    let typed = recv.ty.as_ref().map_or(Receiver::Unknown, |ty| of_ty(ty, aliases));
+    if let Receiver::Model(_) = typed {
+        return typed;
     }
     // A chain link whose type the analyzer left open (`where.not`): the chain's root.
     match &*recv.node {
@@ -214,18 +267,24 @@ fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> 
         {
             model_of(inner.as_ref(), owner, aliases)
         }
-        _ => None,
+        _ => typed,
     }
 }
 
-fn model_of_ty(ty: &Ty, aliases: &Aliases) -> Option<ClassId> {
+fn of_ty(ty: &Ty, aliases: &Aliases) -> Receiver {
     match ty {
-        Ty::Class { id, .. } | Ty::Relation { of: id } if aliases.is_model(id) => Some(id.clone()),
-        Ty::Array { elem } => model_of_ty(elem, aliases),
+        Ty::Class { id, .. } | Ty::Relation { of: id } if aliases.is_model(id) => Receiver::Model(id.clone()),
+        Ty::Array { elem } => of_ty(elem, aliases),
         Ty::Union { variants } => {
-            let models: HashSet<ClassId> = variants.iter().filter(|v| !matches!(v, Ty::Nil)).map(|v| model_of_ty(v, aliases)).collect::<Option<_>>()?;
-            (models.len() == 1).then(|| models.into_iter().next()).flatten()
+            let mut kinds = variants.iter().filter(|v| !matches!(v, Ty::Nil)).map(|v| of_ty(v, aliases));
+            let first = kinds.next().unwrap_or(Receiver::Other);
+            kinds.fold(first, |a, b| match (a, b) {
+                (Receiver::Model(a), Receiver::Model(b)) if a == b => Receiver::Model(a),
+                (Receiver::Other, Receiver::Other) => Receiver::Other,
+                _ => Receiver::Unknown,
+            })
         }
-        _ => None,
+        Ty::Var { .. } | Ty::Untyped | Ty::SelfInstance => Receiver::Unknown,
+        _ => Receiver::Other,
     }
 }

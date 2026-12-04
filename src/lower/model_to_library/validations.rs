@@ -954,6 +954,11 @@ fn with_bool(e: Expr) -> Expr {
     crate::lower::typing::with_ty(e, Ty::Bool)
 }
 
+/// The column `name` stands for: an `alias_attribute`'s, or its own.
+fn aliased(model: &Model, name: &Symbol) -> Symbol {
+    crate::ingest::alias_attribute::declared_column(&model.body, name.as_str()).unwrap_or_else(|| name.clone())
+}
+
 fn inline_uniqueness_check(
     msgs: Messages,
     model: &Model,
@@ -981,13 +986,14 @@ fn inline_uniqueness_check(
     // Rails' `bind_attribute` resolves it (`where(reblog: r)` is
     // `"reblog_of_id" = r.id`), and the value read is that key. Ingest
     // keeps a polymorphic one a gap: Rails raises computing its class.
+    // An `alias_attribute` compares its column: `bind_attribute` resolves it too.
     let column = model
         .associations()
         .find_map(|a| match a {
             Association::BelongsTo { name, foreign_key, polymorphic: false, .. } if name == attr => Some(foreign_key.clone()),
             _ => None,
         })
-        .unwrap_or_else(|| attr.clone());
+        .unwrap_or_else(|| aliased(model, attr));
     let association = column != *attr;
     let value = ivar(&column);
     // `case_sensitive: false` lowers a String comparison, a String foreign
@@ -1030,7 +1036,7 @@ fn inline_uniqueness_check(
                 }
                 cols
             }
-            _ => vec![name.clone()],
+            _ => vec![aliased(model, name)],
         };
         for column in columns {
             relation = send(relation, "where", vec![hash(column.as_str(), ivar(&column))]);

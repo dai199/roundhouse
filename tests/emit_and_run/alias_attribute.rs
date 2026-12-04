@@ -7,7 +7,7 @@ fn widgets(model: &str) -> super::emit_and_run::Overlay {
     super::emit_and_run::empty_app()
         .write(
             "db/schema.rb",
-            "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.string \"encrypted_password\", default: \"\", null: false\n  end\nend\n",
+            "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"owners\", force: :cascade do |t|\n    t.string \"label\"\n  end\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.integer \"qty\"\n    t.integer \"owner_id\"\n    t.string \"encrypted_password\", default: \"\", null: false\n  end\nend\n",
         )
         .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
         .write("app/models/widget.rb", model)
@@ -58,6 +58,73 @@ raise "report: #{got.inspect}" unless got == [1, "b", 1, ["a", "b"], ["b", "a"],
     .assert_passes();
 }
 
+/// A String names the attribute as a Symbol does, as a condition's key and as a column argument; `order`'s String is
+/// SQL text, but its Hash key is a name.
+#[test]
+fn an_alias_named_by_a_string_names_its_column() {
+    widgets(
+        r##"class Widget < ApplicationRecord
+  alias_attribute :name, :title
+
+  def self.report
+    [where("name" => "b").count, pluck("name").sort, maximum("name"), order("name" => :desc).map(&:title)]
+  end
+end
+"##,
+    )
+    .run_ruby(
+        r##"Widget.create!(name: "b")
+Widget.create!(name: "a")
+got = Widget.report
+raise "report: #{got.inspect}" unless got == [1, ["a", "b"], "b", ["b", "a"]]
+"##,
+    )
+    .assert_passes();
+}
+
+/// `uniqueness:` on an alias, scoped by another, queries their columns; the error stays on the alias.
+#[test]
+fn uniqueness_of_an_alias_queries_its_column() {
+    widgets(
+        r##"class Widget < ApplicationRecord
+  alias_attribute :name, :title
+  alias_attribute :amount, :qty
+  validates :name, uniqueness: { scope: :amount }
+
+  def self.report
+    w = new(name: "a", amount: 2)
+    [w.valid?, w.errors.full_messages, new(name: "a", amount: 1).valid?]
+  end
+end
+"##,
+    )
+    .run_ruby(
+        r##"Widget.create!(name: "a", amount: 2)
+got = Widget.report
+raise "uniqueness: #{got.inspect}" unless got == [false, ["Name has already been taken"], true]
+"##,
+    )
+    .assert_passes();
+}
+
+/// An association's scope runs on its target, so it names the target's columns.
+#[test]
+fn an_association_scope_names_its_targets_column() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  belongs_to :owner, -> { where(tag: \"o\") }, optional: true\nend\n")
+        .write("app/models/owner.rb", "class Owner < ApplicationRecord\n  alias_attribute :tag, :label\n  has_many :widgets, -> { order(name: :desc) }\nend\n")
+        .run_ruby(
+            r##"o = Owner.create!(label: "o")
+p = Owner.create!(label: "p")
+Widget.create!(name: "a", owner_id: o.id)
+Widget.create!(name: "b", owner_id: o.id)
+Widget.create!(name: "c", owner_id: p.id)
+got = [o.widgets.map(&:title), Widget.find_by(title: "a").owner&.label, Widget.find_by(title: "c").owner]
+raise "scopes: #{got.inspect}" unless got == [["b", "a"], "o", nil]
+"##,
+        )
+        .assert_passes();
+}
+
 /// A schema whose digest column predates `has_secure_password`: the alias carries the macro to it, declared in a
 /// concern's `included do`.
 #[test]
@@ -77,12 +144,38 @@ raise "auth: #{got.inspect}" unless got == [true, false, true, true, false]
         .assert_passes();
 }
 
-/// An alias named on a receiver whose model isn't known is reported: its column can't be put in its place.
+/// An alias named on a receiver whose model isn't known is reported: its column can't be put in its place. So is one
+/// keyed under a table in a nested condition, which isn't renamed, and one in a concern's method.
 #[test]
 fn an_alias_on_an_unknown_receiver_is_an_error() {
-    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.by(rel)\n    rel.where(name: \"b\")\n  end\nend\n")
+    for body in ["def self.by(rel)\n    rel.where(name: \"b\")\n  end", "def self.owned\n    joins(:owner).where(widgets: { name: \"b\" })\n  end"] {
+        let errors = widgets(&format!("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  belongs_to :owner, optional: true\n\n  {body}\nend\n"))
+            .write("app/models/owner.rb", "class Owner < ApplicationRecord\nend\n")
+            .check_errors();
+        assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{body}\n{errors:#?}");
+    }
+    // A concern's method runs on whichever model includes it.
+    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  include Named\nend\n")
+        .write("app/models/concerns/named.rb", "module Named\n  extend ActiveSupport::Concern\n\n  def nm\n    self[:name]\n  end\nend\n")
         .check_errors();
     assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
+}
+
+/// A name on a receiver known not to be a model is no attribute: a Hash's key, `params[:name]`, a form's `select`.
+#[test]
+fn the_aliass_name_elsewhere_is_left_alone() {
+    let errors = widgets(
+        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  OPTS = { name: 1 }\n\n  def self.names\n    opts = { name: 2 }\n    [opts[:name], OPTS[:name]]\n  end\nend\n",
+    )
+    .write("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\nend\n")
+    .write(
+        "app/controllers/widgets_controller.rb",
+        "class WidgetsController < ApplicationController\n  def index\n    @name = params[:name]\n    @widgets = Widget.where(name: params[:name]).to_a\n  end\nend\n",
+    )
+    .write("app/views/widgets/index.html.erb", "<%= form_with model: Widget.new do |f| %>\n  <%= f.select :name, [\"a\", \"b\"] %>\n<% end %>\n")
+    .write("config/routes.rb", "Rails.application.routes.draw do\n  resources :widgets, only: :index\nend\n")
+    .check_errors();
+    assert!(errors.is_empty(), "{errors:#?}");
 }
 
 /// The declarations left unexpanded stay errors: an alias of a name that isn't a column, and an alias that is one.
