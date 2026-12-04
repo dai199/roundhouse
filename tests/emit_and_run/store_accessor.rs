@@ -1,0 +1,86 @@
+//! `store_accessor :col, :key` over a JSON column.
+
+fn widgets(model: &str) -> super::emit_and_run::Overlay {
+    super::emit_and_run::empty_app()
+        .write(
+            "db/schema.rb",
+            "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.json \"preferences\"\n    t.json \"details\"\n  end\nend\n",
+        )
+        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
+        .write("app/models/widget.rb", model)
+        .write("config/routes.rb", "Rails.application.routes.draw do\nend\n")
+}
+
+const PROBE: &str = r##"w = Widget.new(title: "a")
+got = [w.theme, w.preferences]
+raise "new: #{got.inspect}" unless got == [nil, {}]
+w.theme = "dark"
+w.details_features = ["x"]
+w.zone_tz = "UTC"
+got = [w.theme, w.preferences, w.details]
+raise "set: #{got.inspect}" unless got == ["dark", { "theme" => "dark" }, { "features" => ["x"], "zone" => "UTC" }]
+w.save!
+r = Widget.find(w.id)
+got = [r.theme, r.font, r.details_features, r.zone_tz, r.preferences, r.details]
+raise "found: #{got.inspect}" unless got == ["dark", nil, ["x"], "UTC", { "theme" => "dark" }, { "features" => ["x"], "zone" => "UTC" }]
+r.font = "mono"
+r.save!
+got = Widget.find(w.id).preferences
+raise "resaved: #{got.inspect}" unless got == { "theme" => "dark", "font" => "mono" }
+"##;
+
+/// The expected values are ActiveRecord 8.1.4's answers (sqlite3, the same schema and model).
+#[test]
+fn a_store_accessor_reads_and_writes_its_key_in_the_json_column() {
+    widgets(
+        "class Widget < ApplicationRecord\n  store_accessor :preferences, :theme, :font\n  store_accessor :details, [:features], prefix: true\n  store_accessor :details, :zone, suffix: :tz\nend\n",
+    )
+    .run_ruby(PROBE)
+    .assert_passes();
+}
+
+/// The declaration in a concern's `included do`, carried to the including model.
+#[test]
+fn a_store_accessor_in_a_concern_is_the_includers() {
+    widgets("class Widget < ApplicationRecord\n  include Themed\n  store_accessor :details, [:features], prefix: true\n  store_accessor :details, :zone, suffix: :tz\nend\n")
+        .write(
+            "app/models/concerns/themed.rb",
+            "module Themed\n  extend ActiveSupport::Concern\n\n  included do\n    store_accessor :preferences, :theme, :font\n  end\nend\n",
+        )
+        .run_ruby(PROBE)
+        .assert_passes();
+}
+
+/// A model's own method keeps its body: Rails defines the accessors in a module the class includes.
+#[test]
+fn the_models_own_reader_wins() {
+    widgets("class Widget < ApplicationRecord\n  store_accessor :preferences, :theme\n\n  def theme\n    \"own\"\n  end\nend\n")
+        .run_ruby(
+            r##"w = Widget.new(theme: "dark")
+got = [w.theme, w.preferences]
+raise "own: #{got.inspect}" unless got == ["own", { "theme" => "dark" }]
+"##,
+        )
+        .assert_passes();
+}
+
+/// The declarations left unexpanded stay errors: a splatted key list, an option Rails has no affix for or doesn't take, a column that
+/// isn't JSON, and `serialize … coder: JSON`, whose value Rails turns indifferent.
+#[test]
+fn an_unexpanded_store_accessor_stays_an_error() {
+    let cases = [
+        "class Widget < ApplicationRecord\n  KEYS = %i[theme]\n  store_accessor :preferences, *KEYS\nend\n",
+        "class Widget < ApplicationRecord\n  store_accessor :preferences, :theme, default: 1\nend\n",
+        "class Widget < ApplicationRecord\n  store_accessor :preferences, :theme, default: nil\nend\n",
+        "class Widget < ApplicationRecord\n  store_accessor :title, :theme\nend\n",
+        "class Widget < ApplicationRecord\n  serialize :title, coder: JSON\n  store_accessor :title, :theme\nend\n",
+    ];
+    for model in cases {
+        let errors = widgets(model).check_errors();
+        assert!(
+            errors.iter().any(|e| e.contains("`store_accessor` in the body of `Widget` is not modelled")),
+            "{model}\n{errors:#?}"
+        );
+    }
+}
+
