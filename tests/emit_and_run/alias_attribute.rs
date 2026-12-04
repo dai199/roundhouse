@@ -7,7 +7,7 @@ fn widgets(model: &str) -> super::emit_and_run::Overlay {
     super::emit_and_run::empty_app()
         .write(
             "db/schema.rb",
-            "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"owners\", force: :cascade do |t|\n    t.string \"label\"\n  end\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.integer \"qty\"\n    t.integer \"owner_id\"\n    t.string \"encrypted_password\", default: \"\", null: false\n  end\nend\n",
+            "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"owners\", force: :cascade do |t|\n    t.string \"label\"\n    t.string \"name\"\n  end\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.integer \"qty\"\n    t.integer \"owner_id\"\n    t.string \"encrypted_password\", default: \"\", null: false\n  end\nend\n",
         )
         .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
         .write("app/models/widget.rb", model)
@@ -53,6 +53,40 @@ end
 Widget.create!(name: "a")
 got = Widget.report
 raise "report: #{got.inspect}" unless got == [1, "b", 1, ["a", "b"], ["b", "a"], ["a", "b"], "b", "b", ["a"]]
+"##,
+    )
+    .assert_passes();
+}
+
+/// The alias names its column in a write that skips the model (`update_all`, `update_counters`, an `insert_all`
+/// row), and under a table in a nested condition: the receiver's association's model, or its own. A nested key on a
+/// model without that alias is its own column.
+#[test]
+fn an_alias_names_its_column_in_a_bulk_write_and_a_nested_condition() {
+    widgets(
+        r##"class Widget < ApplicationRecord
+  alias_attribute :name, :title
+  alias_attribute :amount, :qty
+  belongs_to :owner, optional: true
+
+  def self.report
+    where(title: "a").update_all(name: "z")
+    update_counters(find_by(title: "b").id, amount: 1)
+    insert_all([{ name: "i", amount: 5 }])
+    [pluck(:title).sort, find_by(title: "b").qty, find_by(title: "i").qty,
+     joins(:owner).where(owners: { tag: "o" }).count, where(widgets: { name: "b" }).count,
+     joins(:owner).where(owners: { name: "n" }).count]
+  end
+end
+"##,
+    )
+    .write("app/models/owner.rb", "class Owner < ApplicationRecord\n  alias_attribute :tag, :label\nend\n")
+    .run_ruby(
+        r##"o = Owner.create!(label: "o", name: "n")
+Widget.create!(name: "a", amount: 1, owner_id: o.id)
+Widget.create!(name: "b", amount: 1, owner_id: o.id)
+got = Widget.report
+raise "report: #{got.inspect}" unless got == [["b", "i", "z"], 2, 5, 2, 1, 2]
 "##,
     )
     .assert_passes();
@@ -145,18 +179,19 @@ raise "auth: #{got.inspect}" unless got == [true, false, true, true, false]
 }
 
 /// An alias named on a receiver whose model isn't known is reported: its column can't be put in its place. So is one
-/// keyed under a table in a nested condition, which isn't renamed, and one in a concern's method.
+/// in a concern's method, which runs on whichever model includes it, and one in a base class's, which runs on a
+/// subclass.
 #[test]
 fn an_alias_on_an_unknown_receiver_is_an_error() {
-    for body in ["def self.by(rel)\n    rel.where(name: \"b\")\n  end", "def self.owned\n    joins(:owner).where(widgets: { name: \"b\" })\n  end"] {
-        let errors = widgets(&format!("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  belongs_to :owner, optional: true\n\n  {body}\nend\n"))
-            .write("app/models/owner.rb", "class Owner < ApplicationRecord\nend\n")
-            .check_errors();
-        assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{body}\n{errors:#?}");
-    }
-    // A concern's method runs on whichever model includes it.
+    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.by(rel)\n    rel.where(name: \"b\")\n  end\nend\n")
+        .check_errors();
+    assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
     let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  include Named\nend\n")
         .write("app/models/concerns/named.rb", "module Named\n  extend ActiveSupport::Concern\n\n  def nm\n    self[:name]\n  end\nend\n")
+        .check_errors();
+    assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
+    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\nend\n")
+        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\n\n  def label\n    self[:name]\n  end\nend\n")
         .check_errors();
     assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
 }

@@ -19,10 +19,13 @@
 //! argument, except a String in `order`/`reorder`, which is SQL text there.
 //! A listed call that names a declared alias on a receiver whose type isn't
 //! known is reported ([`unresolved`], in `check`): the column would be one
-//! the table doesn't have. So is an alias keyed under a table in a nested
-//! condition (`where(widgets: { name: … })`), which isn't renamed. A
-//! receiver known to be something else (a Hash's `[:name]`, `params[:name]`,
-//! a view's own `select`) is left alone.
+//! the table doesn't have. A receiver known to be something else (a Hash's
+//! `[:name]`, `params[:name]`, a view's own `select`) is left alone.
+//!
+//! A condition's key nested under a table's (`where(owners: { tag: … })`)
+//! is renamed on the model that key names, as Rails' `associated_table`
+//! resolves it: the receiver's association, else its own table. Rows of
+//! `insert_all` and friends are Hashes whose keys are names too.
 
 use crate::app::App;
 use crate::det::{HashMap, HashSet};
@@ -37,8 +40,10 @@ use crate::ty::Ty;
 const CONDITIONS: &[&str] = &[
     "where", "not", "rewhere", "find_by", "find_by!", "find_sole_by", "exists?", "destroy_by", "delete_by",
     "find_or_create_by", "find_or_create_by!", "find_or_initialize_by", "create_or_find_by", "create_or_find_by!",
-    "update_columns",
+    "update_columns", "update_all", "update_counters", "insert", "insert!", "upsert",
 ];
+/// Calls whose Array arguments are rows, each Hash's keys naming attributes.
+const ROWS: &[&str] = &["insert_all", "insert_all!", "upsert_all"];
 /// Calls whose Symbol arguments name attributes, and whose Hash arguments' keys do (`order(name: :desc)`).
 const COLUMNS: &[&str] = &[
     "order", "reorder", "pluck", "pick", "select", "group", "minimum", "maximum", "sum", "average", "count",
@@ -48,8 +53,15 @@ const ATTRIBUTE: &[&str] = &[
     "read_attribute", "write_attribute", "[]", "[]=", "update_column", "attribute_present?", "has_attribute?",
 ];
 
-/// Each model's aliases, its ancestors' included (an STI subclass reads its parent's).
-struct Aliases(HashMap<ClassId, HashMap<Symbol, Symbol>>);
+struct Aliases {
+    /// Each model's aliases, its ancestors' included (an STI subclass reads its parent's).
+    of: HashMap<ClassId, HashMap<Symbol, Symbol>>,
+    /// Each model's table, and its associations' targets: what a nested condition's key names on it.
+    tables: HashMap<ClassId, (String, HashMap<Symbol, ClassId>)>,
+    /// The classes a model with an alias they lack inherits from (`ApplicationRecord`): an instance of one may be
+    /// that model.
+    bases: HashSet<ClassId>,
+}
 
 impl Aliases {
     fn of(app: &App) -> Self {
@@ -72,19 +84,59 @@ impl Aliases {
             }
             out.insert(model.name.clone(), map);
         }
-        Aliases(out)
+        let tables = app
+            .models
+            .iter()
+            .map(|model| {
+                let targets = model
+                    .associations()
+                    .filter_map(|a| match a {
+                        Association::BelongsTo { name, target, .. }
+                        | Association::HasMany { name, target, .. }
+                        | Association::HasOne { name, target, .. }
+                        | Association::HasAndBelongsToMany { name, target, .. } => Some((name.clone(), target.clone())),
+                    })
+                    .collect();
+                (model.name.clone(), (model.table.0.as_str().to_string(), targets))
+            })
+            .collect();
+        let mut bases = HashSet::default();
+        for model in app.models.iter().filter(|m| !out[&m.name].is_empty()) {
+            let aliased = out[&model.name].len();
+            let mut at = model.parent.as_ref();
+            let mut seen = HashSet::default();
+            while let Some(class) = at.filter(|c| seen.insert((*c).clone())) {
+                if out.get(class).is_none_or(|map: &HashMap<Symbol, Symbol>| map.len() < aliased) {
+                    bases.insert(class.clone());
+                }
+                at = parents.get(class).copied().flatten();
+            }
+        }
+        Aliases { of: out, tables, bases }
     }
 
     fn is_empty(&self) -> bool {
-        self.0.values().all(HashMap::is_empty)
+        self.of.values().all(HashMap::is_empty)
     }
 
     fn any(&self, name: &Symbol) -> bool {
-        self.0.values().any(|m| m.contains_key(name))
+        self.of.values().any(|m| m.contains_key(name))
     }
 
     fn is_model(&self, class: &ClassId) -> bool {
-        self.0.contains_key(class)
+        self.of.contains_key(class)
+    }
+
+    /// The model `key` names in a condition on `model` (`where(owners: { tag: … })`), as Rails' `associated_table`
+    /// resolves it: an association, by the key or its singular, else the model's own table.
+    fn nested(&self, model: &ClassId, key: &Symbol) -> Option<ClassId> {
+        let (table, targets) = self.tables.get(model)?;
+        let found = targets.get(key).or_else(|| targets.get(&Symbol::from(crate::naming::singularize(key.as_str()))));
+        match found {
+            Some(target) => Some(target.clone()),
+            None => (table == key.as_str()).then(|| model.clone()),
+        }
+        .filter(|model| self.is_model(model))
     }
 }
 
@@ -140,35 +192,60 @@ pub(crate) fn unresolved(app: &App) -> Vec<Diagnostic> {
                 span,
                 None,
                 "alias_attribute",
-                "an attribute alias named here on a receiver whose model isn't known, or keyed under a table in a nested condition, so its column can't be put in its place",
+                "an attribute alias named here on a receiver whose model isn't known, so its column can't be put in its place",
             )
         })
         .collect()
 }
 
-/// An attribute a listed call names: its argument's index, its entry's when it is a Hash key, and the name.
-type Named = (usize, Option<usize>, Symbol);
+/// An attribute a listed call names: its argument, the row within it (an Array argument's), the Hash entry whose key
+/// it is, and, for a key nested under a table's (`where(owners: { tag: … })`), that key and the inner entry.
+struct Named {
+    arg: usize,
+    row: Option<usize>,
+    entry: Option<usize>,
+    nested: Option<(Symbol, usize)>,
+    name: Symbol,
+}
 
 /// Each attribute name a call's arguments give, when the call is one of the lists.
 fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
     let (conditions, columns, attribute) = (CONDITIONS.contains(&method), COLUMNS.contains(&method), ATTRIBUTE.contains(&method));
     let sql = matches!(method, "order" | "reorder");
     let mut out = Vec::new();
-    for (index, arg) in args.iter().enumerate() {
-        match &*arg.node {
-            ExprNode::Hash { entries, .. } if conditions || columns => {
-                for (entry, (key, _)) in entries.iter().enumerate() {
-                    if let Some(name) = name(key) {
-                        out.push((index, Some(entry), name));
+    for (arg, expr) in args.iter().enumerate() {
+        match &*expr.node {
+            ExprNode::Hash { entries, .. } if conditions || columns => keys(entries, arg, None, conditions, &mut out),
+            ExprNode::Array { elements, .. } if ROWS.contains(&method) => {
+                for (row, element) in elements.iter().enumerate() {
+                    if let ExprNode::Hash { entries, .. } = &*element.node {
+                        keys(entries, arg, Some(row), false, &mut out);
                     }
                 }
             }
             ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
-            _ if columns || (attribute && index == 0) => out.extend(name(arg).map(|name| (index, None, name))),
+            _ if columns || (attribute && arg == 0) => {
+                out.extend(name(expr).map(|name| Named { arg, row: None, entry: None, nested: None, name }));
+            }
             _ => {}
         }
     }
     out
+}
+
+/// A Hash's keys, and in a condition the keys of a Hash under one (a table's).
+fn keys(entries: &[(Expr, Expr)], arg: usize, row: Option<usize>, condition: bool, out: &mut Vec<Named>) {
+    for (entry, (key, value)) in entries.iter().enumerate() {
+        let Some(key) = name(key) else { continue };
+        match &*value.node {
+            ExprNode::Hash { entries: inner, .. } if condition => {
+                for (inner_entry, (inner_key, _)) in inner.iter().enumerate() {
+                    out.extend(name(inner_key).map(|name| Named { arg, row, entry: Some(entry), nested: Some((key.clone(), inner_entry)), name }));
+                }
+            }
+            _ => out.push(Named { arg, row, entry: Some(entry), nested: None, name: key }),
+        }
+    }
 }
 
 fn name(expr: &Expr) -> Option<Symbol> {
@@ -177,18 +254,6 @@ fn name(expr: &Expr) -> Option<Symbol> {
         ExprNode::Lit { value: Literal::Str { value } } => Some(Symbol::from(value.as_str())),
         _ => None,
     }
-}
-
-/// Whether a condition keys a declared alias under a table (`where(widgets: { name: … })`).
-fn nests_an_alias(method: &str, args: &[Expr], aliases: &Aliases) -> bool {
-    CONDITIONS.contains(&method)
-        && args.iter().any(|arg| match &*arg.node {
-            ExprNode::Hash { entries, .. } => entries.iter().any(|(_, value)| match &*value.node {
-                ExprNode::Hash { entries, .. } => entries.iter().any(|(key, _)| name(key).is_some_and(|n| aliases.any(&n))),
-                _ => false,
-            }),
-            _ => false,
-        })
 }
 
 /// The model a call is made on: proved, proved to be something else, or not known.
@@ -202,7 +267,7 @@ enum Receiver {
 fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<Named>, Receiver)> {
     let ExprNode::Send { recv, method, args, .. } = &*expr.node else { return None };
     let names = attribute_names(method.as_str(), args);
-    if !names.iter().any(|(.., name)| aliases.any(name)) {
+    if !names.iter().any(|named| aliases.any(&named.name)) {
         return None;
     }
     Some((names, model_of(recv.as_ref(), owner, aliases)))
@@ -211,17 +276,30 @@ fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<
 fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
     expr.node.for_each_child_mut(&mut |c| rename(c, owner, aliases));
     let Some((names, Receiver::Model(model))) = site(expr, owner, aliases) else { return };
-    let map = &aliases.0[&model];
     let ExprNode::Send { args, .. } = &mut *expr.node else { unreachable!("a site is a call") };
-    for (index, entry, name) in names {
-        let Some(column) = map.get(&name) else { continue };
-        let slot = match entry {
-            Some(entry) => {
-                let ExprNode::Hash { entries, .. } = &mut *args[index].node else { unreachable!("a key is a Hash's") };
-                &mut entries[entry].0
-            }
-            None => &mut args[index],
+    for named in names {
+        // A table no association or the model's own names isn't resolved in Rails either.
+        let on = match &named.nested {
+            Some((table, _)) => aliases.nested(&model, table),
+            None => Some(model.clone()),
         };
+        let Some(column) = on.and_then(|on| aliases.of[&on].get(&named.name)) else { continue };
+        let mut slot = &mut args[named.arg];
+        if let Some(row) = named.row {
+            let ExprNode::Array { elements, .. } = &mut *slot.node else { unreachable!("a row is an Array's") };
+            slot = &mut elements[row];
+        }
+        if let Some(entry) = named.entry {
+            let ExprNode::Hash { entries, .. } = &mut *slot.node else { unreachable!("a key is a Hash's") };
+            let (key, value) = &mut entries[entry];
+            slot = match named.nested {
+                Some((_, inner)) => {
+                    let ExprNode::Hash { entries, .. } = &mut *value.node else { unreachable!("a nested key is a Hash's") };
+                    &mut entries[inner].0
+                }
+                None => key,
+            };
+        }
         match &mut *slot.node {
             ExprNode::Lit { value: Literal::Sym { value } } => *value = column.clone(),
             ExprNode::Lit { value: Literal::Str { value } } => *value = column.as_str().to_string(),
@@ -232,8 +310,7 @@ fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
 
 fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &mut Vec<Span>) {
     expr.node.for_each_child(&mut |c| survey(c, owner, aliases, unresolved));
-    let nested = matches!(&*expr.node, ExprNode::Send { method, args, .. } if nests_an_alias(method.as_str(), args, aliases));
-    if nested || matches!(site(expr, owner, aliases), Some((_, Receiver::Unknown))) {
+    if let Some((_, Receiver::Unknown)) = site(expr, owner, aliases) {
         unresolved.push(expr.span);
     }
 }
@@ -241,8 +318,9 @@ fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &
 /// What a call on `recv` is made on.
 fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> Receiver {
     // A receiverless call is made on its body's own `self`: a model's, a view's or a test's, or, in any other
-    // class's body, possibly a model's (a concern's method runs on the model including it).
+    // class's body, possibly a model's (a concern's method runs on the model including it, a base's on a subclass).
     let own = || match owner {
+        Some(id) if aliases.bases.contains(id) => Receiver::Unknown,
         Some(id) if aliases.is_model(id) => Receiver::Model(id.clone()),
         Some(_) => Receiver::Unknown,
         None => Receiver::Other,
@@ -273,6 +351,7 @@ fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> 
 
 fn of_ty(ty: &Ty, aliases: &Aliases) -> Receiver {
     match ty {
+        Ty::Class { id, .. } if aliases.bases.contains(id) => Receiver::Unknown,
         Ty::Class { id, .. } | Ty::Relation { of: id } if aliases.is_model(id) => Receiver::Model(id.clone()),
         Ty::Array { elem } => of_ty(elem, aliases),
         Ty::Union { variants } => {
