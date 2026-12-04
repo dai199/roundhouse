@@ -64,4 +64,10 @@ fn an_unmodelled_declaration_on_a_subclass_is_an_error() {
         .write("app/models/gizmo.rb", "class Gizmo < Gadget\n  after_save :mark\n\n  def mark = nil\nend\n")
         .check_errors();
     assert!(errors.iter().any(|e| e.contains("`after_save` in the body of `Gizmo`, a subclass of a model")), "{errors:#?}");
+    // Rails turns STI back on for `Gadget` alone: `Gadget.count` is its own rows, `Widget`'s finders load each row as a
+    // `Widget`. The output filters nothing and dispatches `Widget`'s rows on `type`.
+    let errors = app(true, "class Gadget < Widget\n  self.inheritance_column = \"type\"\nend\n")
+        .write("app/models/widget.rb", "class Widget < ApplicationRecord\n  self.inheritance_column = nil\nend\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("`inheritance_column=` in the body of `Gadget`, a subclass of a model")), "{errors:#?}");
 }

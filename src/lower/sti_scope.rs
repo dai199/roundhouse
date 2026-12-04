@@ -646,10 +646,10 @@ fn sti_setting(model: &crate::dialect::Model) -> Option<Option<&'static str>> {
 }
 
 /// `call` is a library class's `inheritance_column = nil` / `false` that
-/// [`model_subclasses`] reads, or `= "type"`, Rails' own default, so it
-/// isn't a dropped class-body call.
+/// [`model_subclasses`] reads, or `= "type"` restating the column it
+/// inherits, so it isn't a dropped class-body call.
 pub(crate) fn models_class_body_setting(app: &App, lc: &crate::dialect::LibraryClass, call: &Expr) -> bool {
-    if turns_sti_off(call).is_none() && !sets_the_default_column(call) {
+    if turns_sti_off(call).is_none() && !(sets_the_default_column(call) && !inherits_sti_off(app, lc)) {
         return false;
     }
     let subclasses = model_subclasses(app);
@@ -665,6 +665,28 @@ fn sets_the_default_column(call: &Expr) -> bool {
             ExprNode::Lit { value: Literal::Sym { value } } => value.as_str() == "type",
             _ => false,
         }
+}
+
+/// The nearest class above `lc` that sets `inheritance_column` turns STI off. A subclass's `= "type"` then turns it
+/// back on for the subclass alone (activerecord 8.1.4 filters `Gadget.count` by type, and its parent's finders still
+/// load every row as the parent), which [`model_subclasses`] does not model.
+fn inherits_sti_off(app: &App, lc: &crate::dialect::LibraryClass) -> bool {
+    let mut cursor = lc.parent.clone();
+    for _ in 0..16 {
+        let Some(id) = cursor else { return false };
+        let (setting, parent) = if let Some(m) = app.models.iter().find(|m| m.name == id) {
+            (sti_setting(m), m.parent.clone())
+        } else if let Some(c) = app.library_classes.iter().find(|c| c.name == id) {
+            (last_setting(c.unknown_calls.iter()), c.parent.clone())
+        } else {
+            return false;
+        };
+        if let Some(value) = setting {
+            return value.is_some();
+        }
+        cursor = parent;
+    }
+    false
 }
 
 /// The finders that load a subclass's records, or a relation of them.
