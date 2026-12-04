@@ -179,6 +179,8 @@ mod dirty_will_change;
 mod partial_writes;
 #[path = "emit_and_run/hydration_baseline.rs"]
 mod hydration_baseline;
+#[path = "emit_and_run/integer_in_list.rs"]
+mod integer_in_list;
 #[path = "emit_and_run/will_save_change_to_attribute.rs"]
 mod will_save_change_to_attribute;
 #[path = "emit_and_run/pundit_source.rs"]
