@@ -649,15 +649,22 @@ fn sti_setting(model: &crate::dialect::Model) -> Option<Option<&'static str>> {
 /// [`model_subclasses`] reads, or `= "type"`, Rails' own default, so it
 /// isn't a dropped class-body call.
 pub(crate) fn models_class_body_setting(app: &App, lc: &crate::dialect::LibraryClass, call: &Expr) -> bool {
-    let default = inheritance_setting(call) == Some(None)
-        && matches!(&*call.node, ExprNode::Send { args, .. } if matches!(args.as_slice(), [a] if matches!(&*a.node,
-            ExprNode::Lit { value: Literal::Str { value } } if value == "type")
-            || matches!(&*a.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "type")));
-    if turns_sti_off(call).is_none() && !default {
+    if turns_sti_off(call).is_none() && !sets_the_default_column(call) {
         return false;
     }
     let subclasses = model_subclasses(app);
     subclasses.typed.contains_key(&lc.name) || subclasses.untyped.contains_key(&lc.name)
+}
+
+/// `self.inheritance_column = "type"`, or `:type`, which activerecord 8.1.4 takes `to_s`.
+fn sets_the_default_column(call: &Expr) -> bool {
+    let ExprNode::Send { args, .. } = &*call.node else { return false };
+    inheritance_setting(call) == Some(None)
+        && match &*args[0].node {
+            ExprNode::Lit { value: Literal::Str { value } } => value == "type",
+            ExprNode::Lit { value: Literal::Sym { value } } => value.as_str() == "type",
+            _ => false,
+        }
 }
 
 /// The finders that load a subclass's records, or a relation of them.

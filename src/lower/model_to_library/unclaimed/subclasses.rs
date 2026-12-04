@@ -12,7 +12,7 @@
 
 use crate::app::App;
 use crate::diagnostic::Diagnostic;
-use crate::dialect::{LibraryClass, MethodReceiver, ModelBodyItem};
+use crate::dialect::LibraryClass;
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::ident::ClassId;
 
@@ -65,33 +65,6 @@ fn unclaimed<'a>(app: &App, lc: &LibraryClass, base: &crate::dialect::Model, cal
     {
         return None;
     }
-    let claimed = crate::lower::sti_subclass_callbacks::claims(app, lc, call) || inherited_class_method(app, lc, name);
-    (!claimed).then_some(name)
+    (!crate::lower::sti_subclass_callbacks::claims(app, lc, call)).then_some(name)
 }
 
-/// A class method one of `lc`'s model ancestors defines: Ruby runs the call as the body loads, and the emit, where the
-/// model is a library class by then, replays it ([`crate::emit::ruby::replayed_class_body_calls`] finds only library
-/// classes' before lowering).
-fn inherited_class_method(app: &App, lc: &LibraryClass, name: &str) -> bool {
-    let mut parent = lc.parent.clone();
-    for _ in 0..16 {
-        let Some(id) = parent else { return false };
-        if let Some(model) = app.models.iter().find(|m| m.name == id) {
-            let defines = model.body.iter().any(|item| {
-                matches!(item, ModelBodyItem::Method { method, .. } if method.receiver == MethodReceiver::Class && method.name.as_str() == name)
-            });
-            if defines {
-                return true;
-            }
-            parent = model.parent.clone();
-        } else if let Some(class) = app.library_classes.iter().find(|c| c.name == id) {
-            if class.methods.iter().any(|m| m.receiver == MethodReceiver::Class && m.name.as_str() == name) {
-                return true;
-            }
-            parent = class.parent.clone();
-        } else {
-            return false;
-        }
-    }
-    false
-}
