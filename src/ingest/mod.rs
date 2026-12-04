@@ -70,6 +70,7 @@ mod class_arg_specialize;
 mod action_cable_config;
 mod recurring_commands;
 mod session_config;
+pub(crate) mod alias_attribute;
 pub(crate) mod database_ownership;
 pub(crate) mod database_yml;
 pub mod sidekiq_yml;
