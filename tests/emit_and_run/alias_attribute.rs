@@ -725,13 +725,18 @@ fn a_records_class_calls_the_query_past_an_instance_method_of_its_name() {
 
 /// A receiver typed as the model that is proved neither a record nor its class may reach the model's own instance
 /// method, which gets the alias as written (`either(w)` answers `:name` in ActiveRecord 8.1), or the query, which reads
-/// the column (`either(w.class)` answers `"b"`), so a list call naming an alias on it is an error.
+/// the column (`either(w.class)` answers `"b"`), so a list call naming an alias on it is an error. So is one on the
+/// implicit receiver of a body whose side isn't followed, as a scope's (a query there: `sorted` orders by `title`).
 #[test]
 fn a_list_call_on_a_receiver_of_either_side_is_an_error() {
-    let model = "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def pick(list)\n    list\n  end\n\n  def self.either(x)\n    x.pick(:name)\n  end\n\n  def self.report\n    either(Widget.new)\n  end\nend\n";
-    let reported = |errors: &[String]| errors.iter().any(|e| e.contains("may be its model's class or a record of it"));
-    let errors = widgets(model).check_errors();
-    assert!(reported(&errors), "{errors:#?}");
-    let (_tree, emitted) = widgets(model).emit(BuildTarget::Ruby);
-    assert!(reported(&emitted), "{emitted:#?}");
+    for model in [
+        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def pick(list)\n    list\n  end\n\n  def self.either(x)\n    x.pick(:name)\n  end\n\n  def self.report\n    either(Widget.new)\n  end\nend\n",
+        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  scope :sorted, -> { order(:name) }\n\n  def order(arg)\n    arg\n  end\nend\n",
+    ] {
+        let reported = |errors: &[String]| errors.iter().any(|e| e.contains("may be its model's class or a record of it"));
+        let errors = widgets(model).check_errors();
+        assert!(reported(&errors), "{model}\n{errors:#?}");
+        let (_tree, emitted) = widgets(model).emit(BuildTarget::Ruby);
+        assert!(reported(&emitted), "{model}\n{emitted:#?}");
+    }
 }
