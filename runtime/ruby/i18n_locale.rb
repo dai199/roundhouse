@@ -69,6 +69,19 @@ module I18n
     !locale.nil? && !available_named(locale.to_s).nil?
   end
 
+  # `value.presence_in(I18n.config.available_locales_set)`, which
+  # `lower::presence_in` writes as this: the value itself when it names
+  # an available locale, as either spelling, else nil.
+  def self.available_presence(value)
+    if value.is_a?(String)
+      locale_available?(value) ? value : nil
+    elsif value.is_a?(Symbol)
+      locale_available?(value) ? value : nil
+    else
+      nil
+    end
+  end
+
   # Not `name.to_sym`: Crystal cannot make a Symbol when it runs, and every locale that passes is one of these.
   def self.available_named(name)
     config_available_locales.find { |l| l.to_s == name }

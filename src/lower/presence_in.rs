@@ -19,6 +19,11 @@
 //! something else — unlike `parameterize`, which shares its name with
 //! nothing but is still stamped `Str` to stay inside what the
 //! `Inflector` body can answer.
+//!
+//! The list a locale check passes, `I18n.config.available_locales_set`,
+//! is the gem's Set of each available locale as a String and as a
+//! Symbol, so the pair becomes `I18n.available_presence(value)`, which
+//! answers either spelling.
 
 use crate::app::App;
 use crate::expr::{Expr, ExprNode};
@@ -36,6 +41,20 @@ fn rewrite(expr: &mut Expr) {
     rewrite_node(expr);
 }
 
+/// `I18n.config.available_locales_set`: the gem's Set of each available
+/// locale as a String and as a Symbol. Read only as `presence_in`'s list,
+/// which `I18n.available_presence` answers whole; the Set itself has no
+/// runtime.
+pub(crate) fn is_available_locales_set(expr: &Expr) -> bool {
+    let ExprNode::Send { recv: Some(config), method, args, block: None, .. } = &*expr.node else { return false };
+    let ExprNode::Send { recv: Some(i18n), method: reader, args: reader_args, block: None, .. } = &*config.node else { return false };
+    method.as_str() == "available_locales_set"
+        && args.is_empty()
+        && reader.as_str() == "config"
+        && reader_args.is_empty()
+        && matches!(&*i18n.node, ExprNode::Const { path } if path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).eq(["I18n"]))
+}
+
 pub(crate) fn rewrite_node(expr: &mut Expr) {
     let span = expr.span;
     if let ExprNode::Send { recv, method, args, block, parenthesized } = &mut *expr.node {
@@ -45,15 +64,22 @@ pub(crate) fn rewrite_node(expr: &mut Expr) {
             && recv.is_some()
         {
             let receiver = recv.take().unwrap();
+            // Not the String table's either: the Set holds `:en` beside "en".
+            let locales = is_available_locales_set(&args[0]);
             *recv = Some(Expr::new(
                 span,
-                ExprNode::Const { path: vec![Symbol::from("ActiveSupport")] },
+                ExprNode::Const { path: vec![Symbol::from(if locales { "I18n" } else { "ActiveSupport" })] },
             ));
-            // Not the String table's: its `is_a?(String)` would answer nil for every Symbol.
-            if matches!(&args[0].ty, Some(crate::ty::Ty::Array { elem }) if **elem == crate::ty::Ty::Sym) {
-                *method = Symbol::from("symbol_presence_in");
+            if locales {
+                *method = Symbol::from("available_presence");
+                args[0] = receiver;
+            } else {
+                // Not the String table's: its `is_a?(String)` would answer nil for every Symbol.
+                if matches!(&args[0].ty, Some(crate::ty::Ty::Array { elem }) if **elem == crate::ty::Ty::Sym) {
+                    *method = Symbol::from("symbol_presence_in");
+                }
+                args.insert(0, receiver);
             }
-            args.insert(0, receiver);
             *parenthesized = true;
         }
     }
