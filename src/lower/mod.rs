@@ -1359,9 +1359,10 @@ pub(crate) fn for_each_owned_hook_body(
     for_each_sided_hook_body(app, &mut |owner, _, body| f(owner, body))
 }
 
-/// [`for_each_owned_hook_body`] with the side of a model's method: its
-/// class (`def self.report`) or a record (`def own`), which `self` and a
-/// receiver-less send are in its body. `None` for every other body.
+/// [`for_each_owned_hook_body`] with the side `self` (and so a
+/// receiver-less send) is on in a model method's body: its class
+/// (`def self.report`) or a record (`def own`). `None` for every other
+/// body.
 pub(crate) fn for_each_sided_hook_body(
     app: &mut crate::app::App,
     f: &mut impl FnMut(Option<&crate::ident::ClassId>, Option<crate::dialect::MethodReceiver>, &mut crate::expr::Expr),
@@ -1378,21 +1379,24 @@ pub(crate) fn for_each_sided_hook_body(
     }
     for model in &mut app.models {
         let crate::dialect::Model { name, body, class_attr_defaults, .. } = model;
-        let f = &mut |side, e: &mut crate::expr::Expr| f(Some(&*name), side, e);
         for item in body {
+            let side = match item {
+                crate::dialect::ModelBodyItem::Method { method, .. } => Some(method.receiver),
+                _ => None,
+            };
+            let f = &mut |e: &mut crate::expr::Expr| f(Some(&*name), side, e);
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. } => {
-                    let side = Some(method.receiver);
-                    visit_param_defaults(&mut method.params, &mut |e| f(side, e));
-                    f(side, &mut method.body)
+                    visit_param_defaults(&mut method.params, f);
+                    f(&mut method.body)
                 }
                 crate::dialect::ModelBodyItem::Scope { scope, .. } => {
-                    visit_param_defaults(&mut scope.params, &mut |e| f(None, e));
-                    f(None, &mut scope.body)
+                    visit_param_defaults(&mut scope.params, f);
+                    f(&mut scope.body)
                 }
                 crate::dialect::ModelBodyItem::Callback { callback, .. } => {
                     if let Some(cond) = &mut callback.condition {
-                        f(None, cond);
+                        f(cond);
                     }
                 }
                 // `validates :attr, …, if: -> { … }` / `unless: …` — a
@@ -1401,16 +1405,16 @@ pub(crate) fn for_each_sided_hook_body(
                 // rewriting, attribute aliasing, …) to see it.
                 crate::dialect::ModelBodyItem::Validation { validation, .. } => {
                     if let Some(cond) = &mut validation.if_cond {
-                        f(None, cond);
+                        f(cond);
                     }
                     if let Some(cond) = &mut validation.unless_cond {
-                        f(None, cond);
+                        f(cond);
                     }
                 }
                 // Unrecognized class-body exprs (constant procs and
                 // friends) round-trip verbatim into the emit — their
                 // sites are just as reachable.
-                crate::dialect::ModelBodyItem::Unknown { expr, .. } => f(None, expr),
+                crate::dialect::ModelBodyItem::Unknown { expr, .. } => f(expr),
                 // A has_many extension's methods (`has_many :memberships
                 // do def revise(…) … end end`) are app-authored bodies
                 // that the model lowering turns into ordinary methods;
@@ -1422,15 +1426,15 @@ pub(crate) fn for_each_sided_hook_body(
                     ..
                 } => {
                     for m in extension.iter_mut() {
-                        visit_param_defaults(&mut m.params, &mut |e| f(None, e));
-                        f(None, &mut m.body);
+                        visit_param_defaults(&mut m.params, f);
+                        f(&mut m.body);
                     }
                 }
                 _ => {}
             }
         }
         for default in class_attr_defaults.values_mut() {
-            f(None, default);
+            f(Some(&*name), None, default);
         }
     }
     for lc in &mut app.library_classes {
@@ -1559,46 +1563,49 @@ pub(crate) fn for_each_sided_hook_body_ref(
         }
     }
     for model in &app.models {
-        let f = &mut |side, e: &crate::expr::Expr| f(Some(&model.name), side, e);
         for item in &model.body {
+            let side = match item {
+                crate::dialect::ModelBodyItem::Method { method, .. } => Some(method.receiver),
+                _ => None,
+            };
+            let f = &mut |e: &crate::expr::Expr| f(Some(&model.name), side, e);
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. } => {
-                    let side = Some(method.receiver);
-                    visit_param_defaults(&method.params, &mut |e| f(side, e));
-                    f(side, &method.body)
+                    visit_param_defaults(&method.params, f);
+                    f(&method.body)
                 }
                 crate::dialect::ModelBodyItem::Scope { scope, .. } => {
-                    visit_param_defaults(&scope.params, &mut |e| f(None, e));
-                    f(None, &scope.body)
+                    visit_param_defaults(&scope.params, f);
+                    f(&scope.body)
                 }
                 crate::dialect::ModelBodyItem::Callback { callback, .. } => {
                     if let Some(cond) = &callback.condition {
-                        f(None, cond);
+                        f(cond);
                     }
                 }
                 crate::dialect::ModelBodyItem::Validation { validation, .. } => {
                     if let Some(cond) = &validation.if_cond {
-                        f(None, cond);
+                        f(cond);
                     }
                     if let Some(cond) = &validation.unless_cond {
-                        f(None, cond);
+                        f(cond);
                     }
                 }
-                crate::dialect::ModelBodyItem::Unknown { expr, .. } => f(None, expr),
+                crate::dialect::ModelBodyItem::Unknown { expr, .. } => f(expr),
                 crate::dialect::ModelBodyItem::Association {
                     assoc: crate::dialect::Association::HasMany { extension, .. },
                     ..
                 } => {
                     for m in extension {
-                        visit_param_defaults(&m.params, &mut |e| f(None, e));
-                        f(None, &m.body);
+                        visit_param_defaults(&m.params, f);
+                        f(&m.body);
                     }
                 }
                 _ => {}
             }
         }
         for default in model.class_attr_defaults.values() {
-            f(None, default);
+            f(Some(&model.name), None, default);
         }
     }
     for lc in &app.library_classes {

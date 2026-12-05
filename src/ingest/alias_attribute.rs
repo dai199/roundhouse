@@ -90,14 +90,11 @@ pub(crate) fn aliases(model: &Model, schema: &Schema) -> Vec<(Symbol, Symbol)> {
 }
 
 fn alias(model: &Model, schema: &Schema, expr: &Expr) -> Option<(Symbol, Symbol)> {
-    if is_abstract_class(model) {
-        return None;
-    }
     let (new, old) = declaration(expr)?;
     let columns = &schema.tables.get(&model.table.0)?.columns;
     let is_column = |name: &str| columns.iter().any(|c| c.name.as_str() == name);
     let (n, o) = (new.as_str(), old.as_str());
-    (identifier(n) && identifier(o) && is_column(o) && !is_column(n)).then_some((new, old))
+    (identifier(n) && identifier(o) && is_column(o) && !is_column(n) && !is_abstract_class(model)).then_some((new, old))
 }
 
 /// `alias_attribute :new, :old`'s two names, as written.

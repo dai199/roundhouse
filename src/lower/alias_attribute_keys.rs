@@ -331,15 +331,11 @@ fn site(expr: &Expr, owner: Option<&ClassId>, side: Option<MethodReceiver>, alia
     // Ruby reaches the model's own method on `self` or an implicit receiver (the side of the body), on its constant or
     // another class object (a class method), or on a record (an instance method); a relation's `where` is
     // `Relation#where`. `Ty::Class` types a class object too, so a record is a receiver so typed that isn't one.
-    let sides: &[bool] = match recv.as_ref() {
-        None => self_sides(side),
-        Some(r) => match &*r.node {
-            ExprNode::SelfRef => self_sides(side),
-            ExprNode::Const { .. } => &[false],
-            _ if class_object(r) => &[false],
-            _ if r.ty.as_ref().map(Ty::peel_nilable).is_some_and(|ty| matches!(ty, Ty::Class { .. })) => &[true],
-            _ => &[],
-        },
+    let sides: &[bool] = match recv.as_ref().map(|r| (&*r.node, r)) {
+        None | Some((ExprNode::SelfRef, _)) => self_sides(side),
+        Some((_, r)) if class_object(r) => &[false],
+        Some((_, r)) if matches!(r.ty.as_ref().map(Ty::peel_nilable), Some(Ty::Class { .. })) => &[true],
+        Some(_) => &[],
     };
     if let Receiver::Model(model) | Receiver::Base(model) = &on
         && sides.iter().any(|&instance| aliases.own_calls.contains(&(model.clone(), method.as_str(), instance)))
@@ -445,11 +441,15 @@ fn row_options_name_an_alias(expr: &Expr, owner: Option<&ClassId>, aliases: &Ali
     })
 }
 
-/// A class object that isn't a constant: one the analyzer proved (a local holding a model's class), or `x.class`, which
-/// is typed as `x`'s own class.
+/// A class object: a constant, one the analyzer proved (a local holding a model's class), or `x.class`, which is typed
+/// as `x`'s own class.
 fn class_object(recv: &Expr) -> bool {
     recv.decisions & crate::expr::CLASS_OBJECT_VALUE != 0
-        || matches!(&*recv.node, ExprNode::Send { recv: Some(_), method, args, .. } if method.as_str() == "class" && args.is_empty())
+        || match &*recv.node {
+            ExprNode::Const { .. } => true,
+            ExprNode::Send { recv: Some(_), method, args, .. } => method.as_str() == "class" && args.is_empty(),
+            _ => false,
+        }
 }
 
 /// What a call on `recv` is made on.
