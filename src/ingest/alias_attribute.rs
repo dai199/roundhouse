@@ -20,6 +20,10 @@
 //! end
 //! ```
 //!
+//! A reader or writer the model writes for the column is passed by, as Rails' alias reads and writes the stored
+//! value: the alias calls the generated accessor that override's `super` reaches. The predicate still asks the
+//! column's, which reads through the model's reader, as Rails' `query_attribute` does.
+//!
 //! Written as source, they are typed by the analyzer and lowered by every
 //! target like the app's own. The declaration stays in the body: the query
 //! lowering reads it to put the column where a condition, an order or a
@@ -105,9 +109,13 @@ pub(super) fn expand(app: &mut App) {
             if let ModelBodyItem::Unknown { expr, .. } = &model.body[at]
                 && let Some((new, old)) = alias(model, &app.schema, expr)
             {
-                let source = format!(
-                    "def {new}\n  {old}\nend\n\ndef {new}=(value)\n  self.{old} = value\nend\n\ndef {new}?\n  {old}?\nend\n"
-                );
+                // Rails' alias reads and writes the stored column (`_read_attribute`), past an accessor the model
+                // writes for it: that one's `super`, the generated accessor (`ingest::column_accessors`).
+                let defines = |name: &str| crate::lower::model_to_library::model_defines_instance_method(model, &Symbol::from(name));
+                let read = if defines(old.as_str()) { format!("_read_{old}_raw") } else { old.to_string() };
+                let write = if defines(&format!("{old}=")) { format!("_write_{old}_raw(value)") } else { format!("self.{old} = value") };
+                let source =
+                    format!("def {new}\n  {read}\nend\n\ndef {new}=(value)\n  {write}\nend\n\ndef {new}?\n  {old}?\nend\n");
                 for method in methods(&source, expr.span) {
                     if !crate::lower::model_to_library::model_defines_instance_method(model, &method.name) {
                         at += 1;

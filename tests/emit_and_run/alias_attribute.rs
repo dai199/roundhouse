@@ -240,3 +240,91 @@ fn a_compiled_query_names_the_aliased_column() {
     let named = &named[..named.find("\n}\n").unwrap()];
     assert!(named.contains("title") && !named.contains("\"name\""), "{named}");
 }
+
+/// The alias reads and writes the stored column, as Rails' `_read_attribute`/`_write_attribute` do, past a reader and
+/// writer the model defines for the column.
+#[test]
+fn an_alias_reads_and_writes_the_stored_column_past_the_models_own_accessors() {
+    widgets(
+        r##"class Widget < ApplicationRecord
+  alias_attribute :name, :title
+
+  def title
+    "decorated #{super}"
+  end
+
+  def title=(value)
+    super("set:#{value}")
+  end
+end
+"##,
+    )
+    .run_ruby(
+        r##"w = Widget.new(name: "x")
+got = [w.name, w.title, w.name.upcase]
+raise "read: #{got.inspect}" unless got == ["x", "decorated x", "X"]
+w.name = "y"
+w.save!
+raise "write: #{Widget.find(w.id)[:title].inspect}" unless Widget.find(w.id)[:title] == "y"
+"##,
+    )
+    .assert_passes();
+}
+
+/// A model's own class method of a listed name receives the alias as written: Ruby calls it, not the query.
+#[test]
+fn a_models_own_class_method_receives_the_alias_as_written() {
+    widgets(
+        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.find_by(options)\n    options[:name]\n  end\n\n  def self.lookup\n    find_by(name: \"b\")\n  end\nend\n",
+    )
+    .run_ruby("got = Widget.lookup\nraise \"own: #{got.inspect}\" unless got == \"b\"\n")
+        .assert_passes();
+}
+
+/// A subclass of the model, by its constant, names the column its parent's alias stands for: an STI subclass and a
+/// subclass of a table without a `type` column alike.
+#[test]
+fn a_subclass_constant_names_its_parents_aliased_column() {
+    for (schema_type, special) in [("    t.string \"type\"\n", 1), ("", 2)] {
+        widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\nend\n")
+            .write(
+                "db/schema.rb",
+                &format!("ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n{schema_type}  end\nend\n"),
+            )
+            .write("app/models/special_widget.rb", "class SpecialWidget < Widget\n  def self.named(n)\n    SpecialWidget.where(name: n).count\n  end\nend\n")
+            .run_ruby(&format!(
+                "Widget.create!(title: \"b\")\nSpecialWidget.create!(title: \"b\")\ngot = SpecialWidget.named(\"b\")\nraise \"subclass: #{{got.inspect}}\" unless got == {special}\n"
+            ))
+            .assert_passes();
+    }
+}
+
+/// `pluck` answers values, so a call on what it returns is an Array's, not the model's: its argument stays.
+#[test]
+fn a_call_on_plucked_values_keeps_its_argument() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.report\n    pluck(:title).count(\"name\")\n  end\nend\n")
+        .run_ruby("[\"name\", \"title\", \"title\"].each { |t| Widget.create!(title: t) }\ngot = Widget.report\nraise \"pluck: #{got.inspect}\" unless got == 1\n")
+        .assert_passes();
+}
+
+/// `uniqueness:` on an alias queries its column with the value its reader answers, as Rails' validator reads it.
+#[test]
+fn uniqueness_of_an_alias_reads_through_its_reader() {
+    widgets(
+        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  validates :name, uniqueness: true\n\n  def name\n    \"reserved\"\n  end\nend\n",
+    )
+    .run_ruby(
+        "Widget.create!(title: \"reserved\")\nw = Widget.new(title: \"other\")\ngot = [w.valid?, w.errors.to_a]\nraise \"uniqueness: #{got.inspect}\" unless got == [false, [\"Name has already been taken\"]]\n",
+    )
+    .assert_passes();
+}
+
+/// `has_secure_password`'s own validations read the digest in the aliased column.
+#[test]
+fn has_secure_passwords_validations_read_the_aliased_digest() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :password_digest, :encrypted_password\n  has_secure_password\nend\n")
+        .run_ruby(
+            "w = Widget.new(password: \"secret\")\nblank = Widget.new\ngot = [w.valid?, w.errors.to_a, blank.valid?, blank.errors.to_a]\nraise \"validations: #{got.inspect}\" unless got == [true, [], false, [\"Password can't be blank\"]]\n",
+        )
+        .assert_passes();
+}

@@ -10,10 +10,12 @@
 //!
 //! - a receiverless call or `self`, in one of a model's own bodies, or in
 //!   an association's scope (its target's);
-//! - a constant naming a model;
+//! - a constant naming a model, or a subclass of one that isn't a model itself (an STI subclass);
 //! - a receiver typed as a model, a relation of one, or an array of one;
 //! - the receiver of a chain link whose own type isn't known
 //!   (`where.not(name: …)`), by the chain's root.
+//!
+//! A call the model writes itself (`def self.where`) is Ruby's to make, and gets the alias as written.
 //!
 //! A Symbol or a String names the attribute alike, as a Hash key or as an
 //! argument, except a String in `order`/`reorder`, which is SQL text there.
@@ -49,6 +51,11 @@ const ROWS: &[&str] = &["insert_all"];
 const COLUMNS: &[&str] = &[
     "order", "reorder", "pluck", "pick", "select", "group", "minimum", "maximum", "sum", "average", "count",
 ];
+/// Chain links that answer a relation of their receiver's model.
+const RELATIONS: &[&str] = &[
+    "where", "not", "rewhere", "order", "reorder", "select", "group", "all", "limit", "offset", "distinct", "unscope",
+    "includes", "joins", "left_joins", "preload", "eager_load",
+];
 /// Calls on a record whose first argument names an attribute.
 const ATTRIBUTE: &[&str] = &[
     "read_attribute", "write_attribute", "[]", "[]=", "update_column", "attribute_present?", "has_attribute?",
@@ -62,6 +69,9 @@ struct Aliases {
     /// The classes a model inherits from that lack some of its aliases (`ApplicationRecord`), and those names: an
     /// instance of one may be that model.
     bases: HashMap<ClassId, HashSet<Symbol>>,
+    /// The listed calls each model writes itself (`def self.where`, `def [](name)`): Ruby calls those, which receive
+    /// the alias as written.
+    own: HashMap<ClassId, HashSet<&'static str>>,
 }
 
 impl Aliases {
@@ -85,6 +95,13 @@ impl Aliases {
             }
             out.insert(model.name.clone(), map);
         }
+        // A subclass of a model that isn't one itself (an STI subclass, or one over a table without a `type`
+        // column) has its base's attributes, aliases included.
+        for (subclass, base) in super::sti_bases(app).into_iter().chain(super::plain_subclass_bases(app)) {
+            if let Some(map) = out.get(&base).cloned() {
+                out.entry(subclass).or_insert(map);
+            }
+        }
         let tables = app
             .models
             .iter()
@@ -100,7 +117,13 @@ impl Aliases {
                     .collect();
                 (model.name.clone(), (model.table.0.as_str().to_string(), targets))
             })
-            .collect();
+            .collect::<HashMap<_, _>>();
+        let mut tables = tables;
+        for (subclass, base) in super::sti_bases(app).into_iter().chain(super::plain_subclass_bases(app)) {
+            if let Some(table) = tables.get(&base).cloned() {
+                tables.entry(subclass).or_insert(table);
+            }
+        }
         let mut bases: HashMap<ClassId, HashSet<Symbol>> = HashMap::default();
         for model in &app.models {
             let mut at = model.parent.as_ref();
@@ -114,7 +137,16 @@ impl Aliases {
                 at = parents.get(class).copied().flatten();
             }
         }
-        Aliases { of: out, tables, bases }
+        let methods = crate::analyze::SourceMethodIndex::new(app);
+        let own = out
+            .keys()
+            .map(|class| {
+                let class_side = CONDITIONS.iter().chain(WRITES).chain(ROWS).chain(COLUMNS).filter(|name| methods.class_method(class, name));
+                let instance_side = ATTRIBUTE.iter().filter(|name| methods.instance_method(class, name));
+                (class.clone(), class_side.chain(instance_side).copied().collect())
+            })
+            .collect();
+        Aliases { of: out, tables, bases, own }
     }
 
     fn is_empty(&self) -> bool {
@@ -275,7 +307,13 @@ fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<
     if !names.iter().any(|named| aliases.any(&named.name)) {
         return None;
     }
-    Some((names, model_of(recv.as_ref(), owner, aliases)))
+    let on = model_of(recv.as_ref(), owner, aliases);
+    if let Receiver::Model(model) | Receiver::Base(model) = &on
+        && aliases.own.get(model).is_some_and(|own| own.contains(method.as_str()))
+    {
+        return None;
+    }
+    Some((names, on))
 }
 
 fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
@@ -349,10 +387,11 @@ fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> 
     if let Receiver::Model(_) | Receiver::Base(_) = typed {
         return typed;
     }
-    // A chain link whose type the analyzer left open (`where.not`): the chain's root.
+    // A chain link whose type the analyzer left open (`where.not`): the chain's root, through links that answer a
+    // relation. Not past one that answers values (`pluck(:title).count("name")` counts Strings).
     match &*recv.node {
         ExprNode::Send { recv: inner, method, .. }
-            if CONDITIONS.contains(&method.as_str()) || COLUMNS.contains(&method.as_str()) || matches!(method.as_str(), "all" | "limit" | "offset" | "distinct" | "unscope" | "includes" | "joins" | "left_joins" | "preload" | "eager_load") =>
+            if RELATIONS.contains(&method.as_str()) =>
         {
             model_of(inner.as_ref(), owner, aliases)
         }

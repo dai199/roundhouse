@@ -332,7 +332,7 @@ fn secure_password_checks(model: &Model) -> Vec<Expr> {
         let human = model.human_attribute_name(attr.as_str());
         let msgs = Messages(Some(model), None);
         let plain = ivar(&attr);
-        let digest = ivar(&Symbol::from(format!("{}_digest", attr.as_str())));
+        let digest = ivar(&crate::lower::secure_password::digest_column(model, &attr));
         let confirmation = ivar(&Symbol::from(format!("{}_confirmation", attr.as_str())));
         let blank = |e: Expr| bool_op(BoolOpKind::Or, send(e.clone(), "nil?", vec![]), send(e, "empty?", vec![]));
         let not = |e: Expr| Expr::new(
@@ -987,15 +987,18 @@ fn inline_uniqueness_check(
     // `"reblog_of_id" = r.id`), and the value read is that key. Ingest
     // keeps a polymorphic one a gap: Rails raises computing its class.
     // An `alias_attribute` compares its column: `bind_attribute` resolves it too.
-    let column = model
-        .associations()
-        .find_map(|a| match a {
-            Association::BelongsTo { name, foreign_key, polymorphic: false, .. } if name == attr => Some(foreign_key.clone()),
-            _ => None,
-        })
-        .unwrap_or_else(|| aliased(model, attr));
-    let association = column != *attr;
-    let value = ivar(&column);
+    let foreign_key = model.associations().find_map(|a| match a {
+        Association::BelongsTo { name, foreign_key, polymorphic: false, .. } if name == attr => Some(foreign_key.clone()),
+        _ => None,
+    });
+    let association = foreign_key.is_some();
+    let column = foreign_key.unwrap_or_else(|| aliased(model, attr));
+    // An alias's value is what its reader answers (Rails' `read_attribute_for_validation`), which may be the model's own.
+    let value = if !association && column != *attr {
+        Expr::new(Span::synthetic(), ExprNode::Send { recv: None, method: attr.clone(), args: vec![], block: None, parenthesized: false })
+    } else {
+        ivar(&column)
+    };
     // `case_sensitive: false` lowers a String comparison, a String foreign
     // key's too (Rails: `LOWER("tickets"."code_ref") = LOWER(?)`). An
     // Integer key compares as an id: Rails' `LOWER` over it answers the same.
