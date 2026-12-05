@@ -11149,13 +11149,10 @@ fn emit_library_class_decl_inner(
             .filter(|call| !is_preserved_external_include(call) && !in_body(call))
             .collect()
     } else {
-        let own = replayed_class_body_calls(lc, app, classes);
-        let mut replayed = own.clone();
-        replayed.retain(|call| !in_body(call));
-        for call in dropped_class_body_calls(lc, app, classes, &constant_calls, ordered_body, &replayed_in_place) {
+        for call in &dropped {
             report_dropped_class_body_call(lc, call);
         }
-        replayed
+        replayed_class_body_calls(lc, app, classes).into_iter().filter(|call| !in_body(call)).collect()
     };
     for call in &replayed {
         nested.borrow_mut().write_expr(&mut s, depth, lc, call);
@@ -12165,10 +12162,6 @@ fn dropped_class_body_calls<'a>(
             || (ordered_body && replayed_in_place.iter().any(|kept| std::ptr::eq(*kept, call)))
     };
     let own = replayed_class_body_calls(lc, app, classes);
-    // A payload job's `queue_as`, `discard_on
-    // ActiveJob::DeserializationError` and, under `:sidekiq`, its
-    // literal handlers and `sidekiq_options` are not dropped: the
-    // plan carries them (`lower::job_payload`).
     lc.unknown_calls
         .iter()
         .filter(|call| {

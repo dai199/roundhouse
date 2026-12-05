@@ -30,7 +30,7 @@ fn compare(files: &[(&str, &str)], script: &str) {
     compare_reporting(files, script, None);
 }
 
-/// `compare` where an inherited class method of a DSL's name answers the call, which the output drops and `check` reports.
+/// `compare` where a class method of a DSL's name, inherited or the class's own, answers the call, which the output drops and `check` reports.
 fn compare_reporting(files: &[(&str, &str)], script: &str, dropped: Option<&str>) {
     // Scheduling has no application config dependency: use standalone AR,
     // with its default settings, rather than a Rails application/load_defaults.
