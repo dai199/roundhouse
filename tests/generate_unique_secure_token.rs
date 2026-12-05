@@ -198,3 +198,17 @@ fn a_block_on_the_call_leaves_the_length_to_move() {
         .run_test("test/models/article_test.rb")
         .assert_passes();
 }
+
+/// A test helper's parameter default is a call site like its body
+/// (Rails 8.1: 32 characters, and the given value when one is passed).
+#[test]
+fn a_test_helpers_parameter_default_mints_a_token() {
+    emit_and_run::real_blog()
+        .edit(
+            "test/models/article_test.rb",
+            "  test \"creates an article with valid attributes\" do",
+            "  def token(value = Article.generate_unique_secure_token(length: 32))\n    value\n  end\n\n  test \"the helper's default mints a token\" do\n    assert_equal 32, token.length\n    assert_equal \"given\", token(\"given\")\n  end\n\n  test \"creates an article with valid attributes\" do",
+        )
+        .run_test("test/models/article_test.rb")
+        .assert_passes();
+}
