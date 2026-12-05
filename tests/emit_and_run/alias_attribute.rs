@@ -673,3 +673,30 @@ raise "scope: #{got.inspect}" unless got == [["a", "b"], ["a", "b"], [false, fal
         )
         .assert_passes();
 }
+
+/// A class method's implicit receiver and `self` are the class, so a call there is the query, which names the column,
+/// though the model writes an instance method of that name; an instance method's reaches that method, which receives
+/// the alias as written (ActiveRecord 8.1).
+#[test]
+fn a_class_methods_query_names_the_column_past_an_instance_method_of_its_name() {
+    widgets(
+        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def order(arg)\n    arg\n  end\n\n  def pick(list)\n    list\n  end\n\n  def own\n    [order(:name), pick([:name, :qty])]\n  end\n\n  def self.report\n    [order(:name).map(&:title), self.order(name: :desc).map(&:title), pick([:name, :qty]), new.own]\n  end\nend\n",
+    )
+    .run_ruby(
+        "Widget.create!(title: \"b\", qty: 2)\nWidget.create!(title: \"a\", qty: 1)\ngot = Widget.report\nraise \"side: #{got.inspect}\" unless got == [[\"a\", \"b\"], [\"b\", \"a\"], [\"b\", 2], [:name, [:name, :qty]]]\n",
+    )
+    .assert_passes();
+}
+
+/// A record's call of a listed name reaches the model's own instance method, which receives the alias as written; a
+/// relation's and its class's (`w.class`) are the query (ActiveRecord 8.1).
+#[test]
+fn a_records_own_list_method_receives_the_alias_as_written() {
+    widgets(
+        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def pick(list)\n    list\n  end\n\n  def self.report\n    w = Widget.new\n    [Widget.new.pick(:name), w.pick([:name, :qty]), find_by(title: \"b\").pick(:name), Widget.order(:id).pick(:name), w.class.pick(:name)]\n  end\nend\n",
+    )
+    .run_ruby(
+        "Widget.create!(title: \"b\", qty: 2)\ngot = Widget.report\nraise \"record: #{got.inspect}\" unless got == [:name, [:name, :qty], :name, \"b\", \"b\"]\n",
+    )
+    .assert_passes();
+}

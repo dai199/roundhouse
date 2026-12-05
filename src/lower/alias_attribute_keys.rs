@@ -15,8 +15,9 @@
 //! - the receiver of a chain link whose own type isn't known
 //!   (`where.not(name: …)`), by the chain's root.
 //!
-//! A call the model writes itself (`def self.where`, or `def pick` on an implicit receiver) is Ruby's to make, and gets
-//! the alias as written.
+//! A call the model writes itself is Ruby's to make, and gets the alias as written: a class method (`def self.where`) on
+//! the model's constant or a class object, an attribute or list method (`def pick(list)`) on a record, and either on
+//! `self` or an implicit receiver, by the side of the method it is written in (both outside a model's method).
 //!
 //! A Symbol or a String names the attribute alike, as a Hash key or as an
 //! argument, except a String in `order`/`reorder`, which is SQL text there.
@@ -38,8 +39,8 @@
 
 use crate::app::App;
 use crate::det::{HashMap, HashSet};
-use crate::dialect::Association;
 use crate::diagnostic::Diagnostic;
+use crate::dialect::{Association, MethodReceiver};
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::ident::{ClassId, Symbol};
 use crate::ingest::model_macros::interned_name;
@@ -209,9 +210,9 @@ pub(super) fn own_methods<'a>(
 /// Rename every alias a call names on a model it is proved to be made on.
 pub fn apply_alias_attribute_keys(app: &mut App) {
     let Some(aliases) = Aliases::of(app) else { return };
-    super::for_each_owned_hook_body(app, &mut |owner, body| rename(body, owner, &aliases));
-    super::for_each_view_and_test_body(app, &mut |body| rename(body, None, &aliases));
-    super::for_each_association_scope(app, &mut |target, scope| rename(scope, Some(target), &aliases));
+    super::for_each_sided_hook_body(app, &mut |owner, side, body| rename(body, owner, side, &aliases));
+    super::for_each_view_and_test_body(app, &mut |body| rename(body, None, None, &aliases));
+    super::for_each_association_scope(app, &mut |target, scope| rename(scope, Some(target), None, &aliases));
 }
 
 /// The sites [`apply_alias_attribute_keys`] cannot rename: a listed call naming a declared alias on a receiver it
@@ -219,14 +220,14 @@ pub fn apply_alias_attribute_keys(app: &mut App) {
 pub(crate) fn unresolved(app: &App) -> Vec<Diagnostic> {
     let Some(aliases) = Aliases::of(app) else { return Vec::new() };
     let mut sites = Vec::new();
-    super::for_each_owned_hook_body_ref(app, &mut |owner, body| survey(body, owner, &aliases, &mut sites));
-    super::for_each_view_and_test_body_ref(app, &mut |body| survey(body, None, &aliases, &mut sites));
+    super::for_each_sided_hook_body_ref(app, &mut |owner, side, body| survey(body, owner, side, &aliases, &mut sites));
+    super::for_each_view_and_test_body_ref(app, &mut |body| survey(body, None, None, &aliases, &mut sites));
     for assoc in app.models.iter().flat_map(|m| m.associations()) {
         if let Association::BelongsTo { target, scope: Some(scope), .. }
         | Association::HasMany { target, scope: Some(scope), .. }
         | Association::HasOne { target, scope: Some(scope), .. } = assoc
         {
-            survey(scope, Some(target), &aliases, &mut sites);
+            survey(scope, Some(target), None, &aliases, &mut sites);
         }
     }
     let mut seen = HashSet::default();
@@ -309,21 +310,36 @@ enum Receiver {
     Unknown,
 }
 
+/// Whether `self` and an implicit receiver are the model's class or a record of it, in a body on `side` (a model's
+/// class or instance method): `[false]`, `[true]`, or both where the body doesn't say.
+pub(super) fn self_sides(side: Option<MethodReceiver>) -> &'static [bool] {
+    match side {
+        Some(MethodReceiver::Class) => &[false],
+        Some(MethodReceiver::Instance) => &[true],
+        None => &[false, true],
+    }
+}
+
 /// A call that names a declared alias: the names it gives, and what it is made on.
-fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<Named>, Receiver)> {
+fn site(expr: &Expr, owner: Option<&ClassId>, side: Option<MethodReceiver>, aliases: &Aliases) -> Option<(Vec<Named>, Receiver)> {
     let ExprNode::Send { recv, method, args, .. } = &*expr.node else { return None };
     let names = attribute_names(method.as_str(), args);
     if !names.iter().any(|named| aliases.any(&named.name)) {
         return None;
     }
     let on = model_of(recv.as_ref(), owner, aliases);
-    // Ruby reaches the model's own method on its constant (a class method), on `self` or an implicit receiver (either,
-    // as the body doesn't say which) or, for `[]` and the like, on a record; a relation's `where` is `Relation#where`.
-    let sides: &[bool] = match recv.as_ref().map(|r| (&*r.node, r.ty.as_ref())) {
-        None | Some((ExprNode::SelfRef, _)) => &[false, true],
-        Some((ExprNode::Const { .. }, _)) => &[false],
-        Some((_, Some(Ty::Class { .. }))) if ATTRIBUTE.contains(&method.as_str()) => &[true],
-        Some(_) => &[],
+    // Ruby reaches the model's own method on `self` or an implicit receiver (the side of the body), on its constant or
+    // another class object (a class method), or on a record (an instance method); a relation's `where` is
+    // `Relation#where`. `Ty::Class` types a class object too, so a record is a receiver so typed that isn't one.
+    let sides: &[bool] = match recv.as_ref() {
+        None => self_sides(side),
+        Some(r) => match &*r.node {
+            ExprNode::SelfRef => self_sides(side),
+            ExprNode::Const { .. } => &[false],
+            _ if class_object(r) => &[false],
+            _ if r.ty.as_ref().map(Ty::peel_nilable).is_some_and(|ty| matches!(ty, Ty::Class { .. })) => &[true],
+            _ => &[],
+        },
     };
     if let Receiver::Model(model) | Receiver::Base(model) = &on
         && sides.iter().any(|&instance| aliases.own_calls.contains(&(model.clone(), method.as_str(), instance)))
@@ -333,10 +349,10 @@ fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<
     Some((names, on))
 }
 
-fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
-    expr.node.for_each_child_mut(&mut |c| rename(c, owner, aliases));
+fn rename(expr: &mut Expr, owner: Option<&ClassId>, side: Option<MethodReceiver>, aliases: &Aliases) {
+    expr.node.for_each_child_mut(&mut |c| rename(c, owner, side, aliases));
     // A base's own aliases are its own on every subclass.
-    let Some((names, Receiver::Model(model) | Receiver::Base(model))) = site(expr, owner, aliases) else { return };
+    let Some((names, Receiver::Model(model) | Receiver::Base(model))) = site(expr, owner, side, aliases) else { return };
     let ExprNode::Send { args, .. } = &mut *expr.node else { unreachable!("a site is a call") };
     for named in names {
         // A table no association or the model's own names isn't resolved in Rails either.
@@ -369,9 +385,15 @@ fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
     }
 }
 
-fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &mut Vec<(Span, &'static str)>) {
-    expr.node.for_each_child(&mut |c| survey(c, owner, aliases, unresolved));
-    let unknown = match site(expr, owner, aliases) {
+fn survey(
+    expr: &Expr,
+    owner: Option<&ClassId>,
+    side: Option<MethodReceiver>,
+    aliases: &Aliases,
+    unresolved: &mut Vec<(Span, &'static str)>,
+) {
+    expr.node.for_each_child(&mut |c| survey(c, owner, side, aliases, unresolved));
+    let unknown = match site(expr, owner, side, aliases) {
         Some((_, Receiver::Unknown)) => true,
         Some((names, Receiver::Base(base))) => names.iter().any(|named| named.nested.is_none() && aliases.bases[&base].contains(&named.name)),
         _ => false,
@@ -421,6 +443,13 @@ fn row_options_name_an_alias(expr: &Expr, owner: Option<&ClassId>, aliases: &Ali
                 }
         })
     })
+}
+
+/// A class object that isn't a constant: one the analyzer proved (a local holding a model's class), or `x.class`, which
+/// is typed as `x`'s own class.
+fn class_object(recv: &Expr) -> bool {
+    recv.decisions & crate::expr::CLASS_OBJECT_VALUE != 0
+        || matches!(&*recv.node, ExprNode::Send { recv: Some(_), method, args, .. } if method.as_str() == "class" && args.is_empty())
 }
 
 /// What a call on `recv` is made on.
