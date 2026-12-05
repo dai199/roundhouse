@@ -12161,11 +12161,11 @@ fn dropped_class_body_calls<'a>(
         constant_calls.iter().any(|kept| std::ptr::eq(*kept, call))
             || (ordered_body && replayed_in_place.iter().any(|kept| std::ptr::eq(*kept, call)))
     };
-    let own = replayed_class_body_calls(lc, app, classes);
+    let replayed = replayed_class_body_calls(lc, app, classes);
     lc.unknown_calls
         .iter()
         .filter(|call| {
-            !in_body(*call) && !own.iter().any(|p| std::ptr::eq(*p, *call)) && !models_class_body_call(app, lc, call)
+            !in_body(*call) && !replayed.iter().any(|p| std::ptr::eq(*p, *call)) && !models_class_body_call(app, lc, call)
         })
         .collect()
 }
