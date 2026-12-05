@@ -35,12 +35,15 @@
 //!
 //! Not expanded, and so still reported: an alias of anything but a column
 //! (Rails 8.1 no longer aliases a plain method), an alias that is itself a
-//! column, and names that are not literal Symbols or Strings.
+//! column, names that are not literal Symbols or Strings, and an abstract
+//! class's, even one that names a table (`self.table_name =`): a subclass's
+//! `uniqueness:` and `has_secure_password` read only its own declarations.
 
 use crate::App;
 use crate::dialect::{MethodDef, Model, ModelBodyItem};
 use crate::expr::{Expr, ExprNode};
 use crate::ident::Symbol;
+use crate::lower::model_to_library::markers::is_abstract_class;
 use crate::lower::model_to_library::{model_defines_instance_method, model_defines_writer};
 use crate::schema::Schema;
 use crate::span::Span;
@@ -87,6 +90,9 @@ pub(crate) fn aliases(model: &Model, schema: &Schema) -> Vec<(Symbol, Symbol)> {
 }
 
 fn alias(model: &Model, schema: &Schema, expr: &Expr) -> Option<(Symbol, Symbol)> {
+    if is_abstract_class(model) {
+        return None;
+    }
     let (new, old) = declaration(expr)?;
     let columns = &schema.tables.get(&model.table.0)?.columns;
     let is_column = |name: &str| columns.iter().any(|c| c.name.as_str() == name);

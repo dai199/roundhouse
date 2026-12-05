@@ -279,11 +279,17 @@ fn an_unexpanded_alias_attribute_stays_an_error() {
         let errors = widgets(model).check_errors();
         assert!(errors.iter().any(|e| e.contains("`alias_attribute` in the body of `Widget` is not modelled")), "{model}\n{errors:#?}");
     }
-    // An abstract class's, which has no table to read the column from.
-    let errors = widgets("class Widget < TitledRecord\n  validates :name, uniqueness: true\nend\n")
-        .write("app/models/titled_record.rb", "class TitledRecord < ApplicationRecord\n  self.abstract_class = true\n  alias_attribute :name, :title\nend\n")
-        .check_errors();
-    assert!(errors.iter().any(|e| e.contains("`alias_attribute` in the body of `TitledRecord` is not modelled")), "{errors:#?}");
+    // An abstract class's, with no table to read the column from or one it names: its subclass's `uniqueness:` would
+    // read only the subclass's own declarations, where ActiveRecord 8.1 queries `title`.
+    for table_name in ["", "  self.table_name = \"widgets\"\n"] {
+        let errors = widgets("class Widget < TitledRecord\n  validates :name, uniqueness: true\nend\n")
+            .write(
+                "app/models/titled_record.rb",
+                &format!("class TitledRecord < ApplicationRecord\n  self.abstract_class = true\n{table_name}  alias_attribute :name, :title\nend\n"),
+            )
+            .check_errors();
+        assert!(errors.iter().any(|e| e.contains("`alias_attribute` in the body of `TitledRecord` is not modelled")), "{errors:#?}");
+    }
 }
 
 /// A target that builds its SQL while lowering names the column too.
