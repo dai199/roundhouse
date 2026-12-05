@@ -38,25 +38,31 @@
 
 use crate::App;
 use crate::dialect::{MethodDef, Model, ModelBodyItem};
-use crate::expr::{Expr, ExprNode, Literal};
+use crate::expr::{Expr, ExprNode};
 use crate::ident::Symbol;
 use crate::lower::model_to_library::{model_defines_instance_method, model_defines_writer};
 use crate::schema::Schema;
 use crate::span::Span;
+
+use super::model_macros::interned_name;
 
 /// Whether the model's `alias_attribute` `expr` is one this pass expands.
 pub(crate) fn claims(model: &Model, schema: &Schema, expr: &Expr) -> bool {
     alias(model, schema, expr).is_some()
 }
 
-/// The name an `alias_attribute :name, :old` in `body` stands for, as written. Not checked against the schema: an
-/// alias of anything but a column is reported where it is declared.
-pub(crate) fn declared_column(body: &[ModelBodyItem], name: &str) -> Option<Symbol> {
-    body.iter().find_map(|item| {
-        let ModelBodyItem::Unknown { expr, .. } = item else { return None };
-        let (new, old) = declaration(expr)?;
-        (new == name).then(|| Symbol::from(old))
-    })
+/// The column `name` stands for in `model`: the one an `alias_attribute :name, :old` names, as written, or `name`
+/// itself. Not checked against the schema: an alias of anything but a column is reported where it is declared.
+pub(crate) fn declared_column(model: &Model, name: &str) -> Symbol {
+    model
+        .body
+        .iter()
+        .find_map(|item| {
+            let ModelBodyItem::Unknown { expr, .. } = item else { return None };
+            let (new, old) = declaration(expr)?;
+            (new.as_str() == name).then_some(old)
+        })
+        .unwrap_or_else(|| Symbol::from(name))
 }
 
 /// Each expanded `(alias, column)` of `model`.
@@ -75,25 +81,18 @@ fn alias(model: &Model, schema: &Schema, expr: &Expr) -> Option<(Symbol, Symbol)
     let (new, old) = declaration(expr)?;
     let columns = &schema.tables.get(&model.table.0)?.columns;
     let is_column = |name: &str| columns.iter().any(|c| c.name.as_str() == name);
-    (identifier(&new) && identifier(&old) && is_column(&old) && !is_column(&new)).then(|| (Symbol::from(new), Symbol::from(old)))
+    let (n, o) = (new.as_str(), old.as_str());
+    (identifier(n) && identifier(o) && is_column(o) && !is_column(n)).then_some((new, old))
 }
 
 /// `alias_attribute :new, :old`'s two names, as written.
-fn declaration(expr: &Expr) -> Option<(String, String)> {
+fn declaration(expr: &Expr) -> Option<(Symbol, Symbol)> {
     let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node else { return None };
     let [new, old] = args.as_slice() else { return None };
     if method.as_str() != "alias_attribute" {
         return None;
     }
-    Some((name(new)?, name(old)?))
-}
-
-fn name(expr: &Expr) -> Option<String> {
-    match &*expr.node {
-        ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
-        ExprNode::Lit { value: Literal::Str { value } } => Some(value.clone()),
-        _ => None,
-    }
+    Some((interned_name(new)?, interned_name(old)?))
 }
 
 fn identifier(name: &str) -> bool {

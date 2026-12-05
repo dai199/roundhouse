@@ -35,6 +35,7 @@ use crate::dialect::{Association, ModelBodyItem};
 use crate::diagnostic::Diagnostic;
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::ident::{ClassId, Symbol};
+use crate::ingest::model_macros::interned_name;
 use crate::span::Span;
 use crate::ty::Ty;
 
@@ -75,23 +76,26 @@ struct Aliases {
 }
 
 impl Aliases {
-    fn of(app: &App) -> Self {
-        let own: HashMap<ClassId, Vec<(Symbol, Symbol)>> = app
+    /// `None` for an app that declares no alias: it renames nothing.
+    fn of(app: &App) -> Option<Self> {
+        let own: HashMap<&str, Vec<(Symbol, Symbol)>> = app
             .models
             .iter()
-            .map(|m| (m.name.clone(), crate::ingest::alias_attribute::aliases(m, &app.schema)))
+            .map(|m| (m.name.0.as_str(), crate::ingest::alias_attribute::aliases(m, &app.schema)))
             .collect();
-        let parents: HashMap<&ClassId, Option<&ClassId>> = app.models.iter().map(|m| (&m.name, m.parent.as_ref())).collect();
+        if own.values().all(Vec::is_empty) {
+            return None;
+        }
+        let parents: HashMap<&str, Option<&str>> =
+            app.models.iter().map(|m| (m.name.0.as_str(), m.parent.as_ref().map(|p| p.0.as_str()))).collect();
         let mut out = HashMap::default();
         for model in &app.models {
             let mut map = HashMap::default();
-            let mut at = Some(&model.name);
-            let mut seen = HashSet::default();
-            while let Some(class) = at.filter(|c| seen.insert((*c).clone())) {
+            let name = model.name.0.as_str();
+            for class in std::iter::once(name).chain(crate::app::class_ancestors(&parents, name)) {
                 for (new, old) in own.get(class).into_iter().flatten() {
                     map.entry(new.clone()).or_insert_with(|| old.clone());
                 }
-                at = parents.get(class).copied().flatten();
             }
             out.insert(model.name.clone(), map);
         }
@@ -101,11 +105,11 @@ impl Aliases {
             .map(|model| {
                 let targets = model
                     .associations()
-                    .filter_map(|a| match a {
+                    .map(|a| match a {
                         Association::BelongsTo { name, target, .. }
                         | Association::HasMany { name, target, .. }
                         | Association::HasOne { name, target, .. }
-                        | Association::HasAndBelongsToMany { name, target, .. } => Some((name.clone(), target.clone())),
+                        | Association::HasAndBelongsToMany { name, target, .. } => (name.clone(), target.clone()),
                     })
                     .collect();
                 (model.name.clone(), (model.table.0.as_str().to_string(), targets))
@@ -123,37 +127,26 @@ impl Aliases {
         }
         let mut bases: HashMap<ClassId, HashSet<Symbol>> = HashMap::default();
         for model in &app.models {
-            let mut at = model.parent.as_ref();
-            let mut seen = HashSet::default();
-            while let Some(class) = at.filter(|c| seen.insert((*c).clone())) {
-                let lacking = out[&model.name].keys().filter(|name| out.get(class).is_none_or(|own| !own.contains_key(*name)));
+            for class in crate::app::class_ancestors(&parents, model.name.0.as_str()) {
+                let class = ClassId(Symbol::from(class));
+                let lacking = out[&model.name].keys().filter(|name| out.get(&class).is_none_or(|own| !own.contains_key(*name)));
                 let lacking: Vec<Symbol> = lacking.cloned().collect();
                 if !lacking.is_empty() {
-                    bases.entry(class.clone()).or_default().extend(lacking);
+                    bases.entry(class).or_default().extend(lacking);
                 }
-                at = parents.get(class).copied().flatten();
             }
         }
-        let mut aliases = Aliases { of: out, tables, bases, own_calls: HashMap::default() };
-        // An app without aliases renames nothing, and needn't ask.
-        if !aliases.is_empty() {
-            let methods = crate::analyze::SourceMethodIndex::new(app);
-            aliases.own_calls = aliases
-                .of
-                .keys()
-                .map(|class| {
-                    let class_side =
-                        CONDITIONS.iter().chain(WRITES).chain(ROWS).chain(COLUMNS).filter(|name| methods.class_method(class, name));
-                    let instance_side = ATTRIBUTE.iter().filter(|name| methods.instance_method(class, name));
-                    (class.clone(), class_side.chain(instance_side).copied().collect())
-                })
-                .collect();
-        }
-        aliases
-    }
-
-    fn is_empty(&self) -> bool {
-        self.of.values().all(HashMap::is_empty)
+        let methods = crate::analyze::SourceMethodIndex::new(app);
+        let own_calls = out
+            .keys()
+            .map(|class| {
+                let class_side =
+                    CONDITIONS.iter().chain(WRITES).chain(ROWS).chain(COLUMNS).filter(|name| methods.class_method(class, name));
+                let instance_side = ATTRIBUTE.iter().filter(|name| methods.instance_method(class, name));
+                (class.clone(), class_side.chain(instance_side).copied().collect())
+            })
+            .collect();
+        Some(Aliases { of: out, tables, bases, own_calls })
     }
 
     fn any(&self, name: &Symbol) -> bool {
@@ -179,10 +172,7 @@ impl Aliases {
 
 /// Rename every alias a call names on a model it is proved to be made on.
 pub fn apply_alias_attribute_keys(app: &mut App) {
-    let aliases = Aliases::of(app);
-    if aliases.is_empty() {
-        return;
-    }
+    let Some(aliases) = Aliases::of(app) else { return };
     super::for_each_owned_hook_body(app, &mut |owner, body| rename(body, owner, &aliases));
     super::for_each_view_and_test_body(app, &mut |body| rename(body, None, &aliases));
     for model in &mut app.models {
@@ -205,10 +195,7 @@ pub fn apply_alias_attribute_keys(app: &mut App) {
 /// The sites [`apply_alias_attribute_keys`] cannot rename: a listed call naming a declared alias on a receiver it
 /// can't place on a model.
 pub(crate) fn unresolved(app: &App) -> Vec<Diagnostic> {
-    let aliases = Aliases::of(app);
-    if aliases.is_empty() {
-        return Vec::new();
-    }
+    let Some(aliases) = Aliases::of(app) else { return Vec::new() };
     let mut spans = Vec::new();
     super::for_each_owned_hook_body_ref(app, &mut |owner, body| survey(body, owner, &aliases, &mut spans));
     super::for_each_view_and_test_body_ref(app, &mut |body| survey(body, None, &aliases, &mut spans));
@@ -263,7 +250,7 @@ fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
             }
             ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
             _ if columns || (attribute && arg == 0) => {
-                out.extend(name(expr).map(|name| Named { arg, row: None, entry: None, nested: None, name }));
+                out.extend(interned_name(expr).map(|name| Named { arg, row: None, entry: None, nested: None, name }));
             }
             _ => {}
         }
@@ -274,23 +261,15 @@ fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
 /// A Hash's keys, and in a condition the keys of a Hash under one (a table's).
 fn keys(entries: &[(Expr, Expr)], arg: usize, row: Option<usize>, condition: bool, out: &mut Vec<Named>) {
     for (entry, (key, value)) in entries.iter().enumerate() {
-        let Some(key) = name(key) else { continue };
+        let Some(key) = interned_name(key) else { continue };
         match &*value.node {
             ExprNode::Hash { entries: inner, .. } if condition => {
                 for (inner_entry, (inner_key, _)) in inner.iter().enumerate() {
-                    out.extend(name(inner_key).map(|name| Named { arg, row, entry: Some(entry), nested: Some((key.clone(), inner_entry)), name }));
+                    out.extend(interned_name(inner_key).map(|name| Named { arg, row, entry: Some(entry), nested: Some((key.clone(), inner_entry)), name }));
                 }
             }
             _ => out.push(Named { arg, row, entry: Some(entry), nested: None, name: key }),
         }
-    }
-}
-
-fn name(expr: &Expr) -> Option<Symbol> {
-    match &*expr.node {
-        ExprNode::Lit { value: Literal::Sym { value } } => Some(value.clone()),
-        ExprNode::Lit { value: Literal::Str { value } } => Some(Symbol::from(value.as_str())),
-        _ => None,
     }
 }
 
@@ -390,7 +369,7 @@ fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> 
     match &*recv.node {
         ExprNode::SelfRef => return own(),
         ExprNode::Const { path } => {
-            let name = ClassId(Symbol::from(path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::")));
+            let name = crate::analyze::mixin_path_id(path);
             return if aliases.is_model(&name) { Receiver::Model(name) } else { Receiver::Other };
         }
         _ => {}

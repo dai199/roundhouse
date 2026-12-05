@@ -16,6 +16,7 @@ use crate::dialect::{AccessorKind, Association, MethodDef, MethodReceiver, Model
 use crate::effect::EffectSet;
 use crate::expr::{ArrayStyle, BoolOpKind, BoolOpSurface, Expr, ExprNode, Literal};
 use crate::ident::{ClassId, Symbol};
+use crate::ingest::alias_attribute::declared_column;
 use crate::span::Span;
 use crate::ty::Ty;
 
@@ -954,11 +955,6 @@ fn with_bool(e: Expr) -> Expr {
     crate::lower::typing::with_ty(e, Ty::Bool)
 }
 
-/// The column `name` stands for: an `alias_attribute`'s, or its own.
-fn aliased(model: &Model, name: &Symbol) -> Symbol {
-    crate::ingest::alias_attribute::declared_column(&model.body, name.as_str()).unwrap_or_else(|| name.clone())
-}
-
 fn inline_uniqueness_check(
     msgs: Messages,
     model: &Model,
@@ -995,7 +991,7 @@ fn inline_uniqueness_check(
     // caller reads through the reader, as it does any attribute the model writes one for.
     let value = ivar(foreign_key.as_ref().unwrap_or(attr));
     let association = foreign_key.is_some();
-    let column = foreign_key.unwrap_or_else(|| aliased(model, attr));
+    let column = foreign_key.unwrap_or_else(|| declared_column(model, attr.as_str()));
     // `case_sensitive: false` lowers a String comparison, a String foreign
     // key's too (Rails: `LOWER("tickets"."code_ref") = LOWER(?)`). An
     // Integer key compares as an id: Rails' `LOWER` over it answers the same.
@@ -1036,7 +1032,7 @@ fn inline_uniqueness_check(
                 }
                 cols
             }
-            _ => vec![aliased(model, name)],
+            _ => vec![declared_column(model, name.as_str())],
         };
         for column in columns {
             relation = send(relation, "where", vec![hash(column.as_str(), ivar(&column))]);

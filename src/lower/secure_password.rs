@@ -154,8 +154,7 @@ pub(crate) fn push_secure_password_methods(methods: &mut Vec<MethodDef>, model: 
 /// :<attr>_digest, :<column>` names (a schema whose digest column predates the macro). The macro reads and writes the
 /// digest through its attribute methods, so an alias reaches the column in Rails.
 pub(crate) fn digest_column(model: &Model, attr: &Symbol) -> Symbol {
-    let digest = format!("{}_digest", attr.as_str());
-    crate::ingest::alias_attribute::declared_column(&model.body, &digest).unwrap_or_else(|| Symbol::from(digest))
+    crate::ingest::alias_attribute::declared_column(model, &format!("{}_digest", attr.as_str()))
 }
 
 /// `@<digest>.nil? || @<digest>.empty? ? nil : BCrypt::Password.new(@<digest>).salt`
