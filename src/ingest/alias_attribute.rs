@@ -8,7 +8,7 @@
 //!
 //! ```ruby
 //! def name
-//!   title
+//!   self.title
 //! end
 //!
 //! def name=(value)
@@ -27,8 +27,9 @@
 //! Written as source, they are typed by the analyzer and lowered by every
 //! target like the app's own. The declaration stays in the body: the query
 //! lowering reads it to put the column where a condition, an order or a
-//! pluck names the alias ([`aliases`]), and `has_secure_password` to find
-//! a digest kept under another name ([`declared_column`]). The alias's dirty methods
+//! pluck names the alias ([`aliases`]), `uniqueness:` to query it
+//! ([`declared_column`]), and `has_secure_password` to find a digest kept
+//! under another name ([`method_column`]). The alias's dirty methods
 //! (`name_changed?`, `saved_change_to_name?`, …) are not written, so a call
 //! to one is reported where it is made.
 //!
@@ -51,18 +52,26 @@ pub(crate) fn claims(model: &Model, schema: &Schema, expr: &Expr) -> bool {
     alias(model, schema, expr).is_some()
 }
 
-/// The column `name` stands for in `model`: the one an `alias_attribute :name, :old` names, as written, or `name`
-/// itself. Not checked against the schema: an alias of anything but a column is reported where it is declared.
+/// The column `name` stands for in `model`'s queries: the one the last `alias_attribute :name, :old` names, as Rails'
+/// `attribute_aliases` keeps it, or `name` itself. Not checked against the schema: an alias of anything but a column
+/// is reported where it is declared.
 pub(crate) fn declared_column(model: &Model, name: &str) -> Symbol {
-    model
-        .body
-        .iter()
-        .find_map(|item| {
-            let ModelBodyItem::Unknown { expr, .. } = item else { return None };
-            let (new, old) = declaration(expr)?;
-            (new.as_str() == name).then_some(old)
-        })
-        .unwrap_or_else(|| Symbol::from(name))
+    declared(model, name).last().unwrap_or_else(|| Symbol::from(name))
+}
+
+/// The column `name`'s methods read and write in `model`: the first declaration's, as Rails generates them (a later
+/// `alias_attribute` of the same name leaves them), or `name` itself.
+pub(crate) fn method_column(model: &Model, name: &str) -> Symbol {
+    declared(model, name).next().unwrap_or_else(|| Symbol::from(name))
+}
+
+/// The columns `model`'s `alias_attribute :name, …` declarations name, in body order.
+fn declared<'a>(model: &'a Model, name: &'a str) -> impl Iterator<Item = Symbol> + 'a {
+    model.body.iter().filter_map(move |item| {
+        let ModelBodyItem::Unknown { expr, .. } = item else { return None };
+        let (new, old) = declaration(expr)?;
+        (new.as_str() == name).then_some(old)
+    })
 }
 
 /// Each expanded `(alias, column)` of `model`.
@@ -101,7 +110,7 @@ fn identifier(name: &str) -> bool {
 }
 
 /// Write each expanded alias's methods into its model, after the declaration. A method the model defines itself
-/// keeps its own body.
+/// keeps its own body, and so does one an earlier declaration of the alias wrote, as in Rails.
 pub(super) fn expand(app: &mut App) {
     for model in &mut app.models {
         let mut at = 0;
@@ -111,7 +120,7 @@ pub(super) fn expand(app: &mut App) {
             {
                 // Rails' alias reads and writes the stored column (`_read_attribute`), past an accessor the model
                 // writes for it: that one's `super`, the generated accessor (`ingest::column_accessors`).
-                let read = if model_defines_instance_method(model, &old) { format!("_read_{old}_raw") } else { old.to_string() };
+                let read = if model_defines_instance_method(model, &old) { format!("_read_{old}_raw") } else { format!("self.{old}") };
                 let write = if model_defines_writer(model, &old) { format!("_write_{old}_raw(value)") } else { format!("self.{old} = value") };
                 let source =
                     format!("def {new}\n  {read}\nend\n\ndef {new}=(value)\n  {write}\nend\n\ndef {new}?\n  {old}?\nend\n");

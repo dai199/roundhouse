@@ -5,13 +5,18 @@ use roundhouse::project::BuildTarget;
 
 fn widgets(model: &str) -> super::emit_and_run::Overlay {
     super::emit_and_run::empty_app()
-        .write(
-            "db/schema.rb",
-            "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"owners\", force: :cascade do |t|\n    t.string \"label\"\n    t.string \"name\"\n  end\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.integer \"qty\"\n    t.integer \"owner_id\"\n    t.string \"encrypted_password\", default: \"\", null: false\n  end\nend\n",
-        )
+        .write("db/schema.rb", &schema(""))
         .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
         .write("app/models/widget.rb", model)
         .write("config/routes.rb", "Rails.application.routes.draw do\nend\n")
+}
+
+/// The overlay's schema, with `extra` (a String column's name, or none) on `widgets`.
+fn schema(extra: &str) -> String {
+    let extra = if extra.is_empty() { String::new() } else { format!("    t.string \"{extra}\"\n") };
+    format!(
+        "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"owners\", force: :cascade do |t|\n    t.string \"label\"\n    t.string \"name\"\n  end\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.integer \"qty\"\n    t.integer \"owner_id\"\n    t.string \"encrypted_password\", default: \"\", null: false\n{extra}  end\nend\n"
+    )
 }
 
 #[test]
@@ -122,10 +127,16 @@ raise "report: #{got.inspect}" unless got == [["a2", "b", "c", "d"], [1, 2, -1, 
 }
 
 /// An insert's or upsert's `unique_by:`, `update_only:` or `returning:` naming an alias is reported: its column isn't
-/// put in its place. The same name on another model's call is that model's column.
+/// put in its place. A String names one there as a Symbol does, except `returning:`'s, which is SQL. The same name on
+/// another model's call is that model's column.
 #[test]
 fn an_alias_in_an_upserts_options_is_an_error() {
-    for call in ["upsert_all([{ name: \"a\" }], update_only: [:name])", "insert({ name: \"a\" }, unique_by: :name)"] {
+    for call in [
+        "upsert_all([{ name: \"a\" }], update_only: [:name])",
+        "insert({ name: \"a\" }, unique_by: :name)",
+        "upsert_all([{ name: \"a\" }], update_only: \"name\")",
+        "insert({ name: \"a\" }, unique_by: \"name\")",
+    ] {
         let errors = widgets(&format!("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.put\n    {call}\n  end\nend\n"))
             .check_errors();
         assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{call}\n{errors:#?}");
@@ -257,7 +268,8 @@ fn the_aliass_name_elsewhere_is_left_alone() {
     assert!(errors.is_empty(), "{errors:#?}");
 }
 
-/// The declarations left unexpanded stay errors: an alias of a name that isn't a column, and an alias that is one.
+/// The declarations left unexpanded stay errors: an alias of a name that isn't a column, an alias that is one, and an
+/// abstract class's.
 #[test]
 fn an_unexpanded_alias_attribute_stays_an_error() {
     for model in [
@@ -267,6 +279,11 @@ fn an_unexpanded_alias_attribute_stays_an_error() {
         let errors = widgets(model).check_errors();
         assert!(errors.iter().any(|e| e.contains("`alias_attribute` in the body of `Widget` is not modelled")), "{model}\n{errors:#?}");
     }
+    // An abstract class's, which has no table to read the column from.
+    let errors = widgets("class Widget < TitledRecord\n  validates :name, uniqueness: true\nend\n")
+        .write("app/models/titled_record.rb", "class TitledRecord < ApplicationRecord\n  self.abstract_class = true\n  alias_attribute :name, :title\nend\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("`alias_attribute` in the body of `TitledRecord` is not modelled")), "{errors:#?}");
 }
 
 /// A target that builds its SQL while lowering names the column too.
@@ -377,4 +394,117 @@ fn has_secure_passwords_validations_read_the_aliased_digest() {
             "w = Widget.new(password: \"secret\")\nblank = Widget.new\ngot = [w.valid?, w.errors.to_a, blank.valid?, blank.errors.to_a]\nraise \"validations: #{got.inspect}\" unless got == [true, [], false, [\"Password can't be blank\"]]\n",
         )
         .assert_passes();
+}
+
+/// An STI subclass inherits its parent's aliases: `uniqueness:` on one queries the aliased column. (Its validations
+/// run from the parent's body, which declares the alias; an abstract parent's alias is reported, below.)
+#[test]
+fn uniqueness_of_an_inherited_alias_queries_its_column() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\nend\n")
+        .write("db/schema.rb", &schema("type"))
+        .write("app/models/special_widget.rb", "class SpecialWidget < Widget\n  validates :name, uniqueness: true\nend\n")
+        .run_ruby(
+            "SpecialWidget.create!(title: \"a\")\nw = SpecialWidget.new(title: \"a\")\ngot = [w.valid?, w.errors.to_a]\nraise \"sti: #{got.inspect}\" unless got == [false, [\"Name has already been taken\"]]\n",
+        )
+        .assert_passes();
+}
+
+/// An alias declared twice splits as Rails 8.1 splits it: its methods are the first declaration's, and a query or
+/// `uniqueness:` names the last one's column (`attribute_aliases`). `has_secure_password` reads and writes its digest
+/// through the methods, so the first's.
+#[test]
+fn a_redeclared_alias_reads_the_first_column_and_queries_the_last() {
+    widgets(
+        r##"class Widget < ApplicationRecord
+  alias_attribute :name, :title
+  alias_attribute :name, :label
+  validates :name, uniqueness: true
+
+  def self.report
+    [where(name: "m").pluck(:title), order(:name).pluck(:name), find_by(title: "t")[:name]]
+  end
+end
+"##,
+    )
+    .write("db/schema.rb", &schema("label"))
+    .run_ruby(
+        r##"x = Widget.new(name: "n")
+a = [x.title, x.label, x.name]
+x.save!
+Widget.create!(title: "t", label: "m")
+y = Widget.new(title: "m")
+z = Widget.new(title: "n")
+got = [a, Widget.report, y.valid?, y.errors.to_a, z.valid?]
+raise "split: #{got.inspect}" unless got == [["n", nil, "n"], [["t"], [nil, "m"], "m"], false, ["Name has already been taken"], true]
+"##,
+    )
+    .assert_passes();
+    widgets(
+        "class Widget < ApplicationRecord\n  alias_attribute :password_digest, :encrypted_password\n  alias_attribute :password_digest, :label\n  has_secure_password validations: false\nend\n",
+    )
+    .write("db/schema.rb", &schema("label"))
+    .run_ruby(
+        "Widget.create!(title: \"b\", password: \"secret\")\nr = Widget.find_by(title: \"b\")\ngot = [!!r.authenticate(\"secret\"), r.encrypted_password.start_with?(\"$2\"), r.label]\nraise \"digest: #{got.inspect}\" unless got == [true, true, nil]\n",
+    )
+    .assert_passes();
+}
+
+/// A column call's Array argument lists names as its arguments do: a Symbol or String names the attribute (a String
+/// in `order` is SQL), and a Hash's keys do. The runtime runs an `order` or `reorder` of one; the other calls' are
+/// checked in the emitted source.
+#[test]
+fn an_alias_in_an_array_names_its_column() {
+    let model = r##"class Widget < ApplicationRecord
+  alias_attribute :name, :title
+
+  def self.report
+    [order([:name]).map(&:title), order([{ name: :desc }]).map(&:title), order(:id).reorder([:name]).map(&:title)]
+  end
+
+  def self.listed
+    [pluck([:name]), pluck(["name"]), pick([:name]), select([:name]).to_a, group([:name]).count]
+  end
+end
+"##;
+    widgets(model)
+        .run_ruby(
+            r##"Widget.create!(name: "b")
+Widget.create!(name: "a")
+got = Widget.report
+raise "report: #{got.inspect}" unless got == [["a", "b"], ["b", "a"], ["a", "b"]]
+"##,
+        )
+        .assert_passes();
+    let (tree, errors) = widgets(model).emit(BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let source = std::fs::read_to_string(tree.join("app/models/widget.rb")).unwrap();
+    let listed = &source[source.find("def self.listed").unwrap()..];
+    let listed = &listed[..listed.find("\n  end\n").unwrap()];
+    assert!(listed.matches("title").count() == 5 && !listed.contains("name"), "{listed}");
+}
+
+/// A Hash the model's own method answers is no relation, though the method is named like a link of one (`group`): its
+/// key stays.
+#[test]
+fn a_hash_from_a_method_named_like_a_relation_keeps_its_key() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def group\n    { name: \"g\" }\n  end\n\n  def group_name\n    group[:name]\n  end\nend\n")
+        .run_ruby("got = Widget.new(title: \"t\").group_name\nraise \"group: #{got.inspect}\" unless got == \"g\"\n")
+        .assert_passes();
+}
+
+/// The password-reset token reads the digest as its finders do, through the alias, which reads the stored column past
+/// a reader the model writes for it (Rails: `password_salt` reads `public_send(:password_digest)` on both sides).
+#[test]
+fn a_password_reset_token_reads_the_digest_as_its_finders_do() {
+    widgets(
+        "class Widget < ApplicationRecord\n  alias_attribute :password_digest, :encrypted_password\n  has_secure_password\n\n  def encrypted_password\n    super.tr(\"A-Za-z\", \"B-ZAb-za\")\n  end\nend\n",
+    )
+    .run_ruby(
+        r##"w = Widget.create!(title: "t", password: "secret")
+token = w.password_reset_token
+got = [Widget.find_by_password_reset_token(token)&.id == w.id, Widget.find_by_password_reset_token!(token).id == w.id, !!Widget.find(w.id).authenticate("secret")]
+raise "token: #{got.inspect}" unless got == [true, true, true]
+"##,
+    )
+    .assert_passes();
 }

@@ -152,9 +152,10 @@ pub(crate) fn push_secure_password_methods(methods: &mut Vec<MethodDef>, model: 
 
 /// The column the macro keeps `attr`'s digest in: `<attr>_digest`, or the column an `alias_attribute
 /// :<attr>_digest, :<column>` names (a schema whose digest column predates the macro). The macro reads and writes the
-/// digest through its attribute methods, so an alias reaches the column in Rails.
+/// digest through its attribute methods, so an alias reaches the column in Rails: the first declaration's, whose
+/// methods those are.
 pub(crate) fn digest_column(model: &Model, attr: &Symbol) -> Symbol {
-    crate::ingest::alias_attribute::declared_column(model, &format!("{}_digest", attr.as_str()))
+    crate::ingest::alias_attribute::method_column(model, &format!("{}_digest", attr.as_str()))
 }
 
 /// `@<digest>.nil? || @<digest>.empty? ? nil : BCrypt::Password.new(@<digest>).salt`
@@ -194,7 +195,10 @@ fn push_reset_token_methods(methods: &mut Vec<MethodDef>, model: &Model, attr: &
     if !default_reset_token(&model.body) {
         return;
     }
-    let digest = digest_column(model, attr);
+    // Rails' token reads `<attr>_salt`, which reads `public_send("<attr>_digest")` on the record minting it and on the
+    // one a finder loads: the record's reader, here on both sides, so a digest an alias keeps is read past a reader
+    // the model writes for its column, as Rails' alias reads it.
+    let digest = Symbol::from(format!("{}_digest", attr.as_str()));
     let purpose = format!("{}\\n{}_reset\\n{}", model.name.0.as_str(), attr.as_str(), RESET_TOKEN_TTL);
     let self_ty = Ty::Class { id: model.name.clone(), args: vec![].into() };
     let token_for = || sp_expr(ExprNode::Const {
@@ -207,12 +211,12 @@ fn push_reset_token_methods(methods: &mut Vec<MethodDef>, model: &Model, attr: &
 
     // def password_reset_token
     //   ActiveRecord::TokenFor.generate(ActiveRecord::TokenFor
-    //     .secure_password_data(id, @password_digest), "User\npassword_reset\n900", 900)
+    //     .secure_password_data(id, password_digest), "User\npassword_reset\n900", 900)
     let generate = send(
         Some(token_for()),
         "generate",
         vec![
-            data_of(send(Some(sp_expr(ExprNode::SelfRef)), "id", vec![]), ivar_read(&digest)),
+            data_of(send(Some(sp_expr(ExprNode::SelfRef)), "id", vec![]), send(Some(sp_expr(ExprNode::SelfRef)), digest.as_str(), vec![])),
             purpose_lit(),
             sp_expr(ExprNode::Lit { value: Literal::Int { value: RESET_TOKEN_TTL } }),
         ],

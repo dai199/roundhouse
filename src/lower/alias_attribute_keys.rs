@@ -19,6 +19,8 @@
 //!
 //! A Symbol or a String names the attribute alike, as a Hash key or as an
 //! argument, except a String in `order`/`reorder`, which is SQL text there.
+//! An Array argument of a column call Rails flattens (`order([:name])`,
+//! `pluck([:name])`) lists them the same way.
 //! A listed call that names a declared alias on a receiver whose type isn't
 //! known is reported ([`unresolved`], in `check`): the column would be one
 //! the table doesn't have. A receiver known to be something else (a Hash's
@@ -62,6 +64,8 @@ const ROW_OPTIONS: &[&str] = &["unique_by", "update_only", "returning"];
 const COLUMNS: &[&str] = &[
     "order", "reorder", "pluck", "pick", "select", "group", "minimum", "maximum", "sum", "average", "count",
 ];
+/// The column calls that flatten an Array argument into their arguments (`order([:name])`); a calculation doesn't.
+const LISTS: &[&str] = &["order", "reorder", "pluck", "pick", "select", "group"];
 /// Chain links that answer a relation of their receiver's model.
 const RELATIONS: &[&str] = &[
     "where", "not", "rewhere", "order", "reorder", "select", "group", "all", "limit", "offset", "distinct", "unscope",
@@ -73,7 +77,8 @@ const ATTRIBUTE: &[&str] = &[
 ];
 
 struct Aliases {
-    /// Each model's aliases, its ancestors' included (an STI subclass reads its parent's).
+    /// Each model's aliases, its ancestors' included (an STI subclass reads its parent's): the column the last
+    /// declaration of a name gives it, as Rails resolves a query's.
     of: HashMap<ClassId, HashMap<Symbol, Symbol>>,
     /// Each model's table, and its associations' targets: what a nested condition's key names on it.
     tables: HashMap<ClassId, (String, HashMap<Symbol, ClassId>)>,
@@ -102,8 +107,10 @@ impl Aliases {
         for model in &app.models {
             let mut map = HashMap::default();
             let name = model.name.0.as_str();
+            // Rails' `attribute_aliases`: a class's later declaration of a name over its earlier one, and a subclass's
+            // over its parent's.
             for class in std::iter::once(name).chain(crate::app::class_ancestors(&parents, name)) {
-                for (new, old) in own.get(class).into_iter().flatten() {
+                for (new, old) in own.get(class).into_iter().flatten().rev() {
                     map.entry(new.clone()).or_insert_with(|| old.clone());
                 }
             }
@@ -225,8 +232,9 @@ pub(crate) fn unresolved(app: &App) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// An attribute a listed call names: its argument, the row within it (an Array argument's), the Hash entry whose key
-/// it is, and, for a key nested under a table's (`where(owners: { tag: … })`), that key and the inner entry.
+/// An attribute a listed call names: its argument, the element within it (an Array argument's: a row, or a listed
+/// name), the Hash entry whose key it is, and, for a key nested under a table's (`where(owners: { tag: … })`), that key
+/// and the inner entry.
 struct Named {
     arg: usize,
     row: Option<usize>,
@@ -253,6 +261,15 @@ fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
                 }
             }
             ExprNode::Hash { entries, .. } if arg == 0 && ROW.contains(&method) => keys(entries, arg, None, false, &mut out),
+            ExprNode::Array { elements, .. } if LISTS.contains(&method) => {
+                for (row, element) in elements.iter().enumerate() {
+                    match &*element.node {
+                        ExprNode::Hash { entries, .. } => keys(entries, arg, Some(row), false, &mut out),
+                        ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
+                        _ => out.extend(interned_name(element).map(|name| Named { arg, row: Some(row), entry: None, nested: None, name })),
+                    }
+                }
+            }
             ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
             _ if columns || (first_names && arg == 0) => {
                 out.extend(interned_name(expr).map(|name| Named { arg, row: None, entry: None, nested: None, name }));
@@ -326,7 +343,7 @@ fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
         let Some(column) = on.and_then(|on| aliases.of.get(&on)?.get(&named.name)) else { continue };
         let mut slot = &mut args[named.arg];
         if let Some(row) = named.row {
-            let ExprNode::Array { elements, .. } = &mut *slot.node else { unreachable!("a row is an Array's") };
+            let ExprNode::Array { elements, .. } = &mut *slot.node else { unreachable!("an element is an Array's") };
             slot = &mut elements[row];
         }
         if let Some(entry) = named.entry {
@@ -369,8 +386,8 @@ fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &
 }
 
 /// A row write's `unique_by:`, `update_only:` or `returning:` naming an alias of the model it is made on: a name, or a
-/// list of them (`returning:`'s String is SQL). Any model's alias where that model isn't known; none on a model's own
-/// method of that name.
+/// list of them. `returning:`'s String is SQL; the others' is a name, as their Symbol is. Any model's alias where that
+/// model isn't known; none on a model's own method of that name.
 fn row_options_name_an_alias(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> bool {
     let ExprNode::Send { recv, method, args, .. } = &*expr.node else { return false };
     if !ROWS.contains(&method.as_str()) && !ROW.contains(&method.as_str()) {
@@ -393,12 +410,14 @@ fn row_options_name_an_alias(expr: &Expr, owner: Option<&ClassId>, aliases: &Ali
     args.iter().skip(1).any(|arg| {
         let ExprNode::Hash { entries, .. } = &*arg.node else { return false };
         entries.iter().any(|(key, value)| {
-            interned_name(key).is_some_and(|key| ROW_OPTIONS.contains(&key.as_str()))
-                && match &*value.node {
-                    ExprNode::Array { elements, .. } => elements.iter().any(names_an_alias),
-                    ExprNode::Lit { value: Literal::Str { .. } } => false,
-                    _ => names_an_alias(value),
-                }
+            interned_name(key).is_some_and(|key| {
+                ROW_OPTIONS.contains(&key.as_str())
+                    && match &*value.node {
+                        ExprNode::Array { elements, .. } => elements.iter().any(names_an_alias),
+                        ExprNode::Lit { value: Literal::Str { .. } } if key.as_str() == "returning" => false,
+                        _ => names_an_alias(value),
+                    }
+            })
         })
     })
 }
@@ -423,11 +442,12 @@ fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> 
         _ => {}
     }
     let typed = recv.ty.as_ref().map_or(Receiver::Unknown, |ty| of_ty(ty, aliases));
-    if let Receiver::Model(_) | Receiver::Base(_) = typed {
+    if !matches!(typed, Receiver::Unknown) {
         return typed;
     }
     // A chain link whose type the analyzer left open (`where.not`): the chain's root, through links that answer a
-    // relation. Not past one that answers values (`pluck(:title).count("name")` counts Strings).
+    // relation. Not past one that answers values (`pluck(:title).count("name")` counts Strings), nor one known to
+    // answer something else (a model's own `def group` answering a Hash).
     match &*recv.node {
         ExprNode::Send { recv: inner, method, .. }
             if RELATIONS.contains(&method.as_str()) =>
