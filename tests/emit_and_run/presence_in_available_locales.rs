@@ -61,11 +61,15 @@ raise "controller: #{got.inspect}" unless got == ["\"ja\"", "nil", "nil", "nil"]
 puts "available locales presence passed"
 "#;
 
+/// real-blog with a `/locales` route to `LocalesController#index`.
+fn routed() -> emit_and_run::Overlay {
+    emit_and_run::real_blog().edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/locales\", to: \"locales#index\"\n")
+}
+
 fn app() -> emit_and_run::Overlay {
-    emit_and_run::real_blog()
+    routed()
         .write("config/locales/ja.yml", "ja:\n  hello: \"konnichiwa\"\n")
         .write("app/models/locale_picker.rb", PICKER)
-        .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/locales\", to: \"locales#index\"\n")
         .write("app/controllers/locales_controller.rb", CONTROLLER)
 }
 
@@ -94,8 +98,7 @@ fn a_value_present_in_the_available_locales_set_is_itself_on_spinel() {
 /// Only `presence_in` reads the Set as a whole; `include?` on it has no runtime to call.
 #[test]
 fn the_available_locales_set_read_alone_is_still_refused() {
-    let errors = emit_and_run::real_blog()
-        .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/locales\", to: \"locales#index\"\n")
+    let errors = routed()
         .write(
             "app/controllers/locales_controller.rb",
             "class LocalesController < ApplicationController\n  def index\n    render plain: I18n.config.available_locales_set.include?(params[:locale]).to_s\n  end\nend\n",

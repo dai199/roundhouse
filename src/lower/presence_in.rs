@@ -64,22 +64,20 @@ pub(crate) fn rewrite_node(expr: &mut Expr) {
             && recv.is_some()
         {
             let receiver = recv.take().unwrap();
-            // Not the String table's either: the Set holds `:en` beside "en".
-            let locales = is_available_locales_set(&args[0]);
-            *recv = Some(Expr::new(
-                span,
-                ExprNode::Const { path: vec![Symbol::from(if locales { "I18n" } else { "ActiveSupport" })] },
-            ));
-            if locales {
+            let owner = if is_available_locales_set(&args[0]) {
+                // Not the String table's either: the Set holds `:en` beside "en".
                 *method = Symbol::from("available_presence");
                 args[0] = receiver;
+                "I18n"
             } else {
                 // Not the String table's: its `is_a?(String)` would answer nil for every Symbol.
                 if matches!(&args[0].ty, Some(crate::ty::Ty::Array { elem }) if **elem == crate::ty::Ty::Sym) {
                     *method = Symbol::from("symbol_presence_in");
                 }
                 args.insert(0, receiver);
-            }
+                "ActiveSupport"
+            };
+            *recv = Some(Expr::new(span, ExprNode::Const { path: vec![Symbol::from(owner)] }));
             *parenthesized = true;
         }
     }
