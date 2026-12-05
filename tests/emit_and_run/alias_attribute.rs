@@ -399,17 +399,20 @@ fn has_secure_passwords_validations_read_the_aliased_digest() {
         .assert_passes();
 }
 
-/// An STI subclass inherits its parent's aliases: `uniqueness:` on one queries the aliased column. (Its validations
-/// run from the parent's body, which declares the alias; an abstract parent's alias is reported, below.)
+/// A subclass inherits its parent's aliases: `uniqueness:` on one queries the aliased column, on an STI subclass and on
+/// a subclass of a table without a `type` column alike. (Its validations run from the parent's body, which declares
+/// the alias; an abstract parent's alias is reported, below.)
 #[test]
 fn uniqueness_of_an_inherited_alias_queries_its_column() {
-    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\nend\n")
-        .write("db/schema.rb", &schema("type"))
-        .write("app/models/special_widget.rb", "class SpecialWidget < Widget\n  validates :name, uniqueness: true\nend\n")
-        .run_ruby(
-            "SpecialWidget.create!(title: \"a\")\nw = SpecialWidget.new(title: \"a\")\ngot = [w.valid?, w.errors.to_a]\nraise \"sti: #{got.inspect}\" unless got == [false, [\"Name has already been taken\"]]\n",
-        )
-        .assert_passes();
+    for column in ["type", ""] {
+        widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\nend\n")
+            .write("db/schema.rb", &schema(column))
+            .write("app/models/special_widget.rb", "class SpecialWidget < Widget\n  validates :name, uniqueness: true\nend\n")
+            .run_ruby(
+                "SpecialWidget.create!(title: \"a\")\nw = SpecialWidget.new(title: \"a\")\ngot = [w.valid?, w.errors.to_a]\nraise \"subclass: #{got.inspect}\" unless got == [false, [\"Name has already been taken\"]]\n",
+            )
+            .assert_passes();
+    }
 }
 
 /// An alias declared twice splits as Rails 8.1 splits it: its methods are the first declaration's, and a query or
