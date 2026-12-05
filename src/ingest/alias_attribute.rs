@@ -22,13 +22,13 @@
 //!
 //! A reader or writer the model writes for the column is passed by, as Rails' alias reads and writes the stored
 //! value: the alias calls the generated accessor that override's `super` reaches. The predicate still asks the
-//! column's, which reads through the model's reader, as Rails' `query_attribute` does.
+//! column's, which reads through the model's reader on the Ruby-family targets, as Rails' `query_attribute` does.
 //!
 //! Written as source, they are typed by the analyzer and lowered by every
 //! target like the app's own. The declaration stays in the body: the query
 //! lowering reads it to put the column where a condition, an order or a
 //! pluck names the alias ([`aliases`]), `uniqueness:` to query it
-//! ([`declared_column`]), and `has_secure_password` to find a digest kept
+//! ([`query_column`]), and `has_secure_password` to find a digest kept
 //! under another name ([`method_column`]). The alias's dirty methods
 //! (`name_changed?`, `saved_change_to_name?`, …) are not written, so a call
 //! to one is reported where it is made.
@@ -55,7 +55,7 @@ pub(crate) fn claims(model: &Model, schema: &Schema, expr: &Expr) -> bool {
 /// The column `name` stands for in `model`'s queries: the one the last `alias_attribute :name, :old` names, as Rails'
 /// `attribute_aliases` keeps it, or `name` itself. Not checked against the schema: an alias of anything but a column
 /// is reported where it is declared.
-pub(crate) fn declared_column(model: &Model, name: &str) -> Symbol {
+pub(crate) fn query_column(model: &Model, name: &str) -> Symbol {
     declared(model, name).last().unwrap_or_else(|| Symbol::from(name))
 }
 

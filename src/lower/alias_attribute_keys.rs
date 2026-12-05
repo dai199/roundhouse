@@ -236,7 +236,7 @@ pub(crate) fn unresolved(app: &App) -> Vec<Diagnostic> {
 /// and the inner entry.
 struct Named {
     arg: usize,
-    row: Option<usize>,
+    element: Option<usize>,
     entry: Option<usize>,
     nested: Option<(Symbol, usize)>,
     name: Symbol,
@@ -257,9 +257,9 @@ fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
             _ => (std::slice::from_ref(expr), false),
         };
         for (at, expr) in listed.iter().enumerate() {
-            let row = flattened.then_some(at);
+            let element = flattened.then_some(at);
             match &*expr.node {
-                ExprNode::Hash { entries, .. } if keyed => keys(entries, arg, row, conditions, &mut out),
+                ExprNode::Hash { entries, .. } if keyed => keys(entries, arg, element, conditions, &mut out),
                 ExprNode::Array { elements, .. } if ROWS.contains(&method) => {
                     for (row, element) in elements.iter().enumerate() {
                         if let ExprNode::Hash { entries, .. } = &*element.node {
@@ -270,7 +270,7 @@ fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
                 ExprNode::Hash { entries, .. } if arg == 0 && ROW.contains(&method) => keys(entries, arg, None, false, &mut out),
                 ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
                 _ if columns || (first_names && arg == 0) => {
-                    out.extend(interned_name(expr).map(|name| Named { arg, row, entry: None, nested: None, name }));
+                    out.extend(interned_name(expr).map(|name| Named { arg, element, entry: None, nested: None, name }));
                 }
                 _ => {}
             }
@@ -280,16 +280,16 @@ fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
 }
 
 /// A Hash's keys, and in a condition the keys of a Hash under one (a table's).
-fn keys(entries: &[(Expr, Expr)], arg: usize, row: Option<usize>, condition: bool, out: &mut Vec<Named>) {
+fn keys(entries: &[(Expr, Expr)], arg: usize, element: Option<usize>, condition: bool, out: &mut Vec<Named>) {
     for (entry, (key, value)) in entries.iter().enumerate() {
         let Some(key) = interned_name(key) else { continue };
         match &*value.node {
             ExprNode::Hash { entries: inner, .. } if condition => {
                 for (inner_entry, (inner_key, _)) in inner.iter().enumerate() {
-                    out.extend(interned_name(inner_key).map(|name| Named { arg, row, entry: Some(entry), nested: Some((key.clone(), inner_entry)), name }));
+                    out.extend(interned_name(inner_key).map(|name| Named { arg, element, entry: Some(entry), nested: Some((key.clone(), inner_entry)), name }));
                 }
             }
-            _ => out.push(Named { arg, row, entry: Some(entry), nested: None, name: key }),
+            _ => out.push(Named { arg, element, entry: Some(entry), nested: None, name: key }),
         }
     }
 }
@@ -341,9 +341,9 @@ fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
         };
         let Some(column) = on.and_then(|on| aliases.of.get(&on)?.get(&named.name)) else { continue };
         let mut slot = &mut args[named.arg];
-        if let Some(row) = named.row {
+        if let Some(element) = named.element {
             let ExprNode::Array { elements, .. } = &mut *slot.node else { unreachable!("an element is an Array's") };
-            slot = &mut elements[row];
+            slot = &mut elements[element];
         }
         if let Some(entry) = named.entry {
             let ExprNode::Hash { entries, .. } = &mut *slot.node else { unreachable!("a key is a Hash's") };

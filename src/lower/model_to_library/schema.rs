@@ -436,7 +436,10 @@ pub(super) fn push_schema_methods(
         // calls `super` wants the generated one, which has no other name
         // to reach it by yet, so the generated predicate stays there.
         if !own_column_predicate(model, col) {
-            methods.push(synth_column_predicate(owner, col, model));
+            // The model's own reader, where the predicate can ask it: a strict target types the call again from a
+            // registry that doesn't know an unsigned reader's answer, and reads the stored value instead.
+            let own = (runtime_relation == super::RuntimeRelation::Present).then(|| own_reader_ty(model, col)).flatten();
+            methods.push(synth_column_predicate(owner, col, own));
         }
         // `<col>_previously_changed?` and `saved_change_to_<col>?`
         // (ActiveModel::Dirty subset) — both read the runtime Base's
@@ -1196,23 +1199,18 @@ fn instance_method_calls_super(model: &Model, name: &Symbol) -> bool {
     })
 }
 
-/// The predicate asks what Rails' `query_attribute` asks, the reader (`public_send`): the model's own when it writes
-/// one whose answer is typed, cast by that type (a zero number is false, blank text is false); otherwise the stored
-/// value, cast by the column's. A reader the analyzer leaves untyped keeps the stored value.
-fn synth_column_predicate(owner: &ClassId, col: &Column, model: &Model) -> MethodDef {
-    let own = own_reader_ty(model, col);
+/// The predicate asks what Rails' `query_attribute` asks, the reader (`public_send`): the model's own, whose answer
+/// is `own`, read once into `value` and cast by that type (a zero number is false, blank text is false); otherwise
+/// the stored value, cast by the column's.
+fn synth_column_predicate(owner: &ClassId, col: &Column, own: Option<Ty>) -> MethodDef {
     let reads_own = own.is_some();
     let col_ty = own.as_ref().map_or_else(|| ty_of_column(&col.col_type), |ty| ty.clone().strip_nil());
-    // The ivar's real type — nullable columns hold nil, and the
-    // comparison below has to be against the value a strict target
-    // actually stores (comparing an `Option<String>` to `""` doesn't
-    // typecheck). `to_s` before the comparison keeps the Ruby reading
-    // identical (`nil.to_s == ""`) and gives strict targets a scalar.
+    // The value's real type: a nullable column's ivar holds nil, and the comparison below has to be against what a
+    // strict target actually holds (comparing an `Option<String>` to `""` doesn't typecheck).
     let slot_ty = own.unwrap_or_else(|| super::ty_of_column_slot(col));
     let nilable = matches!(slot_ty, Ty::Union { .. });
-    let read = |ty: Ty| {
-        if reads_own { with_ty(no_arg_send(self_of(owner), col.name.as_str()), ty) } else { col_ivar(col, ty) }
-    };
+    let value = Symbol::from("value");
+    let read = |ty: Ty| if reads_own { with_ty(var_ref(value.clone()), ty) } else { col_ivar(col, ty) };
     // `!value.nil?` — a typed presence test.
     let not_nil = || {
         let nil_q = with_ty(no_arg_send(read(slot_ty.clone()), "nil?"), Ty::Bool);
@@ -1221,7 +1219,8 @@ fn synth_column_predicate(owner: &ClassId, col: &Column, model: &Model) -> Metho
     // The nil-excluded value. `Cast` is the IR's narrowing bridge: the
     // ruby family unwraps it to the bare read, Crystal renders `.as(T)`,
     // rust unwraps the Option — all guarded by the `!nil?` conjunct
-    // that precedes it, which short-circuits in every target.
+    // that precedes it, which short-circuits in every target. Sound only
+    // because both read the same value: the ivar, or the one local.
     let scalar_read = |ty: Ty| {
         if nilable {
             with_ty(
@@ -1238,9 +1237,6 @@ fn synth_column_predicate(owner: &ClassId, col: &Column, model: &Model) -> Metho
         Ty::Bool if nilable && reads_own => and_bool(not_nil(), scalar_read(Ty::Bool)),
         Ty::Bool => read(Ty::Bool),
         // Numeric: present AND non-zero (`!value.zero?`). `0` → false.
-        // Numeric: present AND non-zero. A nullable numeric compares
-        // its `to_s` against "0" for the same typecheck reason — the
-        // nil case is already excluded by the first conjunct.
         Ty::Int | Ty::Float => and_bool(
             not_nil(),
             bool_send(scalar_read(col_ty.clone()), "!=", lit_int(0)),
@@ -1248,14 +1244,22 @@ fn synth_column_predicate(owner: &ClassId, col: &Column, model: &Model) -> Metho
         // String (and Date/DateTime/Time, which store as text →
         // `ty_of_column` Str): present AND non-empty (`!value.blank?`).
         // `""` → false — correct for a NULL datetime too, since
-        // `column_text` hydrates SQL NULL as `""`, never `nil`. The `?`
-        // predicate reads the stored text, not the `Time` reader.
+        // `column_text` hydrates SQL NULL as `""`, never `nil`. Without a
+        // reader of the model's own, the `?` predicate reads the stored
+        // text, not the `Time` reader.
         Ty::Str => and_bool(
             not_nil(),
             bool_send(scalar_read(Ty::Str), "!=", lit_str(String::new())),
         ),
         // Everything else (binary, json, references): present (`!nil?`).
         _ => not_nil(),
+    };
+    let body = if reads_own {
+        let reader = with_ty(no_arg_send(self_of(owner), col.name.as_str()), slot_ty.clone());
+        let bind = Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: value }, value: reader });
+        with_ty(seq(vec![with_ty(bind, slot_ty), body]), Ty::Bool)
+    } else {
+        body
     };
     MethodDef {
         visibility: crate::dialect::MethodVisibility::Public,
@@ -1276,14 +1280,19 @@ fn synth_column_predicate(owner: &ClassId, col: &Column, model: &Model) -> Metho
     }
 }
 
-/// What the model's own reader of `col` answers (its last `def`), when the analyzer typed it.
+/// What the model's own reader of `col` answers (its last `def`): its declared return, or the types the analyzer
+/// gave each of its value tails ([`crate::analyze::value_tails`]; the body's own type isn't kept past analysis). None
+/// where a tail is untyped, or where a `return` may answer something else.
 fn own_reader_ty(model: &Model, col: &Column) -> Option<Ty> {
     let reader = model.methods().filter(|m| m.name == col.name && m.receiver == MethodReceiver::Instance).last()?;
-    match &reader.signature {
-        Some(Ty::Fn(f)) => Some((*f.ret).clone()),
-        _ => reader.body.ty.clone(),
-    }
-    .filter(|ty| !ty.is_unknown())
+    let ty = match &reader.signature {
+        Some(Ty::Fn(f)) => (*f.ret).clone(),
+        _ if super::contains_return(&reader.body) => return None,
+        _ => crate::analyze::value_tails(&reader.body)?
+            .into_iter()
+            .try_fold(Ty::Bottom, |ty, tail| Some(crate::analyze::union_of(ty, tail.ty.clone()?)))?,
+    };
+    (!ty.is_unknown()).then_some(ty)
 }
 
 /// `self`, typed as the model's instance.

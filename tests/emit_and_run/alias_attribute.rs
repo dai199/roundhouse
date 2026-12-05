@@ -521,3 +521,42 @@ fn a_columns_predicate_asks_the_models_own_reader() {
     )
     .assert_passes();
 }
+
+/// A reader written over several statements is asked as a one-line one is, and once per `?`, as `query_attribute`
+/// reads it into one value (ActiveRecord 8.1).
+#[test]
+fn a_columns_predicate_reads_a_multi_statement_reader_once() {
+    widgets(
+        r##"class Widget < ApplicationRecord
+  alias_attribute :name, :title
+  alias_attribute :amount, :qty
+
+  def title
+    @title_reads = title_reads + 1
+    self[:title] || "untitled"
+  end
+
+  def qty
+    @qty_reads = qty_reads + 1
+    read_attribute(:qty)
+  end
+
+  def title_reads
+    @title_reads || 0
+  end
+
+  def qty_reads
+    @qty_reads || 0
+  end
+end
+"##,
+    )
+    .run_ruby(
+        r##"w = Widget.new(title: "", qty: 5)
+e = Widget.new
+got = [w.title?, w.name?, w.title_reads, w.qty?, w.amount?, w.qty_reads, e.title?, e.title_reads, e.qty?, e.amount?, e.qty_reads]
+raise "predicate: #{got.inspect}" unless got == [false, false, 2, true, true, 2, true, 1, false, false, 2]
+"##,
+    )
+    .assert_passes();
+}

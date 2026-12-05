@@ -16,7 +16,7 @@ use crate::dialect::{AccessorKind, Association, MethodDef, MethodReceiver, Model
 use crate::effect::EffectSet;
 use crate::expr::{ArrayStyle, BoolOpKind, BoolOpSurface, Expr, ExprNode, Literal};
 use crate::ident::{ClassId, Symbol};
-use crate::ingest::alias_attribute::declared_column;
+use crate::ingest::alias_attribute::query_column;
 use crate::span::Span;
 use crate::ty::Ty;
 
@@ -991,7 +991,7 @@ fn inline_uniqueness_check(
     // caller reads through the reader, as it does any attribute the model writes one for.
     let value = ivar(foreign_key.as_ref().unwrap_or(attr));
     let association = foreign_key.is_some();
-    let column = foreign_key.unwrap_or_else(|| declared_column(model, attr.as_str()));
+    let column = foreign_key.unwrap_or_else(|| query_column(model, attr.as_str()));
     // `case_sensitive: false` lowers a String comparison, a String foreign
     // key's too (Rails: `LOWER("tickets"."code_ref") = LOWER(?)`). An
     // Integer key compares as an id: Rails' `LOWER` over it answers the same.
@@ -1032,7 +1032,7 @@ fn inline_uniqueness_check(
                 }
                 cols
             }
-            _ => vec![declared_column(model, name.as_str())],
+            _ => vec![query_column(model, name.as_str())],
         };
         for column in columns {
             relation = send(relation, "where", vec![hash(column.as_str(), ivar(&column))]);
