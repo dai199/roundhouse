@@ -5,13 +5,13 @@
 //! model writes a method of that name, which Ruby calls with the Array as written (a class method on its constant, a
 //! class or instance method on its implicit receiver, whose side the body doesn't say).
 
+use super::alias_attribute_keys::LISTS;
 use crate::app::App;
 use crate::det::HashSet;
 use crate::expr::{Expr, ExprNode};
 use crate::ident::ClassId;
 use crate::ty::Ty;
 
-const LISTS: &[&str] = &["order", "reorder", "pluck", "pick", "select", "group"];
 /// Chain links that answer a relation of their receiver's model, through which an untyped link is rooted.
 const RELATIONS: &[&str] = &["where", "not", "rewhere", "order", "reorder", "select", "group", "all", "limit", "offset", "distinct"];
 
@@ -25,13 +25,17 @@ pub fn apply_column_lists(app: &mut App) {
     let subclasses = super::sti_bases(app).into_keys().chain(super::plain_subclass_bases(app).into_keys());
     let models: HashSet<ClassId> = app.models.iter().map(|m| m.name.clone()).chain(subclasses).collect();
     let methods = crate::analyze::SourceMethodIndex::new(app);
-    let own = models
-        .iter()
-        .flat_map(|class| LISTS.iter().flat_map(move |name| [(class.clone(), *name, false), (class.clone(), *name, true)]))
-        .filter(|(class, name, instance)| {
-            if *instance { methods.instance_method(class, name) } else { methods.class_method(class, name) }
-        })
-        .collect();
+    let mut own = HashSet::default();
+    for class in &models {
+        for &name in LISTS {
+            if methods.class_method(class, name) {
+                own.insert((class.clone(), name, false));
+            }
+            if methods.instance_method(class, name) {
+                own.insert((class.clone(), name, true));
+            }
+        }
+    }
     let cx = Models { models, own };
     super::for_each_owned_hook_body(app, &mut |owner, body| flatten(body, owner, &cx));
     super::for_each_view_and_test_body(app, &mut |body| flatten(body, None, &cx));
@@ -40,12 +44,16 @@ pub fn apply_column_lists(app: &mut App) {
 fn flatten(expr: &mut Expr, owner: Option<&ClassId>, cx: &Models) {
     expr.node.for_each_child_mut(&mut |c| flatten(c, owner, cx));
     let ExprNode::Send { recv, method, args, .. } = &mut *expr.node else { return };
-    if !LISTS.contains(&method.as_str())
-        || !args.iter().any(|a| matches!(&*a.node, ExprNode::Array { .. }))
-        || !on_model(recv.as_ref(), owner, method.as_str(), cx)
+    if LISTS.contains(&method.as_str())
+        && args.iter().any(|a| matches!(&*a.node, ExprNode::Array { .. }))
+        && on_model(recv.as_ref(), owner, method.as_str(), cx)
     {
-        return;
+        flatten_array_args(args);
     }
+}
+
+/// `f([a, b], c)` → `f(a, b, c)`: each Array argument's elements in its place.
+pub(super) fn flatten_array_args(args: &mut Vec<Expr>) {
     let mut flat = Vec::with_capacity(args.len());
     for arg in std::mem::take(args) {
         match *arg.node {
@@ -59,16 +67,16 @@ fn flatten(expr: &mut Expr, owner: Option<&ClassId>, cx: &Models) {
 /// Whether `method` on `recv` is the model's query method.
 fn on_model(recv: Option<&Expr>, owner: Option<&ClassId>, method: &str, cx: &Models) -> bool {
     let own = |class: &ClassId, instance: bool| cx.own.contains(&(class.clone(), method, instance));
-    let implicit = || owner.is_some_and(|class| cx.models.contains(class) && !own(class, false) && !own(class, true));
-    let Some(recv) = recv else { return implicit() };
-    match (&*recv.node, recv.ty.as_ref()) {
-        (ExprNode::SelfRef, _) => implicit(),
-        (ExprNode::Const { path }, _) => {
+    match recv.map(|recv| (&*recv.node, recv.ty.as_ref())) {
+        None | Some((ExprNode::SelfRef, _)) => {
+            owner.is_some_and(|class| cx.models.contains(class) && !own(class, false) && !own(class, true))
+        }
+        Some((ExprNode::Const { path }, _)) => {
             let class = crate::analyze::mixin_path_id(path);
             cx.models.contains(&class) && !own(&class, false)
         }
-        (_, Some(Ty::Relation { .. })) => true,
-        (ExprNode::Send { recv: inner, method: link, .. }, None | Some(Ty::Untyped | Ty::Var { .. }))
+        Some((_, Some(Ty::Relation { .. }))) => true,
+        Some((ExprNode::Send { recv: inner, method: link, .. }, None | Some(Ty::Untyped | Ty::Var { .. })))
             if RELATIONS.contains(&link.as_str()) =>
         {
             on_model(inner.as_ref(), owner, link.as_str(), cx)

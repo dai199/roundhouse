@@ -62,7 +62,7 @@ const COUNTERS: &[&str] = &["increment_counter", "decrement_counter"];
 const ROW_OPTIONS: &[&str] = &["unique_by", "update_only", "returning"];
 /// Calls whose Symbol arguments name attributes, and whose Hash arguments' keys do (`order(name: :desc)`), and that
 /// flatten an Array argument into their arguments (`order([:name])`).
-const LISTS: &[&str] = &["order", "reorder", "pluck", "pick", "select", "group"];
+pub(super) const LISTS: &[&str] = &["order", "reorder", "pluck", "pick", "select", "group"];
 /// Calls whose arguments name attributes as a list's do, but that don't flatten an Array.
 const CALCULATIONS: &[&str] = &["minimum", "maximum", "sum", "average", "count"];
 /// Chain links that answer a relation of their receiver's model.

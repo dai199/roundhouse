@@ -1211,11 +1211,9 @@ fn synth_column_predicate(owner: &ClassId, col: &Column, own: Option<Ty>) -> Met
     let nilable = matches!(slot_ty, Ty::Union { .. });
     let value = Symbol::from("value");
     let read = |ty: Ty| if reads_own { with_ty(var_ref(value.clone()), ty) } else { col_ivar(col, ty) };
+    let not = |test: Expr| with_ty(no_arg_send(with_ty(test, Ty::Bool), "!"), Ty::Bool);
     // `!value.nil?` — a typed presence test.
-    let not_nil = || {
-        let nil_q = with_ty(no_arg_send(read(slot_ty.clone()), "nil?"), Ty::Bool);
-        with_ty(no_arg_send(nil_q, "!"), Ty::Bool)
-    };
+    let not_nil = || not(no_arg_send(read(slot_ty.clone()), "nil?"));
     // The nil-excluded value. `Cast` is the IR's narrowing bridge: the
     // ruby family unwraps it to the bare read, Crystal renders `.as(T)`,
     // rust unwraps the Option — all guarded by the `!nil?` conjunct
@@ -1251,10 +1249,7 @@ fn synth_column_predicate(owner: &ClassId, col: &Column, own: Option<Ty>) -> Met
         // included. The stored text, on every target, only compares with
         // `""`: whitespace alone there still answers true, where Rails
         // answers false.
-        Ty::Str if reads_own => and_bool(
-            not_nil(),
-            with_ty(no_arg_send(with_ty(super::validations::whitespace(scalar_read(Ty::Str)), Ty::Bool), "!"), Ty::Bool),
-        ),
+        Ty::Str if reads_own => and_bool(not_nil(), not(super::validations::whitespace(scalar_read(Ty::Str)))),
         Ty::Str => and_bool(
             not_nil(),
             bool_send(scalar_read(Ty::Str), "!=", lit_str(String::new())),
