@@ -158,3 +158,23 @@ fn a_test_helper_of_the_name_keeps_its_call() {
         .run_test("test/models/article_test.rb")
         .assert_passes();
 }
+
+/// A parameter holding a class reaches Rails' generator too: typed
+/// `Class[Comment]` when one model is handed in, a union of class objects
+/// when two are (Rails 8.1: 32, 32 and 12 characters).
+#[test]
+fn a_class_held_in_a_parameter_mints_through_rails_generator() {
+    emit_and_run::real_blog()
+        .edit(
+            "app/models/article.rb",
+            "  has_many :comments, dependent: :destroy\n",
+            "  has_many :comments, dependent: :destroy\n\n  def self.mint_with(klass) = klass.generate_unique_secure_token(length: 32)\n\n  def self.mint_for(klass) = klass.generate_unique_secure_token(length: 12)\n\n  def self.comment_secret = mint_with(Comment)\n\n  def self.article_secret = mint_with(Article)\n\n  def self.short_comment_secret = mint_for(Comment)\n",
+        )
+        .edit(
+            "test/models/article_test.rb",
+            "  test \"creates an article with valid attributes\" do",
+            "  test \"a class held in a parameter mints a token\" do\n    assert_equal 32, Article.comment_secret.length\n    assert_equal 32, Article.article_secret.length\n    assert_equal 12, Article.short_comment_secret.length\n  end\n\n  test \"creates an article with valid attributes\" do",
+        )
+        .run_test("test/models/article_test.rb")
+        .assert_passes();
+}

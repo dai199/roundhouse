@@ -193,10 +193,11 @@ fn assign_token(span: Span, decl: &SecureTokenDecl) -> Expr {
 /// positional, or carrying any other option, is left as written.
 ///
 /// Only a call that reaches Rails' generator is respelled: one whose
-/// receiver is typed as a class in [`Site`]'s set, or a receiverless
-/// (or `self`) call in such a class's own body. A call to any other
-/// method of the name — a test helper, a controller's, a model's own —
-/// keeps its spelling.
+/// receiver is typed as a class in [`Site`]'s set, or as a class object
+/// naming only such classes (see [`holds_generators`]), or a
+/// receiverless (or `self`) call in such a class's own body. A call to
+/// any other method of the name — a test helper, a controller's, a
+/// model's own — keeps its spelling.
 pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
     let span = expr.span;
     let ExprNode::Send { recv, method, args, block: None, parenthesized, .. } = &mut *expr.node else {
@@ -205,7 +206,7 @@ pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
     if method.as_str() != "generate_unique_secure_token" {
         return;
     }
-    if !super::receiver_in(recv, owner, generators) {
+    if !super::receiver_in(recv, owner, generators) && !holds_generators(recv, generators) {
         return;
     }
     let length = match args.as_mut_slice() {
@@ -222,6 +223,23 @@ pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
     };
     *args = vec![length];
     *parenthesized = true;
+}
+
+/// Whether `recv` holds a class object whose generator is Rails': typed
+/// `Class[C]` when one model is handed in (`klass` in
+/// `def self.mint(klass) = klass.generate_unique_secure_token(length: 32)`),
+/// or a union of them when several are, each `C` in `generators`.
+/// [`super::receiver_in`] reads such a type's outer id, `Class`, and is
+/// left so for its other caller, whose receiver (of `errors`) is an
+/// instance.
+fn holds_generators(recv: &Option<Expr>, generators: &HashSet<ClassId>) -> bool {
+    let holds = |ty: &Ty| {
+        matches!(crate::analyze::singleton_of(Some(ty)), Some(Ty::Class { id, .. }) if generators.contains(id))
+    };
+    match recv.as_ref().and_then(|r| r.ty.as_ref()) {
+        Some(Ty::Union { variants }) => variants.iter().all(holds),
+        ty => ty.is_some_and(holds),
+    }
 }
 
 /// The class whose body is being rewritten, and [`rails_generator_classes`].
