@@ -15,7 +15,8 @@
 //! - the receiver of a chain link whose own type isn't known
 //!   (`where.not(name: …)`), by the chain's root.
 //!
-//! A call the model writes itself (`def self.where`) is Ruby's to make, and gets the alias as written.
+//! A call the model writes itself (`def self.where`, or `def pick` on a record or an implicit receiver) is Ruby's to
+//! make, and gets the alias as written.
 //!
 //! A Symbol or a String names the attribute alike, as a Hash key or as an
 //! argument, except a String in `order`/`reorder`, which is SQL text there.
@@ -37,7 +38,7 @@
 
 use crate::app::App;
 use crate::det::{HashMap, HashSet};
-use crate::dialect::{Association, ModelBodyItem};
+use crate::dialect::Association;
 use crate::diagnostic::Diagnostic;
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::ident::{ClassId, Symbol};
@@ -66,7 +67,7 @@ pub(super) const LISTS: &[&str] = &["order", "reorder", "pluck", "pick", "select
 /// Calls whose arguments name attributes as a list's do, but that don't flatten an Array.
 const CALCULATIONS: &[&str] = &["minimum", "maximum", "sum", "average", "count"];
 /// Chain links that answer a relation of their receiver's model.
-const RELATIONS: &[&str] = &[
+pub(super) const RELATIONS: &[&str] = &[
     "where", "not", "rewhere", "order", "reorder", "select", "group", "all", "limit", "offset", "distinct", "unscope",
     "includes", "joins", "left_joins", "preload", "eager_load",
 ];
@@ -84,9 +85,9 @@ struct Aliases {
     /// The classes a model inherits from that lack some of its aliases (`ApplicationRecord`), and those names: an
     /// instance of one may be that model.
     bases: HashMap<ClassId, HashSet<Symbol>>,
-    /// The listed calls each model writes itself (`def self.where`, `def [](name)`): Ruby calls those, which receive
-    /// the alias as written.
-    own_calls: HashMap<ClassId, HashSet<&'static str>>,
+    /// The listed calls each model writes itself (`def self.where`, `def [](name)`), and whether each is an instance
+    /// method: Ruby calls those, which receive the alias as written.
+    own_calls: HashSet<(ClassId, &'static str, bool)>,
 }
 
 impl Aliases {
@@ -152,16 +153,7 @@ impl Aliases {
                 }
             }
         }
-        let methods = crate::analyze::SourceMethodIndex::new(app);
-        let own_calls = out
-            .keys()
-            .map(|class| {
-                let class_side =
-                    [CONDITIONS, WRITES, ROWS, ROW, COUNTERS, LISTS, CALCULATIONS].concat().into_iter().filter(|name| methods.class_method(class, name));
-                let instance_side = ATTRIBUTE.iter().copied().filter(|name| methods.instance_method(class, name));
-                (class.clone(), class_side.chain(instance_side).collect())
-            })
-            .collect();
+        let own_calls = own_methods(app, out.keys(), &[CONDITIONS, WRITES, ROWS, ROW, COUNTERS, LISTS, CALCULATIONS, ATTRIBUTE].concat());
         Some(Aliases { of: out, tables, bases, own_calls })
     }
 
@@ -186,26 +178,34 @@ impl Aliases {
     }
 }
 
+/// The methods of `names` each of `classes` writes (or inherits from a class that does), and whether each is an
+/// instance method: Ruby calls those on the model, not the query.
+pub(super) fn own_methods<'a>(
+    app: &App,
+    classes: impl IntoIterator<Item = &'a ClassId>,
+    names: &[&'static str],
+) -> HashSet<(ClassId, &'static str, bool)> {
+    let methods = crate::analyze::SourceMethodIndex::new(app);
+    let mut own = HashSet::default();
+    for class in classes {
+        for &name in names {
+            if methods.class_method(class, name) {
+                own.insert((class.clone(), name, false));
+            }
+            if methods.instance_method(class, name) {
+                own.insert((class.clone(), name, true));
+            }
+        }
+    }
+    own
+}
+
 /// Rename every alias a call names on a model it is proved to be made on.
 pub fn apply_alias_attribute_keys(app: &mut App) {
     let Some(aliases) = Aliases::of(app) else { return };
     super::for_each_owned_hook_body(app, &mut |owner, body| rename(body, owner, &aliases));
     super::for_each_view_and_test_body(app, &mut |body| rename(body, None, &aliases));
-    for model in &mut app.models {
-        for item in &mut model.body {
-            // Rails evaluates an association's scope on its target's relation.
-            if let ModelBodyItem::Association {
-                assoc:
-                    Association::BelongsTo { target, scope: Some(scope), .. }
-                    | Association::HasMany { target, scope: Some(scope), .. }
-                    | Association::HasOne { target, scope: Some(scope), .. },
-                ..
-            } = item
-            {
-                rename(scope, Some(target), &aliases);
-            }
-        }
-    }
+    super::for_each_association_scope(app, &mut |target, scope| rename(scope, Some(target), &aliases));
 }
 
 /// The sites [`apply_alias_attribute_keys`] cannot rename: a listed call naming a declared alias on a receiver it
@@ -311,17 +311,16 @@ fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<
         return None;
     }
     let on = model_of(recv.as_ref(), owner, aliases);
-    // Ruby reaches the model's own method on the model itself (its constant, `self` or an implicit receiver) or, for
-    // `[]` and the like, on a record; a relation's `where` is `Relation#where`.
-    let dispatches_to_model = match recv.as_ref().map(|r| (&*r.node, r.ty.as_ref())) {
-        None | Some((ExprNode::SelfRef, _)) => true,
-        Some((ExprNode::Const { .. }, _)) => !ATTRIBUTE.contains(&method.as_str()),
-        Some((_, Some(Ty::Class { .. }))) => ATTRIBUTE.contains(&method.as_str()),
-        Some(_) => false,
+    // Ruby reaches the model's own method on its constant (a class method), on a record (an instance method), or on
+    // `self` or an implicit receiver (either, as the body doesn't say which); a relation's `where` is `Relation#where`.
+    let sides: &[bool] = match recv.as_ref().map(|r| (&*r.node, r.ty.as_ref())) {
+        None | Some((ExprNode::SelfRef, _)) => &[false, true],
+        Some((ExprNode::Const { .. }, _)) => &[false],
+        Some((_, Some(Ty::Class { .. }))) => &[true],
+        Some(_) => &[],
     };
-    if dispatches_to_model
-        && let Receiver::Model(model) | Receiver::Base(model) = &on
-        && aliases.own_calls.get(model).is_some_and(|calls| calls.contains(method.as_str()))
+    if let Receiver::Model(model) | Receiver::Base(model) = &on
+        && sides.iter().any(|&instance| aliases.own_calls.contains(&(model.clone(), method.as_str(), instance)))
     {
         return None;
     }
@@ -395,9 +394,7 @@ fn row_options_name_an_alias(expr: &Expr, owner: Option<&ClassId>, aliases: &Ali
     let on = model_of(recv.as_ref(), owner, aliases);
     let declares = |class: &ClassId, name: &Symbol| aliases.of.get(class).is_some_and(|own| own.contains_key(name));
     let is_alias = |name: &Symbol| match &on {
-        Receiver::Model(model) | Receiver::Base(model)
-            if aliases.own_calls.get(model).is_some_and(|calls| calls.contains(method.as_str())) =>
-        {
+        Receiver::Model(model) | Receiver::Base(model) if aliases.own_calls.contains(&(model.clone(), method.as_str(), false)) => {
             false
         }
         Receiver::Model(model) => declares(model, name),

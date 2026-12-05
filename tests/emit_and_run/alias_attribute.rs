@@ -606,10 +606,24 @@ raise "predicate: #{got.inspect}" unless got == [[false, false, true], [false, f
 fn a_columns_predicate_of_a_readers_whitespace_is_false() {
     widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def title\n    self[:title] || \"untitled\"\n  end\nend\n")
         .run_ruby(
-            r##"values = [" ", "　", " ", "​", "", "x", nil, " \t\n"]
+            r##"values = [" ", "\u3000", "\u00A0", "\u200B", "", "x", nil, " \t\n"]
 got = [values.map { |v| Widget.new(title: v).title? }, values.map { |v| Widget.new(title: v).name? }]
 want = [false, false, false, true, false, true, true, false]
 raise "predicate: #{got.inspect}" unless got == [want, want]
+"##,
+        )
+        .assert_passes();
+}
+
+/// A reader of the column's ivar answers what the uncast writer stored there, which its column's `?` reads as text, as
+/// `allow_blank:` does. (In Rails `@title` isn't the attribute, so the reader answers "untitled": the predicates agree,
+/// the reader's own answer doesn't; ActiveRecord 8.1.)
+#[test]
+fn a_columns_predicate_of_a_readers_uncast_value_reads_it_as_text() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def title\n    @title || \"untitled\"\n  end\nend\n")
+        .run_ruby(
+            r##"got = [5, 0, false, [], 1.5, nil].map { |v| w = Widget.new; w.title = v; [w.title?, w.name?] }
+raise "predicate: #{got.inspect}" unless got == [[true, true]] * 6
 "##,
         )
         .assert_passes();
@@ -624,4 +638,38 @@ fn a_models_own_list_method_receives_its_array() {
     )
     .run_ruby("got = Widget.report\nraise \"own: #{got.inspect}\" unless got == [[:a], [:b], :a]\n")
     .assert_passes();
+}
+
+/// A model's own instance method of a listed name receives the alias as written on its implicit receiver, Array or
+/// not; the model's constant calls the query, which names the column (ActiveRecord 8.1).
+#[test]
+fn a_models_own_instance_list_method_receives_the_alias_as_written() {
+    widgets(
+        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def pick(list)\n    list\n  end\n\n  def picked\n    [pick([:name, :qty]), pick(:name)]\n  end\n\n  def self.report\n    [new.picked, Widget.pick([:name]), Widget.pick(:name), Widget.order(:id).pick([:name, :qty])]\n  end\nend\n",
+    )
+    .run_ruby(
+        "Widget.create!(title: \"b\", qty: 2)\nWidget.create!(title: \"a\", qty: 1)\ngot = Widget.report\nraise \"own: #{got.inspect}\" unless got == [[[:name, :qty], :name], \"b\", \"b\", [\"b\", 2]]\n",
+    )
+    .assert_passes();
+}
+
+/// An association's scope lists its target's columns in an Array as a body does: `select` loads only those, by the
+/// alias or the column (ActiveRecord 8.1).
+#[test]
+fn an_association_scopes_column_list_is_listed_as_arguments() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  belongs_to :owner, optional: true\nend\n")
+        .write(
+            "app/models/owner.rb",
+            "class Owner < ApplicationRecord\n  has_many :widgets, -> { select([:id, :name, :owner_id]).order([:name]) }\n  has_many :plain_widgets, -> { select([:id, :title, :owner_id]).order([:title]) }, class_name: \"Widget\"\nend\n",
+        )
+        .run_ruby(
+            r##"o = Owner.create!(label: "o")
+Widget.create!(title: "b", qty: 2, owner_id: o.id)
+Widget.create!(title: "a", qty: 1, owner_id: o.id)
+o = Owner.find(o.id)
+got = [o.widgets.map(&:title), o.plain_widgets.map(&:title), o.widgets.map { |w| w.has_attribute?(:qty) }]
+raise "scope: #{got.inspect}" unless got == [["a", "b"], ["a", "b"], [false, false]]
+"##,
+        )
+        .assert_passes();
 }

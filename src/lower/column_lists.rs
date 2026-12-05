@@ -1,19 +1,17 @@
 //! `pluck([:title, :qty])`: Rails flattens a column call's Array argument into its arguments (`pluck`, `pick`,
 //! `select`, `group`, `order`, `reorder`), and the runtime's methods take the names one by one, so the Array's elements
 //! become the call's arguments. Only on a call proved to be the model's query: a receiverless call or `self` in a
-//! model's body, a constant naming a model, a relation, or an untyped chain link rooted on one; and not where the
-//! model writes a method of that name, which Ruby calls with the Array as written (a class method on its constant, a
-//! class or instance method on its implicit receiver, whose side the body doesn't say).
+//! model's body or in an association's scope (its target's), a constant naming a model, a relation, or an untyped
+//! chain link rooted on one; and not where the model writes a method of that name, which Ruby calls with the Array as
+//! written (a class method on its constant, a class or instance method on its implicit receiver, whose side the body
+//! doesn't say).
 
-use super::alias_attribute_keys::LISTS;
+use super::alias_attribute_keys::{LISTS, RELATIONS};
 use crate::app::App;
 use crate::det::HashSet;
 use crate::expr::{Expr, ExprNode};
 use crate::ident::ClassId;
 use crate::ty::Ty;
-
-/// Chain links that answer a relation of their receiver's model, through which an untyped link is rooted.
-const RELATIONS: &[&str] = &["where", "not", "rewhere", "order", "reorder", "select", "group", "all", "limit", "offset", "distinct"];
 
 struct Models {
     models: HashSet<ClassId>,
@@ -24,21 +22,11 @@ struct Models {
 pub fn apply_column_lists(app: &mut App) {
     let subclasses = super::sti_bases(app).into_keys().chain(super::plain_subclass_bases(app).into_keys());
     let models: HashSet<ClassId> = app.models.iter().map(|m| m.name.clone()).chain(subclasses).collect();
-    let methods = crate::analyze::SourceMethodIndex::new(app);
-    let mut own = HashSet::default();
-    for class in &models {
-        for &name in LISTS {
-            if methods.class_method(class, name) {
-                own.insert((class.clone(), name, false));
-            }
-            if methods.instance_method(class, name) {
-                own.insert((class.clone(), name, true));
-            }
-        }
-    }
+    let own = super::alias_attribute_keys::own_methods(app, &models, LISTS);
     let cx = Models { models, own };
     super::for_each_owned_hook_body(app, &mut |owner, body| flatten(body, owner, &cx));
     super::for_each_view_and_test_body(app, &mut |body| flatten(body, None, &cx));
+    super::for_each_association_scope(app, &mut |target, scope| flatten(scope, Some(target), &cx));
 }
 
 fn flatten(expr: &mut Expr, owner: Option<&ClassId>, cx: &Models) {

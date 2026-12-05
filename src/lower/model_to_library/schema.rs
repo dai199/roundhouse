@@ -1246,10 +1246,15 @@ fn synth_column_predicate(owner: &ClassId, col: &Column, own: Option<Ty>) -> Met
         // reader of the model's own, the `?` predicate reads the stored
         // text, not the `Time` reader. A reader's text, asked only on the
         // ruby family, is `blank?` as Rails reads it, whitespace alone
-        // included. The stored text, on every target, only compares with
-        // `""`: whitespace alone there still answers true, where Rails
-        // answers false.
-        Ty::Str if reads_own => and_bool(not_nil(), not(super::validations::whitespace(scalar_read(Ty::Str)))),
+        // included; `to_s` as `allow_blank:` reads it, since a reader of the
+        // column's ivar answers what the uncast writer stored there (`5`).
+        // The stored text, on every target, only compares with `""`:
+        // whitespace alone there still answers true, where Rails answers
+        // false.
+        Ty::Str if reads_own => {
+            let text = with_ty(no_arg_send(scalar_read(Ty::Str), "to_s"), Ty::Str);
+            and_bool(not_nil(), not(super::validations::whitespace(text)))
+        }
         Ty::Str => and_bool(
             not_nil(),
             bool_send(scalar_read(Ty::Str), "!=", lit_str(String::new())),

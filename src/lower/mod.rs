@@ -1706,6 +1706,24 @@ pub(crate) fn for_each_view_and_test_body_ref(app: &crate::App, f: &mut impl FnM
     forwarding_roots!(app, f, iter, as_ref);
 }
 
+/// Each association's scope (`has_many :widgets, -> { order(:name) }`), with its target: Rails evaluates the scope on
+/// the target's relation.
+fn for_each_association_scope(app: &mut crate::App, f: &mut impl FnMut(&crate::ident::ClassId, &mut crate::expr::Expr)) {
+    use crate::dialect::{Association, ModelBodyItem};
+    for item in app.models.iter_mut().flat_map(|model| &mut model.body) {
+        if let ModelBodyItem::Association {
+            assoc:
+                Association::BelongsTo { target, scope: Some(scope), .. }
+                | Association::HasMany { target, scope: Some(scope), .. }
+                | Association::HasOne { target, scope: Some(scope), .. },
+            ..
+        } = item
+        {
+            f(target, scope);
+        }
+    }
+}
+
 /// Mutable twin of [`for_each_emit_body_ref`]. The two must walk the same
 /// roots: a rewrite that sees only one of them leaves the other copy to emit.
 pub(crate) fn for_each_emit_body(app: &mut crate::App, f: &mut impl FnMut(&mut crate::expr::Expr)) {
