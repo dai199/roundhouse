@@ -92,6 +92,44 @@ raise "report: #{got.inspect}" unless got == [["b", "i", "z"], 2, 5, 2, 1, 2]
     .assert_passes();
 }
 
+/// The alias names its column in the rows of the other inserts and upserts, and as a counter's name.
+#[test]
+fn an_alias_names_its_column_in_an_insert_an_upsert_and_a_counter() {
+    widgets(
+        r##"class Widget < ApplicationRecord
+  alias_attribute :name, :title
+  alias_attribute :amount, :qty
+
+  def self.report
+    insert_all!([{ name: "a", amount: 1 }])
+    insert({ name: "b", amount: 1 })
+    insert!({ name: "c", amount: 1 })
+    upsert({ id: find_by(title: "a").id, name: "a2", amount: 1 })
+    upsert_all([{ name: "d", amount: 4 }])
+    increment_counter(:amount, find_by(title: "b").id)
+    decrement_counter(:amount, find_by(title: "c").id, by: 2)
+    [order(:id).pluck(:title), order(:id).pluck(:qty)]
+  end
+end
+"##,
+    )
+    .run_ruby(
+        r##"got = Widget.report
+raise "report: #{got.inspect}" unless got == [["a2", "b", "c", "d"], [1, 2, -1, 4]]
+"##,
+    )
+    .assert_passes();
+}
+
+/// An insert's or upsert's `unique_by:`, `update_only:` or `returning:` naming an alias is reported: its column isn't
+/// put in its place.
+#[test]
+fn an_alias_in_an_upserts_options_is_an_error() {
+    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.put\n    upsert_all([{ name: \"a\" }], update_only: [:name])\n  end\nend\n")
+        .check_errors();
+    assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
+}
+
 /// A String names the attribute as a Symbol does, as a condition's key and as a column argument; `order`'s String is
 /// SQL text, but its Hash key is a name.
 #[test]

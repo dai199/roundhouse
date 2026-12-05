@@ -27,7 +27,11 @@
 //! A condition's key nested under a table's (`where(owners: { tag: … })`)
 //! is renamed on the model that key names, as Rails' `associated_table`
 //! resolves it: the receiver's association, else its own table. Rows of
-//! `insert_all` are Hashes whose keys are names too.
+//! `insert_all`, `upsert_all` and their kin are Hashes whose keys are names
+//! too, and a counter (`increment_counter(:amount, id)`) is named by one. An
+//! alias in an insert's or upsert's `unique_by:`, `update_only:` or
+//! `returning:` is reported: Rails resolves it there too, and it stays as
+//! written.
 
 use crate::app::App;
 use crate::det::{HashMap, HashSet};
@@ -47,7 +51,13 @@ const CONDITIONS: &[&str] = &[
 /// Writes whose Hash arguments' keys name attributes; a Hash under one is its value.
 const WRITES: &[&str] = &["update_columns", "update_all", "update_counters"];
 /// Calls whose Array arguments are rows, each Hash's keys naming attributes.
-const ROWS: &[&str] = &["insert_all"];
+const ROWS: &[&str] = &["insert_all", "insert_all!", "upsert_all"];
+/// Calls whose first argument is a row.
+const ROW: &[&str] = &["insert", "insert!", "upsert"];
+/// Class calls whose first argument names an attribute.
+const COUNTERS: &[&str] = &["increment_counter", "decrement_counter"];
+/// The options of a row write that name attributes, which aren't renamed.
+const ROW_OPTIONS: &[&str] = &["unique_by", "update_only", "returning"];
 /// Calls whose Symbol arguments name attributes, and whose Hash arguments' keys do (`order(name: :desc)`).
 const COLUMNS: &[&str] = &[
     "order", "reorder", "pluck", "pick", "select", "group", "minimum", "maximum", "sum", "average", "count",
@@ -141,9 +151,9 @@ impl Aliases {
             .keys()
             .map(|class| {
                 let class_side =
-                    CONDITIONS.iter().chain(WRITES).chain(ROWS).chain(COLUMNS).filter(|name| methods.class_method(class, name));
-                let instance_side = ATTRIBUTE.iter().filter(|name| methods.instance_method(class, name));
-                (class.clone(), class_side.chain(instance_side).copied().collect())
+                    [CONDITIONS, WRITES, ROWS, ROW, COUNTERS, COLUMNS].concat().into_iter().filter(|name| methods.class_method(class, name));
+                let instance_side = ATTRIBUTE.iter().copied().filter(|name| methods.instance_method(class, name));
+                (class.clone(), class_side.chain(instance_side).collect())
             })
             .collect();
         Some(Aliases { of: out, tables, bases, own_calls })
@@ -196,29 +206,22 @@ pub fn apply_alias_attribute_keys(app: &mut App) {
 /// can't place on a model.
 pub(crate) fn unresolved(app: &App) -> Vec<Diagnostic> {
     let Some(aliases) = Aliases::of(app) else { return Vec::new() };
-    let mut spans = Vec::new();
-    super::for_each_owned_hook_body_ref(app, &mut |owner, body| survey(body, owner, &aliases, &mut spans));
-    super::for_each_view_and_test_body_ref(app, &mut |body| survey(body, None, &aliases, &mut spans));
+    let mut sites = Vec::new();
+    super::for_each_owned_hook_body_ref(app, &mut |owner, body| survey(body, owner, &aliases, &mut sites));
+    super::for_each_view_and_test_body_ref(app, &mut |body| survey(body, None, &aliases, &mut sites));
     for assoc in app.models.iter().flat_map(|m| m.associations()) {
         if let Association::BelongsTo { target, scope: Some(scope), .. }
         | Association::HasMany { target, scope: Some(scope), .. }
         | Association::HasOne { target, scope: Some(scope), .. } = assoc
         {
-            survey(scope, Some(target), &aliases, &mut spans);
+            survey(scope, Some(target), &aliases, &mut sites);
         }
     }
     let mut seen = HashSet::default();
-    spans
+    sites
         .into_iter()
-        .filter(|span| seen.insert(*span))
-        .map(|span| {
-            Diagnostic::unsupported(
-                span,
-                None,
-                "alias_attribute",
-                "an attribute alias named here on a receiver whose model isn't known, so its column can't be put in its place",
-            )
-        })
+        .filter(|(span, _)| seen.insert(*span))
+        .map(|(span, why)| Diagnostic::unsupported(span, None, "alias_attribute", why))
         .collect()
 }
 
@@ -234,7 +237,8 @@ struct Named {
 
 /// Each attribute name a call's arguments give, when the call is one of the lists.
 fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
-    let (conditions, columns, attribute) = (CONDITIONS.contains(&method), COLUMNS.contains(&method), ATTRIBUTE.contains(&method));
+    let (conditions, columns) = (CONDITIONS.contains(&method), COLUMNS.contains(&method));
+    let first_names = ATTRIBUTE.contains(&method) || COUNTERS.contains(&method);
     let keyed = conditions || columns || WRITES.contains(&method);
     let sql = matches!(method, "order" | "reorder");
     let mut out = Vec::new();
@@ -248,8 +252,9 @@ fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
                     }
                 }
             }
+            ExprNode::Hash { entries, .. } if arg == 0 && ROW.contains(&method) => keys(entries, arg, None, false, &mut out),
             ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
-            _ if columns || (attribute && arg == 0) => {
+            _ if columns || (first_names && arg == 0) => {
                 out.extend(interned_name(expr).map(|name| Named { arg, row: None, entry: None, nested: None, name }));
             }
             _ => {}
@@ -343,7 +348,7 @@ fn rename(expr: &mut Expr, owner: Option<&ClassId>, aliases: &Aliases) {
     }
 }
 
-fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &mut Vec<Span>) {
+fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &mut Vec<(Span, &'static str)>) {
     expr.node.for_each_child(&mut |c| survey(c, owner, aliases, unresolved));
     let unknown = match site(expr, owner, aliases) {
         Some((_, Receiver::Unknown)) => true,
@@ -351,8 +356,37 @@ fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &
         _ => false,
     };
     if unknown {
-        unresolved.push(expr.span);
+        unresolved.push((
+            expr.span,
+            "an attribute alias named here on a receiver whose model isn't known, so its column can't be put in its place",
+        ));
+    } else if row_options_name_an_alias(expr, aliases) {
+        unresolved.push((
+            expr.span,
+            "an attribute alias named in an insert's or upsert's `unique_by:`, `update_only:` or `returning:`, which isn't put in its column's place",
+        ));
     }
+}
+
+/// A row write's `unique_by:`, `update_only:` or `returning:` naming a declared alias: a name, or a list of them
+/// (`returning:`'s String is SQL).
+fn row_options_name_an_alias(expr: &Expr, aliases: &Aliases) -> bool {
+    let ExprNode::Send { method, args, .. } = &*expr.node else { return false };
+    if !ROWS.contains(&method.as_str()) && !ROW.contains(&method.as_str()) {
+        return false;
+    }
+    let names_an_alias = |e: &Expr| interned_name(e).is_some_and(|name| aliases.any(&name));
+    args.iter().skip(1).any(|arg| {
+        let ExprNode::Hash { entries, .. } = &*arg.node else { return false };
+        entries.iter().any(|(key, value)| {
+            interned_name(key).is_some_and(|key| ROW_OPTIONS.contains(&key.as_str()))
+                && match &*value.node {
+                    ExprNode::Array { elements, .. } => elements.iter().any(names_an_alias),
+                    ExprNode::Lit { value: Literal::Str { .. } } => false,
+                    _ => names_an_alias(value),
+                }
+        })
+    })
 }
 
 /// What a call on `recv` is made on.
