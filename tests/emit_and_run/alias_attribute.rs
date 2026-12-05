@@ -469,18 +469,15 @@ fn an_alias_in_an_array_names_its_column() {
   end
 end
 "##;
-    widgets(model)
-        .run_ruby(
-            r##"Widget.create!(name: "b")
+    let run = widgets(model).run_ruby(
+        r##"Widget.create!(name: "b")
 Widget.create!(name: "a")
 got = Widget.report
 raise "report: #{got.inspect}" unless got == [["a", "b"], ["b", "a"], ["a", "b"]]
 "##,
-        )
-        .assert_passes();
-    let (tree, errors) = widgets(model).emit(BuildTarget::Ruby);
-    assert!(errors.is_empty(), "{errors:#?}");
-    let source = std::fs::read_to_string(tree.join("app/models/widget.rb")).unwrap();
+    );
+    run.assert_passes();
+    let source = std::fs::read_to_string(run.emitted.join("app/models/widget.rb")).unwrap();
     let listed = &source[source.find("def self.listed").unwrap()..];
     let listed = &listed[..listed.find("\n  end\n").unwrap()];
     assert!(listed.matches("title").count() == 5 && !listed.contains("name"), "{listed}");

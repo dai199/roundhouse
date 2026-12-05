@@ -198,7 +198,7 @@ fn push_reset_token_methods(methods: &mut Vec<MethodDef>, model: &Model, attr: &
     // Rails' token reads `<attr>_salt`, which reads `public_send("<attr>_digest")` on the record minting it and on the
     // one a finder loads: the record's reader, here on both sides, so a digest an alias keeps is read past a reader
     // the model writes for its column, as Rails' alias reads it.
-    let digest = Symbol::from(format!("{}_digest", attr.as_str()));
+    let digest = format!("{}_digest", attr.as_str());
     let purpose = format!("{}\\n{}_reset\\n{}", model.name.0.as_str(), attr.as_str(), RESET_TOKEN_TTL);
     let self_ty = Ty::Class { id: model.name.clone(), args: vec![].into() };
     let token_for = || sp_expr(ExprNode::Const {
@@ -206,8 +206,10 @@ fn push_reset_token_methods(methods: &mut Vec<MethodDef>, model: &Model, attr: &
     });
     let purpose_lit = || sp_expr(ExprNode::Lit { value: Literal::Str { value: purpose.clone() } });
     let var = |name: &str| sp_expr(ExprNode::Var { id: VarId(0), name: Symbol::from(name) });
-    // `[id, digest salt tail]` as JSON, for the record `id`/`digest` name.
-    let data_of = |id: Expr, digest: Expr| send(Some(token_for()), "secure_password_data", vec![id, digest]);
+    // `[id, digest salt tail]` as JSON, of the record `recv` names.
+    let data_of = |recv: Expr| {
+        send(Some(token_for()), "secure_password_data", vec![send(Some(recv.clone()), "id", vec![]), send(Some(recv), &digest, vec![])])
+    };
 
     // def password_reset_token
     //   ActiveRecord::TokenFor.generate(ActiveRecord::TokenFor
@@ -216,7 +218,7 @@ fn push_reset_token_methods(methods: &mut Vec<MethodDef>, model: &Model, attr: &
         Some(token_for()),
         "generate",
         vec![
-            data_of(send(Some(sp_expr(ExprNode::SelfRef)), "id", vec![]), send(Some(sp_expr(ExprNode::SelfRef)), digest.as_str(), vec![])),
+            data_of(sp_expr(ExprNode::SelfRef)),
             purpose_lit(),
             sp_expr(ExprNode::Lit { value: Literal::Int { value: RESET_TOKEN_TTL } }),
         ],
@@ -256,14 +258,7 @@ fn push_reset_token_methods(methods: &mut Vec<MethodDef>, model: &Model, attr: &
     let verify = || assign("data", send(Some(token_for()), "verified_data", vec![var("token"), purpose_lit()]));
     let id_of_data = || send(Some(token_for()), "data_id", vec![var("data")]);
     // The record still carries the salt the token was minted under.
-    let still_matches = || send(
-        Some(data_of(
-            send(Some(var("record")), "id", vec![]),
-            send(Some(var("record")), digest.as_str(), vec![]),
-        )),
-        "==",
-        vec![var("data")],
-    );
+    let still_matches = || send(Some(data_of(var("record"))), "==", vec![var("data")]);
     let nil = || sp_expr(ExprNode::Lit { value: Literal::Nil });
     let invalid = || sp_expr(ExprNode::Raise {
         value: sp_expr(ExprNode::Const {

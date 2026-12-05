@@ -60,12 +60,11 @@ const ROW: &[&str] = &["insert", "insert!", "upsert"];
 const COUNTERS: &[&str] = &["increment_counter", "decrement_counter"];
 /// The options of a row write that name attributes, which aren't renamed.
 const ROW_OPTIONS: &[&str] = &["unique_by", "update_only", "returning"];
-/// Calls whose Symbol arguments name attributes, and whose Hash arguments' keys do (`order(name: :desc)`).
-const COLUMNS: &[&str] = &[
-    "order", "reorder", "pluck", "pick", "select", "group", "minimum", "maximum", "sum", "average", "count",
-];
-/// The column calls that flatten an Array argument into their arguments (`order([:name])`); a calculation doesn't.
+/// Calls whose Symbol arguments name attributes, and whose Hash arguments' keys do (`order(name: :desc)`), and that
+/// flatten an Array argument into their arguments (`order([:name])`).
 const LISTS: &[&str] = &["order", "reorder", "pluck", "pick", "select", "group"];
+/// Calls whose arguments name attributes as a list's do, but that don't flatten an Array.
+const CALCULATIONS: &[&str] = &["minimum", "maximum", "sum", "average", "count"];
 /// Chain links that answer a relation of their receiver's model.
 const RELATIONS: &[&str] = &[
     "where", "not", "rewhere", "order", "reorder", "select", "group", "all", "limit", "offset", "distinct", "unscope",
@@ -158,7 +157,7 @@ impl Aliases {
             .keys()
             .map(|class| {
                 let class_side =
-                    [CONDITIONS, WRITES, ROWS, ROW, COUNTERS, COLUMNS].concat().into_iter().filter(|name| methods.class_method(class, name));
+                    [CONDITIONS, WRITES, ROWS, ROW, COUNTERS, LISTS, CALCULATIONS].concat().into_iter().filter(|name| methods.class_method(class, name));
                 let instance_side = ATTRIBUTE.iter().copied().filter(|name| methods.instance_method(class, name));
                 (class.clone(), class_side.chain(instance_side).collect())
             })
@@ -245,36 +244,36 @@ struct Named {
 
 /// Each attribute name a call's arguments give, when the call is one of the lists.
 fn attribute_names(method: &str, args: &[Expr]) -> Vec<Named> {
-    let (conditions, columns) = (CONDITIONS.contains(&method), COLUMNS.contains(&method));
+    let lists = LISTS.contains(&method);
+    let (conditions, columns) = (CONDITIONS.contains(&method), lists || CALCULATIONS.contains(&method));
     let first_names = ATTRIBUTE.contains(&method) || COUNTERS.contains(&method);
     let keyed = conditions || columns || WRITES.contains(&method);
     let sql = matches!(method, "order" | "reorder");
     let mut out = Vec::new();
     for (arg, expr) in args.iter().enumerate() {
-        match &*expr.node {
-            ExprNode::Hash { entries, .. } if keyed => keys(entries, arg, None, conditions, &mut out),
-            ExprNode::Array { elements, .. } if ROWS.contains(&method) => {
-                for (row, element) in elements.iter().enumerate() {
-                    if let ExprNode::Hash { entries, .. } = &*element.node {
-                        keys(entries, arg, Some(row), false, &mut out);
+        // A list's Array argument is flattened into its elements, each named as an argument is.
+        let (listed, flattened) = match &*expr.node {
+            ExprNode::Array { elements, .. } if lists => (elements.as_slice(), true),
+            _ => (std::slice::from_ref(expr), false),
+        };
+        for (at, expr) in listed.iter().enumerate() {
+            let row = flattened.then_some(at);
+            match &*expr.node {
+                ExprNode::Hash { entries, .. } if keyed => keys(entries, arg, row, conditions, &mut out),
+                ExprNode::Array { elements, .. } if ROWS.contains(&method) => {
+                    for (row, element) in elements.iter().enumerate() {
+                        if let ExprNode::Hash { entries, .. } = &*element.node {
+                            keys(entries, arg, Some(row), false, &mut out);
+                        }
                     }
                 }
-            }
-            ExprNode::Hash { entries, .. } if arg == 0 && ROW.contains(&method) => keys(entries, arg, None, false, &mut out),
-            ExprNode::Array { elements, .. } if LISTS.contains(&method) => {
-                for (row, element) in elements.iter().enumerate() {
-                    match &*element.node {
-                        ExprNode::Hash { entries, .. } => keys(entries, arg, Some(row), false, &mut out),
-                        ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
-                        _ => out.extend(interned_name(element).map(|name| Named { arg, row: Some(row), entry: None, nested: None, name })),
-                    }
+                ExprNode::Hash { entries, .. } if arg == 0 && ROW.contains(&method) => keys(entries, arg, None, false, &mut out),
+                ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
+                _ if columns || (first_names && arg == 0) => {
+                    out.extend(interned_name(expr).map(|name| Named { arg, row, entry: None, nested: None, name }));
                 }
+                _ => {}
             }
-            ExprNode::Lit { value: Literal::Str { .. } } if sql => {}
-            _ if columns || (first_names && arg == 0) => {
-                out.extend(interned_name(expr).map(|name| Named { arg, row: None, entry: None, nested: None, name }));
-            }
-            _ => {}
         }
     }
     out
@@ -410,14 +409,13 @@ fn row_options_name_an_alias(expr: &Expr, owner: Option<&ClassId>, aliases: &Ali
     args.iter().skip(1).any(|arg| {
         let ExprNode::Hash { entries, .. } = &*arg.node else { return false };
         entries.iter().any(|(key, value)| {
-            interned_name(key).is_some_and(|key| {
-                ROW_OPTIONS.contains(&key.as_str())
-                    && match &*value.node {
-                        ExprNode::Array { elements, .. } => elements.iter().any(names_an_alias),
-                        ExprNode::Lit { value: Literal::Str { .. } } if key.as_str() == "returning" => false,
-                        _ => names_an_alias(value),
-                    }
-            })
+            let Some(key) = interned_name(key) else { return false };
+            ROW_OPTIONS.contains(&key.as_str())
+                && match &*value.node {
+                    ExprNode::Array { elements, .. } => elements.iter().any(names_an_alias),
+                    ExprNode::Lit { value: Literal::Str { .. } } if key.as_str() == "returning" => false,
+                    _ => names_an_alias(value),
+                }
         })
     })
 }
@@ -454,7 +452,7 @@ fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> 
         {
             model_of(inner.as_ref(), owner, aliases)
         }
-        _ => typed,
+        _ => Receiver::Unknown,
     }
 }
 
