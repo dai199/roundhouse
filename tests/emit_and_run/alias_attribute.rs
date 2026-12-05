@@ -614,3 +614,14 @@ raise "predicate: #{got.inspect}" unless got == [want, want]
         )
         .assert_passes();
 }
+
+/// A model's own method of a listed name receives its Array as written: Ruby calls it, not the query (a class method
+/// on the model's constant or implicit receiver, an instance method on the record's).
+#[test]
+fn a_models_own_list_method_receives_its_array() {
+    widgets(
+        "class Widget < ApplicationRecord\n  def self.pluck(cols)\n    cols\n  end\n\n  def self.report\n    [Widget.pluck([:a]), pluck([:b]), new.first_of]\n  end\n\n  def pick(list)\n    list.first\n  end\n\n  def first_of\n    pick([:a, :b])\n  end\nend\n",
+    )
+    .run_ruby("got = Widget.report\nraise \"own: #{got.inspect}\" unless got == [[:a], [:b], :a]\n")
+    .assert_passes();
+}

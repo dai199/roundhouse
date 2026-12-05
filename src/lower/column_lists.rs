@@ -2,7 +2,8 @@
 //! `select`, `group`, `order`, `reorder`), and the runtime's methods take the names one by one, so the Array's elements
 //! become the call's arguments. Only on a call proved to be the model's query: a receiverless call or `self` in a
 //! model's body, a constant naming a model, a relation, or an untyped chain link rooted on one; and not where the
-//! model writes a class method of that name, which Ruby calls with the Array as written.
+//! model writes a method of that name, which Ruby calls with the Array as written (a class method on its constant, a
+//! class or instance method on its implicit receiver, whose side the body doesn't say).
 
 use crate::app::App;
 use crate::det::HashSet;
@@ -16,8 +17,8 @@ const RELATIONS: &[&str] = &["where", "not", "rewhere", "order", "reorder", "sel
 
 struct Models {
     models: HashSet<ClassId>,
-    /// The listed class methods a model writes (or inherits from one that does).
-    own: HashSet<(ClassId, &'static str)>,
+    /// The listed methods a model writes (or inherits from one that does), and whether each is an instance method.
+    own: HashSet<(ClassId, &'static str, bool)>,
 }
 
 pub fn apply_column_lists(app: &mut App) {
@@ -26,7 +27,10 @@ pub fn apply_column_lists(app: &mut App) {
     let methods = crate::analyze::SourceMethodIndex::new(app);
     let own = models
         .iter()
-        .flat_map(|class| LISTS.iter().filter(|name| methods.class_method(class, name)).map(|name| (class.clone(), *name)))
+        .flat_map(|class| LISTS.iter().flat_map(move |name| [(class.clone(), *name, false), (class.clone(), *name, true)]))
+        .filter(|(class, name, instance)| {
+            if *instance { methods.instance_method(class, name) } else { methods.class_method(class, name) }
+        })
         .collect();
     let cx = Models { models, own };
     super::for_each_owned_hook_body(app, &mut |owner, body| flatten(body, owner, &cx));
@@ -54,11 +58,15 @@ fn flatten(expr: &mut Expr, owner: Option<&ClassId>, cx: &Models) {
 
 /// Whether `method` on `recv` is the model's query method.
 fn on_model(recv: Option<&Expr>, owner: Option<&ClassId>, method: &str, cx: &Models) -> bool {
-    let model = |class: &ClassId| cx.models.contains(class) && !cx.own.contains(&(class.clone(), method));
-    let Some(recv) = recv else { return owner.is_some_and(model) };
+    let own = |class: &ClassId, instance: bool| cx.own.contains(&(class.clone(), method, instance));
+    let implicit = || owner.is_some_and(|class| cx.models.contains(class) && !own(class, false) && !own(class, true));
+    let Some(recv) = recv else { return implicit() };
     match (&*recv.node, recv.ty.as_ref()) {
-        (ExprNode::SelfRef, _) => owner.is_some_and(model),
-        (ExprNode::Const { path }, _) => model(&crate::analyze::mixin_path_id(path)),
+        (ExprNode::SelfRef, _) => implicit(),
+        (ExprNode::Const { path }, _) => {
+            let class = crate::analyze::mixin_path_id(path);
+            cx.models.contains(&class) && !own(&class, false)
+        }
         (_, Some(Ty::Relation { .. })) => true,
         (ExprNode::Send { recv: inner, method: link, .. }, None | Some(Ty::Untyped | Ty::Var { .. }))
             if RELATIONS.contains(&link.as_str()) =>
