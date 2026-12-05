@@ -582,3 +582,17 @@ raise "predicate: #{got.inspect}" unless got == [false, false, 2, true, true, 2,
     )
     .assert_passes();
 }
+
+/// A reader that may answer text or `false` has no one cast for its answer, so its column's `?` keeps the stored
+/// value's: `false` is no blank text, nor text a zero (ActiveRecord 8.1).
+#[test]
+fn a_columns_predicate_of_a_mixed_reader_reads_the_stored_value() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def title\n    self[:title] || false\n  end\nend\n")
+        .run_ruby(
+            r##"values = [nil, "", "x"]
+got = [values.map { |v| Widget.new(title: v).title? }, values.map { |v| Widget.new(title: v).name? }]
+raise "predicate: #{got.inspect}" unless got == [[false, false, true], [false, false, true]]
+"##,
+        )
+        .assert_passes();
+}

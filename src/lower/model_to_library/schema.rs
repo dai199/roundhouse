@@ -1282,7 +1282,8 @@ fn synth_column_predicate(owner: &ClassId, col: &Column, own: Option<Ty>) -> Met
 
 /// What the model's own reader of `col` answers (its last `def`): its declared return, or the types the analyzer
 /// gave each of its value tails ([`crate::analyze::value_tails`]; the body's own type isn't kept past analysis). None
-/// where any arm of that answer is untyped, or where a `return` may answer something else.
+/// where a `return` may answer something else, or where the answer, nil aside, isn't one type the predicate casts
+/// (Boolean, Integer, Float or String): an untyped arm, or a union such as `String | false`, has no one cast.
 fn own_reader_ty(model: &Model, col: &Column) -> Option<Ty> {
     let reader = model.methods().filter(|m| m.name == col.name && m.receiver == MethodReceiver::Instance).last()?;
     let ty = match &reader.signature {
@@ -1292,7 +1293,7 @@ fn own_reader_ty(model: &Model, col: &Column) -> Option<Ty> {
             .into_iter()
             .try_fold(Ty::Bottom, |ty, tail| Some(crate::analyze::union_of(ty, tail.ty.clone()?)))?,
     };
-    (!ty.has_unknown_arm()).then_some(ty)
+    matches!(ty.clone().strip_nil(), Ty::Bool | Ty::Int | Ty::Float | Ty::Str).then_some(ty)
 }
 
 /// `self`, typed as the model's instance.
