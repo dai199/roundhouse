@@ -15,8 +15,8 @@
 //! - the receiver of a chain link whose own type isn't known
 //!   (`where.not(name: …)`), by the chain's root.
 //!
-//! A call the model writes itself (`def self.where`, or `def pick` on a record or an implicit receiver) is Ruby's to
-//! make, and gets the alias as written.
+//! A call the model writes itself (`def self.where`, or `def pick` on an implicit receiver) is Ruby's to make, and gets
+//! the alias as written.
 //!
 //! A Symbol or a String names the attribute alike, as a Hash key or as an
 //! argument, except a String in `order`/`reorder`, which is SQL text there.
@@ -85,8 +85,9 @@ struct Aliases {
     /// The classes a model inherits from that lack some of its aliases (`ApplicationRecord`), and those names: an
     /// instance of one may be that model.
     bases: HashMap<ClassId, HashSet<Symbol>>,
-    /// The listed calls each model writes itself (`def self.where`, `def [](name)`), and whether each is an instance
-    /// method: Ruby calls those, which receive the alias as written.
+    /// The listed calls each model writes itself, and whether each is an instance method: its class methods
+    /// (`def self.where`), and its instance methods of an attribute or list call (`def [](name)`, `def pick(list)`).
+    /// Ruby calls those, which receive the alias as written.
     own_calls: HashSet<(ClassId, &'static str, bool)>,
 }
 
@@ -153,7 +154,12 @@ impl Aliases {
                 }
             }
         }
-        let own_calls = own_methods(app, out.keys(), &[CONDITIONS, WRITES, ROWS, ROW, COUNTERS, LISTS, CALCULATIONS, ATTRIBUTE].concat());
+        let own_calls = own_methods(app, out.keys(), &[CONDITIONS, WRITES, ROWS, ROW, COUNTERS, LISTS, CALCULATIONS, ATTRIBUTE].concat())
+            .into_iter()
+            .filter(|&(_, name, instance)| {
+                if instance { ATTRIBUTE.contains(&name) || LISTS.contains(&name) } else { !ATTRIBUTE.contains(&name) }
+            })
+            .collect();
         Some(Aliases { of: out, tables, bases, own_calls })
     }
 
@@ -311,12 +317,12 @@ fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<
         return None;
     }
     let on = model_of(recv.as_ref(), owner, aliases);
-    // Ruby reaches the model's own method on its constant (a class method), on a record (an instance method), or on
-    // `self` or an implicit receiver (either, as the body doesn't say which); a relation's `where` is `Relation#where`.
+    // Ruby reaches the model's own method on its constant (a class method), on `self` or an implicit receiver (either,
+    // as the body doesn't say which) or, for `[]` and the like, on a record; a relation's `where` is `Relation#where`.
     let sides: &[bool] = match recv.as_ref().map(|r| (&*r.node, r.ty.as_ref())) {
         None | Some((ExprNode::SelfRef, _)) => &[false, true],
         Some((ExprNode::Const { .. }, _)) => &[false],
-        Some((_, Some(Ty::Class { .. }))) => &[true],
+        Some((_, Some(Ty::Class { .. }))) if ATTRIBUTE.contains(&method.as_str()) => &[true],
         Some(_) => &[],
     };
     if let Receiver::Model(model) | Receiver::Base(model) = &on
