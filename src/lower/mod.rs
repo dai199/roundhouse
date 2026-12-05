@@ -77,6 +77,7 @@ mod system_exception;
 mod case_class_narrow;
 pub(crate) mod reset_counters;
 pub(crate) mod alias_attribute_keys;
+mod column_lists;
 mod perform_all_later;
 pub mod authenticate_by;
 pub mod group_count;
@@ -359,6 +360,9 @@ const POST_ANALYZE_PASS_ORDER: &[(&str, &[&str])] = &[
     // `alias_attribute :name, :title`: the alias in a condition, an order, a pluck or `self[:name]` becomes its
     // column before any pass reads a key as one.
     ("alias_attribute_keys", &["defined_const_fold"]),
+    // `pluck([:title, :qty])` → `pluck(:title, :qty)`, as Rails flattens a column list: after the alias pass names
+    // each element's column, before any pass reads the call's names.
+    ("column_lists", &["alias_attribute_keys"]),
     // A call whose argument is Ruby's NameError raises there: after the fold, which may leave such a read live.
     ("diverging_args", &["defined_const_fold"]),
     // Deletes every class extending a Rails base the runtime does not
@@ -891,6 +895,8 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("defined_const_fold");
     alias_attribute_keys::apply_alias_attribute_keys(app);
     ran!("alias_attribute_keys");
+    column_lists::apply_column_lists(app);
+    ran!("column_lists");
     diverging_args::apply(app);
     ran!("diverging_args");
     let mut diags = unported_rails_subclasses::apply_unported_rails_subclass_drop(app);

@@ -452,35 +452,57 @@ raise "split: #{got.inspect}" unless got == [["n", nil, "n"], [["t"], [nil, "m"]
     .assert_passes();
 }
 
-/// A column call's Array argument lists names as its arguments do: a Symbol or String names the attribute (a String
-/// in `order` is SQL), and a Hash's keys do. The runtime runs an `order` or `reorder` of one; the other calls' are
-/// checked in the emitted source.
+/// A column call's Array argument lists names as its arguments do, and Rails flattens it into them: a Symbol or String
+/// names the attribute (a String in `order` is SQL), and a Hash's keys do. On the model's implicit receiver, its
+/// constant and a chain, as `pluck`, `pick`, `select`, `group` and `order` alike.
 #[test]
 fn an_alias_in_an_array_names_its_column() {
-    let model = r##"class Widget < ApplicationRecord
+    widgets(
+        r##"class Widget < ApplicationRecord
   alias_attribute :name, :title
+  alias_attribute :amount, :qty
 
   def self.report
     [order([:name]).map(&:title), order([{ name: :desc }]).map(&:title), order(:id).reorder([:name]).map(&:title)]
   end
 
   def self.listed
-    [pluck([:name]), pluck(["name"]), pick([:name]), select([:name]).to_a, group([:name]).count]
+    [pluck([:name, :amount]).sort, pluck(["name"]).sort, pick([:name]), select([:name]).map(&:title).sort, group([:name]).count]
+  end
+
+  def self.chained
+    [Widget.all.pluck([:name]).sort, Widget.order(:id).pluck(:qty, [:name]), Widget.order(:id).pick([:name, :amount]),
+     Widget.pluck([:title]).sort, Widget.order(:id).pick([:title]), Widget.select([:title]).map(&:title).sort, Widget.group([:title]).count]
   end
 end
-"##;
-    let run = widgets(model).run_ruby(
-        r##"Widget.create!(name: "b")
-Widget.create!(name: "a")
-got = Widget.report
-raise "report: #{got.inspect}" unless got == [["a", "b"], ["b", "a"], ["a", "b"]]
 "##,
-    );
-    run.assert_passes();
-    let source = std::fs::read_to_string(run.emitted.join("app/models/widget.rb")).unwrap();
-    let listed = &source[source.find("def self.listed").unwrap()..];
-    let listed = &listed[..listed.find("\n  end\n").unwrap()];
-    assert!(listed.matches("title").count() == 5 && !listed.contains("name"), "{listed}");
+    )
+    .run_ruby(
+        r##"Widget.create!(name: "b", amount: 2)
+Widget.create!(name: "a", amount: 1)
+got = [Widget.report, Widget.listed, Widget.chained]
+want = [[["a", "b"], ["b", "a"], ["a", "b"]], [[["a", 1], ["b", 2]], ["a", "b"], "b", ["a", "b"], { "a" => 1, "b" => 1 }],
+  [["a", "b"], [[2, "b"], [1, "a"]], ["b", 2], ["a", "b"], "b", ["a", "b"], { "a" => 1, "b" => 1 }]]
+raise "lists: #{got.inspect}" unless got == want
+"##,
+    )
+    .assert_passes();
+}
+
+/// The same lists of a model's own columns, in an app without an alias.
+#[test]
+fn a_column_in_an_array_is_listed_as_an_argument() {
+    widgets(
+        "class Widget < ApplicationRecord\n  def self.listed\n    [pluck([:title]).sort, Widget.all.pluck([:title]).sort, Widget.order(:id).pluck([:title, :qty]), Widget.order(:id).pick([:title]), select([:title]).map(&:title).sort, group([:title]).count]\n  end\nend\n",
+    )
+    .run_ruby(
+        r##"Widget.create!(title: "b", qty: 2)
+Widget.create!(title: "a", qty: 1)
+got = Widget.listed
+raise "lists: #{got.inspect}" unless got == [["a", "b"], ["a", "b"], [["b", 2], ["a", 1]], "b", ["a", "b"], { "a" => 1, "b" => 1 }]
+"##,
+    )
+    .assert_passes();
 }
 
 /// A Hash the model's own method answers is no relation, though the method is named like a link of one (`group`): its
