@@ -178,3 +178,23 @@ fn a_class_held_in_a_parameter_mints_through_rails_generator() {
         .run_test("test/models/article_test.rb")
         .assert_passes();
 }
+
+/// Ruby ignores a block on the call: the length still moves to the
+/// argument, and the block stays where it was written (Rails 8.1: 32
+/// characters).
+#[test]
+fn a_block_on_the_call_leaves_the_length_to_move() {
+    let (failures, src) = lowered(
+        "  def self.fresh_secret\n    OauthApplication.generate_unique_secure_token(length: 32) { \"ignored\" }\n  end\n",
+    );
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(src.contains("OauthApplication.generate_unique_secure_token(32) {"), "{src}");
+    emit_and_run::real_blog()
+        .edit(
+            "test/models/article_test.rb",
+            "  test \"creates an article with valid attributes\" do",
+            "  test \"a block on the call is ignored\" do\n    assert_equal 32, Article.generate_unique_secure_token(length: 32) { \"ignored\" }.length\n  end\n\n  test \"creates an article with valid attributes\" do",
+        )
+        .run_test("test/models/article_test.rb")
+        .assert_passes();
+}

@@ -190,7 +190,9 @@ fn assign_token(span: Span, decl: &SecureTokenDecl) -> Expr {
 /// the `length:` keyword is moved to the argument here, and the bare
 /// call is given Rails' default. Any length expression goes through —
 /// the runtime, not this pass, computes the token. A call already
-/// positional, or carrying any other option, is left as written.
+/// positional, or carrying any other option, is left as written. A
+/// block stays where it was written: neither Rails' generator nor the
+/// runtime's yields, so Ruby ignores it.
 ///
 /// Only a call that reaches Rails' generator is respelled: one whose
 /// receiver is typed as a class in [`Site`]'s set, or as a class object
@@ -200,7 +202,7 @@ fn assign_token(span: Span, decl: &SecureTokenDecl) -> Expr {
 /// model's own — keeps its spelling.
 pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
     let span = expr.span;
-    let ExprNode::Send { recv, method, args, block: None, parenthesized, .. } = &mut *expr.node else {
+    let ExprNode::Send { recv, method, args, parenthesized, .. } = &mut *expr.node else {
         return;
     };
     if method.as_str() != "generate_unique_secure_token" {
