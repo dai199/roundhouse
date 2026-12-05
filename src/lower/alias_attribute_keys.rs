@@ -17,7 +17,9 @@
 //!
 //! A call the model writes itself is Ruby's to make, and gets the alias as written: a class method (`def self.where`) on
 //! the model's constant or a class object, an attribute or list method (`def pick(list)`) on a record, and either on
-//! `self` or an implicit receiver, by the side of the method it is written in (both outside a model's method).
+//! `self` or an implicit receiver, by the side of the method it is written in (both outside a model's method). A
+//! receiver typed as the model is its class or a record by where its value came from ([`receiver_sides`]); one proved
+//! neither, where that decides between the model's own method and Rails' query, is reported.
 //!
 //! A Symbol or a String names the attribute alike, as a Hash key or as an
 //! argument, except a String in `order`/`reorder`, which is SQL text there.
@@ -41,7 +43,7 @@ use crate::app::App;
 use crate::det::{HashMap, HashSet};
 use crate::diagnostic::Diagnostic;
 use crate::dialect::{Association, MethodReceiver};
-use crate::expr::{Expr, ExprNode, Literal};
+use crate::expr::{CLASS_OBJECT_VALUE, Expr, ExprNode, INDEXER_CLASS_QUERY_VALUE, INDEXER_INSTANCE_VALUE, Literal};
 use crate::ident::{ClassId, Symbol};
 use crate::ingest::model_macros::interned_name;
 use crate::span::Span;
@@ -164,6 +166,12 @@ impl Aliases {
         Some(Aliases { of: out, tables, bases, own_calls })
     }
 
+    /// Whether a model writes an instance method of a list call (`def pick(list)`): there a receiver typed as the model
+    /// reaches it or the query by whether it is a record or the class, which [`receiver_sides`] reads.
+    fn own_instance_list(&self) -> bool {
+        self.own_calls.iter().any(|&(_, name, instance)| instance && LISTS.contains(&name))
+    }
+
     fn any(&self, name: &Symbol) -> bool {
         self.of.values().any(|m| m.contains_key(name))
     }
@@ -210,6 +218,9 @@ pub(super) fn own_methods<'a>(
 /// Rename every alias a call names on a model it is proved to be made on.
 pub fn apply_alias_attribute_keys(app: &mut App) {
     let Some(aliases) = Aliases::of(app) else { return };
+    if aliases.own_instance_list() {
+        super::attribute_aliases::receiver::prove(app);
+    }
     super::for_each_sided_hook_body(app, &mut |owner, side, body| rename(body, owner, side, &aliases));
     super::for_each_view_and_test_body(app, &mut |body| rename(body, None, None, &aliases));
     super::for_each_association_scope(app, &mut |target, scope| rename(scope, Some(target), None, &aliases));
@@ -219,6 +230,12 @@ pub fn apply_alias_attribute_keys(app: &mut App) {
 /// can't place on a model.
 pub(crate) fn unresolved(app: &App) -> Vec<Diagnostic> {
     let Some(aliases) = Aliases::of(app) else { return Vec::new() };
+    // As the rename reads them: `check` diagnoses an app no lowering has proved the receivers of.
+    let mut proved = std::borrow::Cow::Borrowed(app);
+    if aliases.own_instance_list() {
+        super::attribute_aliases::receiver::prove(proved.to_mut());
+    }
+    let app = &*proved;
     let mut sites = Vec::new();
     super::for_each_sided_hook_body_ref(app, &mut |owner, side, body| survey(body, owner, side, &aliases, &mut sites));
     super::for_each_view_and_test_body_ref(app, &mut |body| survey(body, None, None, &aliases, &mut sites));
@@ -302,22 +319,58 @@ fn keys(entries: &[(Expr, Expr)], arg: usize, element: Option<usize>, condition:
 }
 
 /// The model a call is made on: proved, a class some of whose subclasses' aliases it lacks ([`Aliases::bases`]),
-/// proved to be something else, or not known.
+/// proved to be something else, or not known; or a model whose class or record it may be, where that decides between
+/// the model's own method and Rails'.
 enum Receiver {
     Model(ClassId),
     Base(ClassId),
     Other,
     Unknown,
+    EitherSide,
 }
 
-/// Whether `self` and an implicit receiver are the model's class or a record of it, in a body on `side` (a model's
-/// class or instance method): `[false]`, `[true]`, or both where the body doesn't say.
-pub(super) fn self_sides(side: Option<MethodReceiver>) -> &'static [bool] {
-    match side {
-        Some(MethodReceiver::Class) => &[false],
-        Some(MethodReceiver::Instance) => &[true],
-        None => &[false, true],
+/// The sides of its model a call on `recv` may be made on: its class (`false`) or a record (`true`). `self` or an
+/// implicit receiver is on the side of the model's method it is written in (`side`), either outside one; a class
+/// object (a constant, one the analyzer proved or typed `Class[Widget]`, `x.class`, a local [`receiver::prove`] finds
+/// holding one) on the class; a record it finds (`Widget.new`, a finder's, a local holding one) on a record; any other
+/// receiver typed as the model on either, as `Ty::Class` types a class object too. None for a receiver of another
+/// type (a relation's `where` is `Relation#where`).
+///
+/// [`receiver::prove`]: super::attribute_aliases::receiver::prove
+pub(super) fn receiver_sides(recv: Option<&Expr>, side: Option<MethodReceiver>) -> &'static [bool] {
+    let Some(r) = recv.filter(|r| !matches!(&*r.node, ExprNode::SelfRef)) else {
+        return match side {
+            Some(MethodReceiver::Class) => &[false],
+            Some(MethodReceiver::Instance) => &[true],
+            None => &[false, true],
+        };
+    };
+    let ty = r.ty.as_ref().map(Ty::peel_nilable);
+    let class_object = r.decisions & (CLASS_OBJECT_VALUE | INDEXER_CLASS_QUERY_VALUE) != 0
+        || crate::analyze::singleton_of(ty).is_some()
+        || matches!(&*r.node, ExprNode::Const { .. })
+        || matches!(&*r.node, ExprNode::Send { recv: Some(_), method, args, .. } if method.as_str() == "class" && args.is_empty());
+    let typed = matches!(ty, Some(Ty::Class { .. }));
+    if class_object {
+        &[false]
+    } else if typed && r.decisions & INDEXER_INSTANCE_VALUE != 0 {
+        &[true]
+    } else if typed {
+        &[false, true]
+    } else {
+        &[]
     }
+}
+
+/// Whether a call of `method` made on `sides` of a model reaches the model's own method of that name (as `own` says of
+/// each side) rather than Rails' (the query on the class, an attribute call on a record): `None` where the sides
+/// disagree. A side Rails has no such call on (a list on a record, `read_attribute` on the class) raises there, and
+/// doesn't count.
+pub(super) fn reaches_own(sides: &[bool], method: &str, own: impl Fn(bool) -> bool) -> Option<bool> {
+    let answers = |instance: bool| own(instance) || instance == ATTRIBUTE.contains(&method);
+    let mut reached = sides.iter().filter(|&&instance| answers(instance)).map(|&instance| own(instance));
+    let first = reached.next().unwrap_or(false);
+    reached.all(|other| other == first).then_some(first)
 }
 
 /// A call that names a declared alias: the names it gives, and what it is made on.
@@ -328,19 +381,13 @@ fn site(expr: &Expr, owner: Option<&ClassId>, side: Option<MethodReceiver>, alia
         return None;
     }
     let on = model_of(recv.as_ref(), owner, aliases);
-    // Ruby reaches the model's own method on `self` or an implicit receiver (the side of the body), on its constant or
-    // another class object (a class method), or on a record (an instance method); a relation's `where` is
-    // `Relation#where`. `Ty::Class` types a class object too, so a record is a receiver so typed that isn't one.
-    let sides: &[bool] = match recv.as_ref().map(|r| (&*r.node, r)) {
-        None | Some((ExprNode::SelfRef, _)) => self_sides(side),
-        Some((_, r)) if class_object(r) => &[false],
-        Some((_, r)) if matches!(r.ty.as_ref().map(Ty::peel_nilable), Some(Ty::Class { .. })) => &[true],
-        Some(_) => &[],
-    };
-    if let Receiver::Model(model) | Receiver::Base(model) = &on
-        && sides.iter().any(|&instance| aliases.own_calls.contains(&(model.clone(), method.as_str(), instance)))
-    {
-        return None;
+    if let Receiver::Model(model) | Receiver::Base(model) = &on {
+        let own = |instance| aliases.own_calls.contains(&(model.clone(), method.as_str(), instance));
+        match reaches_own(receiver_sides(recv.as_ref(), side), method.as_str(), own) {
+            Some(true) => return None,
+            None => return Some((names, Receiver::EitherSide)),
+            Some(false) => {}
+        }
     }
     Some((names, on))
 }
@@ -389,15 +436,21 @@ fn survey(
     unresolved: &mut Vec<(Span, &'static str)>,
 ) {
     expr.node.for_each_child(&mut |c| survey(c, owner, side, aliases, unresolved));
-    let unknown = match site(expr, owner, side, aliases) {
+    let site = site(expr, owner, side, aliases);
+    let unknown = match &site {
         Some((_, Receiver::Unknown)) => true,
-        Some((names, Receiver::Base(base))) => names.iter().any(|named| named.nested.is_none() && aliases.bases[&base].contains(&named.name)),
+        Some((names, Receiver::Base(base))) => names.iter().any(|named| named.nested.is_none() && aliases.bases[base].contains(&named.name)),
         _ => false,
     };
     if unknown {
         unresolved.push((
             expr.span,
             "an attribute alias named here on a receiver whose model isn't known, so its column can't be put in its place",
+        ));
+    } else if matches!(site, Some((_, Receiver::EitherSide))) {
+        unresolved.push((
+            expr.span,
+            "an attribute alias named here on a receiver that may be its model's class or a record of it, which writes its own method of this name: the class's query reads the column, the record's method gets the alias as written",
         ));
     } else if row_options_name_an_alias(expr, owner, aliases) {
         unresolved.push((
@@ -424,7 +477,7 @@ fn row_options_name_an_alias(expr: &Expr, owner: Option<&ClassId>, aliases: &Ali
         Receiver::Model(model) => declares(model, name),
         Receiver::Base(base) => declares(base, name) || aliases.bases[base].contains(name),
         Receiver::Unknown => aliases.any(name),
-        Receiver::Other => false,
+        Receiver::Other | Receiver::EitherSide => false,
     };
     let names_an_alias = |e: &Expr| interned_name(e).is_some_and(|name| is_alias(&name));
     args.iter().skip(1).any(|arg| {
@@ -439,17 +492,6 @@ fn row_options_name_an_alias(expr: &Expr, owner: Option<&ClassId>, aliases: &Ali
                 }
         })
     })
-}
-
-/// A class object: a constant, one the analyzer proved (a local holding a model's class), or `x.class`, which is typed
-/// as `x`'s own class.
-fn class_object(recv: &Expr) -> bool {
-    recv.decisions & crate::expr::CLASS_OBJECT_VALUE != 0
-        || match &*recv.node {
-            ExprNode::Const { .. } => true,
-            ExprNode::Send { recv: Some(_), method, args, .. } => method.as_str() == "class" && args.is_empty(),
-            _ => false,
-        }
 }
 
 /// What a call on `recv` is made on.
@@ -471,7 +513,7 @@ fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> 
         }
         _ => {}
     }
-    let typed = recv.ty.as_ref().map_or(Receiver::Unknown, |ty| of_ty(ty, aliases));
+    let typed = model_ty(recv).map_or(Receiver::Unknown, |ty| of_ty(ty, aliases));
     if !matches!(typed, Receiver::Unknown) {
         return typed;
     }
@@ -486,6 +528,13 @@ fn model_of(recv: Option<&Expr>, owner: Option<&ClassId>, aliases: &Aliases) -> 
         }
         _ => Receiver::Unknown,
     }
+}
+
+/// A receiver's type less a `nil` it may be, a class object's (`Class[Widget]`, as the analyzer types a parameter a
+/// constant is passed to) read as its class's: the model whose query or record it is.
+pub(super) fn model_ty(recv: &Expr) -> Option<&Ty> {
+    let ty = recv.ty.as_ref()?.peel_nilable();
+    Some(crate::analyze::singleton_of(Some(ty)).unwrap_or(ty))
 }
 
 fn of_ty(ty: &Ty, aliases: &Aliases) -> Receiver {

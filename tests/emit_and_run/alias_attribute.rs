@@ -698,11 +698,40 @@ fn a_class_methods_query_names_the_column_past_an_instance_method_of_its_name() 
 /// relation's and its class's (`w.class`) are the query (ActiveRecord 8.1).
 #[test]
 fn a_records_own_list_method_receives_the_alias_as_written() {
+    let model = "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def pick(list)\n    list\n  end\n\n  def self.report\n    w = Widget.new\n    [Widget.new.pick(:name), w.pick([:name, :qty]), find_by(title: \"b\").pick(:name), Widget.order(:id).pick(:name), w.class.pick(:name)]\n  end\nend\n";
+    widgets(model)
+        .run_ruby(
+            "Widget.create!(title: \"b\", qty: 2)\ngot = Widget.report\nraise \"record: #{got.inspect}\" unless got == [:name, [:name, :qty], :name, \"b\", \"b\"]\n",
+        )
+        .assert_passes();
+    // `check`, which no lowering has proved the receivers for, finds them records too.
+    let errors = widgets(model).check_errors();
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+/// A record's class (`w.class`), held in a local or not, and a parameter the model's constant is passed to are the
+/// model's class: a list call on one is the query, which names the column and lists an Array's names as arguments,
+/// though the model writes an instance method of that name (ActiveRecord 8.1).
+#[test]
+fn a_records_class_calls_the_query_past_an_instance_method_of_its_name() {
     widgets(
-        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def pick(list)\n    list\n  end\n\n  def self.report\n    w = Widget.new\n    [Widget.new.pick(:name), w.pick([:name, :qty]), find_by(title: \"b\").pick(:name), Widget.order(:id).pick(:name), w.class.pick(:name)]\n  end\nend\n",
+        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def pick(list)\n    list\n  end\n\n  def self.picked(klass)\n    [klass.pick(:name), klass.pick([:name, :qty])]\n  end\n\n  def self.report\n    w = Widget.new\n    k = w.class\n    [k.pick(:name), w.class.pick([:name, :qty]), k.pick([:name, :qty]), picked(Widget)]\n  end\nend\n",
     )
     .run_ruby(
-        "Widget.create!(title: \"b\", qty: 2)\ngot = Widget.report\nraise \"record: #{got.inspect}\" unless got == [:name, [:name, :qty], :name, \"b\", \"b\"]\n",
+        "Widget.create!(title: \"b\", qty: 2)\ngot = Widget.report\nraise \"class: #{got.inspect}\" unless got == [\"b\", [\"b\", 2], [\"b\", 2], [\"b\", [\"b\", 2]]]\n",
     )
     .assert_passes();
+}
+
+/// A receiver typed as the model that is proved neither a record nor its class may reach the model's own instance
+/// method, which gets the alias as written (`either(w)` answers `:name` in ActiveRecord 8.1), or the query, which reads
+/// the column (`either(w.class)` answers `"b"`), so a list call naming an alias on it is an error.
+#[test]
+fn a_list_call_on_a_receiver_of_either_side_is_an_error() {
+    let model = "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def pick(list)\n    list\n  end\n\n  def self.either(x)\n    x.pick(:name)\n  end\n\n  def self.report\n    either(Widget.new)\n  end\nend\n";
+    let reported = |errors: &[String]| errors.iter().any(|e| e.contains("may be its model's class or a record of it"));
+    let errors = widgets(model).check_errors();
+    assert!(reported(&errors), "{errors:#?}");
+    let (_tree, emitted) = widgets(model).emit(BuildTarget::Ruby);
+    assert!(reported(&emitted), "{emitted:#?}");
 }
