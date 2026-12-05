@@ -71,7 +71,7 @@ struct Aliases {
     bases: HashMap<ClassId, HashSet<Symbol>>,
     /// The listed calls each model writes itself (`def self.where`, `def [](name)`): Ruby calls those, which receive
     /// the alias as written.
-    own: HashMap<ClassId, HashSet<&'static str>>,
+    own_calls: HashMap<ClassId, HashSet<&'static str>>,
 }
 
 impl Aliases {
@@ -134,11 +134,11 @@ impl Aliases {
                 at = parents.get(class).copied().flatten();
             }
         }
-        let mut aliases = Aliases { of: out, tables, bases, own: HashMap::default() };
+        let mut aliases = Aliases { of: out, tables, bases, own_calls: HashMap::default() };
         // An app without aliases renames nothing, and needn't ask.
         if !aliases.is_empty() {
             let methods = crate::analyze::SourceMethodIndex::new(app);
-            aliases.own = aliases
+            aliases.own_calls = aliases
                 .of
                 .keys()
                 .map(|class| {
@@ -312,7 +312,7 @@ fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<
     }
     let on = model_of(recv.as_ref(), owner, aliases);
     if let Receiver::Model(model) | Receiver::Base(model) = &on
-        && aliases.own.get(model).is_some_and(|own| own.contains(method.as_str()))
+        && aliases.own_calls.get(model).is_some_and(|calls| calls.contains(method.as_str()))
     {
         return None;
     }
