@@ -558,7 +558,10 @@ raise "case {n}: " + record{n}.errors.to_a.inspect unless record{n}.errors.to_a.
 "#
         ));
     }
-    overlay.run_spinel_with_db(&script).assert_passes();
+    // Case 5's `SpecialItem` calls the `def self.validate` it defines; the output drops that call, and check says so.
+    overlay
+        .run_spinel_with_db(&script)
+        .assert_runs_reporting("`validate` in the body of `SpecialItem5`, a subclass of a model, is not modelled");
 }
 
 const METHODS: &str = r#"class Item < ApplicationRecord
