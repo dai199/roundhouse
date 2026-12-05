@@ -122,12 +122,18 @@ raise "report: #{got.inspect}" unless got == [["a2", "b", "c", "d"], [1, 2, -1, 
 }
 
 /// An insert's or upsert's `unique_by:`, `update_only:` or `returning:` naming an alias is reported: its column isn't
-/// put in its place.
+/// put in its place. The same name on another model's call is that model's column.
 #[test]
 fn an_alias_in_an_upserts_options_is_an_error() {
-    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.put\n    upsert_all([{ name: \"a\" }], update_only: [:name])\n  end\nend\n")
+    for call in ["upsert_all([{ name: \"a\" }], update_only: [:name])", "insert({ name: \"a\" }, unique_by: :name)"] {
+        let errors = widgets(&format!("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.put\n    {call}\n  end\nend\n"))
+            .check_errors();
+        assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{call}\n{errors:#?}");
+    }
+    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\nend\n")
+        .write("app/models/owner.rb", "class Owner < ApplicationRecord\n  def self.put\n    upsert_all([{ name: \"n\" }], update_only: [:name], unique_by: :name)\n  end\nend\n")
         .check_errors();
-    assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
+    assert!(errors.is_empty(), "{errors:#?}");
 }
 
 /// A String names the attribute as a Symbol does, as a condition's key and as a column argument; `order`'s String is

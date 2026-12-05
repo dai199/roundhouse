@@ -360,7 +360,7 @@ fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &
             expr.span,
             "an attribute alias named here on a receiver whose model isn't known, so its column can't be put in its place",
         ));
-    } else if row_options_name_an_alias(expr, aliases) {
+    } else if row_options_name_an_alias(expr, owner, aliases) {
         unresolved.push((
             expr.span,
             "an attribute alias named in an insert's or upsert's `unique_by:`, `update_only:` or `returning:`, which isn't put in its column's place",
@@ -368,14 +368,28 @@ fn survey(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases, unresolved: &
     }
 }
 
-/// A row write's `unique_by:`, `update_only:` or `returning:` naming a declared alias: a name, or a list of them
-/// (`returning:`'s String is SQL).
-fn row_options_name_an_alias(expr: &Expr, aliases: &Aliases) -> bool {
-    let ExprNode::Send { method, args, .. } = &*expr.node else { return false };
+/// A row write's `unique_by:`, `update_only:` or `returning:` naming an alias of the model it is made on: a name, or a
+/// list of them (`returning:`'s String is SQL). Any model's alias where that model isn't known; none on a model's own
+/// method of that name.
+fn row_options_name_an_alias(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> bool {
+    let ExprNode::Send { recv, method, args, .. } = &*expr.node else { return false };
     if !ROWS.contains(&method.as_str()) && !ROW.contains(&method.as_str()) {
         return false;
     }
-    let names_an_alias = |e: &Expr| interned_name(e).is_some_and(|name| aliases.any(&name));
+    let on = model_of(recv.as_ref(), owner, aliases);
+    let declares = |class: &ClassId, name: &Symbol| aliases.of.get(class).is_some_and(|own| own.contains_key(name));
+    let is_alias = |name: &Symbol| match &on {
+        Receiver::Model(model) | Receiver::Base(model)
+            if aliases.own_calls.get(model).is_some_and(|calls| calls.contains(method.as_str())) =>
+        {
+            false
+        }
+        Receiver::Model(model) => declares(model, name),
+        Receiver::Base(base) => declares(base, name) || aliases.bases[base].contains(name),
+        Receiver::Unknown => aliases.any(name),
+        Receiver::Other => false,
+    };
+    let names_an_alias = |e: &Expr| interned_name(e).is_some_and(|name| is_alias(&name));
     args.iter().skip(1).any(|arg| {
         let ExprNode::Hash { entries, .. } = &*arg.node else { return false };
         entries.iter().any(|(key, value)| {
