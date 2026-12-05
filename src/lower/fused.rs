@@ -54,7 +54,7 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
     }
     super::for_each_test_body(app, &mut |body| {
         let site = (None, &fold);
-        walk_postorder(body, &mut |e| rewrite_test_node(e, &site));
+        walk_postorder(body, &mut |e| rewrite_test_node(e, skip_unique_token, &site));
     });
 }
 
@@ -567,8 +567,11 @@ fn rewrite_view_node(
     super::time_calendar::rewrite_node(e);
 }
 
-fn rewrite_test_node(e: &mut Expr, full_messages: &super::errors_full_messages::Site<'_>) {
+fn rewrite_test_node(e: &mut Expr, skip_unique_token: bool, full_messages: &super::errors_full_messages::Site<'_>) {
     super::save_without_validation::rewrite_node(e);
+    if !skip_unique_token {
+        super::secure_token::rewrite_node(e);
+    }
     super::preloader::rewrite_node(e);
     super::bigdecimal::rewrite_node(e);
     super::range_enumerable::rewrite_node(e);

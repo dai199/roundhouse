@@ -73,7 +73,8 @@ fn a_models_own_generator_keeps_its_spelling() {
 }
 
 /// The emitted program mints tokens of the asked length through the
-/// runtime method, keyword or bare.
+/// runtime method, keyword or bare, called from a model or straight
+/// from a test (Rails 8.1: 48, 24, 32 and 24 characters).
 #[test]
 fn the_emitted_program_mints_tokens_of_the_asked_length() {
     emit_and_run::real_blog()
@@ -85,7 +86,7 @@ fn the_emitted_program_mints_tokens_of_the_asked_length() {
         .edit(
             "test/models/article_test.rb",
             "  test \"creates an article with valid attributes\" do",
-            "  test \"mints secure tokens of the asked length\" do\n    assert_equal 48, Article.mint_secret(48).length\n    assert_equal 24, Article.mint_default_secret.length\n    assert_not_equal Article.mint_secret(48), Article.mint_secret(48)\n    assert_match(/\\A[A-Za-z0-9]+\\z/, Article.mint_secret(12))\n  end\n\n  test \"creates an article with valid attributes\" do",
+            "  test \"mints secure tokens of the asked length\" do\n    assert_equal 48, Article.mint_secret(48).length\n    assert_equal 24, Article.mint_default_secret.length\n    assert_not_equal Article.mint_secret(48), Article.mint_secret(48)\n    assert_match(/\\A[A-Za-z0-9]+\\z/, Article.mint_secret(12))\n    assert_equal 32, Article.generate_unique_secure_token(length: 32).length\n    assert_equal 24, Article.generate_unique_secure_token.length\n  end\n\n  test \"creates an article with valid attributes\" do",
         )
         .run_test("test/models/article_test.rb")
         .assert_passes();
