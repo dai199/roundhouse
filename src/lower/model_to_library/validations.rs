@@ -1370,7 +1370,7 @@ fn blank_cond(attr: &Symbol, attr_ty: Option<&Ty>, runtime_relation: super::Runt
 
 /// Rails' `blank?` for a String, `/\A[[:space:]]*\z/.match?(value)`:
 /// U+3000 and U+00A0 count as whitespace, U+200B does not.
-fn whitespace(value: Expr) -> Expr {
+pub(super) fn whitespace(value: Expr) -> Expr {
     let re = Expr::new(
         Span::synthetic(),
         ExprNode::Lit { value: Literal::Regex { pattern: r"\A[[:space:]]*\z".to_string(), flags: String::new() } },

@@ -596,3 +596,18 @@ raise "predicate: #{got.inspect}" unless got == [[false, false, true], [false, f
         )
         .assert_passes();
 }
+
+/// A reader's text of whitespace alone is blank to its column's `?`, as `query_attribute`'s `blank?` reads it: Unicode
+/// whitespace counts, a zero-width space doesn't (ActiveRecord 8.1).
+#[test]
+fn a_columns_predicate_of_a_readers_whitespace_is_false() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def title\n    self[:title] || \"untitled\"\n  end\nend\n")
+        .run_ruby(
+            r##"values = [" ", "　", " ", "​", "", "x", nil, " \t\n"]
+got = [values.map { |v| Widget.new(title: v).title? }, values.map { |v| Widget.new(title: v).name? }]
+want = [false, false, false, true, false, true, true, false]
+raise "predicate: #{got.inspect}" unless got == [want, want]
+"##,
+        )
+        .assert_passes();
+}

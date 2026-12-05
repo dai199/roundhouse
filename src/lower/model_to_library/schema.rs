@@ -1246,7 +1246,15 @@ fn synth_column_predicate(owner: &ClassId, col: &Column, own: Option<Ty>) -> Met
         // `""` → false — correct for a NULL datetime too, since
         // `column_text` hydrates SQL NULL as `""`, never `nil`. Without a
         // reader of the model's own, the `?` predicate reads the stored
-        // text, not the `Time` reader.
+        // text, not the `Time` reader. A reader's text, asked only on the
+        // ruby family, is `blank?` as Rails reads it, whitespace alone
+        // included. The stored text, on every target, only compares with
+        // `""`: whitespace alone there still answers true, where Rails
+        // answers false.
+        Ty::Str if reads_own => and_bool(
+            not_nil(),
+            with_ty(no_arg_send(with_ty(super::validations::whitespace(scalar_read(Ty::Str)), Ty::Bool), "!"), Ty::Bool),
+        ),
         Ty::Str => and_bool(
             not_nil(),
             bool_send(scalar_read(Ty::Str), "!=", lit_str(String::new())),
