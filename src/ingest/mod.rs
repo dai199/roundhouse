@@ -19,6 +19,7 @@ mod after_initialize;
 mod alba;
 mod built_send;
 mod conditional_permit;
+mod expect_constant_splat;
 mod controller_name_constants;
 pub(crate) mod unreachable_views;
 mod locale_templates;

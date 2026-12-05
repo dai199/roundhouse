@@ -1289,7 +1289,7 @@ fn literal_constant_owners(app: &App, line: &[ClassId]) -> ConstantOwners {
     }
 }
 
-fn literal_constants(app: &App, ancestors: &[ClassId]) -> HashMap<Symbol, Expr> {
+pub(super) fn literal_constants(app: &App, ancestors: &[ClassId]) -> HashMap<Symbol, Expr> {
     assigned_constants(app, ancestors).into_iter().filter_map(|(name, value)| Some((name, value?))).collect()
 }
 
