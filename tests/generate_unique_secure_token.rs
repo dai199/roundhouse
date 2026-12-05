@@ -63,6 +63,32 @@ fn the_bare_call_takes_rails_default_length() {
     assert!(src.contains("OauthApplication.generate_unique_secure_token(24)"), "{src}");
 }
 
+/// An ActiveModel class has no generator (Rails 8.1: NoMethodError),
+/// and the call is not respelled, so `check` reports it rather than
+/// typing it as the runtime method's String.
+#[test]
+fn a_class_without_rails_generator_reports_the_call() {
+    let tree: HashMap<PathBuf, Vec<u8>> = [
+        ("db/schema.rb", "ActiveRecord::Schema.define(version: 1) do\nend\n"),
+        ("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n"),
+        (
+            "app/models/invite.rb",
+            "class Invite\n  include ActiveModel::Model\n  attr_accessor :email\n\n  def self.code = Invite.generate_unique_secure_token(length: 48)\nend\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(p, c)| (PathBuf::from(p), c.as_bytes().to_vec()))
+    .collect();
+    let mut app = ingest_app_from_tree(tree).expect("ingest tree");
+    roundhouse::analyze::Analyzer::new(&app).analyze(&mut app);
+    let failures: Vec<String> = roundhouse::analyze::diagnose(&app)
+        .into_iter()
+        .filter(|d| d.code() == "send_dispatch_failed")
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(failures, ["no known method `generate_unique_secure_token` on Invite"], "{failures:?}");
+}
+
 #[test]
 fn a_models_own_generator_keeps_its_spelling() {
     let (failures, src) = lowered(
