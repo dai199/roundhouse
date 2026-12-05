@@ -31,8 +31,8 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
     let skip_exclude = super::exclude_predicate::app_defines_exclude(app);
     let skip_in = super::in_predicate::app_defines_in(app);
     let skip_including = super::including::app_defines_including(app);
-    let fold = super::errors_full_messages::Fold::of(app);
     let skip_unique_token = super::secure_token::app_defines_generate_unique_secure_token(app);
+    let fold = super::errors_full_messages::Fold::of(app);
 
     let controllers: HashSet<crate::ident::ClassId> = app.controllers.iter().map(|c| c.name.clone()).collect();
     let own_redirect_back = app.controllers.iter().any(|c| c.actions().any(|a| a.name.as_str() == "redirect_back"));
@@ -40,7 +40,7 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
         let site = (owner, &fold);
         let in_controller = !own_redirect_back && owner.is_some_and(|o| controllers.contains(o));
         walk_postorder(body, &mut |e| {
-            rewrite_hook_node(e, skip_exclude, skip_in, skip_including, &site, skip_unique_token);
+            rewrite_hook_node(e, skip_exclude, skip_in, skip_including, skip_unique_token, &site);
             if in_controller {
                 super::redirect_back::rewrite_node(e);
             }
@@ -49,7 +49,7 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
     for view in &mut app.views {
         let site = (None, &fold);
         walk_postorder(&mut view.body, &mut |e| {
-            rewrite_view_node(e, skip_exclude, skip_in, skip_including, &site, skip_unique_token);
+            rewrite_view_node(e, skip_exclude, skip_in, skip_including, skip_unique_token, &site);
         });
     }
     super::for_each_test_body(app, &mut |body| {
@@ -475,8 +475,8 @@ fn rewrite_hook_node(
     skip_exclude: bool,
     skip_in: bool,
     skip_including: bool,
-    full_messages: &super::errors_full_messages::Site<'_>,
     skip_unique_token: bool,
+    full_messages: &super::errors_full_messages::Site<'_>,
 ) {
     super::pathname_ctor::rewrite_node(e);
     super::array_ordinal::rewrite_node(e);
@@ -528,8 +528,8 @@ fn rewrite_view_node(
     skip_exclude: bool,
     skip_in: bool,
     skip_including: bool,
-    full_messages: &super::errors_full_messages::Site<'_>,
     skip_unique_token: bool,
+    full_messages: &super::errors_full_messages::Site<'_>,
 ) {
     super::pathname_ctor::rewrite_node(e);
     super::array_ordinal::rewrite_node(e);

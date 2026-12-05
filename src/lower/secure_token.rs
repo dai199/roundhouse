@@ -202,15 +202,15 @@ pub(crate) fn rewrite_node(expr: &mut Expr) {
     if method.as_str() != "generate_unique_secure_token" {
         return;
     }
-    let length = match args.as_slice() {
+    let length = match args.as_mut_slice() {
         [] => Expr::new(span, ExprNode::Lit { value: Literal::Int { value: DEFAULT_LENGTH } }),
         [options] => {
-            let ExprNode::Hash { entries, .. } = &*options.node else { return };
-            let [(key, value)] = entries.as_slice() else { return };
+            let ExprNode::Hash { entries, .. } = &mut *options.node else { return };
+            let [(key, _)] = entries.as_slice() else { return };
             if !matches!(&*key.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "length") {
                 return;
             }
-            value.clone()
+            entries.pop().expect("one entry, checked above").1
         }
         _ => return,
     };

@@ -315,6 +315,13 @@ module ActiveRecord
       raise IndexError, "undefined group name reference: " + group_name
     end
 
+    # The generator behind `has_secure_token`, public on every model.
+    # Positional where Rails takes `length:`: `lower::secure_token::rewrite_node`
+    # moves the keyword, and docs/pipeline/runtime.md says why `alphanumeric`.
+    def self.generate_unique_secure_token(length)
+      SecureRandom.alphanumeric(length)
+    end
+
     # No `attr_accessor :id` and no `@id` here — the key lives on each
     # model. Under Spinel a base-class ivar is a UNION POINT: the slot
     # on the ancestor must hold every subclass's writes, so one
@@ -476,16 +483,6 @@ module ActiveRecord
     # A concrete STI subclass overrides this with its descendant names.
     def self._sti_type_names
       []
-    end
-
-    # `Model.generate_unique_secure_token(length)` — the generator behind
-    # `has_secure_token`, public on every model. Positional where Rails
-    # takes `length:` (`lower::secure_token::rewrite_node` moves the
-    # keyword), since this file carries no keyword parameters into the
-    # strict targets. `alphanumeric` rather than Rails' `base58`, which
-    # is not core Ruby — see docs/pipeline/runtime.md.
-    def self.generate_unique_secure_token(length)
-      SecureRandom.alphanumeric(length)
     end
 
     def self.schema_columns
