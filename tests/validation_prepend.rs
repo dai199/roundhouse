@@ -366,12 +366,13 @@ const CHILD_SCRIPT: &str =
 
 #[test]
 fn ownership_on_an_sti_child_is_respected() {
-    compare(
+    compare_reporting(
         &[
             ("app/models/item.rb", EMPTY_ITEM),
             ("app/models/special_item.rb", OWNED_CHILD),
         ],
         CHILD_SCRIPT,
+        Some("`validate` in the body of `SpecialItem`, a subclass of a model, is not modelled"),
     );
 }
 
