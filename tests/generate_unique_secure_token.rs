@@ -86,7 +86,7 @@ fn a_class_without_rails_generator_reports_the_call() {
         .filter(|d| d.code() == "send_dispatch_failed")
         .map(|d| d.message)
         .collect();
-    assert_eq!(failures, ["no known method `generate_unique_secure_token` on Invite"], "{failures:?}");
+    assert_eq!(failures, ["no known method `generate_unique_secure_token` on Invite"]);
 }
 
 #[test]

@@ -1346,9 +1346,10 @@ pub(crate) fn receiver_in(
     classes: &crate::det::HashSet<crate::ident::ClassId>,
 ) -> bool {
     match recv {
-        None => owner.is_some_and(|o| classes.contains(o)),
-        Some(r) if matches!(&*r.node, crate::expr::ExprNode::SelfRef) => owner.is_some_and(|o| classes.contains(o)),
-        Some(r) => matches!(&r.ty, Some(crate::ty::Ty::Class { id, .. }) if classes.contains(id)),
+        Some(r) if !matches!(&*r.node, crate::expr::ExprNode::SelfRef) => {
+            matches!(&r.ty, Some(crate::ty::Ty::Class { id, .. }) if classes.contains(id))
+        }
+        _ => owner.is_some_and(|o| classes.contains(o)),
     }
 }
 
