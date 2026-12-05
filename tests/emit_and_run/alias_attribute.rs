@@ -327,6 +327,9 @@ raise "read: #{got.inspect}" unless got == ["x", "decorated x", "X"]
 w.name = "y"
 w.save!
 raise "write: #{Widget.find(w.id)[:title].inspect}" unless Widget.find(w.id)[:title] == "y"
+blank = Widget.new(name: "")
+got = [blank[:title], blank.title?, blank.name?]
+raise "predicate: #{got.inspect}" unless got == ["", true, true]
 "##,
     )
     .assert_passes();
@@ -505,6 +508,19 @@ token = w.password_reset_token
 got = [Widget.find_by_password_reset_token(token)&.id == w.id, Widget.find_by_password_reset_token!(token).id == w.id, !!Widget.find(w.id).authenticate("secret")]
 raise "token: #{got.inspect}" unless got == [true, true, true]
 "##,
+    )
+    .assert_passes();
+}
+
+/// A column's `?` asks what the model's own reader answers, as Rails' `query_attribute` does (`public_send`), and so
+/// does its alias's: present text, but a zero number is false.
+#[test]
+fn a_columns_predicate_asks_the_models_own_reader() {
+    widgets(
+        "class Widget < ApplicationRecord\n  alias_attribute :amount, :qty\n\n  def title\n    \"decorated\"\n  end\n\n  def qty\n    0\n  end\n\n  def report\n    [self[:title], title?, self[:qty], qty?, amount?]\n  end\nend\n",
+    )
+    .run_ruby(
+        "got = Widget.new(title: \"\", qty: 5).report\nraise \"predicate: #{got.inspect}\" unless got == [\"\", true, 5, false, false]\n",
     )
     .assert_passes();
 }
