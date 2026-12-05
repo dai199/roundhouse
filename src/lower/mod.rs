@@ -1336,6 +1336,22 @@ pub(crate) fn for_each_hook_body(
     for_each_owned_hook_body(app, &mut |_, body| f(body))
 }
 
+/// Whether a send with receiver `recv`, in a body of `owner` (see
+/// [`for_each_owned_hook_body`]), is sent to one of `classes`: the
+/// owner's when receiverless or `self`, else the class the receiver is
+/// typed as.
+pub(crate) fn receiver_in(
+    recv: &Option<crate::expr::Expr>,
+    owner: Option<&crate::ident::ClassId>,
+    classes: &crate::det::HashSet<crate::ident::ClassId>,
+) -> bool {
+    match recv {
+        None => owner.is_some_and(|o| classes.contains(o)),
+        Some(r) if matches!(&*r.node, crate::expr::ExprNode::SelfRef) => owner.is_some_and(|o| classes.contains(o)),
+        Some(r) => matches!(&r.ty, Some(crate::ty::Ty::Class { id, .. }) if classes.contains(id)),
+    }
+}
+
 /// [`for_each_hook_body`] with each body's OWNER: the class (model,
 /// library class, `config/application.rb`, controller) whose method it
 /// is, so a receiver-less send can be read against what that class

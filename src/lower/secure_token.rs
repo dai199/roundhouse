@@ -205,12 +205,7 @@ pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
     if method.as_str() != "generate_unique_secure_token" {
         return;
     }
-    let reaches_rails = match recv {
-        None => owner.is_some_and(|o| generators.contains(o)),
-        Some(r) if matches!(&*r.node, ExprNode::SelfRef) => owner.is_some_and(|o| generators.contains(o)),
-        Some(r) => matches!(&r.ty, Some(Ty::Class { id, .. }) if generators.contains(id)),
-    };
-    if !reaches_rails {
+    if !super::receiver_in(recv, owner, generators) {
         return;
     }
     let length = match args.as_mut_slice() {
