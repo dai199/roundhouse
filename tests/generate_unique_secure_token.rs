@@ -159,11 +159,25 @@ fn a_test_helper_of_the_name_keeps_its_call() {
         .assert_passes();
 }
 
-/// A parameter holding a class reaches Rails' generator too: typed
-/// `Class[Comment]` when one model is handed in, a union of class objects
-/// when two are (Rails 8.1: 32, 32 and 12 characters).
+/// Ruby ignores a block on the call: the length still moves to the
+/// argument, and the block stays where it was written.
 #[test]
-fn a_class_held_in_a_parameter_mints_through_rails_generator() {
+fn a_block_on_the_call_leaves_the_length_to_move() {
+    let (failures, src) = lowered(
+        "  def self.fresh_secret\n    OauthApplication.generate_unique_secure_token(length: 32) { \"ignored\" }\n  end\n",
+    );
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(src.contains("OauthApplication.generate_unique_secure_token(32) {"), "{src}");
+}
+
+/// The emitted program mints through Rails' generator from a parameter
+/// holding a class (typed `Class[Comment]` when one model is handed in,
+/// a union of class objects when two are), from a call carrying a
+/// block, and from a test helper's parameter default, a call site like
+/// its body (Rails 8.1: 32, 32 and 12 characters; 32; 32, and the given
+/// value when one is passed).
+#[test]
+fn the_emitted_program_mints_from_class_parameters_blocks_and_helper_defaults() {
     emit_and_run::real_blog()
         .edit(
             "app/models/article.rb",
@@ -173,41 +187,12 @@ fn a_class_held_in_a_parameter_mints_through_rails_generator() {
         .edit(
             "test/models/article_test.rb",
             "  test \"creates an article with valid attributes\" do",
-            "  test \"a class held in a parameter mints a token\" do\n    assert_equal 32, Article.comment_secret.length\n    assert_equal 32, Article.article_secret.length\n    assert_equal 12, Article.short_comment_secret.length\n  end\n\n  test \"creates an article with valid attributes\" do",
-        )
-        .run_test("test/models/article_test.rb")
-        .assert_passes();
-}
-
-/// Ruby ignores a block on the call: the length still moves to the
-/// argument, and the block stays where it was written (Rails 8.1: 32
-/// characters).
-#[test]
-fn a_block_on_the_call_leaves_the_length_to_move() {
-    let (failures, src) = lowered(
-        "  def self.fresh_secret\n    OauthApplication.generate_unique_secure_token(length: 32) { \"ignored\" }\n  end\n",
-    );
-    assert!(failures.is_empty(), "{failures:?}");
-    assert!(src.contains("OauthApplication.generate_unique_secure_token(32) {"), "{src}");
-    emit_and_run::real_blog()
-        .edit(
-            "test/models/article_test.rb",
-            "  test \"creates an article with valid attributes\" do",
-            "  test \"a block on the call is ignored\" do\n    assert_equal 32, Article.generate_unique_secure_token(length: 32) { \"ignored\" }.length\n  end\n\n  test \"creates an article with valid attributes\" do",
-        )
-        .run_test("test/models/article_test.rb")
-        .assert_passes();
-}
-
-/// A test helper's parameter default is a call site like its body
-/// (Rails 8.1: 32 characters, and the given value when one is passed).
-#[test]
-fn a_test_helpers_parameter_default_mints_a_token() {
-    emit_and_run::real_blog()
-        .edit(
-            "test/models/article_test.rb",
-            "  test \"creates an article with valid attributes\" do",
-            "  def token(value = Article.generate_unique_secure_token(length: 32))\n    value\n  end\n\n  test \"the helper's default mints a token\" do\n    assert_equal 32, token.length\n    assert_equal \"given\", token(\"given\")\n  end\n\n  test \"creates an article with valid attributes\" do",
+            concat!(
+                "  test \"a class held in a parameter mints a token\" do\n    assert_equal 32, Article.comment_secret.length\n    assert_equal 32, Article.article_secret.length\n    assert_equal 12, Article.short_comment_secret.length\n  end\n\n",
+                "  test \"a block on the call is ignored\" do\n    assert_equal 32, Article.generate_unique_secure_token(length: 32) { \"ignored\" }.length\n  end\n\n",
+                "  def token(value = Article.generate_unique_secure_token(length: 32))\n    value\n  end\n\n  test \"the helper's default mints a token\" do\n    assert_equal 32, token.length\n    assert_equal \"given\", token(\"given\")\n  end\n\n",
+                "  test \"creates an article with valid attributes\" do",
+            ),
         )
         .run_test("test/models/article_test.rb")
         .assert_passes();

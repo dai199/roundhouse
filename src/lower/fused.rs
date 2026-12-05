@@ -64,9 +64,10 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
     // and `for_each_test_body` reaches only the helper's body. Only the
     // generator reads defaults here; the other test rewrites keep the
     // surface of the walks they came from.
+    let tokens = (None, &token_classes);
     for tm in &mut app.test_modules {
         for default in tm.helpers.iter_mut().flat_map(|h| &mut h.params).filter_map(|p| p.default.as_mut()) {
-            walk_postorder(default, &mut |e| super::secure_token::rewrite_node(e, &(None, &token_classes)));
+            walk_postorder(default, &mut |e| super::secure_token::rewrite_node(e, &tokens));
         }
     }
 }
