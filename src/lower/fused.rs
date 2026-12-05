@@ -31,16 +31,17 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
     let skip_exclude = super::exclude_predicate::app_defines_exclude(app);
     let skip_in = super::in_predicate::app_defines_in(app);
     let skip_including = super::including::app_defines_including(app);
-    let skip_unique_token = super::secure_token::app_defines_generate_unique_secure_token(app);
+    let token_classes = super::secure_token::rails_generator_classes(app);
     let fold = super::errors_full_messages::Fold::of(app);
 
     let controllers: HashSet<crate::ident::ClassId> = app.controllers.iter().map(|c| c.name.clone()).collect();
     let own_redirect_back = app.controllers.iter().any(|c| c.actions().any(|a| a.name.as_str() == "redirect_back"));
     super::for_each_owned_hook_body(app, &mut |owner, body| {
         let site = (owner, &fold);
+        let tokens = (owner, &token_classes);
         let in_controller = !own_redirect_back && owner.is_some_and(|o| controllers.contains(o));
         walk_postorder(body, &mut |e| {
-            rewrite_hook_node(e, skip_exclude, skip_in, skip_including, skip_unique_token, &site);
+            rewrite_hook_node(e, skip_exclude, skip_in, skip_including, &tokens, &site);
             if in_controller {
                 super::redirect_back::rewrite_node(e);
             }
@@ -48,13 +49,15 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
     });
     for view in &mut app.views {
         let site = (None, &fold);
+        let tokens = (None, &token_classes);
         walk_postorder(&mut view.body, &mut |e| {
-            rewrite_view_node(e, skip_exclude, skip_in, skip_including, skip_unique_token, &site);
+            rewrite_view_node(e, skip_exclude, skip_in, skip_including, &tokens, &site);
         });
     }
     super::for_each_test_body(app, &mut |body| {
         let site = (None, &fold);
-        walk_postorder(body, &mut |e| rewrite_test_node(e, skip_unique_token, &site));
+        let tokens = (None, &token_classes);
+        walk_postorder(body, &mut |e| rewrite_test_node(e, &tokens, &site));
     });
 }
 
@@ -475,7 +478,7 @@ fn rewrite_hook_node(
     skip_exclude: bool,
     skip_in: bool,
     skip_including: bool,
-    skip_unique_token: bool,
+    tokens: &super::secure_token::Site<'_>,
     full_messages: &super::errors_full_messages::Site<'_>,
 ) {
     super::pathname_ctor::rewrite_node(e);
@@ -490,9 +493,7 @@ fn rewrite_hook_node(
     super::range_enumerable::rewrite_node(e);
     super::csv_generate::rewrite_node(e);
     super::presence_in::rewrite_node(e);
-    if !skip_unique_token {
-        super::secure_token::rewrite_node(e);
-    }
+    super::secure_token::rewrite_node(e, tokens);
     super::enumerable_ext::rewrite_node(e);
     super::boolean_cast::rewrite_node(e);
     super::values_at_splat::rewrite_node(e);
@@ -528,7 +529,7 @@ fn rewrite_view_node(
     skip_exclude: bool,
     skip_in: bool,
     skip_including: bool,
-    skip_unique_token: bool,
+    tokens: &super::secure_token::Site<'_>,
     full_messages: &super::errors_full_messages::Site<'_>,
 ) {
     super::pathname_ctor::rewrite_node(e);
@@ -542,9 +543,7 @@ fn rewrite_view_node(
     super::range_enumerable::rewrite_node(e);
     super::csv_generate::rewrite_node(e);
     super::presence_in::rewrite_node(e);
-    if !skip_unique_token {
-        super::secure_token::rewrite_node(e);
-    }
+    super::secure_token::rewrite_node(e, tokens);
     super::enumerable_ext::rewrite_node(e);
     super::boolean_cast::rewrite_node(e);
     if !skip_exclude {
@@ -567,11 +566,13 @@ fn rewrite_view_node(
     super::time_calendar::rewrite_node(e);
 }
 
-fn rewrite_test_node(e: &mut Expr, skip_unique_token: bool, full_messages: &super::errors_full_messages::Site<'_>) {
+fn rewrite_test_node(
+    e: &mut Expr,
+    tokens: &super::secure_token::Site<'_>,
+    full_messages: &super::errors_full_messages::Site<'_>,
+) {
     super::save_without_validation::rewrite_node(e);
-    if !skip_unique_token {
-        super::secure_token::rewrite_node(e);
-    }
+    super::secure_token::rewrite_node(e, tokens);
     super::preloader::rewrite_node(e);
     super::bigdecimal::rewrite_node(e);
     super::range_enumerable::rewrite_node(e);

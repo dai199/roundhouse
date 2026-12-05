@@ -91,3 +91,44 @@ fn the_emitted_program_mints_tokens_of_the_asked_length() {
         .run_test("test/models/article_test.rb")
         .assert_passes();
 }
+
+/// Only the model that defines its own generator keeps it: Article's
+/// keyword call reaches Article's method, and Comment, which does not
+/// define one, still mints through Rails' (Rails 8.1: "own-48" and 32
+/// characters).
+#[test]
+fn one_models_own_generator_leaves_another_models_call_to_rails() {
+    emit_and_run::real_blog()
+        .edit(
+            "app/models/article.rb",
+            "  has_many :comments, dependent: :destroy\n",
+            "  has_many :comments, dependent: :destroy\n\n  def self.generate_unique_secure_token(length: 24) = \"own-#{length}\"\n\n  def self.own_secret = generate_unique_secure_token(length: 48)\n",
+        )
+        .edit(
+            "app/models/comment.rb",
+            "  belongs_to :article\n",
+            "  belongs_to :article\n\n  def self.mint_secret = generate_unique_secure_token(length: 32)\n",
+        )
+        .edit(
+            "test/models/article_test.rb",
+            "  test \"creates an article with valid attributes\" do",
+            "  test \"each model's generator answers its own calls\" do\n    assert_equal \"own-48\", Article.own_secret\n    assert_equal \"own-48\", Article.generate_unique_secure_token(length: 48)\n    assert_equal 32, Comment.mint_secret.length\n    assert_equal 32, Comment.generate_unique_secure_token(length: 32).length\n  end\n\n  test \"creates an article with valid attributes\" do",
+        )
+        .run_test("test/models/article_test.rb")
+        .assert_passes();
+}
+
+/// A test's own helper of the name is the method a receiverless call
+/// reaches, not Rails' generator, so its call is left as written; the
+/// model's call beside it still mints (Rails 8.1: "fixed" and 32).
+#[test]
+fn a_test_helper_of_the_name_keeps_its_call() {
+    emit_and_run::real_blog()
+        .edit(
+            "test/models/article_test.rb",
+            "  test \"creates an article with valid attributes\" do",
+            "  def generate_unique_secure_token\n    \"fixed\"\n  end\n\n  test \"the helper answers the receiverless call\" do\n    assert_equal \"fixed\", generate_unique_secure_token\n    assert_equal 32, Article.generate_unique_secure_token(length: 32).length\n  end\n\n  test \"creates an article with valid attributes\" do",
+        )
+        .run_test("test/models/article_test.rb")
+        .assert_passes();
+}

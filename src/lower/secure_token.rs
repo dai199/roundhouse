@@ -37,7 +37,8 @@ use super::model_to_library::markers::fold_into_or_push;
 use super::model_to_library::{fn_sig, push_synth_instance_method};
 use crate::dialect::{AccessorKind, Model, ModelBodyItem, Param};
 use crate::expr::{Expr, ExprNode, Literal};
-use crate::ident::Symbol;
+use crate::det::HashSet;
+use crate::ident::{ClassId, Symbol};
 use crate::span::Span;
 use crate::ty::Ty;
 
@@ -191,15 +192,25 @@ fn assign_token(span: Span, decl: &SecureTokenDecl) -> Expr {
 /// the runtime, not this pass, computes the token. A call already
 /// positional, or carrying any other option, is left as written.
 ///
-/// An app that defines its own `generate_unique_secure_token` keeps
-/// its spelling (`app_defines_generate_unique_secure_token`, checked
-/// by the fused walk), the courtesy `exclude_predicate` extends.
-pub(crate) fn rewrite_node(expr: &mut Expr) {
+/// Only a call that reaches Rails' generator is respelled: one whose
+/// receiver is typed as a class in [`Site`]'s set, or a receiverless
+/// (or `self`) call in such a class's own body. A call to any other
+/// method of the name — a test helper, a controller's, a model's own —
+/// keeps its spelling.
+pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
     let span = expr.span;
-    let ExprNode::Send { method, args, block: None, parenthesized, .. } = &mut *expr.node else {
+    let ExprNode::Send { recv, method, args, block: None, parenthesized, .. } = &mut *expr.node else {
         return;
     };
     if method.as_str() != "generate_unique_secure_token" {
+        return;
+    }
+    let reaches_rails = match recv {
+        None => owner.is_some_and(|o| generators.contains(o)),
+        Some(r) if matches!(&*r.node, ExprNode::SelfRef) => owner.is_some_and(|o| generators.contains(o)),
+        Some(r) => matches!(&r.ty, Some(Ty::Class { id, .. }) if generators.contains(id)),
+    };
+    if !reaches_rails {
         return;
     }
     let length = match args.as_mut_slice() {
@@ -218,12 +229,32 @@ pub(crate) fn rewrite_node(expr: &mut Expr) {
     *parenthesized = true;
 }
 
-/// Whether a model or library class defines `generate_unique_secure_token`
-/// itself: then the call means that method, not Rails'.
-pub(crate) fn app_defines_generate_unique_secure_token(app: &crate::app::App) -> bool {
+/// The class whose body is being rewritten, and [`rails_generator_classes`].
+pub(crate) type Site<'a> = (Option<&'a ClassId>, &'a HashSet<ClassId>);
+
+/// The app's ActiveRecord classes whose `generate_unique_secure_token`
+/// is Rails': neither the class nor a superclass defines a method of
+/// that name. Library classes too, where an STI child without a table
+/// of its own lands.
+pub(crate) fn rails_generator_classes(app: &crate::app::App) -> HashSet<ClassId> {
     let is_it = |n: &Symbol| n.as_str() == "generate_unique_secure_token";
-    app.models.iter().any(|m| m.methods().any(|method| is_it(&method.name)))
-        || app.library_classes.iter().any(|c| c.methods.iter().any(|m| is_it(&m.name)))
+    let defines: HashSet<&str> = app
+        .models
+        .iter()
+        .filter(|m| m.methods().any(|method| is_it(&method.name)))
+        .map(|m| m.name.0.as_str())
+        .chain(app.library_classes.iter().filter(|c| c.methods.iter().any(|m| is_it(&m.name))).map(|c| c.name.0.as_str()))
+        .collect();
+    let parents = app.class_parents();
+    parents
+        .keys()
+        .filter(|&&class| {
+            let chain: Vec<&str> = std::iter::once(class).chain(crate::app::class_ancestors(&parents, class)).collect();
+            chain.iter().any(|c| matches!(*c, "ActiveRecord::Base" | "ApplicationRecord"))
+                && !chain.iter().any(|c| defines.contains(c))
+        })
+        .map(|class| ClassId(Symbol::from(*class)))
+        .collect()
 }
 
 /// `self.<attr>`
