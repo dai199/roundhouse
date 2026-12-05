@@ -311,7 +311,16 @@ fn site(expr: &Expr, owner: Option<&ClassId>, aliases: &Aliases) -> Option<(Vec<
         return None;
     }
     let on = model_of(recv.as_ref(), owner, aliases);
-    if let Receiver::Model(model) | Receiver::Base(model) = &on
+    // Ruby reaches the model's own method on the model itself (its constant, `self` or an implicit receiver) or, for
+    // `[]` and the like, on a record; a relation's `where` is `Relation#where`.
+    let dispatches_to_model = match recv.as_ref().map(|r| (&*r.node, r.ty.as_ref())) {
+        None | Some((ExprNode::SelfRef, _)) => true,
+        Some((ExprNode::Const { .. }, _)) => !ATTRIBUTE.contains(&method.as_str()),
+        Some((_, Some(Ty::Class { .. }))) => ATTRIBUTE.contains(&method.as_str()),
+        Some(_) => false,
+    };
+    if dispatches_to_model
+        && let Receiver::Model(model) | Receiver::Base(model) = &on
         && aliases.own_calls.get(model).is_some_and(|calls| calls.contains(method.as_str()))
     {
         return None;

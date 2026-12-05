@@ -271,14 +271,20 @@ raise "write: #{Widget.find(w.id)[:title].inspect}" unless Widget.find(w.id)[:ti
     .assert_passes();
 }
 
-/// A model's own class method of a listed name receives the alias as written: Ruby calls it, not the query.
+/// A model's own class method of a listed name receives the alias as written: Ruby calls it, not the query. A
+/// relation's call of that name is `Relation`'s, and names the column.
 #[test]
 fn a_models_own_class_method_receives_the_alias_as_written() {
-    widgets(
-        "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.find_by(options)\n    options[:name]\n  end\n\n  def self.lookup\n    find_by(name: \"b\")\n  end\nend\n",
-    )
-    .run_ruby("got = Widget.lookup\nraise \"own: #{got.inspect}\" unless got == \"b\"\n")
-    .assert_passes();
+    let model = "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.find_by(options)\n    options[:name]\n  end\n\n  def self.lookup\n    find_by(name: \"b\")\n  end\n\n  def self.on_relation\n    all.find_by(name: \"b\")\n  end\nend\n";
+    widgets(model).run_ruby("got = Widget.lookup\nraise \"own: #{got.inspect}\" unless got == \"b\"\n").assert_passes();
+    // Only the emitted call is checked: a relation's `find_by` reaches the model's own method in the output, where
+    // Rails calls `Relation#find_by`, with or without an alias.
+    let (tree, errors) = widgets(model).emit(BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let source = std::fs::read_to_string(tree.join("app/models/widget.rb")).unwrap();
+    let on_relation = &source[source.find("def self.on_relation").unwrap()..];
+    let on_relation = &on_relation[..on_relation.find("\n  end\n").unwrap()];
+    assert!(on_relation.contains("title: \"b\"") && !on_relation.contains("name:"), "{on_relation}");
 }
 
 /// A subclass of the model, by its constant, names the column its parent's alias stands for: an STI subclass and a
@@ -291,9 +297,9 @@ fn a_subclass_constant_names_its_parents_aliased_column() {
                 "db/schema.rb",
                 &format!("ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n{schema_type}  end\nend\n"),
             )
-            .write("app/models/special_widget.rb", "class SpecialWidget < Widget\n  def self.named(n)\n    SpecialWidget.where(name: n).count\n  end\nend\n")
+            .write("app/models/special_widget.rb", "class SpecialWidget < Widget\n  def self.named(n)\n    [SpecialWidget.where(name: n).count, where(name: n).count]\n  end\nend\n")
             .run_ruby(&format!(
-                "Widget.create!(title: \"b\")\nSpecialWidget.create!(title: \"b\")\ngot = SpecialWidget.named(\"b\")\nraise \"subclass: #{{got.inspect}}\" unless got == {special}\n"
+                "Widget.create!(title: \"b\")\nSpecialWidget.create!(title: \"b\")\ngot = SpecialWidget.named(\"b\")\nraise \"subclass: #{{got.inspect}}\" unless got == [{special}, {special}]\n"
             ))
             .assert_passes();
     }
