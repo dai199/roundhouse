@@ -40,6 +40,7 @@ use crate::App;
 use crate::dialect::{MethodDef, Model, ModelBodyItem};
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::ident::Symbol;
+use crate::lower::model_to_library::{model_defines_instance_method, model_defines_writer};
 use crate::schema::Schema;
 use crate::span::Span;
 
@@ -111,13 +112,12 @@ pub(super) fn expand(app: &mut App) {
             {
                 // Rails' alias reads and writes the stored column (`_read_attribute`), past an accessor the model
                 // writes for it: that one's `super`, the generated accessor (`ingest::column_accessors`).
-                let defines = |name: &str| crate::lower::model_to_library::model_defines_instance_method(model, &Symbol::from(name));
-                let read = if defines(old.as_str()) { format!("_read_{old}_raw") } else { old.to_string() };
-                let write = if defines(&format!("{old}=")) { format!("_write_{old}_raw(value)") } else { format!("self.{old} = value") };
+                let read = if model_defines_instance_method(model, &old) { format!("_read_{old}_raw") } else { old.to_string() };
+                let write = if model_defines_writer(model, &old) { format!("_write_{old}_raw(value)") } else { format!("self.{old} = value") };
                 let source =
                     format!("def {new}\n  {read}\nend\n\ndef {new}=(value)\n  {write}\nend\n\ndef {new}?\n  {old}?\nend\n");
                 for method in methods(&source, expr.span) {
-                    if !crate::lower::model_to_library::model_defines_instance_method(model, &method.name) {
+                    if !model_defines_instance_method(model, &method.name) {
                         at += 1;
                         model.body.insert(at, ModelBodyItem::Method { method, leading_comments: Vec::new(), leading_blank_line: false });
                     }

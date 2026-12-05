@@ -278,7 +278,7 @@ fn a_models_own_class_method_receives_the_alias_as_written() {
         "class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.find_by(options)\n    options[:name]\n  end\n\n  def self.lookup\n    find_by(name: \"b\")\n  end\nend\n",
     )
     .run_ruby("got = Widget.lookup\nraise \"own: #{got.inspect}\" unless got == \"b\"\n")
-        .assert_passes();
+    .assert_passes();
 }
 
 /// A subclass of the model, by its constant, names the column its parent's alias stands for: an STI subclass and a

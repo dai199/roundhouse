@@ -993,12 +993,9 @@ fn inline_uniqueness_check(
     });
     let association = foreign_key.is_some();
     let column = foreign_key.unwrap_or_else(|| aliased(model, attr));
-    // An alias's value is what its reader answers (Rails' `read_attribute_for_validation`), which may be the model's own.
-    let value = if !association && column != *attr {
-        Expr::new(Span::synthetic(), ExprNode::Send { recv: None, method: attr.clone(), args: vec![], block: None, parenthesized: false })
-    } else {
-        ivar(&column)
-    };
+    // An alias's value is what its reader answers (Rails' `read_attribute_for_validation`): `@<alias>`, which the
+    // caller reads through the reader, as it does any attribute the model writes one for.
+    let value = ivar(if association { &column } else { attr });
     // `case_sensitive: false` lowers a String comparison, a String foreign
     // key's too (Rails: `LOWER("tickets"."code_ref") = LOWER(?)`). An
     // Integer key compares as an id: Rails' `LOWER` over it answers the same.

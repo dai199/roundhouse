@@ -95,14 +95,7 @@ impl Aliases {
             }
             out.insert(model.name.clone(), map);
         }
-        // A subclass of a model that isn't one itself (an STI subclass, or one over a table without a `type`
-        // column) has its base's attributes, aliases included.
-        for (subclass, base) in super::sti_bases(app).into_iter().chain(super::plain_subclass_bases(app)) {
-            if let Some(map) = out.get(&base).cloned() {
-                out.entry(subclass).or_insert(map);
-            }
-        }
-        let tables = app
+        let mut tables: HashMap<_, _> = app
             .models
             .iter()
             .map(|model| {
@@ -117,9 +110,13 @@ impl Aliases {
                     .collect();
                 (model.name.clone(), (model.table.0.as_str().to_string(), targets))
             })
-            .collect::<HashMap<_, _>>();
-        let mut tables = tables;
+            .collect();
+        // A subclass of a model that isn't one itself (an STI subclass, or one over a table without a `type`
+        // column) has its base's attributes, aliases included, and its table.
         for (subclass, base) in super::sti_bases(app).into_iter().chain(super::plain_subclass_bases(app)) {
+            if let Some(map) = out.get(&base).cloned() {
+                out.entry(subclass.clone()).or_insert(map);
+            }
             if let Some(table) = tables.get(&base).cloned() {
                 tables.entry(subclass).or_insert(table);
             }
@@ -137,16 +134,22 @@ impl Aliases {
                 at = parents.get(class).copied().flatten();
             }
         }
-        let methods = crate::analyze::SourceMethodIndex::new(app);
-        let own = out
-            .keys()
-            .map(|class| {
-                let class_side = CONDITIONS.iter().chain(WRITES).chain(ROWS).chain(COLUMNS).filter(|name| methods.class_method(class, name));
-                let instance_side = ATTRIBUTE.iter().filter(|name| methods.instance_method(class, name));
-                (class.clone(), class_side.chain(instance_side).copied().collect())
-            })
-            .collect();
-        Aliases { of: out, tables, bases, own }
+        let mut aliases = Aliases { of: out, tables, bases, own: HashMap::default() };
+        // An app without aliases renames nothing, and needn't ask.
+        if !aliases.is_empty() {
+            let methods = crate::analyze::SourceMethodIndex::new(app);
+            aliases.own = aliases
+                .of
+                .keys()
+                .map(|class| {
+                    let class_side =
+                        CONDITIONS.iter().chain(WRITES).chain(ROWS).chain(COLUMNS).filter(|name| methods.class_method(class, name));
+                    let instance_side = ATTRIBUTE.iter().filter(|name| methods.instance_method(class, name));
+                    (class.clone(), class_side.chain(instance_side).copied().collect())
+                })
+                .collect();
+        }
+        aliases
     }
 
     fn is_empty(&self) -> bool {
