@@ -361,6 +361,8 @@ const OWNED_CHILD: &str = r#"class SpecialItem < Item
   end
 end
 "#;
+const OWNED_CHILD_DROPPED: &str =
+    "`validate` in the body of `SpecialItem`, a subclass of a model, is not modelled";
 const CHILD_SCRIPT: &str =
     "record = SpecialItem.new\nputs record.valid?\nputs record.errors.to_a.join('|')\n";
 
@@ -372,7 +374,7 @@ fn ownership_on_an_sti_child_is_respected() {
             ("app/models/special_item.rb", OWNED_CHILD),
         ],
         CHILD_SCRIPT,
-        Some("`validate` in the body of `SpecialItem`, a subclass of a model, is not modelled"),
+        Some(OWNED_CHILD_DROPPED),
     );
 }
 
@@ -558,10 +560,10 @@ raise "case {n}: " + record{n}.errors.to_a.inspect unless record{n}.errors.to_a.
 "#
         ));
     }
-    // Case 5's `SpecialItem` calls the `def self.validate` it defines; the output drops that call, and check says so.
+    // Case 5 is OWNED_CHILD, whose call of its own `validate` is dropped and reported.
     overlay
         .run_spinel_with_db(&script)
-        .assert_runs_reporting("`validate` in the body of `SpecialItem5`, a subclass of a model, is not modelled");
+        .assert_runs_reporting(&own(OWNED_CHILD_DROPPED, 5));
 }
 
 const METHODS: &str = r#"class Item < ApplicationRecord
