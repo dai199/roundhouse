@@ -340,3 +340,37 @@ fn a_test_fills_a_segment_its_controller_fills_with_the_id() {
         .run_tests(&["test/controllers/featured_controller_test.rb"])
         .assert_passes();
 }
+
+/// A record an action's call of a helper method assigns, under an ivar that names no model (`@record`), fills a
+/// `to_param` segment with its `to_param`: nothing types that ivar in the action, so once the segment table left the
+/// segment to the Ruby route-param pass, which finds a record by its type or its name, the record reached
+/// `article_path` whole and its `to_s` was the URL. (A `before_action` is spliced into the action, which types it.)
+#[test]
+fn a_helper_assigned_record_fills_the_segment_with_to_param() {
+    app()
+        .edit(
+            "app/controllers/articles_controller.rb",
+            "  def edit\n  end\n",
+            "  def edit\n  end\n\n  def jump\n    load_record\n    redirect_to article_url(@record)\n  end\n",
+        )
+        .edit(
+            "app/controllers/articles_controller.rb",
+            "  private\n",
+            "  private\n    def load_record\n      @record = Article.find(params.expect(:id))\n    end\n\n",
+        )
+        .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/jump/:id\" => \"articles#jump\"\n")
+        .run_ruby(
+            r##"def location(response)
+  response[1].find { |k, _| k.downcase == "location" }&.last.to_s
+end
+article = Article.create!(title: "Slugged", body: "A body long enough to save.")
+jumped = Main.run_rack(
+  "REQUEST_METHOD" => "GET", "PATH_INFO" => "/jump/#{article.id}", "QUERY_STRING" => "",
+  "HTTP_ACCEPT" => "text/html", "rack.input" => StringIO.new("")
+)
+raise "jump: #{jumped[0]} #{location(jumped)}" unless location(jumped).end_with?("/articles/#{article.id}-post")
+puts "helper-assigned record passed"
+"##,
+        )
+        .assert_passes();
+}

@@ -3100,24 +3100,7 @@ fn rewrite_route_helpers_with(
                     // Not a value typed as a scalar: a call answering a
                     // String or an Integer is its own `to_param`
                     // (`shelf_path(Links.locale_for(user), 4)`).
-                    let needs_id = id_segment && !types_to_a_scalar(arg) && match &*arg.node {
-                        ExprNode::Ivar { .. } => true,
-                        ExprNode::Send { recv: Some(r), method, .. }
-                            if method.as_str() != "id" =>
-                        {
-                            matches!(
-                                &*r.node,
-                                ExprNode::Const { path }
-                                    if path.first().map(|s| {
-                                        s.as_str()
-                                            .chars()
-                                            .next()
-                                            .is_some_and(|c| c.is_ascii_uppercase())
-                                    }).unwrap_or(false)
-                            )
-                        }
-                        _ => false,
-                    };
+                    let needs_id = id_segment && passes_a_record(arg);
                     if needs_id {
                         Expr::new(
                             arg.span,
@@ -3222,6 +3205,22 @@ fn rewrite_route_helpers_with(
         }
         _ => None,
     })
+}
+
+/// Whether a route-helper argument is taken for a record, by shape: an
+/// ivar, or a call on a capitalized constant (`Article.last`), that is
+/// not typed a scalar and is not already an `id` read.
+pub(crate) fn passes_a_record(arg: &Expr) -> bool {
+    !types_to_a_scalar(arg)
+        && match &*arg.node {
+            ExprNode::Ivar { .. } => true,
+            ExprNode::Send { recv: Some(r), method, .. } if method.as_str() != "id" => matches!(
+                &*r.node,
+                ExprNode::Const { path }
+                    if path.first().is_some_and(|s| s.as_str().chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+            ),
+            _ => false,
+        }
 }
 
 /// The helper a route-helper call dispatches on: `RouteHelpers` emits

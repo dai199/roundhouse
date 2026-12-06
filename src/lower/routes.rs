@@ -357,6 +357,19 @@ fn segments(app: &App, own_to_param: &crate::det::HashSet<String>) -> crate::det
     out
 }
 
+/// Per route helper, the segments the Ruby family fills with a model's own `to_param`: id-shaped by
+/// [`helper_id_segments`], not by [`ruby_family_helper_id_segments`].
+pub fn own_to_param_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
+    let shapes = helper_id_segments(app);
+    ruby_family_helper_id_segments(app)
+        .into_iter()
+        .map(|(helper, segs)| {
+            let own = segs.iter().zip(&shapes[&helper]).map(|(ruby, shape)| *shape && !ruby).collect();
+            (helper, own)
+        })
+        .collect()
+}
+
 /// The models that define their own instance `to_param`: Rails fills a route segment from it, not from `id`.
 pub fn own_to_param_models(models: &[crate::dialect::Model]) -> crate::det::HashSet<String> {
     models
