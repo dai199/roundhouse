@@ -26,6 +26,11 @@
 //! - a block with any other statement, a `def Other.m`, or parameters;
 //! - a block that touches a class variable: Ruby looks it up from the
 //!   block's lexical scope, where an opening would find the class's;
+//! - a statement inside an opening of the receiver itself (directly or in
+//!   a class or module that opening encloses) whose opening, after the
+//!   statement, defines a method of the same name and kind again: Ruby's
+//!   later `def` stands over the block's, and an opening placed beside
+//!   that one cannot come between them;
 //! - a block whose methods read a bare constant that the opening, written
 //!   in the receiver's own namespace, would find elsewhere than Ruby does
 //!   from the block's scope (#2206 keeps initializer blocks the same way);
@@ -37,6 +42,7 @@ use crate::dialect::{LibraryClass, MethodDef, MethodReceiver};
 use crate::expr::{Expr, ExprNode};
 use crate::ident::{ClassId, Symbol};
 use crate::span::{SourceFile, Span};
+use crate::ingest::prism_api::PrismLocation;
 
 /// The methods one statement defines, and on which class.
 struct Lifted {
@@ -132,7 +138,7 @@ fn lifted_call(
     }
     let text = source_text(sources, call.span)?;
     let statement = text.get(call.span.start as usize..call.span.end as usize)?;
-    if statement.contains("@@") {
+    if !block_defines_only_on_self(statement) {
         return None;
     }
     let statements: Vec<&Expr> = match &*body.node {
@@ -142,9 +148,6 @@ fn lifted_call(
     let mut methods = Vec::new();
     for statement in statements {
         let mut def = statement.nested_def()?.clone();
-        if def.receiver == MethodReceiver::Class && !on_self(text, def.name_span) {
-            return None;
-        }
         if singleton {
             def.receiver = MethodReceiver::Class;
         }
@@ -154,6 +157,9 @@ fn lifted_call(
     if methods.is_empty() || !methods.iter().all(|m| constants_agree(app, resolver, declared, &target, m)) {
         return None;
     }
+    if redefined_later_in_its_opening(app, text, &target, call.span, &methods) {
+        return None;
+    }
     Some(Lifted { target, methods, statement: call.span })
 }
 
@@ -161,10 +167,75 @@ fn source_text(sources: &[SourceFile], span: Span) -> Option<&str> {
     sources.get((span.file.0 as usize).checked_sub(1)?).map(|f| f.text.as_str())
 }
 
-/// Whether the `def` whose name starts at `name` is written `def self.m`
-/// (not `def Other.m`, which defines on `Other`).
-fn on_self(text: &str, name: Span) -> bool {
-    text.get(..name.start as usize).is_some_and(|head| head.trim_end().trim_end_matches('.').trim_end().ends_with("self"))
+/// Whether the statement's block, parsed, touches no class variable
+/// (`@@` inside a string is not one) and each `def` in it with a receiver
+/// has exactly `self` (`def Other.m` defines on `Other`). The statement's
+/// own text parses alone: it is one whole call.
+fn block_defines_only_on_self(statement: &str) -> bool {
+    let parsed = ruby_prism::parse(statement.as_bytes());
+    let Some(program) = parsed.node().as_program_node() else { return false };
+    let body = program.statements().body();
+    let mut statements = body.iter();
+    let (Some(call), None) = (statements.next().and_then(|n| n.as_call_node()), statements.next()) else { return false };
+    let Some(block) = call.block().and_then(|b| b.as_block_node()) else { return false };
+    if super::library_class::refers_to_class_variable(&block.as_node()) {
+        return false;
+    }
+    let Some(body) = block.body() else { return true };
+    super::util::flatten_statements(body).iter().all(|stmt| {
+        stmt.as_def_node().is_some_and(|def| def.receiver().is_none_or(|r| r.as_self_node().is_some()))
+    })
+}
+
+/// Whether the statement sits inside an opening of `target` (directly, or
+/// in a class or module that opening encloses) whose body, after the
+/// statement, defines one of `methods` again, with the same name and kind.
+/// Ruby's later `def` wins there; the lifted opening, placed before or
+/// after that whole opening, cannot come between the two.
+fn redefined_later_in_its_opening(app: &App, text: &str, target: &ClassId, statement: Span, methods: &[MethodDef]) -> bool {
+    let later: Vec<Span> = app
+        .library_classes
+        .iter()
+        .filter(|c| c.name == *target)
+        .flat_map(|c| c.methods.iter())
+        .filter(|m| {
+            m.name_span.file == statement.file
+                && m.name_span.start > statement.end
+                && methods.iter().any(|l| l.name == m.name && l.receiver == m.receiver)
+        })
+        .map(|m| m.name_span)
+        .collect();
+    if later.is_empty() {
+        return false;
+    }
+    let openings = namespace_ranges(text);
+    // The opening that holds a method is the innermost class or module around its name.
+    later.iter().any(|name| {
+        openings
+            .iter()
+            .filter(|(start, end)| *start <= name.start as usize && name.end as usize <= *end)
+            .min_by_key(|(start, end)| end - start)
+            .is_some_and(|(start, end)| *start <= statement.start as usize && statement.end as usize <= *end)
+    })
+}
+
+/// The byte range of every `class` and `module` body written in `text`.
+fn namespace_ranges(text: &str) -> Vec<(usize, usize)> {
+    struct Ranges(Vec<(usize, usize)>);
+    impl<'pr> ruby_prism::Visit<'pr> for Ranges {
+        fn visit_class_node(&mut self, node: &ruby_prism::ClassNode<'pr>) {
+            self.0.push((node.location().start_offset(), node.location().end_offset()));
+            ruby_prism::visit_class_node(self, node);
+        }
+        fn visit_module_node(&mut self, node: &ruby_prism::ModuleNode<'pr>) {
+            self.0.push((node.location().start_offset(), node.location().end_offset()));
+            ruby_prism::visit_module_node(self, node);
+        }
+    }
+    let parsed = ruby_prism::parse(text.as_bytes());
+    let mut ranges = Ranges(Vec::new());
+    ruby_prism::Visit::visit(&mut ranges, &parsed.node());
+    ranges.0
 }
 
 /// Whether every constant `method` reads names the same thing from the
@@ -235,6 +306,10 @@ fn from_opening(app: &App, declared: &crate::det::HashSet<String>, target: &Clas
 fn collect_constants(expr: &Expr, out: &mut Vec<(Span, Vec<Symbol>)>) {
     if let ExprNode::Const { path } = &*expr.node {
         out.push((expr.span, path.clone()));
+    }
+    // `for_each_child` does not yield `defined?`'s operand; its constants are read all the same.
+    if let ExprNode::Defined { operand } = &*expr.node {
+        collect_constants(operand, out);
     }
     expr.node.for_each_child(&mut |child| collect_constants(child, out));
 }
