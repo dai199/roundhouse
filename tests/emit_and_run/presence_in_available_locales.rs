@@ -124,6 +124,16 @@ fn the_available_locales_set_read_alone_is_still_refused() {
     assert!(errors.iter().any(|e| e.contains("no known method `available_locales_set`")), "{errors:?}");
 }
 
+/// The rewrite moves the receiver into the grounded call, so an implicit-self `presence_in(list)` has none to move
+/// and stays refused, even over a String list: emitted as written, no runtime answers it.
+#[test]
+fn an_implicit_self_presence_in_is_still_refused() {
+    let errors = emit_and_run::real_blog()
+        .write("app/models/list_picker.rb", "class ListPicker\n  def pick\n    presence_in(%w[a b])\n  end\nend\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("presence_in lacks a shared runtime/lowering implementation")), "{errors:?}");
+}
+
 /// The check in a source test: its body, a helper's default and a constant of the test class each lower as an app
 /// method's would. Read in a test root the lowering skipped, `I18n.config.available_locales_set` is emitted as a call
 /// to `I18n::Config#available_locales_set`, which has no runtime.

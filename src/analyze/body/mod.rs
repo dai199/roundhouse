@@ -4319,10 +4319,11 @@ impl<'a> BodyTyper<'a> {
                         // `I18n.available_presence`, and a
                         // zero-arg `to_query` on a Hash, or on a receiver inference
                         // could not type, is `ActiveSupport.to_query` (lower::symbolize_keys).
-                        // A list inference cannot prove is an Array[String], or a
-                        // `to_query(key)` (the Object/Array/nil form), still refuse.
-                        _ if method.as_str() == "presence_in" && args.len() == 1 && block.is_none()
-                            && crate::lower::presence_in::grounded_list(recv.is_some(), &args[0]) => None,
+                        // A list inference cannot prove is an Array[String], an
+                        // implicit-self `presence_in(list)` the rewrite has no value
+                        // for, or a `to_query(key)` (the Object/Array/nil form), still refuse.
+                        _ if method.as_str() == "presence_in" && recv.is_some() && args.len() == 1 && block.is_none()
+                            && crate::lower::presence_in::grounded_list(&args[0]) => None,
                         _ if method.as_str() == "to_query" && args.is_empty() && block.is_none()
                             && matches!(recv_ty, None | Some(Ty::Var { .. } | Ty::Untyped | Ty::Hash { .. })) => None,
                         _ if matches!(method.as_str(), "to_query" | "instance_values" | "acts_like?" | "presence_in" | "as_json" | "with_options" | "pretty_inspect") => Some("Object extension"),

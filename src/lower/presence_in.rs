@@ -48,13 +48,14 @@ pub(crate) fn rewrite_test_roots(app: &mut App) {
     }
 }
 
-/// The lists `presence_in` is grounded over, which the analyzer does not
-/// refuse: an `Array[String]` (`ActiveSupport.presence_in`), an
-/// `Array[Symbol]` (`ActiveSupport.symbol_presence_in`), and under a
-/// receiver the available-locales set (`I18n.available_presence`).
-pub(crate) fn grounded_list(has_recv: bool, list: &Expr) -> bool {
-    matches!(&list.ty, Some(Ty::Array { elem }) if matches!(**elem, Ty::Str | Ty::Sym))
-        || (has_recv && is_available_locales_set(list))
+/// The lists `value.presence_in(list)` is grounded over, which the
+/// analyzer does not refuse: an `Array[String]`
+/// (`ActiveSupport.presence_in`), an `Array[Symbol]`
+/// (`ActiveSupport.symbol_presence_in`), and the available-locales set
+/// (`I18n.available_presence`). Under a receiver only: [`rewrite_node`]
+/// has no value to move into the call without one.
+pub(crate) fn grounded_list(list: &Expr) -> bool {
+    matches!(&list.ty, Some(Ty::Array { elem }) if matches!(**elem, Ty::Str | Ty::Sym)) || is_available_locales_set(list)
 }
 
 /// `I18n.config.available_locales_set`: the gem's Set of each available
@@ -88,10 +89,10 @@ fn available_locales_owner(expr: &Expr) -> Option<&[Symbol]> {
 /// answers 2. Only a [`grounded_list`] is rewritten; any other stays the
 /// raw call, which fails when it runs instead.
 fn rewrite_test_node(expr: &mut Expr) {
-    if let ExprNode::Send { recv, method, args, .. } = &*expr.node
+    if let ExprNode::Send { recv: Some(_), method, args, .. } = &*expr.node
         && method.as_str() == "presence_in"
         && let [list] = args.as_slice()
-        && grounded_list(recv.is_some(), list)
+        && grounded_list(list)
     {
         rewrite_node(expr);
     }
