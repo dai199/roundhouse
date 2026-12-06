@@ -1437,6 +1437,9 @@ impl Run<'_> {
         if !super::model_macros::supported_source_signature_with(&def, self.sources, true, true, true, true) {
             return Err(format!("`{}`'s parameters are not ones it binds", name.as_str()));
         }
+        if let Some(local) = reassigned_capture(&def.body) {
+            return Err(format!("it reassigns `{}` after a defined method captured it", local.as_str()));
+        }
         let mut bound = self.bind(&def, args, block, env)?;
         let outer_block = std::mem::replace(&mut self.block_given, block.is_some());
         let statements: Vec<Expr> = match &*def.body.node {
@@ -2960,6 +2963,33 @@ fn collect_locals(e: &Expr, out: &mut HashSet<Symbol>) {
         }
         _ => {}
     });
+}
+
+/// A local a `define_method` block reads, assigned again after it: the defined method reads the later value when it runs.
+fn reassigned_capture(body: &Expr) -> Option<Symbol> {
+    let mut captured: HashSet<Symbol> = HashSet::default();
+    let mut found = None;
+    visit(body, &mut |e| match &*e.node {
+        ExprNode::Send { method, block: Some(block), .. } if matches!(method.as_str(), "define_method" | "define_singleton_method") => {
+            let mut own = HashSet::default();
+            collect_locals(block, &mut own);
+            if let ExprNode::Lambda { params, rest_param, extra_params, block_param, .. } = &*block.node {
+                own.extend(params.iter().chain(rest_param).chain(block_param).cloned().chain(extra_params.iter().map(|p| p.name.clone())));
+            }
+            visit(block, &mut |r| {
+                if let ExprNode::Var { name, .. } = &*r.node
+                    && !own.contains(name)
+                {
+                    captured.insert(name.clone());
+                }
+            });
+        }
+        ExprNode::Assign { target: LValue::Var { name, .. }, .. } | ExprNode::OpAssign { target: LValue::Var { name, .. }, .. } if captured.contains(name) => {
+            found.get_or_insert_with(|| name.clone());
+        }
+        _ => {}
+    });
+    found
 }
 
 fn assigns(e: &Expr, name: &Symbol) -> bool {

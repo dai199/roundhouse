@@ -94,3 +94,14 @@ fn an_accessor_the_macro_also_defines_is_reported() {
     let errors = app().edit("app/components/base_component.rb", "    attr_writer name\n", "    attr_accessor name\n").check_errors();
     assert!(errors.iter().any(|e| e.contains("`renders_many` defines methods this call does not expand (`tabs` is defined twice)")), "{errors:#?}");
 }
+
+/// A local reassigned after a defined method captured it is the later
+/// value when the method runs (Ruby 4.0.9: `header?` is `true` here, from
+/// `@content`): the expansion would read the earlier one, so it is reported.
+#[test]
+fn a_captured_local_reassigned_after_is_reported() {
+    let errors = app()
+        .edit("app/components/base_component.rb", "    define_method(:\"#{name}?\") { instance_variable_get(ivar).present? }\n  end\n\n  def self.renders_many", "    define_method(:\"#{name}?\") { instance_variable_get(ivar).present? }\n    ivar = :@content\n  end\n\n  def self.renders_many")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("`renders_one` defines methods this call does not expand (it reassigns `ivar` after a defined method captured it)")), "{errors:#?}");
+}
