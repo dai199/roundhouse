@@ -75,3 +75,22 @@ fn a_macro_local_from_a_class_method_is_computed_where_the_call_is() {
     // Ruby 4.0.9: once per call, as the class loads.
     assert!(run.stdout.contains("slot header\nslot body\n"), "{}", run.stdout);
 }
+
+/// A local the expansion cannot fold that names a method leaves the call
+/// as it was, reported, rather than guessing the name.
+#[test]
+fn a_method_named_by_a_local_it_cannot_fold_is_reported() {
+    let errors = app()
+        .edit("app/components/base_component.rb", "    define_method(:\"#{name}?\") { instance_variable_get(ivar).present? }\n  end\n\n  def self.renders_many", "    predicate = predicate_name(name)\n    define_method(predicate) { instance_variable_get(ivar).present? }\n  end\n\n  def self.predicate_name(name)\n    puts name\n    :\"#{name}?\"\n  end\n\n  def self.renders_many")
+        .check_errors();
+    let refused = errors.iter().filter(|e| e.contains("`renders_one` defines methods this call does not expand (a defined name is known only when it runs)")).count();
+    assert_eq!(refused, 2, "{errors:#?}");
+}
+
+/// A reader the macro's `attr_accessor` and its `define_method` both
+/// define is refused rather than ordered by guess.
+#[test]
+fn an_accessor_the_macro_also_defines_is_reported() {
+    let errors = app().edit("app/components/base_component.rb", "    attr_writer name\n", "    attr_accessor name\n").check_errors();
+    assert!(errors.iter().any(|e| e.contains("`renders_many` defines methods this call does not expand (`tabs` is defined twice)")), "{errors:#?}");
+}
