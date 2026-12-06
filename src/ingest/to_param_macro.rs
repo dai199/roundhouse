@@ -5,7 +5,7 @@
 //! def to_param
 //!   key = id.to_s
 //!   return key if key.empty?
-//!   param = title.to_s.parameterize.truncate(20, separator: "-", omission: "")
+//!   param = self.title.to_s.parameterize.truncate(20, separator: "-", omission: "")
 //!   param.empty? ? key : "#{key}-#{param}"
 //! end
 //! ```
@@ -32,7 +32,7 @@ fn source(reader: &str) -> String {
          \x20 def to_param\n\
          \x20   key = id.to_s\n\
          \x20   return key if key.empty?\n\
-         \x20   param = {reader}.to_s.parameterize.truncate(20, separator: \"-\", omission: \"\")\n\
+         \x20   param = self.{reader}.to_s.parameterize.truncate(20, separator: \"-\", omission: \"\")\n\
          \x20   param.empty? ? key : \"#{{key}}-#{{param}}\"\n\
          \x20 end\n\
          end\n"

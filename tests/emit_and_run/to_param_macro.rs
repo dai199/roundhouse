@@ -43,6 +43,8 @@ raise "unsaved: #{unsaved.inspect}" unless unsaved == ""
 a = Article.create!(title: "David Heinemeier", body: "A body long enough to save.")
 found = Article.find("#{a.id}-david-heinemeier")
 raise "find by slug: #{found.id}" unless found.id == a.id
+found = Article.all.find("#{a.id}-david-heinemeier")
+raise "relation find by slug: #{found.id}" unless found.id == a.id
 puts "to_param passed"
 "##,
         )
@@ -54,11 +56,11 @@ fn a_to_param_slug_routes_both_ways() {
     app()
         .run_ruby(
             r##"ActionController::Base.allow_forgery_protection = false
-def request(method, path, body = "")
+def request(method, path, body = "", accept = "text/html")
   Main.run_rack(
     "REQUEST_METHOD" => method, "PATH_INFO" => path, "QUERY_STRING" => "",
     "CONTENT_TYPE" => "application/x-www-form-urlencoded", "CONTENT_LENGTH" => body.bytesize.to_s,
-    "HTTP_ACCEPT" => "text/html", "rack.input" => StringIO.new(body)
+    "HTTP_ACCEPT" => accept, "rack.input" => StringIO.new(body)
   )
 end
 def text(response)
@@ -85,6 +87,25 @@ puts "to_param routes passed"
         .assert_passes();
 }
 
+/// The macro reads its method through `self`, as Rails' `send` does: the expanded body's own locals (`key`,
+/// `param`) don't stand in for a model method of that name.
+#[test]
+fn the_macro_reads_a_method_named_like_its_locals() {
+    emit_and_run::real_blog()
+        .edit(
+            "app/models/article.rb",
+            "  validates :title, presence: true\n",
+            "  to_param :key\n  validates :title, presence: true\n\n  def key\n    title\n  end\n",
+        )
+        .run_ruby(
+            r##"a = Article.create!(title: "David Heinemeier", body: "A body long enough to save.")
+raise "to_param: #{a.to_param}" unless a.to_param == "#{a.id}-david-heinemeier"
+puts "to_param key passed"
+"##,
+        )
+        .assert_passes();
+}
+
 /// The comments controller tests post to `article_comments_url(@article)` and assert a redirect to
 /// `article_url(@article)`; neither changes the title, so Rails passes them under the macro too. (The stock
 /// articles test updates the title and then expects the old slug, which fails on Rails as well.)
@@ -105,14 +126,21 @@ fn a_strict_target_reports_the_macro() {
     }
 }
 
+/// The Spinel binary has no Rack dispatcher: the controller renders the page directly.
 #[test]
 #[ignore = "requires the Spinel toolchain"]
 fn to_param_runs_on_spinel() {
     app()
         .run_spinel_with_db(
-            r##"a = Article.create!(title: "David Heinemeier", body: "A body long enough to save.")
+            r##"other = Article.create!(title: "Another One", body: "A body long enough to save.")
+a = Article.create!(title: "David Heinemeier", body: "A body long enough to save.")
 raise "to_param: #{a.to_param}" unless a.to_param == "#{a.id}-david-heinemeier"
-raise "find by slug" unless Article.find("#{a.id}-david-heinemeier").id == a.id
+controller = ArticlesController.new
+controller.request_method = "GET"
+controller.params = { "id" => a.to_param }
+controller.process_action(:show)
+raise "show by slug" unless controller.body.include?("David Heinemeier") && !controller.body.include?("Another One")
+raise "edit link" unless controller.body.include?("href=\"/articles/#{a.to_param}/edit\"")
 puts "to_param passed"
 "##,
         )
