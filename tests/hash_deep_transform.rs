@@ -44,6 +44,27 @@ const SETTINGS: &str = r##"class WidgetSettings
     settings.deep_transform_keys! { |key| settings.empty? ? key.upcase : key }
   end
 
+  def self.replacing_slot!(settings, items)
+    settings.deep_transform_keys! do |key|
+      items[0] = { "z" => 2 } if key == "b" && settings.empty?
+      key.upcase
+    end
+  end
+
+  def self.replacing_values!(settings, items)
+    settings.deep_transform_values! do |value|
+      items[0] = { "z" => 2 }
+      value + 1
+    end
+  end
+
+  def self.replacing_value_hash!(settings)
+    settings.deep_transform_values! do |value|
+      settings["a"] = { "z" => 2 }
+      value + 1
+    end
+  end
+
   def self.suffixed!(settings, seen)
     settings.deep_transform_keys! do |key|
       seen << key
@@ -111,6 +132,11 @@ lower = { "x" => 1 }
 upper = { "y" => 2 }
 puts [WidgetSettings.renamed!({ "a" => lower, "A" => upper }).inspect, upper.inspect].inspect
 puts WidgetSettings.upcased_while_empty!({ "a" => { "b" => 1 } }).inspect
+slot = [{ "b" => 1 }]
+puts WidgetSettings.replacing_slot!({ "a" => slot }, slot).inspect
+slot = [{ "b" => 1 }]
+puts WidgetSettings.replacing_values!({ "a" => slot }, slot).inspect
+puts WidgetSettings.replacing_value_hash!({ "a" => { "b" => 1 } }).inspect
 puts WidgetSettings.typed_values.inspect
 puts WidgetSettings.typed_keys.inspect
 puts WidgetSettings.typed_symbolized.inspect
@@ -140,6 +166,9 @@ const EXPECTED: &str = r#"{"top" => "new", "keep" => 1, "inner" => {"mode" => "n
 ["{\"x__\" => 1}", "[\"left\", \"x\", \"right\", \"x_\"]", true]
 ["{\"A\" => {\"X\" => 1}}", "{\"y\" => 2}"]
 {"A" => {"B" => 1}}
+{"A" => [{"B" => 1}]}
+{"a" => [{"b" => 2}]}
+{"a" => {"b" => 2}}
 {size: "1", parts: [{name: "gear", count: "2"}, ["3", {deep: "4"}], "loose"]}
 {"SIZE" => 1, "PARTS" => [{"NAME" => "gear"}, [{"DEEP" => 4}]]}
 {size: 1, parts: [{name: "gear"}, {3 => {deep: nil}}]}
@@ -161,8 +190,8 @@ fn overlay() -> emit_and_run::Overlay {
 /// the last write winning; the bang forms rename in place, one key at a
 /// time. With them, the cases a native build cannot express: a block
 /// answer of another class than the value it replaces (a value shared
-/// by two parents, transformed twice), a block that raises partway, and
-/// frozen containers. Not in `CASES`: a natively built Hash keeps one
+/// by two parents, transformed twice), a block that raises partway,
+/// frozen containers, and containers that contain themselves. Not in `CASES`: a natively built Hash keeps one
 /// key class.
 const RENAMES: &str = r#"class Renames
   def self.stringified(settings)
@@ -203,10 +232,16 @@ const RENAMES: &str = r#"class Renames
   def self.stringified_values!(settings)
     settings.deep_transform_values!(&:to_s)
   end
+
+  def self.stringified_values(settings)
+    settings.deep_transform_values(&:to_s)
+  end
 end
 "#;
 
 const COLLISIONS: &str = r##"
+# A walk that never ends must fail within this, not take the machine's memory.
+Process.setrlimit(:AS, 2 * 1024 * 1024 * 1024)
 renames = { a: :b, b: :c }
 puts Renames.stringified({ a: 1, "a" => 2 }).inspect
 puts Renames.mapped({ a: 1, b: 2 }, renames).inspect
@@ -236,6 +271,21 @@ puts Renames.upcased({ "a" => [{ "b" => 1 }].freeze }).inspect
     puts e.message
   end
 end
+cycles = [
+  -> { h = { "x" => 1 }; h["self"] = h; h },
+  -> { a = []; a << a; { "a" => a } },
+  -> { a = []; a << { "k" => a }; { "a" => a } }
+]
+%i[stringified_values! stringified_values upcased! upcased].each do |name|
+  cycles.each do |make|
+    settings = make.call
+    begin
+      puts "#{name} #{Renames.public_send(name, settings).keys.inspect}"
+    rescue SystemStackError => e
+      puts "#{name} #{e.message} #{settings.keys.inspect}"
+    end
+  end
+end
 "##;
 
 const COLLISIONS_EXPECTED: &str = r#"{"a" => 2}
@@ -253,6 +303,18 @@ can't modify frozen Array: [1]
 can't modify frozen Array: []
 can't modify frozen Hash: {}
 can't modify frozen Hash: {}
+stringified_values! stack level too deep ["x", "self"]
+stringified_values! stack level too deep ["a"]
+stringified_values! stack level too deep ["a"]
+stringified_values stack level too deep ["x", "self"]
+stringified_values stack level too deep ["a"]
+stringified_values stack level too deep ["a"]
+upcased! ["X", "SELF"]
+upcased! stack level too deep []
+upcased! ["A"]
+upcased stack level too deep ["x", "self"]
+upcased stack level too deep ["a"]
+upcased stack level too deep ["a"]
 "#;
 
 /// `cases` run against ActiveSupport itself, or None when it is not installed.

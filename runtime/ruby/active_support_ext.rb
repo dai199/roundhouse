@@ -1030,11 +1030,15 @@ module ActiveSupport
   # reached through two parents has its values transformed again, the
   # second time from the first time's answers, which may themselves be
   # Arrays or Hashes to walk. So no list is made ahead of the loop; the
-  # loop keeps its own stack of the Hashes and Arrays it is inside.
+  # loop keeps its own stack of the Hashes and Arrays it is inside, and
+  # stores each one back where it was reached once the walk under it is
+  # done, as `transform_values!` and `map!` store what they yield.
   def self.deep_transform_values!(hash, &block)
     walking = [hash]
     pending = [ActiveSupport.deep_value_children(hash)]
     next_at = [0]
+    owners = [hash]
+    places = [hash]
     while walking.length > 0
       top = walking.length - 1
       children = pending[top]
@@ -1045,16 +1049,25 @@ module ActiveSupport
         place = container.is_a?(Hash) ? children[j] : j
         item = container[place]
         if item.is_a?(Hash) || item.is_a?(Array)
+          ActiveSupport.deep_walk_cycle(walking, item, false)
           walking << item
           pending << ActiveSupport.deep_value_children(item)
           next_at << 0
+          owners << container
+          places << place
         else
           container[place] = block.call(item)
         end
       else
+        if top > 0
+          owner = owners[top]
+          owner[places[top]] = walking[top]
+        end
         walking.pop
         pending.pop
         next_at.pop
+        owners.pop
+        places.pop
       end
     end
     hash
@@ -1084,14 +1097,14 @@ module ActiveSupport
   # key's value, and a Hash reached through two parents has other keys
   # the second time. So no list is made ahead of the loop; the loop
   # keeps its own stack of the Hashes and Arrays it is inside, each with
-  # the keys it had when reached and the Hash and key to store it under.
+  # the keys it had when reached and the Hash and key, or Array and
+  # index, to store it under, as `map!` stores what it yields.
   def self.deep_transform_keys!(hash, &block)
     walking = [hash]
     pending = [ActiveSupport.deep_key_children(hash)]
     next_at = [0]
     owners = [hash]
     owner_keys = [hash]
-    stores = [false]
     while walking.length > 0
       top = walking.length - 1
       children = pending[top]
@@ -1099,8 +1112,7 @@ module ActiveSupport
       if j < children.length
         next_at[top] = j + 1
         container = walking[top]
-        in_hash = container.is_a?(Hash)
-        if in_hash
+        if container.is_a?(Hash)
           item = container.delete(children[j])
           key = block.call(children[j])
           container[key] = item unless item.is_a?(Hash) || item.is_a?(Array)
@@ -1109,15 +1121,15 @@ module ActiveSupport
           key = j
         end
         if item.is_a?(Hash) || item.is_a?(Array)
+          ActiveSupport.deep_walk_cycle(walking, item, true)
           walking << item
           pending << ActiveSupport.deep_key_children(item)
           next_at << 0
           owners << container
           owner_keys << key
-          stores << in_hash
         end
       else
-        if stores[top]
+        if top > 0
           owner = owners[top]
           owner[owner_keys[top]] = walking[top]
         end
@@ -1126,7 +1138,6 @@ module ActiveSupport
         next_at.pop
         owners.pop
         owner_keys.pop
-        stores.pop
       end
     end
     hash
@@ -1194,6 +1205,26 @@ module ActiveSupport
     else
       value
     end
+  end
+
+  # Rails' bang walks recurse, so a walk that reaches the same container
+  # again without end raises SystemStackError there; this one raises it
+  # before growing its stack without bound. The value walk repeats
+  # whenever it reaches a container it is already inside. The key walk
+  # takes each key out of its Hash before walking under it, so it repeats
+  # only when the way back to that container passes through Arrays alone.
+  def self.deep_walk_cycle(walking, item, through_arrays_only)
+    i = walking.length - 1
+    while i >= 0
+      frame = walking[i]
+      if through_arrays_only && !frame.is_a?(Array)
+        i = -1
+      else
+        raise SystemStackError, "stack level too deep" if frame.equal?(item)
+        i -= 1
+      end
+    end
+    nil
   end
 
   # What the bang key walk steps through: a Hash's keys as they are now,

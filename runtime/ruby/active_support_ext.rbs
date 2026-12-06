@@ -131,6 +131,7 @@ module ActiveSupport
   def self.deep_key_copies: (untyped value, Array[untyped] containers, Array[untyped] keys, Array[untyped] items) -> untyped
   def self.deep_key_children: (untyped value) -> Array[untyped]
   def self.deep_value_children: (untyped value) -> Array[untyped]
+  def self.deep_walk_cycle: (Array[untyped] walking, untyped item, bool through_arrays_only) -> nil
   def self.indifferent: (untyped hash) -> Hash[untyped, untyped]
   def self.indifferent_param: (untyped hash) -> untyped
   def self.indifferent_value: (untyped value, bool in_place) -> untyped
