@@ -315,22 +315,20 @@ pub fn standard_resource_actions() -> &'static [(&'static str, HttpMethod, &'sta
 /// whole and the route-param projection sends it `to_param`. `id`
 /// names the route's resource, `<x>_id` model `X`.
 pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
-    let models = crate::lower::controller_to_library::rewrites::own_to_param_models(&app.models);
+    let models = own_to_param_models(&app.models);
     let own_to_param = |resource: &str| models.contains(&naming::camelize(resource));
     let mut out: crate::det::HashMap<String, Vec<bool>> = crate::det::HashMap::default();
     for r in flatten_routes_for_helpers(app) {
         if !r.named || r.as_name.is_empty() {
             continue;
         }
-        let controller = r.controller.0.as_str();
-        let resource = naming::singularize(&naming::underscore(controller.strip_suffix("Controller").unwrap_or(controller)).replace('/', "_"));
         let shape: Vec<bool> = r
             .path_params
             .iter()
-            .map(|p| match p.strip_suffix("_id") {
-                _ if p == "id" => !own_to_param(&resource),
-                Some(stem) => !own_to_param(stem),
-                None => false,
+            .map(|p| if p == "id" {
+                !own_to_param(&controller_resource(r.controller.0.as_str()))
+            } else {
+                p.strip_suffix("_id").is_some_and(|stem| !own_to_param(stem))
             })
             .collect();
         out.entry(format!("{}_path", r.as_name)).or_insert(shape);
@@ -347,6 +345,21 @@ pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
         out.entry(format!("{}_path", h.name.as_str())).or_insert_with(|| vec![false; h.params.len()]);
     }
     out
+}
+
+/// The models that define their own instance `to_param`: Rails fills a route segment from it, not from `id`.
+pub fn own_to_param_models(models: &[crate::dialect::Model]) -> crate::det::HashSet<String> {
+    models
+        .iter()
+        .filter(|m| m.methods().any(|d| d.name.as_str() == "to_param" && d.receiver == crate::dialect::MethodReceiver::Instance))
+        .map(|m| m.name.0.as_str().to_string())
+        .collect()
+}
+
+/// A controller's resource, singular snake (`Admin::ArticlesController` -> `admin_article`).
+pub(crate) fn controller_resource(controller: &str) -> String {
+    let base = controller.strip_suffix("Controller").unwrap_or(controller);
+    naming::singularize(&naming::underscore(base).replace('/', "_"))
 }
 
 /// The app's `direct` helpers, as the `RouteHelpers` methods a call names

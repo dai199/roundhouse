@@ -2904,20 +2904,8 @@ fn rewrite_location_in_kwargs(arg: &Expr, route_helpers: &crate::det::HashMap<St
 /// segment), which the route-param projection sends `to_param`.
 fn polymorphic_path(ivar_name: &Symbol, span: Span, route_helpers: &crate::det::HashMap<String, Vec<bool>>) -> Expr {
     let helper_name = format!("{}_path", ivar_name.as_str());
-    let ivar_id = if route_helpers.get(&helper_name).is_some_and(|segs| segs == &[false]) {
-        ivar(ivar_name.as_str(), span)
-    } else {
-        Expr::new(
-            span,
-            ExprNode::Send {
-                recv: Some(ivar(ivar_name.as_str(), span)),
-                method: Symbol::from("id"),
-                args: vec![],
-                block: None,
-                parenthesized: false,
-            },
-        )
-    };
+    let record = ivar(ivar_name.as_str(), span);
+    let ivar_id = if route_helpers.get(&helper_name).is_some_and(|segs| segs == &[false]) { record } else { read_of(&record, "id") };
     Expr::new(
         span,
         ExprNode::Send {
@@ -3520,38 +3508,23 @@ pub(crate) fn to_s_of(a: Expr) -> Expr {
     )
 }
 
-/// The models that define their own instance `to_param`: Rails fills a route segment from it, not from `id`.
-pub fn own_to_param_models(models: &[crate::dialect::Model]) -> crate::det::HashSet<String> {
-    models
-        .iter()
-        .filter(|m| m.methods().any(|d| d.name.as_str() == "to_param" && d.receiver == crate::dialect::MethodReceiver::Instance))
-        .map(|m| m.name.0.as_str().to_string())
-        .collect()
-}
-
 /// A record's route segment, as Rails renders it: its model's own `to_param`, else its id.
 fn param_of(a: &Expr, own_to_param: &crate::det::HashSet<String>) -> Expr {
     let own = |t: &crate::ty::Ty| matches!(t, crate::ty::Ty::Class { id, .. } if own_to_param.contains(id.0.as_str()));
-    let slug = match a.ty.as_ref() {
-        Some(crate::ty::Ty::Union { variants }) => variants.iter().any(own),
-        Some(t) => own(t),
-        None => false,
-    };
-    if !slug {
-        return id_of(a);
-    }
-    Expr::new(
-        a.span,
-        ExprNode::Send { recv: Some(a.clone()), method: Symbol::from("to_param"), args: vec![], block: None, parenthesized: false },
-    )
+    let slug = a.ty.as_ref().is_some_and(|t| match t {
+        crate::ty::Ty::Union { variants } => variants.iter().any(own),
+        t => own(t),
+    });
+    read_of(a, if slug { "to_param" } else { "id" })
 }
 
-fn id_of(a: &Expr) -> Expr {
+/// `a.<method>`, a no-argument read at `a`'s span.
+fn read_of(a: &Expr, method: &str) -> Expr {
     Expr::new(
         a.span,
         ExprNode::Send {
             recv: Some(a.clone()),
-            method: Symbol::from("id"),
+            method: Symbol::from(method),
             args: vec![],
             block: None,
             parenthesized: false,

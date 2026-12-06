@@ -109,11 +109,11 @@ pub fn lower_jbuilder_to_library_classes(
 ) -> Vec<LibraryClass> {
     let partials = std::rc::Rc::new(partial_params(app));
     let direct_helpers = crate::lower::routes::direct_helper_names(app);
-    let own_to_param = crate::lower::controller_to_library::rewrites::own_to_param_models(&app.models);
+    let own_to_param = std::rc::Rc::new(crate::lower::routes::own_to_param_models(&app.models));
     let mut lcs: Vec<LibraryClass> = views
         .iter()
         .filter(|v| v.jbuilder && !v.analysis_only)
-        .map(|v| build_library_class(v, app, &partials, /*type_body=*/ false))
+        .map(|v| build_library_class(v, app, &partials, &own_to_param, /*type_body=*/ false))
         .collect();
 
     // Merge: caller extras + framework runtime stubs + the jbuilder LCs
@@ -238,7 +238,8 @@ pub fn jbuilder_signature_classes(views: &[View], app: &App) -> Vec<LibraryClass
 /// grounded once, in a shared home.
 pub fn lower_jbuilder_to_library_class(view: &View, app: &App) -> LibraryClass {
     let partials = std::rc::Rc::new(partial_params(app));
-    let mut lc = build_library_class(view, app, &partials, /*type_body=*/ true);
+    let own_to_param = std::rc::Rc::new(crate::lower::routes::own_to_param_models(&app.models));
+    let mut lc = build_library_class(view, app, &partials, &own_to_param, /*type_body=*/ true);
     // `presence` / `present?` / `blank?` in a value
     // (`json.note(widget.note.presence || "none")`): the app-wide blank
     // lowering walks no view, and the Spinel runtime has no such method
@@ -268,6 +269,7 @@ fn build_library_class(
     view: &View,
     app: &App,
     partials: &std::rc::Rc<PartialParams>,
+    own_to_param: &std::rc::Rc<crate::det::HashSet<String>>,
     type_body: bool,
 ) -> LibraryClass {
     let (dir, base) = split_view_name(view.name.as_str());
@@ -365,7 +367,7 @@ fn build_library_class(
             .map(|h| h.name.as_str().to_string())
             .collect(),
         models: known_models.iter().cloned().collect(),
-        own_to_param: std::rc::Rc::new(crate::lower::controller_to_library::rewrites::own_to_param_models(&app.models)),
+        own_to_param: own_to_param.clone(),
         model_columns: std::rc::Rc::new(
             known_models.iter().map(|m| (m.clone(), columns_for_model(m, app))).collect(),
         ),
@@ -4492,13 +4494,9 @@ fn rewrite_path_arg_local(arg: &Expr, stem: &str, ctx: &Ctx) -> Expr {
     // `users(:david).bot_key` and `message.room_id` both end in a
     // reader too, and neither names a model.
     if let ExprNode::Send { recv: Some(_), method, args, block: None, .. } = &*arg.node {
-        if args.is_empty()
-            && method.as_str() != "id"
-            && ctx
-                .models
-                .contains(&crate::naming::singularize_camelize(method.as_str()))
-        {
-            return send(Some(arg.clone()), param(&crate::naming::singularize_camelize(method.as_str())), Vec::new(), None, false);
+        let model = crate::naming::singularize_camelize(method.as_str());
+        if args.is_empty() && method.as_str() != "id" && ctx.models.contains(&model) {
+            return send(Some(arg.clone()), param(&model), Vec::new(), None, false);
         }
     }
     arg.clone()

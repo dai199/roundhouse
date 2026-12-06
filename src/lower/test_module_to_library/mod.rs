@@ -395,7 +395,7 @@ pub fn lower_test_modules_with_inner_opts(
     // per-method loop.
     let blank_defs = crate::lower::blank::AppDefinitions::from_class_registry(&classes);
 
-    let own_to_param = crate::lower::controller_to_library::rewrites::own_to_param_models(models);
+    let own_to_param = crate::lower::routes::own_to_param_models(models);
     for (idx, mut lc) in all_lcs.into_iter().enumerate() {
         let synthesized = &synthesized_per_module[idx];
         let lifted_sigs = lifted_sigs_per_module[idx];

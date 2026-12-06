@@ -1302,9 +1302,7 @@ fn build_url_options_function(
 /// `/domains/:id => home#for_domain, as: "domain"`), so the helper's
 /// own name is the fallback resource lookup (`domain_path` → Domain).
 fn model_overrides_to_param(controller: &str, helper_name: &str, app: &App) -> bool {
-    let base = controller.strip_suffix("Controller").unwrap_or(controller);
-    let from_controller = crate::naming::singularize(&crate::naming::underscore(base).replace('/', "_"));
-    if named_model_overrides_to_param(&from_controller, app) {
+    if named_model_overrides_to_param(&crate::lower::routes::controller_resource(controller), app) {
         return true;
     }
     let base = helper_name.strip_suffix("_path").unwrap_or(helper_name);
