@@ -231,35 +231,51 @@ then refuses a mutation is Spinel's. TypeScript drops it (it writes
 program that never mutates a frozen value behaves the same, but one
 that rescues the `FrozenError` does not.
 
-An app written for Ruby 4.0 may never start a Ractor and still use its
-idioms. Ingest reads them as the plain Ruby they amount to:
+An app written for Ruby 4.0 may never start a Ractor and still use two
+of its idioms. The IR keeps both as written, and the analysis types them
+as the plain Ruby they amount to:
 
-- `Ractor.make_shareable(value)` freezes `value` and returns it, so it
-  becomes `value.freeze`. A model body's constant folding
-  (`ClassConsts`) reads `NAME = Ractor.make_shareable(…)` as it reads
-  `NAME = ….freeze`, so a validation naming it still lowers. The other
-  readers that look through `.freeze` (a library class's or the routes'
-  constants, enum key lists, `delegated_type` types) do not look through
-  this call: there it is a constant whose value is not a literal.
-  Ruby's version freezes deeply, the elements, keys and values too, and
-  for a Proc it raises `Ractor::IsolationError` unless what the Proc
-  captures is already shareable. `.freeze` freezes only the value itself, so in
-  `Ractor.make_shareable({ "a" => [1] })` the emitted Hash is frozen but
-  its Array is not. A program differs only if it mutates a nested value,
-  which raises in Ruby, or asks whether one is `frozen?`. A call with
-  `copy: true` returns a deep copy instead, and stays reported.
+- `Ractor.make_shareable(value)` freezes `value` deeply and returns it,
+  so it is typed as `value`. A model body's constant folding
+  (`ClassConsts`, and a class macro's list constants) reads
+  `NAME = Ractor.make_shareable(…)` as it reads `NAME = ….freeze`, so a
+  validation naming it still lowers. The other readers that look through
+  `.freeze` (a library class's or the routes' constants, enum key lists,
+  `delegated_type` types) do not look through this call: there it is a
+  constant whose value is not a literal. A call with `copy: true`
+  returns a deep copy instead, and stays reported.
 - `define_method(name, &Ractor.shareable_proc { … })` defines the same
-  method as `define_method(name) { … }`, because the method's self is
-  its receiver either way. So the wrapper is dropped, and a loop that
-  unrolls the plain form unrolls this one too
-  (`ingest::define_method_loop`). Ruby's wrapper raises
-  `Ractor::IsolationError` while the class loads if the block captures
-  an unshareable value or a local that is assigned again. A program
-  that loads has passed that check, but the emitted program never makes
-  it. In any other position, the wrapper stays reported.
+  method as `define_method(name) { … }`, since the method's self is its
+  receiver either way. The block is typed as that method's body. What
+  the wrapper adds is that the method can be called from another
+  Ractor.
+
+The CRuby and JRuby trees write both calls back as the source has them,
+so the emitted program is as shareable across Ractors as its source.
+The exceptions are a `define_method` that ingest expands into a `def`
+(a loop over a constant list in `ingest::define_method_loop`, or a
+class macro the app calls in its body). Such a method is a plain
+`def` there, which any Ractor may call. Whether JRuby defines `Ractor`
+is JRuby's; no JRuby run checks it.
+
+Spinel and every other target have no `Ractor`. For them
+`lower::ractor_shareable` rewrites the calls before the analysis,
+into `value.freeze` and `define_method(name) { … }`. That is where the
+two divergences apply:
+
+- Ruby freezes `value` deeply: its elements, keys and values. `.freeze`
+  freezes only the value itself, so in
+  `Ractor.make_shareable({ "a" => [1] })` the Hash is frozen but its
+  Array is not. A program differs only if it mutates a nested value,
+  which raises in Ruby, or asks whether one is `frozen?`.
+- For a Proc, Ruby raises `Ractor::IsolationError` unless what it
+  captures is already shareable. `shareable_proc` raises the same way,
+  or when the block captures a local that is assigned again. A program
+  that loads has passed those checks. The lowered program never makes
+  them.
 
 Every other use of `Ractor` stays reported: `Ractor.new`, and
-`shareable_proc` outside `define_method`.
+`shareable_proc` outside `define_method`'s block slot.
 
 ## ERB → Ruby → IR
 
