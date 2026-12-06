@@ -1440,7 +1440,12 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1040 on `Relation#reject` (1039): the block's answer it
     // tests is the caller's, untyped as `filter`'s and `filter_map`'s are
     // (+1 in active_record/relation.rb, #2466).
-    const CEILING: usize = 1040;
+    // MEASURED 1043 on `index_with` over an untyped receiver (main
+    // d0e16fb16: 1038): `ActiveSupport.index_with` takes any list, keys each
+    // element `each` yields and stores the block's answer, all untyped as in
+    // `index_by` beside it (+5 in active_support_ext.rb, all in the new
+    // method). The ceiling is the measure.
+    const CEILING: usize = 1043;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
