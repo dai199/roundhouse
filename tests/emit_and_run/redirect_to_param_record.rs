@@ -159,6 +159,83 @@ fn a_strict_targets_tests_fill_the_segment_as_its_controllers_do() {
     }
 }
 
+const ADMIN_TEST: &str = r#"require "test_helper"
+
+class AdminArticlesControllerTest < ActionDispatch::IntegrationTest
+  test "a namespaced model's redirect takes its to_param" do
+    article = Admin::Article.create!(title: "Slugged", body: "A body long enough to save.")
+    patch admin_article_url(article)
+    assert_redirected_to "http://www.example.com/admin/articles/#{article.id}-admin"
+    assert_redirected_to admin_article_url(article)
+  end
+end
+"#;
+
+/// A namespaced model with its own `to_param` (`Admin::Article`) fills its namespaced route's segment with it: the
+/// segment table looked the model up as `AdminArticle`, so the controller redirected to the bare id while the test
+/// projection, which reads the record's type, sent `to_param`.
+#[test]
+fn a_namespaced_models_redirect_takes_to_param() {
+    emit_and_run::real_blog()
+        .write(
+            "app/models/admin/article.rb",
+            "class Admin::Article < ApplicationRecord\n  self.table_name = \"articles\"\n\n  def to_param\n    \"#{id}-admin\"\n  end\nend\n",
+        )
+        .edit(
+            "config/routes.rb",
+            "  root \"articles#index\"\n",
+            "  root \"articles#index\"\n  namespace :admin do\n    resources :articles, only: [:show, :update]\n  end\n",
+        )
+        .write(
+            "app/controllers/admin/articles_controller.rb",
+            "class Admin::ArticlesController < ApplicationController\n  def show\n    @article = Admin::Article.find(params.expect(:id))\n    render plain: @article.title\n  end\n\n  def update\n    @article = Admin::Article.find(params.expect(:id))\n    redirect_to admin_article_url(@article)\n  end\nend\n",
+        )
+        .write("test/controllers/admin_articles_controller_test.rb", ADMIN_TEST)
+        .run_tests(&["test/controllers/admin_articles_controller_test.rb", "test/controllers/articles_controller_test.rb"])
+        .assert_passes();
+}
+
+const BLOG_POST_TEST: &str = r#"require "test_helper"
+
+class BlogPostsControllerTest < ActionDispatch::IntegrationTest
+  test "a multiword model's redirect through an as: route takes its to_param" do
+    post = BlogPost.create!(title: "Slugged")
+    get "/posts/#{post.id}/jump"
+    assert_redirected_to "http://www.example.com/posts/#{post.id}-blog"
+    assert_redirected_to blog_post_url(post)
+  end
+end
+"#;
+
+/// A multiword model (`BlogPost`) named by an `as:` route on another controller fills the segment with its own
+/// `to_param`: the segment table tried only `page` and the helper's last word `post`, so the controller redirected
+/// to the bare id while the test projection sent `to_param`.
+#[test]
+fn a_multiword_models_as_route_takes_to_param() {
+    emit_and_run::real_blog()
+        .edit(
+            "db/schema.rb",
+            "  create_table \"comments\", force: :cascade do |t|\n",
+            "  create_table \"blog_posts\", force: :cascade do |t|\n    t.string \"title\"\n    t.datetime \"created_at\", null: false\n    t.datetime \"updated_at\", null: false\n  end\n\n  create_table \"comments\", force: :cascade do |t|\n",
+        )
+        .write(
+            "app/models/blog_post.rb",
+            "class BlogPost < ApplicationRecord\n  def to_param\n    \"#{id}-blog\"\n  end\nend\n",
+        )
+        .edit(
+            "config/routes.rb",
+            "  root \"articles#index\"\n",
+            "  root \"articles#index\"\n  get \"/posts/:id\" => \"pages#show\", as: :blog_post\n  get \"/posts/:id/jump\" => \"pages#jump\"\n",
+        )
+        .write(
+            "app/controllers/pages_controller.rb",
+            "class PagesController < ApplicationController\n  def show\n    @blog_post = BlogPost.find(params.expect(:id))\n    render plain: @blog_post.title\n  end\n\n  def jump\n    @blog_post = BlogPost.find(params.expect(:id))\n    redirect_to @blog_post\n  end\nend\n",
+        )
+        .write("test/controllers/blog_posts_controller_test.rb", BLOG_POST_TEST)
+        .run_tests(&["test/controllers/blog_posts_controller_test.rb", "test/controllers/articles_controller_test.rb"])
+        .assert_passes();
+}
+
 const FEATURED_TEST: &str = r#"require "test_helper"
 
 class FeaturedControllerTest < ActionDispatch::IntegrationTest

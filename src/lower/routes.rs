@@ -313,7 +313,7 @@ pub fn standard_resource_actions() -> &'static [(&'static str, HttpMethod, &'sta
 /// Rails fills it with that `to_param` (`redirect_to @article` is
 /// `/articles/1-hello` under `to_param :title`), so the record goes in
 /// whole and the route-param projection sends it `to_param`. `id`
-/// names one of the route's [`id_resources`], `<x>_id` model `X`.
+/// names one of the route's [`id_models`], `<x>_id` model `X`.
 pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
     let models = own_to_param_models(&app.models);
     let own_to_param = |resource: &str| models.contains(&naming::camelize(resource));
@@ -326,7 +326,7 @@ pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
             .path_params
             .iter()
             .map(|p| if p == "id" {
-                !id_resources(r.controller.0.as_str(), &r.as_name).iter().any(|resource| own_to_param(resource))
+                !id_models(r.controller.0.as_str(), &r.as_name).iter().any(|model| models.contains(model))
             } else {
                 p.strip_suffix("_id").is_some_and(|stem| !own_to_param(stem))
             })
@@ -356,13 +356,17 @@ pub fn own_to_param_models(models: &[crate::dialect::Model]) -> crate::det::Hash
         .collect()
 }
 
-/// The resources a route's `:id` may name, singular snake: its controller's (`Admin::ArticlesController` ->
-/// `admin_article`), then its helper's last word, for a namespaced route (`admin_article` -> `article`) or an `as:`
-/// route on another controller (lobsters' `/domains/:id => home#for_domain, as: "domain"`).
-pub(crate) fn id_resources(controller: &str, as_name: &str) -> [String; 2] {
-    let base = controller.strip_suffix("Controller").unwrap_or(controller);
-    let word = as_name.rsplit('_').next().unwrap_or(as_name);
-    [naming::singularize(&naming::underscore(base).replace('/', "_")), naming::singularize(word)]
+/// The models a route's `:id` may name: its controller's, qualified (`Admin::ArticlesController` -> `Admin::Article`)
+/// and flattened (`AdminArticle`), then each whole-word tail of its helper's name, for an `as:` route on another
+/// controller (`as: :blog_post` -> `BlogPost`, lobsters' `/domains/:id => home#for_domain, as: "domain"` -> `Domain`)
+/// or a namespaced route's top-level model (`admin_article` -> `Article`).
+pub(crate) fn id_models(controller: &str, as_name: &str) -> Vec<String> {
+    let base = naming::underscore(controller.strip_suffix("Controller").unwrap_or(controller));
+    let words: Vec<&str> = as_name.split('_').collect();
+    [naming::classify_path(&base), naming::singularize_camelize(&base.replace('/', "_"))]
+        .into_iter()
+        .chain((0..words.len()).map(|i| naming::singularize_camelize(&words[i..].join("_"))))
+        .collect()
 }
 
 /// The app's `direct` helpers, as the `RouteHelpers` methods a call names
