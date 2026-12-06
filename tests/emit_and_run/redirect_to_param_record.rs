@@ -76,3 +76,53 @@ fn a_test_body_route_helper_takes_to_param() {
         ])
         .assert_passes();
 }
+
+const ELSEWHERE_TEST: &str = r#"require "test_helper"
+
+class ElsewhereControllerTest < ActionDispatch::IntegrationTest
+  test "a namespaced redirect takes the record's to_param" do
+    article = Article.create!(title: "Slugged", body: "A body long enough to save.")
+    patch admin_article_url(article)
+    assert_redirected_to "http://www.example.com/admin/articles/#{article.id}-post"
+    assert_redirected_to admin_article_url(article)
+  end
+
+  test "a polymorphic redirect through another controller's as: route takes the record's to_param" do
+    article = Article.create!(title: "Slugged", body: "A body long enough to save.")
+    comment = article.comments.create!(commenter: "c", body: "A comment.")
+    get "/notes/#{comment.id}/jump"
+    assert_redirected_to "http://www.example.com/notes/#{comment.id}-note"
+    assert_redirected_to comment_url(comment)
+  end
+end
+"#;
+
+/// A helper whose controller does not name its model (`namespace :admin`, or `as: :comment` on `PagesController`)
+/// still fills `:id` from the record's `to_param`: the segment table read the model off the controller alone, so
+/// `admin_article_url(@article)` and `redirect_to @comment` kept the bare id while a test's `comment_url(comment)`
+/// took the `to_param`.
+#[test]
+fn a_helper_on_another_controller_takes_to_param() {
+    app()
+        .edit(
+            "app/models/comment.rb",
+            "  validates :body, presence: true\n",
+            "  validates :body, presence: true\n\n  def to_param\n    \"#{id}-note\"\n  end\n",
+        )
+        .edit(
+            "config/routes.rb",
+            "  root \"articles#index\"\n",
+            "  root \"articles#index\"\n  namespace :admin do\n    resources :articles, only: [:show, :update]\n  end\n  get \"/notes/:id\" => \"pages#comment\", as: :comment\n  get \"/notes/:id/jump\" => \"pages#jump\"\n",
+        )
+        .write(
+            "app/controllers/admin/articles_controller.rb",
+            "class Admin::ArticlesController < ApplicationController\n  def show\n    @article = Article.find(params.expect(:id))\n    render plain: @article.title\n  end\n\n  def update\n    @article = Article.find(params.expect(:id))\n    redirect_to admin_article_url(@article)\n  end\nend\n",
+        )
+        .write(
+            "app/controllers/pages_controller.rb",
+            "class PagesController < ApplicationController\n  def comment\n    @comment = Comment.find(params.expect(:id))\n    render plain: @comment.body\n  end\n\n  def jump\n    @comment = Comment.find(params.expect(:id))\n    redirect_to @comment\n  end\nend\n",
+        )
+        .write("test/controllers/elsewhere_controller_test.rb", ELSEWHERE_TEST)
+        .run_tests(&["test/controllers/elsewhere_controller_test.rb"])
+        .assert_passes();
+}

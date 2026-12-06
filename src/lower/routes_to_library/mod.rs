@@ -1296,18 +1296,11 @@ fn build_url_options_function(
 /// Does the route's resource model override `to_param`? Rails feeds a
 /// path helper's `:id` segment from `record.to_param`, so an override
 /// (lobsters' Story#to_param → short_id) makes the helper's id param
-/// String-shaped, not Integer. Controller → model by singularizing
-/// the controller symbol (`StoriesController` → `story`); an
-/// `as:`-named route can point at a foreign controller (lobsters'
-/// `/domains/:id => home#for_domain, as: "domain"`), so the helper's
-/// own name is the fallback resource lookup (`domain_path` → Domain).
+/// String-shaped, not Integer. The model is the one either of the
+/// route's [`crate::lower::routes::id_resources`] names.
 fn model_overrides_to_param(controller: &str, helper_name: &str, app: &App) -> bool {
-    if named_model_overrides_to_param(&crate::lower::routes::controller_resource(controller), app) {
-        return true;
-    }
-    let base = helper_name.strip_suffix("_path").unwrap_or(helper_name);
-    let word = base.rsplit('_').next().unwrap_or(base);
-    named_model_overrides_to_param(&crate::naming::singularize(word), app)
+    let as_name = helper_name.strip_suffix("_path").unwrap_or(helper_name);
+    crate::lower::routes::id_resources(controller, as_name).iter().any(|resource| named_model_overrides_to_param(resource, app))
 }
 
 /// Whether the resource's model fills its `:id` segment with a

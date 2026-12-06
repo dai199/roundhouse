@@ -313,7 +313,7 @@ pub fn standard_resource_actions() -> &'static [(&'static str, HttpMethod, &'sta
 /// Rails fills it with that `to_param` (`redirect_to @article` is
 /// `/articles/1-hello` under `to_param :title`), so the record goes in
 /// whole and the route-param projection sends it `to_param`. `id`
-/// names the route's resource, `<x>_id` model `X`.
+/// names one of the route's [`id_resources`], `<x>_id` model `X`.
 pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
     let models = own_to_param_models(&app.models);
     let own_to_param = |resource: &str| models.contains(&naming::camelize(resource));
@@ -326,7 +326,7 @@ pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
             .path_params
             .iter()
             .map(|p| if p == "id" {
-                !own_to_param(&controller_resource(r.controller.0.as_str()))
+                !id_resources(r.controller.0.as_str(), &r.as_name).iter().any(|resource| own_to_param(resource))
             } else {
                 p.strip_suffix("_id").is_some_and(|stem| !own_to_param(stem))
             })
@@ -356,10 +356,13 @@ pub fn own_to_param_models(models: &[crate::dialect::Model]) -> crate::det::Hash
         .collect()
 }
 
-/// A controller's resource, singular snake (`Admin::ArticlesController` -> `admin_article`).
-pub(crate) fn controller_resource(controller: &str) -> String {
+/// The resources a route's `:id` may name, singular snake: its controller's (`Admin::ArticlesController` ->
+/// `admin_article`), then its helper's last word, for a namespaced route (`admin_article` -> `article`) or an `as:`
+/// route on another controller (lobsters' `/domains/:id => home#for_domain, as: "domain"`).
+pub(crate) fn id_resources(controller: &str, as_name: &str) -> [String; 2] {
     let base = controller.strip_suffix("Controller").unwrap_or(controller);
-    naming::singularize(&naming::underscore(base).replace('/', "_"))
+    let word = as_name.rsplit('_').next().unwrap_or(as_name);
+    [naming::singularize(&naming::underscore(base).replace('/', "_")), naming::singularize(word)]
 }
 
 /// The app's `direct` helpers, as the `RouteHelpers` methods a call names
