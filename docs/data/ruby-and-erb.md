@@ -239,11 +239,12 @@ as the plain Ruby they amount to:
   so it is typed as `value`. A model body's constant folding
   (`ClassConsts`) reads `NAME = Ractor.make_shareable(…)` as it reads
   `NAME = ….freeze`, so a validation naming it still lowers. A class
-  macro's list constants look through it too, which no test pins. The other readers that look through
-  `.freeze` (a library class's or the routes' constants, enum key lists,
-  `delegated_type` types) do not look through this call: there it is a
-  constant whose value is not a literal. A call with `copy: true`
-  returns a deep copy instead, and stays reported.
+  macro's list constants look through it too, which no test pins. The
+  other readers that look through `.freeze` (a library class's or the
+  routes' constants, enum key lists, `delegated_type` types) do not look
+  through this call: there it is a constant whose value is not a
+  literal. A call with `copy: true` returns a deep copy instead, and
+  stays reported.
 - `define_method(name, &Ractor.shareable_proc { … })` defines the same
   method as `define_method(name) { … }`, since the method's self is its
   receiver either way. The block is typed as that method's body. What
@@ -260,8 +261,9 @@ is JRuby's; no JRuby run checks it.
 
 No other target has `Ractor`, and whether Spinel compiles these two
 calls is undetermined: no Spinel run checks `make_shareable` or
-`shareable_proc`, so Spinel is given the lowered form. For every target but CRuby and JRuby, `lower::ractor_shareable`
-rewrites the calls before the analysis, into `value.freeze` and
+`shareable_proc`, so Spinel is given the lowered form. For every
+target but CRuby and JRuby, `lower::ractor_shareable` rewrites the
+calls before the analysis, into `value.freeze` and
 `define_method(name) { … }`, and the analysis then types neither call:
 one the rewrite misses is reported as the unsupported `Ractor` it is.
 The lowered form is where the two divergences apply:

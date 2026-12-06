@@ -399,7 +399,7 @@ fn defining_call(call: &CallNode<'_>, singletons: bool) -> Option<bool> {
 /// (`define_method(name, &Ractor.shareable_proc { … })`).
 fn define_block<'pr>(define: &CallNode<'pr>) -> Option<ruby_prism::BlockNode<'pr>> {
     let block = define.block()?;
-    block.as_block_node().or_else(|| (constant_id_str(&define.name()) == "define_method").then(|| shareable_proc_block(&block)).flatten())
+    block.as_block_node().or_else(|| shareable_proc_block(&block).filter(|_| constant_id_str(&define.name()) == "define_method"))
 }
 
 fn plan<'pr>(stmt: &Node<'pr>, file: &str, named: &HashSet<String>, allow_macros: bool, singletons: bool) -> Option<Plan<'pr>> {

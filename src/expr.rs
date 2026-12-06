@@ -262,7 +262,8 @@ pub const FORMAT_VARIANT_CALL: u64 = 1 << 37;
 
 /// `Ractor` or `::Ractor`.
 fn is_ractor(e: &Expr) -> bool {
-    matches!(&*e.node, ExprNode::Const { path } if matches!(path.iter().map(|s| s.as_str()).collect::<Vec<_>>().as_slice(), ["Ractor"] | ["", "Ractor"]))
+    matches!(&*e.node, ExprNode::Const { path }
+        if (path.len() == 1 || (path.len() == 2 && path[0].as_str().is_empty())) && path.last().is_some_and(|n| n.as_str() == "Ractor"))
 }
 
 /// The `value` of `Ractor.make_shareable(value)`: one positional argument
