@@ -228,7 +228,7 @@ pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
 fn reaches_rails(recv: &Option<Expr>, owner: Option<&ClassId>, generators: &Generators) -> bool {
     match named_receiver(recv) {
         Some(r) => holds_generators(r, generators),
-        None => owner.is_some_and(|o| generators.plain.contains(o)),
+        None => owner.is_some_and(|o| generators.unshadowed.contains(o)),
     }
 }
 
@@ -282,7 +282,7 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
         {
             let receiver = match named_receiver(recv) {
                 Some(r) => may_reach_rails(r, generators).then(|| r.ty.as_ref().map_or("untyped".into(), crate::ide::render_ty)),
-                None => owner.filter(|o| generators.plain.contains(*o)).map(|o| o.0.to_string()),
+                None => owner.filter(|o| generators.unshadowed.contains(*o)).map(|o| o.0.to_string()),
             };
             if let Some(receiver) = receiver {
                 out.push(crate::diagnostic::Diagnostic::unsupported(
@@ -342,7 +342,7 @@ fn names_generator(ty: &Ty, class_ref: bool, generators: &Generators) -> bool {
         Some(Ty::Class { id, .. }) => generators.class_side.contains(id),
         Some(_) => false,
         None => matches!(ty, Ty::Class { id, .. }
-            if generators.plain.contains(id) || class_ref && generators.class_side.contains(id)),
+            if generators.unshadowed.contains(id) || class_ref && generators.class_side.contains(id)),
     }
 }
 
@@ -356,12 +356,12 @@ fn is_class_ref(recv: &Expr) -> bool {
 pub(crate) type Site<'a> = (Option<&'a ClassId>, &'a Generators);
 
 /// The classes whose class-side generator is Rails'
-/// ([`rails_generator_classes`]), and those of them with no instance
-/// method of the name either, where a call typed as the class or sent
+/// ([`rails_generator_classes`]), and those of them no instance method
+/// of the name shadows either, where a call typed as the class or sent
 /// to `self` can only be that generator.
 pub(crate) struct Generators {
     class_side: HashSet<ClassId>,
-    plain: HashSet<ClassId>,
+    unshadowed: HashSet<ClassId>,
 }
 
 impl Generators {
@@ -369,7 +369,7 @@ impl Generators {
     /// definition of the name — `def self.`, `class << self`, or an
     /// instance method of an app module the class `extend`s — takes a
     /// class out of both; an instance method of the name, out of
-    /// `plain` only. A module the app does not define is not read.
+    /// `unshadowed` only. A module the app does not define is not read.
     pub(crate) fn of(app: &crate::app::App) -> Self {
         let named = |m: &&MethodDef| m.name.as_str() == "generate_unique_secure_token";
         let modules: HashSet<&ClassId> = app
@@ -401,7 +401,7 @@ impl Generators {
             }
         }
         let parents = app.class_parents();
-        let (mut class_side, mut plain) = (HashSet::default(), HashSet::default());
+        let (mut class_side, mut unshadowed) = (HashSet::default(), HashSet::default());
         for &class in parents.keys() {
             let chain: Vec<&str> = std::iter::once(class).chain(crate::app::class_ancestors(&parents, class)).collect();
             if !chain.iter().any(|c| matches!(*c, "ActiveRecord::Base" | "ApplicationRecord"))
@@ -411,11 +411,11 @@ impl Generators {
             }
             let id = ClassId(Symbol::from(class));
             if !chain.iter().any(|c| definers.contains(c)) {
-                plain.insert(id.clone());
+                unshadowed.insert(id.clone());
             }
             class_side.insert(id);
         }
-        Self { class_side, plain }
+        Self { class_side, unshadowed }
     }
 }
 
