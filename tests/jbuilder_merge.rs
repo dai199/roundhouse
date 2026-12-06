@@ -263,8 +263,9 @@ puts "ALL OK"
 /// The locals a checked `merge!` binds are named apart from the
 /// template's own: a view reading `@merge_hash0` takes a parameter
 /// named `merge_hash0`, which the merge's first temporary used to
-/// overwrite with the merged Hash. Rails 8.1.4 + jbuilder 2.15.1:
-/// `{"region":"north","label":"tag"}`.
+/// overwrite with the merged Hash. A local the template writes only
+/// through `||=` is its own too. Rails 8.1.4 + jbuilder 2.15.1:
+/// `{"region":"north","label":"tag","note":"op"}`.
 #[test]
 fn jbuilder_checked_merge_temporaries_keep_the_templates_names() {
     emit_and_run::empty_app()
@@ -273,14 +274,17 @@ fn jbuilder_checked_merge_temporaries_keep_the_templates_names() {
             "app/controllers/gizmos_controller.rb",
             "class GizmosController < ApplicationController\n  def index\n    @extra = { \"region\" => \"north\" }\n    @merge_hash0 = \"tag\"\n  end\nend\n",
         )
-        .write("app/views/gizmos/index.json.jbuilder", "json.merge!(@extra)\njson.label @merge_hash0\n")
+        .write(
+            "app/views/gizmos/index.json.jbuilder",
+            "json.merge!(@extra)\njson.label @merge_hash0\njson.note(merge_keys0 ||= \"op\")\n",
+        )
         .write("config/routes.rb", "Rails.application.routes.draw do\n  resources :gizmos, only: %i[index]\nend\n")
         .run_ruby(
             r##"
 status, _headers, body = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/gizmos.json", "QUERY_STRING" => "", "rack.input" => StringIO.new(""))
 text = +""
 body.each { |part| text << part }
-raise "index #{[status, text].inspect}" unless [status, text] == [200, %({"region":"north","label":"tag"})]
+raise "index #{[status, text].inspect}" unless [status, text] == [200, %({"region":"north","label":"tag","note":"op"})]
 puts "ALL OK"
 "##,
         )

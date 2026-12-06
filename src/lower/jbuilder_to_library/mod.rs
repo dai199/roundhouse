@@ -4234,25 +4234,52 @@ pub(crate) fn jbuilder_ivar_closures(
     ivar_closures(&views, &edges)
 }
 
-/// Every name a template binds or reads as a local — variables, block
-/// parameters, and the receiverless reads a partial's locals are — so a
-/// generated parameter name takes none of them.
+/// Every name a template binds or reads as a local — variables (plain,
+/// operator and multiple assignment targets, `rescue => e`, `Let`,
+/// pattern captures), block parameters and block-locals, and the
+/// receiverless reads a partial's locals are — so a generated
+/// parameter name takes none of them. A `for` loop needs no arm: it
+/// ingests as plain assignments around an `each`.
 fn collect_local_names(e: &Expr, out: &mut crate::det::HashSet<Symbol>) {
+    let mut patterns = Vec::new();
     match &*e.node {
         ExprNode::Var { name, .. }
-        | ExprNode::Assign { target: LValue::Var { name, .. }, .. } => {
+        | ExprNode::Let { name, .. }
+        | ExprNode::Assign { target: LValue::Var { name, .. }, .. }
+        | ExprNode::OpAssign { target: LValue::Var { name, .. }, .. } => {
             out.insert(name.clone());
+        }
+        ExprNode::MultiAssign { targets, .. } => {
+            for t in targets {
+                if let LValue::Var { name, .. } = t {
+                    out.insert(name.clone());
+                }
+            }
+        }
+        ExprNode::BeginRescue { rescues, .. } => {
+            out.extend(rescues.iter().filter_map(|r| r.binding.clone()));
+        }
+        ExprNode::CaseMatch { arms, .. } => {
+            for arm in arms {
+                arm.pattern.bound_names(&mut patterns);
+            }
+        }
+        ExprNode::MatchPredicate { pattern, .. } | ExprNode::MatchRequired { pattern, .. } => {
+            pattern.bound_names(&mut patterns);
         }
         ExprNode::Send { recv: None, method, args, .. } if args.is_empty() => {
             out.insert(method.clone());
         }
-        ExprNode::Lambda { params, rest_param, block_param, .. } => {
+        ExprNode::Lambda { params, rest_param, extra_params, block_param, block_locals, .. } => {
             out.extend(params.iter().cloned());
             out.extend(rest_param.iter().cloned());
+            out.extend(extra_params.iter().map(|p| p.name.clone()).filter(|n| !n.as_str().is_empty()));
             out.extend(block_param.iter().cloned());
+            out.extend(block_locals.iter().cloned());
         }
         _ => {}
     }
+    out.extend(patterns);
     e.node.for_each_child(&mut |c| collect_local_names(c, out));
 }
 
@@ -5081,4 +5108,43 @@ fn rewrite_lvalue(lv: &LValue) -> LValue {
 #[allow(dead_code)]
 fn _unused() {
     let _ = singularize;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_local_names;
+    use std::path::PathBuf;
+
+    /// The names `collect_local_names` reserves in a jbuilder view.
+    fn reserved(view: &str) -> crate::det::HashSet<String> {
+        let files: crate::vfs::FileTree = [("app/views/widgets/index.json.jbuilder", view)]
+            .iter()
+            .map(|(p, c)| (PathBuf::from(p), c.as_bytes().to_vec()))
+            .collect();
+        let app = crate::ingest::ingest_app_from_tree(files).expect("ingest");
+        let v = app.views.iter().find(|v| v.name.as_str().ends_with("index")).expect("the view");
+        let mut names = crate::det::HashSet::default();
+        collect_local_names(&v.body, &mut names);
+        names.into_iter().map(|n| n.as_str().to_string()).collect()
+    }
+
+    /// Every way a template writes a local reserves its name, not only
+    /// a plain `=`: a checked `merge!` temporary of the same name would
+    /// overwrite it.
+    #[test]
+    fn every_local_write_reserves_its_name() {
+        let names = reserved(
+            "op_or ||= 1\nop_and &&= 2\nop_add += 3\nmulti_a, (multi_b, *multi_c) = [1, [2, 3]]\n\
+             begin\n  json.x 1\nrescue StandardError => rescued\n  json.y 2\nend\n\
+             case json.z\nin { pat_key:, nested: [pat_bound, *pat_rest] } then 1\nend\n\
+             [1].each { |blk_a, blk_opt = 1, *blk_rest, blk_kw:, **blk_kwrest| blk_a }\n\
+             for for_var in [1] do end\n",
+        );
+        for want in [
+            "op_or", "op_and", "op_add", "multi_a", "multi_b", "multi_c", "rescued", "pat_key", "pat_bound", "pat_rest",
+            "blk_a", "blk_opt", "blk_rest", "blk_kw", "blk_kwrest", "for_var",
+        ] {
+            assert!(names.contains(want), "{want} not reserved: {names:?}");
+        }
+    }
 }
