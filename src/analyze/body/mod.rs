@@ -1465,6 +1465,158 @@ impl<'a> BodyTyper<'a> {
         }
     }
 
+    // Every class the literals fit, not only those the interpolated value can name: no value set is tracked for it.
+    fn constantized_candidates(&self, recv: &Expr, method: &Symbol) -> Option<Ty> {
+        // Not unbounded: `"#{type}Serializer"` fits hundreds of classes, past where a union is worth carrying.
+        const MOST: usize = 64;
+        let nil = match method.as_str() {
+            "constantize" => false,
+            "safe_constantize" => true,
+            _ => return None,
+        };
+        // Not only a typed entry: an early round knows the app's own definition by name alone.
+        if self.lookup_string_instance(method).is_some()
+            || self.classes().get(&ClassId(Symbol::from("String"))).is_some_and(|c| c.source_instance_methods.contains(method))
+        {
+            return None;
+        }
+        let ExprNode::StringInterp { parts } = &*recv.node else { return None };
+        // An interpolation is a hole that may stand for any text, `::` and "" included, not one constant segment.
+        let mut pieces: Vec<Option<String>> = Vec::new();
+        for part in parts {
+            match part {
+                crate::expr::InterpPart::Text { value } => match pieces.last_mut() {
+                    Some(Some(text)) => text.push_str(value),
+                    _ => pieces.push(Some(value.clone())),
+                },
+                crate::expr::InterpPart::Expr { .. } => pieces.push(None),
+            }
+        }
+        if !pieces.iter().any(|p| p.as_ref().is_some_and(|t| t.chars().any(|c| c.is_ascii_alphanumeric()))) {
+            return None;
+        }
+        let fits = |name: &str| -> bool {
+            let mut rest = name;
+            let mut hole = false;
+            for (i, piece) in pieces.iter().enumerate() {
+                let Some(text) = piece else {
+                    hole = true;
+                    continue;
+                };
+                let last = i + 1 == pieces.len();
+                rest = match (hole, last) {
+                    (false, true) => return rest == text,
+                    (false, false) => match rest.strip_prefix(text.as_str()) {
+                        Some(after) => after,
+                        None => return false,
+                    },
+                    (true, true) => return rest.ends_with(text.as_str()),
+                    (true, false) => match rest.find(text.as_str()) {
+                        Some(at) => &rest[at + text.len()..],
+                        None => return false,
+                    },
+                };
+                hole = false;
+            }
+            hole || rest.is_empty()
+        };
+        // Not the full name alone: each nested segment of `const_get` also finds its namespace's ancestors' constants (`Child::Note` is `Parent::Note`).
+        let classes = self.classes();
+        let leading_hole = matches!(pieces.first(), Some(None));
+        let mut descendants: HashMap<&str, Vec<&str>> = HashMap::default();
+        for (id, _) in classes.iter().filter(|_| !leading_hole) {
+            let mut seen: std::collections::HashSet<&ClassId> = std::collections::HashSet::new();
+            let mut stack = vec![id];
+            while let Some(at) = stack.pop() {
+                let Some(info) = classes.get(at) else { continue };
+                for up in info.parent.iter().chain(info.includes.iter()) {
+                    if up != id && seen.insert(up) {
+                        descendants.entry(up.0.as_str()).or_default().push(id.0.as_str());
+                        stack.push(up);
+                    }
+                }
+            }
+        }
+        // Not one substitution: `Leaf::Branch::Note` reaches `Base::Note` through `Root::Branch < Base`, so a namespace's own paths compose.
+        // Not every head: one the pattern's leading literal already rules out cannot start a fitting name.
+        let opens = |head: &str| -> bool {
+            let starts = |mut rest: &str| -> bool {
+                for piece in &pieces {
+                    let Some(text) = piece else { return true };
+                    if rest.len() <= text.len() {
+                        return text.starts_with(rest);
+                    }
+                    let Some(after) = rest.strip_prefix(text.as_str()) else { return false };
+                    rest = after;
+                }
+                rest.is_empty()
+            };
+            starts(&format!("{head}::")) || starts(&format!("::{head}::"))
+        };
+        type Memo<'n> = HashMap<&'n str, Option<std::rc::Rc<Vec<String>>>>;
+        fn paths<'n>(name: &'n str, descendants: &HashMap<&'n str, Vec<&'n str>>, opens: &dyn Fn(&str) -> bool, memo: &mut Memo<'n>, budget: &mut usize) -> Option<std::rc::Rc<Vec<String>>> {
+            match memo.get(name) {
+                Some(Some(done)) => return Some(done.clone()),
+                // Not followed round a cycle (`OpenSSL::Digest::SHA1 < OpenSSL::Digest`): it only repeats a segment, `SHA1::SHA1`.
+                Some(None) => return Some(Default::default()),
+                None => {}
+            }
+            memo.insert(name, None);
+            let mut out = Vec::new();
+            match name.rsplit_once("::") {
+                None => out.push(name.to_string()),
+                Some((namespace, last)) => {
+                    let below = descendants.get(namespace).map(Vec::as_slice).unwrap_or_default();
+                    for owner in std::iter::once(&namespace).chain(below.iter()) {
+                        let heads = paths(owner, descendants, opens, memo, budget)?;
+                        for head in heads.iter().filter(|h| opens(h)) {
+                            *budget = budget.checked_sub(1)?;
+                            out.push(format!("{head}::{last}"));
+                        }
+                    }
+                }
+            }
+            let done = std::rc::Rc::new(out);
+            memo.insert(name, Some(done.clone()));
+            Some(done)
+        }
+        // Not unbounded: past these, the call stays untyped rather than miss a path.
+        let mut budget: usize = 1 << 16;
+        let mut memo: Memo<'_> = HashMap::default();
+        let mut variants: Vec<Ty> = Vec::new();
+        // Not searched behind a leading hole: no head is ruled out there, so any nested class whose last segment the tail admits stands in.
+        let tail_admits = |name: &str| -> bool {
+            let Some((_, last)) = name.rsplit_once("::") else { return false };
+            match pieces.last() {
+                Some(Some(text)) => match text.rsplit_once("::") {
+                    Some((_, tail)) => last == tail,
+                    None => last.ends_with(text.as_str()),
+                },
+                _ => true,
+            }
+        };
+        for id in self.classes().keys() {
+            let name = id.0.as_str();
+            // Not the name alone: constantize drops a leading `::`, which empty holes before a `::` leave.
+            let fitting = if leading_hole {
+                fits(name) || fits(&format!("::{name}")) || tail_admits(name)
+            } else {
+                paths(name, &descendants, &opens, &mut memo, &mut budget)?.iter().any(|n| fits(n) || fits(&format!("::{n}")))
+            };
+            if fitting {
+                variants.push(Ty::Class { id: ClassId(Symbol::from("Class")), args: vec![Ty::Class { id: id.clone(), args: vec![].into() }].into() });
+            }
+        }
+        if variants.is_empty() || variants.len() > MOST {
+            return None;
+        }
+        if nil {
+            variants.push(Ty::Nil);
+        }
+        Ty::canonicalize_variants(&mut variants);
+        Some(if variants.len() == 1 { variants.pop().unwrap() } else { Ty::Union { variants: variants.into() } })
+    }
+
     /// `Models.const_get("Auth")`: the class or module the literal name nests under a class object. Only one the
     /// registry has at that full name: a miss in it may still find an ancestor's or Object's constant at run time.
     fn const_get_namespace(&self, recv: &Expr, method: &Symbol, args: &[Expr], ctx: &Ctx) -> Option<ClassId> {
@@ -3987,6 +4139,12 @@ impl<'a> BodyTyper<'a> {
                     && crate::lower::errors_add::full_message_bakes(recv.as_ref(), args, block.as_ref())
                 {
                     return Ty::Str;
+                }
+                if matches!(dispatched, Ty::Var { .. } | Ty::Untyped) && self.inquirers.is_some() && args.is_empty() && block.is_none()
+                    && let Some(r) = recv.as_ref()
+                    && let Some(ty) = self.constantized_candidates(r, method)
+                {
+                    return ty;
                 }
                 // Kernel#proc / Kernel#lambda with a literal block answer
                 // the Proc that block becomes: the value `->(x) { … }` is,

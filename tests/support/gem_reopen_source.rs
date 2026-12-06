@@ -359,6 +359,134 @@ pub fn reopen_then_class_eval_across_files_app() -> emit_and_run::Overlay {
         .write("app/models/article_box.rb", ARTICLE_BOX)
 }
 
+/// [`CLASS_EVAL`] inside `to_prepare`, as an app writes it so that it
+/// runs again after a reload (#2498). Rails runs the block once at boot,
+/// after every initializer, so the class holds the same methods.
+pub const TO_PREPARE_CLASS_EVAL: &str = r##"Rails.application.config.to_prepare do
+  Shelf::Box.class_eval do
+    def self.local_tag
+      "local"
+    end
+
+    def self.label
+      "app box"
+    end
+  end
+end
+"##;
+
+/// The reopen as [`TO_PREPARE_CLASS_EVAL`] in an initializer.
+#[allow(dead_code)]
+pub fn to_prepare_class_eval_app() -> emit_and_run::Overlay {
+    with_gem()
+        .write("config/initializers/shelf_box.rb", TO_PREPARE_CLASS_EVAL)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
+/// Two `class_eval` blocks in one `to_prepare` block, each adding one
+/// method, the second behind a statement the ingest has no reader for.
+#[allow(dead_code)]
+pub fn to_prepare_two_class_evals_app() -> emit_and_run::Overlay {
+    let source = "Rails.application.config.to_prepare do\n  Shelf::Box.class_eval do\n    def self.local_tag\n      \"local\"\n    end\n  end\n\n  Shelf::Box.kind\n\n  Shelf::Box.class_eval do\n    def self.label\n      \"app box\"\n    end\n  end\nend\n";
+    with_gem()
+        .write("config/initializers/shelf_box.rb", source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
+/// A `to_prepare` block in an initializer that sorts first, and a
+/// top-level reopen in one that sorts after it, both defining `label`.
+/// Rails runs `to_prepare` blocks after every initializer, so the block's
+/// `label` stands (Ruby: `box / app box / local`).
+#[allow(dead_code)]
+pub fn to_prepare_class_eval_before_later_reopen_app() -> emit_and_run::Overlay {
+    let reopen = "class Shelf::Box\n  def self.label\n    \"later\"\n  end\nend\n";
+    with_gem()
+        .write("config/initializers/a_box.rb", TO_PREPARE_CLASS_EVAL)
+        .write("config/initializers/b_box.rb", reopen)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
+/// [`CLASS_EVAL`] in a `to_prepare` callback whose `if:` Rails checks
+/// before each run: this one never runs, so the class stays the gem's.
+#[allow(dead_code)]
+pub fn conditional_to_prepare_class_eval_app() -> emit_and_run::Overlay {
+    let source = TO_PREPARE_CLASS_EVAL.replace(
+        "Rails.application.config.to_prepare do",
+        "Rails.application.reloader.to_prepare(if: -> { false }) do",
+    );
+    with_gem()
+        .write("config/initializers/shelf_box.rb", &source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
+/// [`CLASS_EVAL`] in a reloader `to_run` block, which runs only when the
+/// app reloads code, so never with reloading off.
+#[allow(dead_code)]
+pub fn to_run_class_eval_app() -> emit_and_run::Overlay {
+    let source = TO_PREPARE_CLASS_EVAL.replace("Rails.application.config.to_prepare do", "Rails.application.reloader.to_run do");
+    with_gem()
+        .write("config/initializers/shelf_box.rb", &source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
+/// A `config.to_prepare` block in an initializer that sorts first, and a
+/// `reloader.to_prepare` block in one that sorts after it, both defining
+/// `label`. The reloader's is registered when its file runs, the
+/// config's only once every initializer has run, so the config's runs
+/// last and its `label` stands (Ruby: `box / app box / local`).
+#[allow(dead_code)]
+pub fn config_to_prepare_before_later_reloader_to_prepare_app() -> emit_and_run::Overlay {
+    let reloader = "Rails.application.reloader.to_prepare do\n  Shelf::Box.class_eval do\n    def self.label\n      \"later\"\n    end\n  end\nend\n";
+    with_gem()
+        .write("config/initializers/a_box.rb", TO_PREPARE_CLASS_EVAL)
+        .write("config/initializers/b_box.rb", reloader)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
+/// [`TO_PREPARE_CLASS_EVAL`] with a statement before the `class_eval`
+/// that may leave the callback (`next`, a `raise` under a condition, a
+/// called `proc` that returns, which leaves the block around it, a
+/// `raise` in a `lambda` call's argument, evaluated before the call): Ruby
+/// may never reach the block, so it is not known to run.
+#[allow(dead_code)]
+pub fn to_prepare_control_transfer_class_eval_apps() -> Vec<emit_and_run::Overlay> {
+    ["  next\n", "  raise \"off\" if ENV[\"SHELF_OFF\"]\n", "  stop = proc { return }\n  stop.call\n", "  check = lambda(&(raise \"off\"))\n"]
+        .into_iter()
+        .map(|transfer| {
+            let source = TO_PREPARE_CLASS_EVAL.replace(
+                "Rails.application.config.to_prepare do\n",
+                &format!("Rails.application.config.to_prepare do\n{transfer}\n"),
+            );
+            with_gem()
+                .write("config/initializers/shelf_box.rb", &source)
+                .write("app/models/article_box.rb", ARTICLE_BOX)
+        })
+        .collect()
+}
+
+/// [`TO_PREPARE_CLASS_EVAL`] beside a lambda whose `return` leaves only
+/// the lambda: the callback runs on to the `class_eval`.
+#[allow(dead_code)]
+pub fn to_prepare_lambda_return_class_eval_app() -> emit_and_run::Overlay {
+    let source = TO_PREPARE_CLASS_EVAL.replace(
+        "Rails.application.config.to_prepare do\n",
+        "Rails.application.config.to_prepare do\n  check = lambda { return 1 }\n\n",
+    );
+    with_gem()
+        .write("config/initializers/shelf_box.rb", &source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
+/// [`CLASS_EVAL`] in the `to_prepare` block of an object that is not
+/// Rails' (a queue library's hook), which may never run the block.
+#[allow(dead_code)]
+pub fn other_receiver_to_prepare_class_eval_app() -> emit_and_run::Overlay {
+    let source = TO_PREPARE_CLASS_EVAL.replace("Rails.application.config.to_prepare do", "SomeQueue.to_prepare do");
+    with_gem()
+        .write("config/initializers/shelf_box.rb", &source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
 /// A block whose method calls a helper module the same initializer defines
 /// and nothing in `app/` names. Ruby answers `box / app box / helped`.
 #[allow(dead_code)]

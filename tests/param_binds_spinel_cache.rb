@@ -33,12 +33,12 @@ Db.with_connection do
 end
 puts "runtime: native snapshot statement ownership passed"
 
-# A write can invalidate a live replay's saved prefix. If its replacement
-# query fails while skipping that prefix, ensure-finalize still owns it.
+# A promoted replay re-runs its SQL past its saved prefix. If that run
+# fails, ensure-finalize still owns the stmt.
 Db.with_connection do
   conn = Db.current_conn
   Db.exec("CREATE TABLE replay_error_rows (id INTEGER PRIMARY KEY, value INTEGER)")
-  Db.exec("INSERT INTO replay_error_rows VALUES (1, 1), (2, 2)")
+  Db.exec("INSERT INTO replay_error_rows VALUES (1, 1), (2, -9223372036854775808)")
   sql = "SELECT abs(value) FROM replay_error_rows ORDER BY id"
   seed = Db.prepare(sql)
   raise "missing replay error seed" if !Db.step?(seed)
@@ -47,7 +47,6 @@ Db.with_connection do
   replay = Db.prepare(sql)
   raise "missing saved replay prefix" if !replay.is_a?(Integer) || !Db.step?(replay)
   expect_int("saved replay prefix", 1, Db.column_int(replay, 0))
-  Db.exec("UPDATE replay_error_rows SET value = -9223372036854775808 WHERE id = 1")
   failed = false
   begin
     Db.step?(replay)
@@ -65,6 +64,46 @@ Db.with_connection do
   Db.exec("DROP TABLE replay_error_rows")
 end
 puts "runtime: failed replay prefix finalizer releases cached ownership passed"
+
+# A write first reads the rest of each partial replay (#2475). If that read
+# fails, the write does not run, and ensure-finalize still owns the stmt.
+Db.with_connection do
+  conn = Db.current_conn
+  Db.exec("CREATE TABLE completion_error_rows (id INTEGER PRIMARY KEY, value INTEGER)")
+  Db.exec("INSERT INTO completion_error_rows VALUES (1, 1), (2, -9223372036854775808)")
+  sql = "SELECT abs(value) FROM completion_error_rows ORDER BY id"
+  seed = Db.prepare(sql)
+  raise "missing completion error seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  replay = Db.prepare(sql)
+  raise "missing completion error prefix" if !replay.is_a?(Integer) || !Db.step?(replay)
+  # Taken before the write: the completion's checkout of the cached stmt
+  # must be back once the replay is finalized.
+  before = native_statement_count(conn)
+  failed = false
+  begin
+    Db.exec("UPDATE completion_error_rows SET value = 3 WHERE id = 1")
+  rescue ActiveRecord::StatementInvalid => error
+    raise error if !error.message.include?("integer overflow")
+    failed = true
+  ensure
+    Db.finalize(replay)
+  end
+  raise "a failed completion was ignored" if !failed
+  # With the cache off the read reaches the statement cache: a checkout
+  # the completion kept would make it prepare a transient (one more stmt).
+  Db.query_cache_end
+  current = Db.prepare(sql)
+  expect_int("failed completion releases cached ownership", before, native_statement_count(conn))
+  Db.finalize(current)
+  Db.query_cache_begin
+  check = Db.prepare("SELECT value FROM completion_error_rows WHERE id = 1")
+  raise "missing completion error check row" if !Db.step?(check)
+  expect_int("a failed completion keeps the write from running", 1, Db.column_int(check, 0))
+  Db.finalize(check)
+  Db.exec("DROP TABLE completion_error_rows")
+end
+puts "runtime: a failed completion stops its write and releases ownership passed"
 
 Db.with_connection do
   conn = Db.current_conn
@@ -344,28 +383,52 @@ Db.with_connection do
   Db.finalize(h)
 end
 
-# A completion that raises still turns the cache off.
-Db.exec("CREATE TABLE qc_temporary_items (id INTEGER PRIMARY KEY)")
-Db.exec("INSERT INTO qc_temporary_items VALUES (1), (2)")
+# A write through a prepared statement (one `Db.exec` does not see) also
+# reads the rest of a partial replay first, with the cache on (#2475).
+Db.exec("CREATE TABLE qc_prepared_write_rows (id INTEGER PRIMARY KEY)")
+Db.exec("INSERT INTO qc_prepared_write_rows VALUES (1), (2), (3)")
 Db.with_connection do
-  sql = "SELECT id FROM qc_temporary_items ORDER BY id"
+  sql = "SELECT id FROM qc_prepared_write_rows ORDER BY id"
   seed = Db.prepare(sql)
-  raise "dropped seed" if !Db.step?(seed)
+  raise "prepared write seed" if !Db.step?(seed)
   Db.finalize(seed)
   h = Db.prepare(sql)
-  raise "dropped replay row" if !Db.step?(h)
-  Db.exec("DROP TABLE qc_temporary_items")
+  raise "prepared write replay prefix" if !Db.step?(h)
+  w = Db.prepare_uncached("DELETE FROM qc_prepared_write_rows WHERE id = 2 RETURNING id")
+  raise "prepared write returned no row" if !Db.step?(w)
+  Db.finalize(w)
+  raise "prepared write replay second" if !Db.step?(h)
+  expect_int("a prepared write keeps the replay's deleted row", 2, Db.column_int(h, 0))
+  raise "prepared write replay last" if !Db.step?(h)
+  expect_int("the replay's last row", 3, Db.column_int(h, 0))
+  raise "prepared write replay has extra rows" if Db.step?(h)
+  Db.finalize(h)
+end
+Db.exec("DROP TABLE qc_prepared_write_rows")
+
+# A completion that raises still turns the cache off. (The row past the
+# saved prefix is one `abs` cannot answer.)
+Db.exec("CREATE TABLE qc_temporary_items (id INTEGER PRIMARY KEY, value INTEGER)")
+Db.exec("INSERT INTO qc_temporary_items VALUES (1, 1), (2, -9223372036854775808)")
+Db.with_connection do
+  sql = "SELECT abs(value) FROM qc_temporary_items ORDER BY id"
+  seed = Db.prepare(sql)
+  raise "failing seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(sql)
+  raise "failing replay row" if !Db.step?(h)
   failed = false
   begin
     Db.query_cache_end
   rescue StandardError => e
     failed = true
   end
-  raise "completion over a dropped table did not raise" if !failed
+  raise "a failing completion did not raise" if !failed
   raise "the cache stayed on after a failed completion" if Db.query_cache_enabled?
   Db.query_cache_begin
   Db.finalize(h)
 end
+Db.exec("DROP TABLE qc_temporary_items")
 
 Db.close
 before_shutdown = SQL.sqlite3_memory_used

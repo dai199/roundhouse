@@ -1440,11 +1440,16 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1040 on `Relation#reject` (1039): the block's answer it
     // tests is the caller's, untyped as `filter`'s and `filter_map`'s are
     // (+1 in active_record/relation.rb, #2466).
-    // MEASURED 1042 on an Arel value in `update_all`'s Hash (main d0e16fb16:
-    // 1038): each untyped value is tested for an Arel node and, when it is
+    // MEASURED 1041 on `Previewer#open_tempfile` without Tempfile (1040): the
+    // File it opens is untyped, as the tempfile port's is (no runtime
+    // signature names File), and it is read for the yield and the close
+    // where `Tempfile.create`'s block parameter was read once (+1 in
+    // active_storage.rb). The ceiling is the measure.
+    // MEASURED 1045 on an Arel value in `update_all`'s Hash (main 49adf7944:
+    // 1041): each untyped value is tested for an Arel node and, when it is
     // one, written as its SQL (+4 in active_record/relation.rb, all in
     // `update_all`). The ceiling is the measure.
-    const CEILING: usize = 1042;
+    const CEILING: usize = 1045;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

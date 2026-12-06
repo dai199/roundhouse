@@ -12,7 +12,7 @@ ENV["DATABASE_POOL_SIZE"] = "4"
 Db.configure("file:jruby_param_binds?mode=memory&cache=shared", pool_size: 4)
 begin
   StatementCacheTest.new.run
-  puts "jruby: 12 statement cache ownership and error tests passed"
+  puts "jruby: 20 statement cache ownership and error tests passed"
   require_relative "param_binds_runtime"
   require_relative "param_binds_nil"
 

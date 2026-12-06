@@ -796,6 +796,8 @@ module Db
     note_data_write(sql)
     # Any exec is (per the Db contract) DDL or a write — Rails
     # invalidates the whole query cache on write; so do we.
+    complete_before_write(sql)
+    Fiber[:rh_qc_gen] = qc_generation + 1
     qcache = Fiber[:rh_qcache]
     qcache.clear unless qcache.nil?
     conn = sql == "BEGIN" && !in_lease? ? reserve_txn_connection : current_dbh
@@ -1324,11 +1326,187 @@ module Db
   QC_CAPTURE_ROWS = 16
 
   def self.query_cache_begin
+    # The partial replays stay registered: `uncached` and `exec_params`
+    # turn the cache back on inside the same request, and a later write
+    # must still reach them. A lease's end drops an abandoned request's
+    # (`release_open_statements`).
     Fiber[:rh_qcache] = {}
   end
+  # Whether a statement's SQL writes, for one prepared rather than run
+  # through `Db.write`. The Spinel shim asks SQLite (`sqlite3_stmt_readonly`);
+  # these bindings do not expose it, so the leading verb decides (past any
+  # leading comments), and for a CTE the verb after its definitions.
+  QC_LEADING_TRIVIA = %r{\A(?:\s+|/\*.*?\*/|--[^\n]*(?:\n|\z))*}m
+  QC_WRITE_VERB = /\A(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|ROLLBACK)\b/i
+  # Quoted literals, quoted identifiers and comments, whose words are not verbs.
+  QC_NOT_SQL_WORDS = %r{'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|/\*.*?\*/|--[^\n]*}m
+
+  def self.write_sql?(sql)
+    s = sql.to_s.sub(QC_LEADING_TRIVIA, "")
+    return true if s.match?(QC_WRITE_VERB)
+    return false if !s.match?(/\AWITH\b/i)
+    # A CTE's own statement is the first verb outside its parenthesised
+    # definitions; a DML word inside them (or a `REPLACE()` call) is not it.
+    depth = 0
+    s.gsub(QC_NOT_SQL_WORDS, " ").scan(/[()]|[[:alnum:]_$]+/) do |tok|
+      if tok == "("
+        depth += 1
+      elsif tok == ")"
+        depth -= 1
+      elsif depth == 0
+        verb = tok.upcase
+        return %w[INSERT UPDATE DELETE REPLACE].include?(verb) if %w[SELECT VALUES INSERT UPDATE DELETE REPLACE].include?(verb)
+      end
+    end
+    false
+  end
+
+  # A prepared write (a ROLLBACK too) first completes this fiber's partial
+  # replays and marks the ones reading on from an open statement stale, as
+  # `Db.write` does.
+  def self.note_prepared_write(sql)
+    partials = own_partials(false)
+    return nil if partials.nil? || partials.empty? || !write_sql?(sql)
+    # A ROLLBACK runs even when a completion fails, as through `Db.write`.
+    complete_before_write(sql.to_s.sub(QC_LEADING_TRIVIA, ""))
+  end
+
 
   def self.query_cache_end
+    complete_partial_replays
+  ensure
+    # Off even when a completion raised, as the Spinel shim's `qc_end`.
     Fiber[:rh_qcache] = nil
+  end
+
+  # Writes this fiber has made, for `finalize` to tell a capture a write
+  # crossed.
+  def self.qc_generation
+    Fiber[:rh_qc_gen] || 0
+  end
+
+  # A replay handle over a cached result. One whose result is partial (the
+  # first consumer stopped early) would re-run its SQL once its consumer
+  # passes the captured rows; it is kept so `complete_partial_replays` can
+  # read the rest first.
+  def self.replay_handle(hit, sql)
+    handle = { stmt: nil, row: nil, cached: false, replay: hit, pos: 0, sql: sql }
+    own_partials(true) << handle if !hit[:eof]
+    handle
+  end
+
+  # The fiber's own partial replays. Fiber storage is inherited by child
+  # fibers and threads as a shallow copy, so the list carries the fiber
+  # that made it: another fiber starts its own and never completes,
+  # removes or reads these.
+  def self.own_partials(create)
+    reg = Fiber[:rh_qc_partials]
+    return reg[1] if !reg.nil? && reg[0].equal?(Fiber.current)
+    return nil if !create
+    reg = [Fiber.current, []]
+    Fiber[:rh_qc_partials] = reg
+    reg[1]
+  end
+
+  # A ROLLBACK runs even when a partial replay's completion fails: the
+  # transaction must end. The replays that could not read their rows
+  # refuse to re-run instead (they would skip rows by count).
+  def self.complete_before_write(sql)
+    complete_partial_replays
+    mark_live_replays_stale
+  rescue StandardError
+    raise if !sql.to_s.sub(QC_LEADING_TRIVIA, "").upcase.start_with?("ROLLBACK")
+    partials = own_partials(false)
+    partials.each { |h| h[:stale] = true } if !partials.nil?
+    Fiber[:rh_qc_partials] = nil
+    nil
+  end
+
+
+  # A partial replay that re-ran its SQL after a write, or after a block
+  # the cache is off for, would skip rows by count and drop or repeat
+  # rows. Rails' read already holds its rows, so before either each such
+  # replay reads the rest of its rows now; the captured ones stay as
+  # captured (#2475).
+  # Rows a completion reads for one partial replay, as the Spinel shim's
+  # `QC_COMPLETE_ROWS`. Past them the replay goes on from the open stmt,
+  # so a large result is not copied.
+  QC_COMPLETE_ROWS = 256
+
+  def self.complete_partial_replays
+    partials = own_partials(false)
+    return nil if partials.nil?
+    # A handle leaves the list once its rows are read (or it is done), so
+    # one that raises keeps itself and every later one for a retried write.
+    # One left reading from an open stmt stays, for a write to mark stale.
+    i = 0
+    while i < partials.length
+      handle = partials[i]
+      if handle[:read_ahead]
+        # It took over a completion's open stmt: it stays on the list while
+        # that stmt is open, so a later write still marks it stale.
+        if handle[:stmt].nil?
+          partials.delete_at(i)
+        else
+          i += 1
+        end
+        next
+      end
+      hit = handle[:replay]
+      if hit.nil? || hit[:eof] || handle[:done] || handle[:closed]
+        partials.delete_at(i)
+        next
+      end
+      if handle[:live]
+        i += 1
+        next
+      end
+      conn = current_dbh
+      begin_snapshot(conn)
+      stmt = nil
+      keep = false
+      rows = hit[:rows].dup
+      begin
+        stmt = conn.prepare(handle[:sql])
+        row = stmt.step
+        skipped = 0
+        while !row.nil? && skipped < hit[:rows].length
+          skipped += 1
+          row = stmt.step
+        end
+        while !row.nil? && rows.length < QC_COMPLETE_ROWS
+          rows << row
+          row = stmt.step
+        end
+        keep = !row.nil?
+      rescue SQLite3::Exception => e
+        Db.raise_statement_error(e.message, e.is_a?(SQLite3::BusyException))
+      ensure
+        stmt.close if !stmt.nil? && !keep
+      end
+      handle[:replay] = { rows: rows, names: hit[:names], eof: !keep, sql: hit[:sql] }
+      if keep
+        # The stmt is left on the row after them; the connection's open set
+        # owns it until the replay takes it over or is finalized.
+        open = open_statements(conn)
+        live = { stmt: stmt, row: row, cached: false, capture: nil, open: open }
+        open[stmt] = live
+        handle[:live] = live
+        i += 1
+      else
+        partials.delete_at(i)
+      end
+    end
+    nil
+  end
+
+  # A write crosses each replay going on from an open stmt: SQLite leaves
+  # that stmt's view of the write undefined, so the replay raises when it
+  # next needs the stmt, as on the Spinel shim.
+  def self.mark_live_replays_stale
+    partials = own_partials(false)
+    partials.each { |h| h[:stale] = true if h[:live] || h[:read_ahead] } if !partials.nil?
+    nil
   end
 
   # Is the replay cache on for this fiber? (`ActiveRecord::Base.uncached`)
@@ -1350,6 +1528,8 @@ module Db
   # Abandoned handles must not publish a partial replay capture. Called
   # before checkin (including exceptions) and before pool shutdown.
   def self.release_open_statements(conn)
+    # The lease ends: replays it left partial are abandoned with it.
+    Fiber[:rh_qc_partials] = nil
     open = conn.instance_variable_get(:@rh_open)
     error = nil
     open.each_value do |entry|
@@ -1388,7 +1568,7 @@ module Db
       # A replay is not a round trip, and `capture_sql` does not count
       # it — the same rule as Rails' SQLCounter, which skips CACHE
       # events, and as the spinel lane's `Db.prepare`.
-      return { stmt: nil, row: nil, cached: false, replay: hit, pos: 0, sql: sql }
+      return replay_handle(hit, sql)
     end
     record_query(sql)
     conn  = current_dbh
@@ -1448,9 +1628,9 @@ module Db
       kept = recent.delete(stmt)
       recent[stmt] = kept.nil? ? -sql : kept
     end
-    handle = { stmt: stmt, row: nil, cached: cached, capture: nil, open: open }
+    handle = { stmt: stmt, row: nil, cached: cached, capture: nil, open: open, sql: sql }
     open[stmt] = handle
-    handle[:capture] = { rows: [], names: stmt.columns, eof: false, sql: sql } if !qcache.nil? && !parameterized
+    handle[:capture] = { rows: [], names: stmt.columns, eof: false, sql: sql, gen: qc_generation } if !qcache.nil? && !parameterized
     handle
   end
 
@@ -1470,7 +1650,7 @@ module Db
     qcache = Fiber[:rh_qcache]
     cacheable = !qcache.nil? && !key.include?("?")
     if cacheable && (hit = qcache[key])
-      return { stmt: nil, row: nil, cached: false, replay: hit, pos: 0, sql: key }
+      return replay_handle(hit, key)
     end
     handle = prepare_plain(sql)
     i = 2
@@ -1482,7 +1662,7 @@ module Db
       end
       i += 2
     end
-    handle[:capture] = { rows: [], names: handle[:stmt].columns, eof: false, sql: key } if cacheable
+    handle[:capture] = { rows: [], names: handle[:stmt].columns, eof: false, sql: key, gen: qc_generation } if cacheable
     handle
   end
 
@@ -1493,7 +1673,7 @@ module Db
     qcache = Fiber[:rh_qcache]
     parameterized = sql.include?("?")
     if !qcache.nil? && !parameterized && (hit = qcache[sql])
-      return { stmt: nil, row: nil, cached: false, replay: hit, pos: 0, sql: sql }
+      return replay_handle(hit, sql)
     end
     record_query(sql)
     conn = current_dbh
@@ -1505,9 +1685,9 @@ module Db
   # Transient handles use the same ownership and bounded capture contract.
   # The cached path constructs its handle inline on the query hot path.
   def self.statement_handle(open, stmt, sql, cached, capture_rows)
-    handle = { stmt: stmt, row: nil, cached: cached, capture: nil, open: open }
+    handle = { stmt: stmt, row: nil, cached: cached, capture: nil, open: open, sql: sql }
     open[stmt] = handle
-    handle[:capture] = { rows: [], names: stmt.columns, eof: false, sql: sql } if capture_rows
+    handle[:capture] = { rows: [], names: stmt.columns, eof: false, sql: sql, gen: qc_generation } if capture_rows
     handle
   end
 
@@ -1520,6 +1700,21 @@ module Db
         return true
       end
       return false if hit[:eof]
+      if entry[:stale]
+        raise ActiveRecord::StatementInvalid, "a cached read crossed a write before it could read its remaining rows; they are no longer defined (see roundhouse #2475)"
+      end
+      if (live = entry[:live])
+        # A completion read ahead and left the stmt on the next row.
+        entry[:live] = nil
+        entry[:stmt] = live[:stmt]
+        entry[:open] = live[:open]
+        entry[:open][live[:stmt]] = entry
+        entry[:replay] = nil
+        entry[:promoted] = true
+        entry[:read_ahead] = true
+        entry[:row] = live[:row]
+        return true
+      end
       # Cached prefix exhausted without eof (original consumer stopped
       # early) — promote to a real transient statement, fast-forwarded
       # past the rows already replayed.
@@ -1534,6 +1729,11 @@ module Db
       row = stmt.step
       entry[:row] = row
       return !row.nil?
+    end
+    raise ActiveRecord::StatementInvalid, "a cached read crossed a write before it could read its remaining rows; they are no longer defined (see roundhouse #2475)" if entry[:stale]
+    if !entry[:stepped]
+      entry[:stepped] = true
+      note_prepared_write(entry[:sql])
     end
     row = entry[:stmt].step
     entry[:row] = row
@@ -1638,10 +1838,24 @@ module Db
   # identical SELECT replays the consumed prefix and promotes past it
   # only if it wants more.
   def self.finalize(entry)
-    return if entry.nil? || entry[:stmt].nil?
+    return if entry.nil?
+    if entry[:stmt].nil?
+      # A replay handle: nothing left to complete, and only the stmt a
+      # completion left open to close.
+      entry[:done] = true
+      live = entry[:live]
+      entry[:live] = nil
+      release_statement(live) if !live.nil?
+      return
+    end
     if (c = entry[:capture])
       qcache = Fiber[:rh_qcache]
-      qcache[c[:sql]] = c if !qcache.nil? && !qcache.key?(c[:sql])
+      # A capture a write crossed holds rows from both sides of it;
+      # Rails' cache never sees those (the write empties it after the
+      # read), so it is not published.
+      if !qcache.nil? && !qcache.key?(c[:sql]) && c[:gen] == qc_generation
+        qcache[c[:sql]] = c
+      end
     end
     release_statement(entry)
   end

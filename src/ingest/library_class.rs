@@ -18,6 +18,7 @@ use crate::span::Span;
 use crate::{ClassId, Symbol};
 
 use super::expr::{ingest_expr, ingest_expr_strict};
+use super::view_paths::Phase;
 
 /// A def hoisted out of a concern's `included do` that also includes modules (`include_hoists`).
 struct IncludedHoist {
@@ -177,8 +178,10 @@ pub fn ingest_library_classes(
 
 /// The top-level `Const.class_eval do … end` (or `module_eval`) blocks of
 /// a file that hold nothing but `def`s, each as an opening of `Const` with
-/// the statement's start offset. In the block `self` is `Const`, so a `def`
-/// there defines what the same `def` in a `class Const` body would. A
+/// the statement's start offset. A block directly inside a top-level
+/// `to_prepare` block without arguments is read too, with its phase. In the
+/// block `self` is `Const`, so a `def` there defines what the same `def`
+/// in a `class Const` body would. A
 /// block with parameters, arguments or any other statement is not taken:
 /// a constant written there belongs to the block's lexical scope, not to
 /// `Const`, and a local it reads is the enclosing scope's. The opening is
@@ -194,7 +197,24 @@ pub fn class_eval_openings(source: &[u8], file: &str) -> IngestResult<Vec<ClassE
     let root = result.node();
     let Some(program) = root.as_program_node() else { return Ok(Vec::new()) };
     let mut out = Vec::new();
-    for node in program.statements().body().iter() {
+    // An unconditional `to_prepare` block's statements are read as
+    // top-level ones, in the phase Rails runs them: once at boot, after
+    // every initializer file, and a compiled tree never reloads. One with
+    // arguments (`if:`) may never run, and a `to_run` block runs only on a
+    // reload: their statements are left to the ledger. So is a block that
+    // may leave the callback early (`next`, `raise`): what follows that
+    // statement may never run.
+    let statements = program.statements().body().iter().flat_map(|stmt| {
+        let phase = rails_prepare_phase(&stmt);
+        let unconditional = stmt.as_call_node().is_some_and(|call| call.arguments().is_none());
+        match super::app::initializer_statements_of(&stmt) {
+            Some(body) if phase != Phase::Boot && unconditional && !body.iter().any(transfers_control) => {
+                body.into_iter().map(|inner| (inner, phase)).collect::<Vec<_>>()
+            }
+            _ => vec![(stmt, Phase::Boot)],
+        }
+    });
+    for (node, phase) in statements {
         let Some(call) = node.as_call_node() else { continue };
         if !matches!(call.name().as_slice(), b"class_eval" | b"module_eval") || call.arguments().is_some() {
             continue;
@@ -247,13 +267,96 @@ pub fn class_eval_openings(source: &[u8], file: &str) -> IngestResult<Vec<ClassE
             unknown_calls,
             class_ivar_initializers: class_initializers,
         };
-        out.push(ClassEvalOpening { start: node.location().start_offset() as u32, opening, bare_constants, rooted_constants });
+        out.push(ClassEvalOpening { start: node.location().start_offset() as u32, phase, opening, bare_constants, rooted_constants });
     }
     Ok(out)
 }
 
+/// The phase Rails runs a top-level `to_prepare` block in, for Rails' own
+/// receivers only: `Rails.application.config` (handed to the reloader
+/// once every initializer has run), and
+/// `Rails.application.reloader` / `ActiveSupport::Reloader` (registered
+/// as the file runs). Any other statement, another object's `to_prepare`
+/// included, is `Phase::Boot`: nothing says that object ever runs it.
+fn rails_prepare_phase(stmt: &Node<'_>) -> Phase {
+    let Some(call) = stmt.as_call_node() else { return Phase::Boot };
+    let Some(receiver) = call.receiver().filter(|_| call.name().as_slice() == b"to_prepare") else { return Phase::Boot };
+    fn is_rails(node: Option<Node<'_>>) -> bool {
+        node.and_then(|n| constant_path_of(&n)).is_some_and(|p| p == ["Rails"])
+    }
+    fn is_application(node: Option<Node<'_>>) -> bool {
+        node.and_then(|n| n.as_call_node())
+            .is_some_and(|c| c.name().as_slice() == b"application" && c.arguments().is_none() && is_rails(c.receiver()))
+    }
+    if let Some(path) = constant_path_of(&receiver) {
+        return if path == ["ActiveSupport", "Reloader"] { Phase::ReloaderPrepare } else { Phase::Boot };
+    }
+    let Some(on) = receiver.as_call_node().filter(|on| on.arguments().is_none() && on.block().is_none()) else {
+        return Phase::Boot;
+    };
+    match on.name().as_slice() {
+        b"config" if is_application(on.receiver()) => Phase::ConfigPrepare,
+        b"reloader" if is_application(on.receiver()) => Phase::ReloaderPrepare,
+        _ => Phase::Boot,
+    }
+}
+
+/// Whether running `node` may leave the block it sits in early: a `next`,
+/// `break`, `return`, `redo` or `retry`, or a receiverless `raise`,
+/// `fail`, `throw`, `exit` or `abort`, anywhere outside a method or
+/// lambda body (which leave only themselves). Any other nested block,
+/// a `proc { … }`'s included (its `return` leaves what encloses it), is
+/// looked into too, so the answer errs towards yes.
+fn transfers_control(node: &ruby_prism::Node<'_>) -> bool {
+    struct Found(bool);
+    impl<'pr> ruby_prism::Visit<'pr> for Found {
+        fn visit_def_node(&mut self, _: &ruby_prism::DefNode<'pr>) {}
+        // A `-> { }` literal's body and its parameters' defaults run only
+        // when it is called, and leave only the lambda.
+        fn visit_lambda_node(&mut self, _: &ruby_prism::LambdaNode<'pr>) {}
+        fn visit_next_node(&mut self, _: &ruby_prism::NextNode<'pr>) {
+            self.0 = true;
+        }
+        fn visit_break_node(&mut self, _: &ruby_prism::BreakNode<'pr>) {
+            self.0 = true;
+        }
+        fn visit_return_node(&mut self, _: &ruby_prism::ReturnNode<'pr>) {
+            self.0 = true;
+        }
+        fn visit_redo_node(&mut self, _: &ruby_prism::RedoNode<'pr>) {
+            self.0 = true;
+        }
+        fn visit_retry_node(&mut self, _: &ruby_prism::RetryNode<'pr>) {
+            self.0 = true;
+        }
+        fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
+            if node.receiver().is_none()
+                && matches!(node.name().as_slice(), b"raise" | b"fail" | b"throw" | b"exit" | b"exit!" | b"abort")
+            {
+                self.0 = true;
+            }
+            // A `return` or `next` in a `lambda { … }` block leaves only
+            // that block. Its arguments, a block-pass one included, run
+            // before the lambda exists, so they are still looked into.
+            if node.receiver().is_none() && node.name().as_slice() == b"lambda" {
+                if let Some(arguments) = node.arguments() {
+                    ruby_prism::Visit::visit_arguments_node(self, &arguments);
+                }
+                if let Some(block) = node.block().filter(|block| block.as_block_node().is_none()) {
+                    ruby_prism::Visit::visit(self, &block);
+                }
+                return;
+            }
+            ruby_prism::visit_call_node(self, node);
+        }
+    }
+    let mut found = Found(false);
+    ruby_prism::Visit::visit(&mut found, node);
+    found.0
+}
+
 /// Whether `node` reads or writes a class variable anywhere, `defined?(@@x)` included.
-fn refers_to_class_variable(node: &ruby_prism::Node<'_>) -> bool {
+pub(super) fn refers_to_class_variable(node: &ruby_prism::Node<'_>) -> bool {
     struct Found(bool);
     impl<'pr> ruby_prism::Visit<'pr> for Found {
         fn visit_class_variable_read_node(&mut self, _: &ruby_prism::ClassVariableReadNode<'pr>) {
@@ -311,6 +414,11 @@ pub(crate) fn constant_reads(node: &ruby_prism::Node<'_>) -> (Vec<String>, Vec<S
 pub struct ClassEvalOpening {
     /// The statement's start offset in its file.
     pub start: u32,
+    /// When boot runs it: `Phase::Boot` for a top-level statement, a
+    /// later phase for one in a `to_prepare` block, which Rails runs after
+    /// every initializer file (a `reloader.to_prepare` block's before a
+    /// `config.to_prepare` one's).
+    pub phase: Phase,
     pub opening: LibraryClass,
     /// The bare constant names the block reads, sorted.
     pub bare_constants: Vec<String>,

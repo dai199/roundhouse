@@ -206,6 +206,10 @@ mod cable_allowed_origins;
 mod public_file_server_headers_contract;
 #[path = "spinel_toolchain/public_file_server_headers.rs"]
 mod public_file_server_headers;
+#[path = "support/previewer_open_tempfile_app.rs"]
+mod previewer_open_tempfile_app;
+#[path = "spinel_toolchain/previewer_open_tempfile.rs"]
+mod previewer_open_tempfile;
 #[path = "support/puma_boot.rs"]
 mod puma_boot_contract;
 #[path = "support/cable_actions.rs"]
@@ -230,6 +234,14 @@ mod each_with_index_contract;
 mod each_with_index;
 #[path = "support/index_with.rs"]
 mod index_with_contract;
+#[path = "support/interpolated_constantize_app.rs"]
+mod interpolated_constantize_app;
+#[path = "spinel_toolchain/interpolated_constantize.rs"]
+mod interpolated_constantize;
+#[path = "support/built_predicate_send_app.rs"]
+mod built_predicate_send_app;
+#[path = "spinel_toolchain/built_predicate_send.rs"]
+mod built_predicate_send;
 #[path = "spinel_toolchain/index_with.rs"]
 mod index_with;
 #[path = "support/redirect_back_host_app.rs"]
@@ -1094,6 +1106,12 @@ mod form_field_empty_value_app;
 mod record_clone_app;
 #[path = "spinel_toolchain/record_clone.rs"]
 mod record_clone;
+#[path = "support/qualified_loop_app.rs"]
+mod qualified_loop_app;
+#[path = "spinel_toolchain/qualified_loop_constant.rs"]
+mod qualified_loop_constant;
+#[path = "spinel_toolchain/typeid_port.rs"]
+mod typeid_port;
 #[path = "spinel_toolchain/form_field_empty_value.rs"]
 mod form_field_empty_value;
 #[path = "support/template_iteration_app.rs"]
@@ -1116,3 +1134,7 @@ mod required_ignored_lib_file;
 mod relation_block_select_contract;
 #[path = "spinel_toolchain/relation_block_select.rs"]
 mod relation_block_select;
+#[path = "support/const_class_eval_defs.rs"]
+mod const_class_eval_defs_contract;
+#[path = "spinel_toolchain/const_class_eval_defs.rs"]
+mod const_class_eval_defs;
