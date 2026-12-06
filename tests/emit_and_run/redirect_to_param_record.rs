@@ -320,7 +320,7 @@ fn blog_post_app() -> emit_and_run::Overlay {
 /// `to_param`, as the Ruby family's helper does, handed that String parameter the controller's Integer `.id`.
 #[test]
 fn a_strict_targets_helper_takes_the_id_its_controller_passes() {
-    for (target, helper, controller, call) in [
+    for (target, helper, controller, [signature, call]) in [
         (
             roundhouse::project::BuildTarget::Typescript,
             "app/route_helpers.ts",
@@ -337,9 +337,9 @@ fn a_strict_targets_helper_takes_the_id_its_controller_passes() {
         let (emitted, errors) = blog_post_app().emit(target);
         assert!(errors.is_empty(), "{target:?}: {errors:#?}");
         let helpers = std::fs::read_to_string(emitted.join(helper)).expect("route helpers");
-        assert!(helpers.contains(call[0]), "{target:?}: `blog_post_path` does not take the id as `{}`:\n{helpers}", call[0]);
+        assert!(helpers.contains(signature), "{target:?}: `blog_post_path` does not take the id as `{signature}`:\n{helpers}");
         let pages = std::fs::read_to_string(emitted.join(controller)).expect("pages controller");
-        assert!(pages.contains(call[1]), "{target:?}: the controller does not pass `{}`:\n{pages}", call[1]);
+        assert!(pages.contains(call), "{target:?}: the controller does not pass `{call}`:\n{pages}");
     }
 }
 
