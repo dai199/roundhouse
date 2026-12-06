@@ -1037,36 +1037,56 @@ module ActiveSupport
     hash
   end
 
-  # Each key is taken out and put back under the block's answer, as
-  # Rails' bang form does (`object[yield(key)] = object.delete(key)`);
-  # the non-bang form does the same to a copy.
+  # Each original entry goes into a new Hash under the block's answer
+  # for its key, a later entry overwriting an earlier one whose key
+  # becomes the same, as Rails' non-bang form builds its result.
   def self.deep_transform_keys(hash, &block)
-    out = ActiveSupport.deep_containers_copy(hash)
     containers = []
-    places = []
-    ActiveSupport.deep_key_places(out, containers, places)
+    keys = []
+    items = []
+    out = ActiveSupport.deep_key_copies(hash, containers, keys, items)
     i = 0
     while i < containers.length
       container = containers[i]
-      key = places[i]
-      value = container.delete(key)
-      container[block.call(key)] = value
+      container[block.call(keys[i])] = items[i]
       i += 1
     end
     out
   end
 
+  # Rails' bang form, `object[yield(key)] = object.delete(key)` for each
+  # key a Hash has when the walk reaches it. Which Hashes the walk then
+  # reaches depends on the block's answers: a renamed key can overwrite
+  # another key's value, and a Hash reached through two parents has
+  # other keys the second time. So no list is made ahead of the loop;
+  # the loop keeps its own stack of the Hashes and Arrays it is inside,
+  # each with the keys or items it had when reached.
   def self.deep_transform_keys!(hash, &block)
-    containers = []
-    places = []
-    ActiveSupport.deep_key_places(hash, containers, places)
-    i = 0
-    while i < containers.length
-      container = containers[i]
-      key = places[i]
-      value = container.delete(key)
-      container[block.call(key)] = value
-      i += 1
+    walking = [hash]
+    pending = [ActiveSupport.deep_key_children(hash)]
+    next_at = [0]
+    while walking.length > 0
+      top = walking.length - 1
+      children = pending[top]
+      j = next_at[top]
+      if j < children.length
+        next_at[top] = j + 1
+        container = walking[top]
+        item = children[j]
+        if container.is_a?(Hash)
+          item = container.delete(children[j])
+          container[block.call(children[j])] = item
+        end
+        if item.is_a?(Hash) || item.is_a?(Array)
+          walking << item
+          pending << ActiveSupport.deep_key_children(item)
+          next_at << 0
+        end
+      else
+        walking.pop
+        pending.pop
+        next_at.pop
+      end
     end
     hash
   end
@@ -1113,18 +1133,37 @@ module ActiveSupport
     nil
   end
 
-  # Each Hash key and the Hash it is in, a key before those nested under it.
-  def self.deep_key_places(value, containers, places)
+  # A copy of `value` with a new, empty Hash for each Hash in it and a
+  # new Array for each Array. Each original Hash entry is listed as the
+  # new Hash it goes into, its key and the copy of its value, a key
+  # before those nested under it.
+  def self.deep_key_copies(value, containers, keys, items)
     if value.is_a?(Hash)
-      value.keys.each do |key|
-        containers << value
-        places << key
-        ActiveSupport.deep_key_places(value[key], containers, places)
+      out = {}
+      value.each do |key, item|
+        containers << out
+        keys << key
+        at = items.length
+        items << item
+        items[at] = ActiveSupport.deep_key_copies(item, containers, keys, items)
       end
+      out
     elsif value.is_a?(Array)
-      value.each { |item| ActiveSupport.deep_key_places(item, containers, places) }
+      value.map { |item| ActiveSupport.deep_key_copies(item, containers, keys, items) }
+    else
+      value
     end
-    nil
+  end
+
+  # A Hash's keys or an Array's items, as they are now.
+  def self.deep_key_children(value)
+    if value.is_a?(Hash)
+      value.keys
+    elsif value.is_a?(Array)
+      value.dup
+    else
+      []
+    end
   end
 
   # Not `stringify_keys`: Rails' indifferent hash converts only a Symbol key, and its Hash and Array values all the way down.

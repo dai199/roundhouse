@@ -128,7 +128,8 @@ module ActiveSupport
   def self.deep_transform_keys!: (untyped hash) { (untyped) -> untyped } -> untyped
   def self.deep_containers_copy: (untyped value) -> untyped
   def self.deep_value_places: (untyped value, Array[untyped] containers, Array[untyped] places) -> nil
-  def self.deep_key_places: (untyped value, Array[untyped] containers, Array[untyped] places) -> nil
+  def self.deep_key_copies: (untyped value, Array[untyped] containers, Array[untyped] keys, Array[untyped] items) -> untyped
+  def self.deep_key_children: (untyped value) -> Array[untyped]
   def self.indifferent: (untyped hash) -> Hash[untyped, untyped]
   def self.indifferent_param: (untyped hash) -> untyped
   def self.indifferent_value: (untyped value, bool in_place) -> untyped

@@ -1455,7 +1455,12 @@ fn every_runtime_method_body_concretely_typed() {
     // in one loop, so Spinel never analyses a block forwarded down a
     // recursion; deep_symbolize_keys has its own walk. The lists and the
     // copy read untyped values (+19 in active_support_ext.rb).
-    const CEILING: usize = 1103;
+    // MEASURED 1102 on deep key transforms that match Rails when keys
+    // collide (1103): the non-bang form fills new Hashes from a listed
+    // copy, and the bang form keeps its own stack of the Hashes and
+    // Arrays it is inside instead of a list of key places (-1 in
+    // active_support_ext.rb).
+    const CEILING: usize = 1102;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

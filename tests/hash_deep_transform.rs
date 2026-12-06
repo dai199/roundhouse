@@ -32,6 +32,21 @@ const SETTINGS: &str = r##"class WidgetSettings
     settings.deep_transform_keys!(&:upcase)
   end
 
+  def self.upcased(settings)
+    settings.deep_transform_keys(&:upcase)
+  end
+
+  def self.succeeded(settings)
+    settings.deep_transform_keys { |key| key.succ }
+  end
+
+  def self.suffixed!(settings, seen)
+    settings.deep_transform_keys! do |key|
+      seen << key
+      "#{key}_"
+    end
+  end
+
   def self.typed_values
     { size: 1, parts: [{ name: "gear", count: 2 }, [3, { deep: 4 }], "loose"] }.deep_transform_values { |value| value.to_s }
   end
@@ -79,6 +94,18 @@ puts WidgetSettings.renamed({ "a" => { "b" => [{ "c" => 1 }] } }, "_x").inspect
 keyed = { "a" => { "b" => [{ "c" => 1 }] } }
 renamed = WidgetSettings.renamed!(keyed)
 puts [renamed.inspect, renamed.equal?(keyed)].inspect
+puts WidgetSettings.upcased({ "a" => 1, "A" => 2 }).inspect
+puts WidgetSettings.succeeded({ "a" => 1, "b" => 2 }).inspect
+puts WidgetSettings.succeeded({ "a" => { "a" => 1, "b" => 2 }, "b" => [{ "a" => 3, "b" => 4 }] }).inspect
+puts WidgetSettings.renamed!({ "a" => 1, "A" => 2 }).inspect
+child = { "x" => 1 }
+shared = { "left" => child, "right" => [child] }
+seen = []
+puts WidgetSettings.suffixed!(shared, seen).inspect
+puts [child.inspect, seen.inspect, shared["left_"].equal?(child)].inspect
+lower = { "x" => 1 }
+upper = { "y" => 2 }
+puts [WidgetSettings.renamed!({ "a" => lower, "A" => upper }).inspect, upper.inspect].inspect
 puts WidgetSettings.typed_values.inspect
 puts WidgetSettings.typed_keys.inspect
 puts WidgetSettings.typed_symbolized.inspect
@@ -100,6 +127,13 @@ const EXPECTED: &str = r#"{"top" => "new", "keep" => 1, "inner" => {"mode" => "n
 {"a" => 1, "b" => [2, {"c" => 3}]}
 {"a_x" => {"b_x" => [{"c_x" => 1}]}}
 ["{\"A\" => {\"B\" => [{\"C\" => 1}]}}", true]
+{"A" => 2}
+{"b" => 1, "c" => 2}
+{"b" => {"b" => 1, "c" => 2}, "c" => [{"b" => 3, "c" => 4}]}
+{"A" => 1}
+{"left_" => {"x__" => 1}, "right_" => [{"x__" => 1}]}
+["{\"x__\" => 1}", "[\"left\", \"x\", \"right\", \"x_\"]", true]
+["{\"A\" => {\"X\" => 1}}", "{\"y\" => 2}"]
 {size: "1", parts: [{name: "gear", count: "2"}, ["3", {deep: "4"}], "loose"]}
 {"SIZE" => 1, "PARTS" => [{"NAME" => "gear"}, [{"DEEP" => 4}]]}
 {size: 1, parts: [{name: "gear"}, {3 => {deep: nil}}]}
@@ -116,8 +150,47 @@ fn overlay() -> emit_and_run::Overlay {
         .write("app/models/gadget.rb", GADGET)
 }
 
-#[test]
-fn rails_deep_transform_oracle() {
+/// The receiver's keys that collide once transformed, Symbol and String
+/// alike: the non-bang forms write each original entry into a new Hash,
+/// the last write winning; the bang forms rename in place, one key at a
+/// time. Not in `CASES`: a natively built Hash keeps one key class.
+const RENAMES: &str = r#"class Renames
+  def self.stringified(settings)
+    settings.deep_transform_keys(&:to_s)
+  end
+
+  def self.stringified!(settings)
+    settings.deep_transform_keys!(&:to_s)
+  end
+
+  def self.mapped(settings, renames)
+    settings.deep_transform_keys { |key| renames[key] }
+  end
+
+  def self.mapped!(settings, renames)
+    settings.deep_transform_keys! { |key| renames[key] }
+  end
+end
+"#;
+
+const COLLISIONS: &str = r##"
+renames = { a: :b, b: :c }
+puts Renames.stringified({ a: 1, "a" => 2 }).inspect
+puts Renames.mapped({ a: 1, b: 2 }, renames).inspect
+puts Renames.stringified({ list: [{ a: 1, "a" => 2 }] }).inspect
+puts Renames.stringified!({ a: 1, "a" => 2 }).inspect
+puts Renames.mapped!({ a: 1, b: 2 }, renames).inspect
+"##;
+
+const COLLISIONS_EXPECTED: &str = r#"{"a" => 2}
+{b: 1, c: 2}
+{"list" => [{"a" => 2}]}
+{"a" => 1}
+{c: 1}
+"#;
+
+/// `cases` run against ActiveSupport itself, or None when it is not installed.
+fn rails_output(sources: &str, cases: &str) -> Option<String> {
     let oracle = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/rails_oracle.rb");
     let script = format!(
         "require {oracle:?}\n\
@@ -127,15 +200,36 @@ fn rails_deep_transform_oracle() {
          end\n\
          RailsOracle.activate(\"activesupport\")\n\
          require 'active_support/core_ext/hash/keys'\n\
-         require 'active_support/core_ext/hash/deep_transform_values'\n{SETTINGS}\n{GADGET}\n{CASES}"
+         require 'active_support/core_ext/hash/deep_transform_values'\n{sources}\n{cases}"
     );
     let output = std::process::Command::new("ruby").args(["-e", &script]).output().expect("Rails oracle");
     if output.status.code() == Some(77) {
         prerequisite::missing(String::from_utf8_lossy(&output.stderr).trim());
-        return;
+        return None;
     }
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), EXPECTED);
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[test]
+fn rails_deep_transform_oracle() {
+    if let Some(stdout) = rails_output(&format!("{SETTINGS}\n{GADGET}"), CASES) {
+        assert_eq!(stdout, EXPECTED);
+    }
+}
+
+#[test]
+fn rails_key_collision_oracle() {
+    if let Some(stdout) = rails_output(RENAMES, COLLISIONS) {
+        assert_eq!(stdout, COLLISIONS_EXPECTED);
+    }
+}
+
+#[test]
+fn emitted_key_collisions_match_rails() {
+    let run = emit_and_run::empty_app().write("app/models/renames.rb", RENAMES).run_ruby(COLLISIONS);
+    run.assert_passes();
+    assert_eq!(run.stdout, COLLISIONS_EXPECTED);
 }
 
 #[test]
