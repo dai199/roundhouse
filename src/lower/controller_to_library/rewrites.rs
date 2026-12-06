@@ -3057,11 +3057,7 @@ fn rewrite_route_helpers_with(
             // half (`to_url` below), and a test body keeps the path,
             // which its harness resolves against the session's host.
             let raw = method.as_str();
-            let dispatch_method = if let Some(stem) = raw.strip_suffix("_url") {
-                Symbol::from(format!("{stem}_path"))
-            } else {
-                method.clone()
-            };
+            let dispatch_method = Symbol::from(path_twin(raw));
             // Polymorphic AR-instance → `.id` extraction. Rails
             // accepts `article_url(@article)` and dispatches via
             // implicit `.id`; the route_helpers in this codebase take
@@ -3100,8 +3096,7 @@ fn rewrite_route_helpers_with(
                 .iter()
                 .enumerate()
                 .map(|(i, arg)| {
-                    let id_segment =
-                        shape.map_or(true, |s| s.get(i).copied().unwrap_or(true));
+                    let id_segment = fills_id_segment(shape, i);
                     // Not a value typed as a scalar: a call answering a
                     // String or an Integer is its own `to_param`
                     // (`shelf_path(Links.locale_for(user), 4)`).
@@ -3229,6 +3224,19 @@ fn rewrite_route_helpers_with(
     })
 }
 
+/// The helper a route-helper call dispatches on: `RouteHelpers` emits
+/// only `_path` helpers, so a `_url` names its `_path` twin.
+fn path_twin(method: &str) -> String {
+    method.strip_suffix("_url").map_or_else(|| method.to_string(), |stem| format!("{stem}_path"))
+}
+
+/// Whether argument `i` fills an id segment of its helper's `shape`
+/// (`routes::helper_id_segments`): a helper or position the table does
+/// not know is id-shaped.
+fn fills_id_segment(shape: Option<&Vec<bool>>, i: usize) -> bool {
+    shape.map_or(true, |s| s.get(i).copied().unwrap_or(true))
+}
+
 /// Index of an erased `**splat` in a route-helper call's argument list,
 /// or None when the call has none.
 ///
@@ -3262,10 +3270,7 @@ pub fn route_helper_query_splat_index(
     args: &[Expr],
     id_segments: &crate::det::HashMap<String, Vec<bool>>,
 ) -> Option<usize> {
-    let dispatch = method
-        .strip_suffix("_url")
-        .map(|stem| format!("{stem}_path"))
-        .unwrap_or_else(|| method.to_string());
+    let dispatch = path_twin(method);
     if !dispatch.ends_with("_path") {
         return None;
     }
@@ -3369,13 +3374,12 @@ fn project_route_helper_ids_node(
     // A helper call nested in an argument (`next: inner_path(flag: true)`)
     // is projected first: the walk doesn't revisit a replacement, so once
     // this call is rebuilt the nested one would keep its own options.
-    // Read as `rewrite_route_helpers` reads it: a helper or position the table does not know is id-shaped.
-    let shape = id_segments.get(&method.as_str().strip_suffix("_url").map_or_else(|| method.to_string(), |stem| format!("{stem}_path")));
+    let shape = id_segments.get(&path_twin(method.as_str()));
     let projected: Vec<Expr> = args
         .iter()
         .enumerate()
         .map(|(i, a)| {
-            let id_segment = shape.map_or(true, |s| s.get(i).copied().unwrap_or(true));
+            let id_segment = fills_id_segment(shape, i);
             project_arg(&project_route_helper_ids(a, direct_helpers, own_to_param, id_segments), direct, own_to_param, id_segment)
         })
         .collect();
