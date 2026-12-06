@@ -1,6 +1,7 @@
 //! `update_all` with an Arel node in its Hash answers as Active Record's does, shared by the Ruby lane and the Spinel
 //! lane: an `Arel.sql` fragment is written as SQL (in parentheses, as Rails' Grouping writes it), also with a bind and
-//! beside a plain value, and a String that reads like SQL is still a value. The expected values are ActiveRecord
+//! beside a plain value, and a String that reads like SQL is still a value. An `Arel::Attribute` copies a column, its
+//! table and name quoted, also for a table named by an SQL keyword (`values`). The expected values are ActiveRecord
 //! 8.1.4's answers.
 
 pub fn overlay() -> super::emit_and_run::Overlay {
@@ -10,6 +11,9 @@ pub fn overlay() -> super::emit_and_run::Overlay {
 end
 "##)
         .write("app/models/counter.rb", r##"class Counter < ApplicationRecord
+end
+"##)
+        .write("app/models/value.rb", r##"class Value < ApplicationRecord
 end
 "##)
         .write("app/models/bumper.rb", r##"class Bumper
@@ -34,6 +38,9 @@ end
     Counter.where(id: counter.id).update_all(name: "n + 1")
     check("a String is a value", Counter.find(counter.id).name == "n + 1")
     check("the other row is untouched", Counter.find_by(name: "other").n == 0)
+    value = Value.create!(n: 1, m: 5)
+    Value.where(id: value.id).update_all(n: Value.arel_table[:m])
+    check("a column of a table named by a keyword is copied", Value.find(value.id).n == 5)
   end
 end
 "##)
@@ -41,6 +48,10 @@ end
   create_table "counters", force: :cascade do |t|
     t.integer "n"
     t.string "name"
+  end
+  create_table "values", force: :cascade do |t|
+    t.integer "n"
+    t.integer "m"
   end
 end
 "##)

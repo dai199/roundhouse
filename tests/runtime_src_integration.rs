@@ -1449,7 +1449,11 @@ fn every_runtime_method_body_concretely_typed() {
     // 1041): each untyped value is tested for an Arel node and, when it is
     // one, written as its SQL (+4 in active_record/relation.rb, all in
     // `update_all`). The ceiling is the measure.
-    const CEILING: usize = 1045;
+    // MEASURED 1044 on quoting a copied column in `update_all` (1045): the
+    // `Arel::Attribute` arm reads the value once, as its String, where the
+    // shared node arm read it untyped (-1 in active_record/relation.rb).
+    // The ceiling is the measure.
+    const CEILING: usize = 1044;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
