@@ -424,9 +424,12 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                         .collect();
                     let Some(names) = names else { return true };
                     for name in &names {
-                        let made = reader.then(|| super::library_class::synth_attr_reader(&lc.name, name, MethodReceiver::Instance)).into_iter();
-                        let made = made.chain(writer.then(|| super::library_class::synth_attr_writer(&lc.name, name, MethodReceiver::Instance)));
-                        accessors.extend(made.map(|m| MethodDef { name_span: st.span, ..m }));
+                        if reader {
+                            accessors.push(MethodDef { name_span: st.span, ..super::library_class::synth_attr_reader(&lc.name, name, MethodReceiver::Instance) });
+                        }
+                        if writer {
+                            accessors.push(MethodDef { name_span: st.span, ..super::library_class::synth_attr_writer(&lc.name, name, MethodReceiver::Instance) });
+                        }
                     }
                     false
                 });
@@ -484,15 +487,15 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                 // Against the class's own `def` of the name, the later in its body wins, as Ruby has it.
                 let mut replacing: HashSet<(Symbol, MethodReceiver)> = HashSet::default();
                 for m in accessors {
-                    let key = (m.name.clone(), m.receiver);
-                    match lc.methods.iter().find(|d| (d.name.clone(), d.receiver) == key).map(|d| d.name_span) {
-                        Some(at) if at.file == expr.span.file && at.start >= expr.span.end => {}
-                        Some(at) if at.file == expr.span.file => {
-                            replacing.insert(key);
-                            run.methods.push(m);
+                    let own_at = lc.methods.iter().find(|d| d.name == m.name && d.receiver == m.receiver).map(|d| d.name_span).filter(|at| at.file == expr.span.file);
+                    match own_at {
+                        Some(at) if at.start >= expr.span.end => continue,
+                        Some(_) => {
+                            replacing.insert((m.name.clone(), m.receiver));
                         }
-                        _ => run.methods.push(m),
+                        None => {}
                     }
+                    run.methods.push(m);
                 }
                 for m in &run.methods {
                     let key = (m.name.clone(), m.receiver);
