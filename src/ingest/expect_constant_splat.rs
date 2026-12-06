@@ -30,14 +30,7 @@ fn rewrite(e: &Expr, app: &App) -> Option<Expr> {
         let ExprNode::Array { elements, .. } = &mut *value.node else { continue };
         let mut keys = Vec::with_capacity(elements.len());
         for element in elements.drain(..) {
-            let list = if let ExprNode::Splat { value } = &*element.node
-                && let ExprNode::Const { path } = &*value.node
-            {
-                symbol_list(app, &path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::"))
-            } else {
-                None
-            };
-            match list {
+            match splatted_symbols(app, &element) {
                 Some(list) => {
                     keys.extend(list.into_iter().map(|key| Expr::new(element.span, *key.node)));
                     changed = true;
@@ -50,8 +43,11 @@ fn rewrite(e: &Expr, app: &App) -> Option<Expr> {
     changed.then_some(out)
 }
 
-/// The keys `Owner::NAME` is: a literal list of Symbols the model or library class `Owner` assigns.
-fn symbol_list(app: &App, path: &str) -> Option<Vec<Expr>> {
+/// The keys `*Owner::NAME` is: a literal list of Symbols the model or library class `Owner` assigns.
+fn splatted_symbols(app: &App, element: &Expr) -> Option<Vec<Expr>> {
+    let ExprNode::Splat { value } = &*element.node else { return None };
+    let ExprNode::Const { path } = &*value.node else { return None };
+    let path = path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
     let (owner, name) = path.rsplit_once("::")?;
     // Not one a namespaced class of the same name may shadow (`Admin::Comment` beside `Comment`): which one a
     // reference reaches depends on where it is written.

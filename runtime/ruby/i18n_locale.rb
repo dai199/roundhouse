@@ -73,6 +73,7 @@ module I18n
   # `lower::presence_in` writes as this: the value itself when it names
   # an available locale, as either spelling, else nil.
   def self.available_presence(value)
+    # Not one `is_a?(String) || is_a?(Symbol)` arm: an `||` narrows nothing when it holds, so `value` would stay untyped
     if value.is_a?(String)
       locale_available?(value) ? value : nil
     elsif value.is_a?(Symbol)
