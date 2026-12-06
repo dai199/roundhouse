@@ -2189,8 +2189,7 @@ impl Run<'_> {
         let ExprNode::Lambda { params, rest_param, extra_params, block_param, body, .. } = &*block.node else {
             return Err("a definition's block is not a block".into());
         };
-        let mut shadow: HashSet<Symbol> = params.iter().cloned().chain(rest_param.iter().cloned()).chain(block_param.iter().cloned()).collect();
-        shadow.extend(extra_params.iter().map(|p| p.name.clone()));
+        let mut shadow = block_params(block);
         collect_locals(body, &mut shadow);
         if let Some(captured) = env.keys().find(|k| shadow.contains(*k) && assigns(body, k)) {
             return Err(format!("the defined `{}` reassigns its captured `{}`", name.as_str(), captured.as_str()));
@@ -2969,6 +2968,12 @@ fn plain_param(name: Symbol) -> Param {
     Param { name, default: None, keyword: false, rest: false, forwarding: false, from_keyword: false, from_kwrest: false }
 }
 
+/// The names a block's parameters bind: none for a block that is not a literal one.
+fn block_params(block: &Expr) -> HashSet<Symbol> {
+    let ExprNode::Lambda { params, rest_param, extra_params, block_param, .. } = &*block.node else { return HashSet::default() };
+    params.iter().chain(rest_param).chain(block_param).cloned().chain(extra_params.iter().map(|p| p.name.clone())).collect()
+}
+
 fn collect_locals(e: &Expr, out: &mut HashSet<Symbol>) {
     visit(e, &mut |x| match &*x.node {
         ExprNode::Assign { target: LValue::Var { name, .. }, .. } | ExprNode::OpAssign { target: LValue::Var { name, .. }, .. } => {
@@ -2984,11 +2989,8 @@ fn reassigned_capture(body: &Expr) -> Option<Symbol> {
     let mut found = None;
     visit(body, &mut |e| match &*e.node {
         ExprNode::Send { method, block: Some(block), .. } if matches!(method.as_str(), "define_method" | "define_singleton_method") => {
-            let mut own = HashSet::default();
+            let mut own = block_params(block);
             collect_locals(block, &mut own);
-            if let ExprNode::Lambda { params, rest_param, extra_params, block_param, .. } = &*block.node {
-                own.extend(params.iter().chain(rest_param).chain(block_param).cloned().chain(extra_params.iter().map(|p| p.name.clone())));
-            }
             visit(block, &mut |r| {
                 if let ExprNode::Var { name, .. } = &*r.node
                     && !own.contains(name)
