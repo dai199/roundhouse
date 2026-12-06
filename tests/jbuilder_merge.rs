@@ -259,3 +259,52 @@ puts "ALL OK"
         )
         .assert_passes();
 }
+
+/// The locals a checked `merge!` binds are named apart from the
+/// template's own: a view reading `@merge_hash0` takes a parameter
+/// named `merge_hash0`, which the merge's first temporary used to
+/// overwrite with the merged Hash. Rails 8.1.4 + jbuilder 2.15.1:
+/// `{"region":"north","label":"tag"}`.
+#[test]
+fn jbuilder_checked_merge_temporaries_keep_the_templates_names() {
+    emit_and_run::empty_app()
+        .write("app/controllers/application_controller.rb", "class ApplicationController < ActionController::API\nend\n")
+        .write(
+            "app/controllers/gizmos_controller.rb",
+            "class GizmosController < ApplicationController\n  def index\n    @extra = { \"region\" => \"north\" }\n    @merge_hash0 = \"tag\"\n  end\nend\n",
+        )
+        .write("app/views/gizmos/index.json.jbuilder", "json.merge!(@extra)\njson.label @merge_hash0\n")
+        .write("config/routes.rb", "Rails.application.routes.draw do\n  resources :gizmos, only: %i[index]\nend\n")
+        .run_ruby(
+            r##"
+status, _headers, body = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/gizmos.json", "QUERY_STRING" => "", "rack.input" => StringIO.new(""))
+text = +""
+body.each { |part| text << part }
+raise "index #{[status, text].inspect}" unless [status, text] == [200, %({"region":"north","label":"tag"})]
+puts "ALL OK"
+"##,
+        )
+        .assert_passes();
+}
+
+/// `json.merge!(*args)` passes the splatted elements as its arguments,
+/// which the checked path, binding its one argument as written, would
+/// turn into an Array. The statement stays refused.
+#[test]
+fn jbuilder_merge_bang_of_a_splat_is_refused() {
+    let (tree, errors) = emit_and_run::empty_app()
+        .write("app/controllers/application_controller.rb", "class ApplicationController < ActionController::API\nend\n")
+        .write(
+            "app/controllers/gizmos_controller.rb",
+            "class GizmosController < ApplicationController\n  def index\n    @args = [{ \"region\" => \"north\" }]\n  end\nend\n",
+        )
+        .write("app/views/gizmos/index.json.jbuilder", "json.merge!(*@args)\njson.id 1\n")
+        .write("config/routes.rb", "Rails.application.routes.draw do\n  resources :gizmos, only: %i[index]\nend\n")
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:?}");
+    let view = std::fs::read_to_string(tree.join("app/views/gizmos/index_json.rb")).expect("view emitted");
+    assert!(
+        view.contains("jbuilder merge! not supported") && !view.contains("merge_hash"),
+        "a splatted merge! must be refused, not bound as one value:\n{view}"
+    );
+}
