@@ -258,10 +258,9 @@ class macro the app calls in its body). Such a method is a plain
 `def` there, which any Ractor may call. Whether JRuby defines `Ractor`
 is JRuby's; no JRuby run checks it.
 
-No other target has `Ractor`, and Spinel's support for these two calls
-is undetermined: Spinel's own runtime uses `Ractor[...]` for its view
-buffer, but no Spinel run checks `make_shareable` or `shareable_proc`.
-So for every target but CRuby and JRuby, `lower::ractor_shareable`
+No other target has `Ractor`, and whether Spinel compiles these two
+calls is undetermined: no Spinel run checks `make_shareable` or
+`shareable_proc`, so Spinel is given the lowered form. For every target but CRuby and JRuby, `lower::ractor_shareable`
 rewrites the calls before the analysis, into `value.freeze` and
 `define_method(name) { … }`, and the analysis then types neither call:
 one the rewrite misses is reported as the unsupported `Ractor` it is.
