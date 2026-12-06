@@ -1701,6 +1701,12 @@ pub(crate) fn for_each_forwarding_body(app: &mut crate::App, f: &mut impl FnMut(
 
 pub(crate) fn for_each_forwarding_body_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     for_each_hook_body_ref(app, f);
+    for_each_forwarding_root_ref(app, f);
+}
+
+/// The roots [`for_each_forwarding_body_ref`] walks beyond the hook
+/// bodies: views and test modules, which belong to no class.
+pub(crate) fn for_each_forwarding_root_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     forwarding_roots!(app, f, iter, as_ref);
 }
 

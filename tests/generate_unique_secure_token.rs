@@ -237,6 +237,25 @@ fn a_call_on_a_receiver_holding_both_generators_is_reported() {
     });
 }
 
+/// A double-splatted Hash is keywords the rewrite cannot move to the
+/// positional length, whether the call names its model or is sent to
+/// the model whose body holds it.
+#[test]
+fn a_double_splatted_call_is_reported() {
+    for def in [
+        "  def self.mint_with(opts) = Article.generate_unique_secure_token(**opts)\n",
+        "  def self.mint_with(opts) = generate_unique_secure_token(**opts)\n",
+    ] {
+        assert_check_and_emit_report_the_call(|| {
+            emit_and_run::real_blog().edit(
+                "app/models/article.rb",
+                "  has_many :comments, dependent: :destroy\n",
+                &format!("  has_many :comments, dependent: :destroy\n\n{def}\n  def self.secret = mint_with({{ length: 32 }})\n"),
+            )
+        });
+    }
+}
+
 /// The rewrite reaches model, controller, view and test bodies; a
 /// route's `direct` helper is emitted as written, so even a lone
 /// `length:` there would reach the runtime's positional length as a

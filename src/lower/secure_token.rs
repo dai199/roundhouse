@@ -241,40 +241,58 @@ fn respellable(args: &[Expr]) -> bool {
 /// receiver may still be a class whose generator is Rails': untyped (a
 /// class parameter only a test hands a model), typed as a union naming
 /// such a class beside one with its own generator, or carrying an
-/// option beside `length:`. The runtime's positional length would take
-/// the keywords as a Hash, so the call is reported rather than emitted
+/// option beside `length:` or a double-splatted Hash. A receiverless
+/// (or `self`) call is sent to its owner, one class, so it is reported
+/// only when that class's generator is Rails' and the keywords are not
+/// a lone `length:`. The runtime's positional length would take the
+/// keywords as a Hash, so the call is reported rather than emitted
 /// to fail. So is any keyword call in a root the rewrite does not walk
 /// (a `direct` route helper, a fixture, a SQL function), which is
 /// emitted as written. Read before lowering (`check`)
-/// and after it (emit) alike: a respelled call carries no Hash. A
-/// receiverless (or `self`) call is sent to its owner, one class, which
-/// [`rewrite_node`] decides alone.
+/// and after it (emit) alike: a respelled call carries no Hash.
 pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnostic> {
-    fn collect(expr: &Expr, generators: &HashSet<ClassId>, rewritten: bool, out: &mut Vec<crate::diagnostic::Diagnostic>) {
-        if let ExprNode::Send { recv: recv @ Some(r), method, args, .. } = &*expr.node
+    fn collect(
+        expr: &Expr,
+        owner: Option<&ClassId>,
+        generators: &HashSet<ClassId>,
+        rewritten: bool,
+        out: &mut Vec<crate::diagnostic::Diagnostic>,
+    ) {
+        if let ExprNode::Send { recv, method, args, .. } = &*expr.node
             && method.as_str() == "generate_unique_secure_token"
-            && !matches!(&*r.node, ExprNode::SelfRef)
-            && args.iter().any(|a| matches!(&*a.node, ExprNode::Hash { .. }))
-            && may_reach_rails(r.ty.as_ref(), generators)
-            && !(rewritten && reaches_rails(recv, None, generators) && respellable(args))
+            // A `**h` is a `KeywordSplat` before lowering; `lower::forwarding`
+            // leaves `h` marked as the splat it was.
+            && args.iter().any(|a| {
+                matches!(&*a.node, ExprNode::Hash { .. } | ExprNode::KeywordSplat { .. })
+                    || a.decisions & crate::expr::ERASED_KEYWORD_SPLAT != 0
+            })
+            && !(rewritten && reaches_rails(recv, owner, generators) && respellable(args))
         {
-            out.push(crate::diagnostic::Diagnostic::unsupported(
-                expr.span,
-                None,
-                "generate_unique_secure_token keywords",
-                format!(
-                    "the receiver, `{}`, may be a model whose generator is Rails', and only a lone `length:` on a receiver holding nothing but such models becomes the runtime's positional length",
-                    r.ty.as_ref().map_or("untyped".into(), crate::ide::render_ty)
-                ),
-            ));
+            let receiver = match recv {
+                Some(r) if !matches!(&*r.node, ExprNode::SelfRef) => {
+                    may_reach_rails(r.ty.as_ref(), generators).then(|| r.ty.as_ref().map_or("untyped".into(), crate::ide::render_ty))
+                }
+                _ => owner.filter(|o| generators.contains(*o)).map(|o| o.0.to_string()),
+            };
+            if let Some(receiver) = receiver {
+                out.push(crate::diagnostic::Diagnostic::unsupported(
+                    expr.span,
+                    None,
+                    "generate_unique_secure_token keywords",
+                    format!(
+                        "the receiver, `{receiver}`, may be a model whose generator is Rails', and only a lone `length:` on a receiver holding nothing but such models becomes the runtime's positional length"
+                    ),
+                ));
+            }
         }
-        expr.node.for_each_child(&mut |c| collect(c, generators, rewritten, out));
+        expr.node.for_each_child(&mut |c| collect(c, owner, generators, rewritten, out));
     }
     let generators = rails_generator_classes(app);
     let mut out = Vec::new();
     // The rewrite's roots: `lower::fused` walks these and no others.
-    super::for_each_forwarding_body_ref(app, &mut |body| collect(body, &generators, true, &mut out));
-    super::for_each_non_forwarding_body_ref(app, &mut |body| collect(body, &generators, false, &mut out));
+    super::for_each_owned_hook_body_ref(app, &mut |owner, body| collect(body, owner, &generators, true, &mut out));
+    super::for_each_forwarding_root_ref(app, &mut |body| collect(body, None, &generators, true, &mut out));
+    super::for_each_non_forwarding_body_ref(app, &mut |body| collect(body, None, &generators, false, &mut out));
     out
 }
 
