@@ -1440,7 +1440,11 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1040 on `Relation#reject` (1039): the block's answer it
     // tests is the caller's, untyped as `filter`'s and `filter_map`'s are
     // (+1 in active_record/relation.rb, #2466).
-    const CEILING: usize = 1040;
+    // MEASURED 1042 on an Arel value in `update_all`'s Hash (main d0e16fb16:
+    // 1038): each untyped value is tested for an Arel node and, when it is
+    // one, written as its SQL (+4 in active_record/relation.rb, all in
+    // `update_all`). The ceiling is the measure.
+    const CEILING: usize = 1042;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
