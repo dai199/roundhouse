@@ -392,6 +392,15 @@ pub(crate) fn id_models(controller: &str, as_name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The two of [`id_models`] a strict target's route helper reads for its `:id`: its controller's model, flattened
+/// (`StoriesController` -> `Story`), and its helper's last word. A strict target's controller sends the id while its
+/// views send a slug model's `to_param`, so no one type fits every model the route may name.
+pub(crate) fn strict_id_models(controller: &str, as_name: &str) -> Vec<String> {
+    let base = naming::underscore(controller.strip_suffix("Controller").unwrap_or(controller));
+    let word = as_name.rsplit('_').next().unwrap_or(as_name);
+    vec![naming::singularize_camelize(&base.replace('/', "_")), naming::singularize_camelize(word)]
+}
+
 /// The app's `direct` helpers, as the `RouteHelpers` methods a call names
 /// (`fresh_account_logo_path`, `fresh_account_logo_url`). Their bodies
 /// are the blocks the app wrote, so a caller's arguments reach them as
