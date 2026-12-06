@@ -23720,3 +23720,5 @@ mod required_ignored_lib_file_contract;
 mod required_ignored_lib_file;
 #[path = "emit_and_run/redirect_to_param_record.rs"]
 mod redirect_to_param_record;
+#[path = "emit_and_run/to_param_macro.rs"]
+mod to_param_macro;

@@ -132,6 +132,7 @@ pub mod delegate;
 mod acts_as_tenant;
 mod acts_as_votable;
 mod discard;
+mod to_param_macro;
 mod model_callbacks;
 mod model_delegate;
 pub mod thread_mattr;
