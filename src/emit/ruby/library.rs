@@ -7405,7 +7405,7 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
         helper_param_tys,
         helper_keyword_tys,
         integer_columns: &integer_columns,
-        own_segments: None,
+        own_to_param_segments: None,
         controller_names: app
             .controllers
             .iter()
@@ -7498,7 +7498,8 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
         .collect();
     for (lc, scope) in lcs.iter_mut().zip(scopes) {
         sig.own_methods = scope;
-        sig.own_segments = controller_classes.contains(lc.name.0.as_str()).then_some(&route_helpers.own_segments);
+        sig.own_to_param_segments =
+            controller_classes.contains(lc.name.0.as_str()).then_some(&route_helpers.own_to_param_segments);
         sig.self_model = Some(lc.name.0.as_str().to_string())
             .filter(|n| all_models.contains(n));
         for m in &mut lc.methods {
@@ -7791,8 +7792,7 @@ struct RouteHelpers {
     names: crate::det::HashSet<Symbol>,
     /// The `RouteHelpers` helpers' parameter types.
     types: RouteHelperTypes,
-    /// `routes::own_to_param_segments`.
-    own_segments: crate::det::HashMap<String, Vec<bool>>,
+    own_to_param_segments: crate::det::HashMap<String, Vec<bool>>,
 }
 
 fn build_route_helpers(app: &App) -> RouteHelpers {
@@ -7823,7 +7823,11 @@ fn build_route_helpers(app: &App) -> RouteHelpers {
                 .collect(),
         );
     }
-    RouteHelpers { names, types: (out, keywords), own_segments: crate::lower::routes::own_to_param_segments(app) }
+    RouteHelpers {
+        names,
+        types: (out, keywords),
+        own_to_param_segments: crate::lower::routes::own_to_param_segments(app),
+    }
 }
 
 pub(crate) struct RecordSignals<'a> {
@@ -7844,10 +7848,9 @@ pub(crate) struct RecordSignals<'a> {
     helper_keyword_tys: &'a HelperKeywordTys,
     /// `(model, column)` for each integer column (`integer_columns`).
     integer_columns: &'a crate::det::HashSet<(String, String)>,
-    /// In a controller, `routes::own_to_param_segments`: where its
-    /// lowering leaves a record whole, as it projects one to `.id` at an
-    /// id segment.
-    own_segments: Option<&'a crate::det::HashMap<String, Vec<bool>>>,
+    /// In a controller, the id segments its lowering leaves a record
+    /// whole at (`routes::own_to_param_segments`); `None` elsewhere.
+    own_to_param_segments: Option<&'a crate::det::HashMap<String, Vec<bool>>>,
     /// Controller class names (last path segment), so a class-side
     /// respelling (`ApplicationController.last_room_visited`) is
     /// recognized as the controller-method read it is.
@@ -7903,9 +7906,13 @@ fn rewrite_route_params(expr: &mut Expr, sig: &RecordSignals<'_>) {
             // own `to_param`. The controller lowering projects such an argument
             // to `.id` at an id segment and leaves it whole at this one, so it
             // takes `to_param`, which every record answers.
-            let own_segment = sig.own_segments.and_then(|t| t.get(helper.as_str())).is_some_and(|segs| segs.get(idx) == Some(&true));
-            if own_segment && crate::lower::controller_to_library::rewrites::passes_a_record(arg) {
-                *arg = crate::lower::typing::with_ty(crate::lower::controller_to_library::rewrites::read_of(arg, "to_param"), Ty::Str);
+            use crate::lower::controller_to_library::rewrites::{passes_a_record, read_of};
+            let own_to_param_segment = sig
+                .own_to_param_segments
+                .and_then(|t| t.get(helper.as_str()))
+                .is_some_and(|segs| segs.get(idx) == Some(&true));
+            if own_to_param_segment && passes_a_record(arg) {
+                *arg = crate::lower::typing::with_ty(read_of(arg, "to_param"), Ty::Str);
                 continue;
             }
             // The record may ALREADY be projected: the view lowerer's
