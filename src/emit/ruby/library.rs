@@ -7917,8 +7917,7 @@ fn rewrite_route_params(expr: &mut Expr, sig: &RecordSignals<'_>) {
             // the action or test calls assigns) at a segment its model fills
             // with its own `to_param`. The controller lowering projects such an
             // argument to `.id` at an id segment and leaves it whole at this
-            // one, so it takes `to_param`, which every record answers. A test's
-            // takes the same, so it builds the URL its controller does.
+            // one, so it takes `to_param`, which every record answers.
             use crate::lower::controller_to_library::rewrites::{passes_a_record, read_of};
             let own_to_param_segment = sig
                 .own_to_param_segments
