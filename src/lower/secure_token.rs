@@ -368,23 +368,42 @@ impl Generators {
 
 /// The app's ActiveRecord classes whose `generate_unique_secure_token`
 /// is Rails': neither the class nor a superclass defines a class method
-/// of that name (`def self.`, `class << self`). An instance method of
-/// the name leaves the class's own generator Rails'. Library classes
-/// too, where an STI child without a table of its own lands.
+/// of that name (`def self.`, `class << self`, or an instance method of
+/// an app module it `extend`s). An instance method of the name leaves
+/// the class's own generator Rails'. Library classes too, where an STI
+/// child without a table of its own lands.
 pub(crate) fn rails_generator_classes(app: &crate::app::App) -> HashSet<ClassId> {
     generator_classes(app, |m| m.receiver == crate::dialect::MethodReceiver::Class)
 }
 
 /// The ActiveRecord classes whose chain defines no method of the name
-/// that `opts_out` counts.
+/// that `opts_out` counts, nor `extend`s an app module defining one (a
+/// class-side definition, which every caller counts). A module the app
+/// does not define is not read.
 fn generator_classes(app: &crate::app::App, opts_out: impl Fn(&crate::dialect::MethodDef) -> bool) -> HashSet<ClassId> {
-    let is_it = |m: &crate::dialect::MethodDef| m.name.as_str() == "generate_unique_secure_token" && opts_out(m);
+    let named = |m: &crate::dialect::MethodDef| m.name.as_str() == "generate_unique_secure_token";
+    let is_it = |m: &crate::dialect::MethodDef| named(m) && opts_out(m);
+    let modules: HashSet<&ClassId> =
+        app.library_classes.iter().filter(|c| c.is_module && c.methods.iter().any(|m| m.receiver == crate::dialect::MethodReceiver::Instance && named(m))).map(|c| &c.name).collect();
+    fn extends_one<'a>(mut calls: impl Iterator<Item = &'a Expr>, modules: &HashSet<&ClassId>) -> bool {
+        calls.any(|call| matches!(&*call.node, ExprNode::Send { recv: None, method, args, block: None, .. }
+            if method.as_str() == "extend"
+                && args.iter().any(|a| matches!(&*a.node, ExprNode::Const { path } if modules.contains(&crate::analyze::mixin_path_id(path))))))
+    }
     let defines: HashSet<&str> = app
         .models
         .iter()
-        .filter(|m| m.methods().any(is_it))
+        .filter(|m| {
+            let calls = m.body.iter().filter_map(|item| match item { ModelBodyItem::Unknown { expr, .. } => Some(expr), _ => None });
+            m.methods().any(is_it) || extends_one(calls, &modules)
+        })
         .map(|m| m.name.0.as_str())
-        .chain(app.library_classes.iter().filter(|c| c.methods.iter().any(is_it)).map(|c| c.name.0.as_str()))
+        .chain(
+            app.library_classes
+                .iter()
+                .filter(|c| c.methods.iter().any(is_it) || extends_one(c.unknown_calls.iter(), &modules))
+                .map(|c| c.name.0.as_str()),
+        )
         .collect();
     let parents = app.class_parents();
     parents

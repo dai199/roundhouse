@@ -170,6 +170,27 @@ fn an_instance_method_of_the_name_leaves_the_class_call_to_rails() {
     });
 }
 
+/// A module the model `extend`s defines its class-side generator, so
+/// the bare call and the call on the model keep their spelling and
+/// reach the module's method (Rails 8.1: "ext" and "ext").
+#[test]
+fn an_extended_modules_generator_keeps_its_calls() {
+    assert_check_clean_and_passes(|| {
+        emit_and_run::real_blog()
+            .write("app/models/token_minter.rb", "module TokenMinter\n  def generate_unique_secure_token\n    \"ext\"\n  end\nend\n")
+            .edit(
+                "app/models/article.rb",
+                "  has_many :comments, dependent: :destroy\n",
+                "  has_many :comments, dependent: :destroy\n  extend TokenMinter\n\n  def self.mint = generate_unique_secure_token\n",
+            )
+            .edit(
+                "test/models/article_test.rb",
+                "  test \"creates an article with valid attributes\" do",
+                "  test \"the extended module answers\" do\n    assert_equal \"ext\", Article.mint\n    assert_equal \"ext\", Article.generate_unique_secure_token\n  end\n\n  test \"creates an article with valid attributes\" do",
+            )
+    });
+}
+
 /// A test's own helper of the name is the method a receiverless call
 /// reaches, not Rails' generator, so its call is left as written; the
 /// model's call beside it still mints (Rails 8.1: "fixed" and 32).
