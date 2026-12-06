@@ -195,7 +195,7 @@ fn assign_token(span: Span, decl: &SecureTokenDecl) -> Expr {
 /// runtime's yields, so Ruby ignores it.
 ///
 /// Only a call that reaches Rails' generator is respelled: one whose
-/// receiver holds only classes in [`Site`]'s set (see
+/// receiver holds only classes whose generator is Rails' (see
 /// [`holds_generators`]), or a receiverless (or `self`) call in the
 /// body of such a class that defines no instance method of the name. A call to
 /// any other method of the name — a test helper, a controller's, a
@@ -226,10 +226,16 @@ pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
 /// that method: the owner does not tell an instance body from a class
 /// body.
 fn reaches_rails(recv: &Option<Expr>, owner: Option<&ClassId>, generators: &Generators) -> bool {
-    match recv {
-        Some(r) if !matches!(&*r.node, ExprNode::SelfRef) => holds_generators(r, generators),
-        _ => owner.is_some_and(|o| generators.plain.contains(o)),
+    match named_receiver(recv) {
+        Some(r) => holds_generators(r, generators),
+        None => owner.is_some_and(|o| generators.plain.contains(o)),
     }
+}
+
+/// The receiver a call names, or `None` for one sent to its owner:
+/// receiverless, or `self`.
+fn named_receiver(recv: &Option<Expr>) -> Option<&Expr> {
+    recv.as_ref().filter(|r| !matches!(&*r.node, ExprNode::SelfRef))
 }
 
 /// Whether `args` is a spelling [`rewrite_node`] moves to the runtime's
@@ -274,11 +280,9 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
             })
             && !(rewritten && reaches_rails(recv, owner, generators) && respellable(args))
         {
-            let receiver = match recv {
-                Some(r) if !matches!(&*r.node, ExprNode::SelfRef) => {
-                    may_reach_rails(r, generators).then(|| r.ty.as_ref().map_or("untyped".into(), crate::ide::render_ty))
-                }
-                _ => owner.filter(|o| generators.plain.contains(*o)).map(|o| o.0.to_string()),
+            let receiver = match named_receiver(recv) {
+                Some(r) => may_reach_rails(r, generators).then(|| r.ty.as_ref().map_or("untyped".into(), crate::ide::render_ty)),
+                None => owner.filter(|o| generators.plain.contains(*o)).map(|o| o.0.to_string()),
             };
             if let Some(receiver) = receiver {
                 out.push(crate::diagnostic::Diagnostic::unsupported(
