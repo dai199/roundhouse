@@ -237,9 +237,9 @@ as the plain Ruby they amount to:
 
 - `Ractor.make_shareable(value)` freezes `value` deeply and returns it,
   so it is typed as `value`. A model body's constant folding
-  (`ClassConsts`, and a class macro's list constants) reads
-  `NAME = Ractor.make_shareable(…)` as it reads `NAME = ….freeze`, so a
-  validation naming it still lowers. The other readers that look through
+  (`ClassConsts`) reads `NAME = Ractor.make_shareable(…)` as it reads
+  `NAME = ….freeze`, so a validation naming it still lowers. A class
+  macro's list constants look through it too, which no test pins. The other readers that look through
   `.freeze` (a library class's or the routes' constants, enum key lists,
   `delegated_type` types) do not look through this call: there it is a
   constant whose value is not a literal. A call with `copy: true`
@@ -258,10 +258,14 @@ class macro the app calls in its body). Such a method is a plain
 `def` there, which any Ractor may call. Whether JRuby defines `Ractor`
 is JRuby's; no JRuby run checks it.
 
-Spinel and every other target have no `Ractor`. For them
-`lower::ractor_shareable` rewrites the calls before the analysis,
-into `value.freeze` and `define_method(name) { … }`. That is where the
-two divergences apply:
+No other target has `Ractor`, and Spinel's support for these two calls
+is undetermined: Spinel's own runtime uses `Ractor[...]` for its view
+buffer, but no Spinel run checks `make_shareable` or `shareable_proc`.
+So for every target but CRuby and JRuby, `lower::ractor_shareable`
+rewrites the calls before the analysis, into `value.freeze` and
+`define_method(name) { … }`, and the analysis then types neither call:
+one the rewrite misses is reported as the unsupported `Ractor` it is.
+The lowered form is where the two divergences apply:
 
 - Ruby freezes `value` deeply: its elements, keys and values. `.freeze`
   freezes only the value itself, so in
@@ -274,8 +278,9 @@ two divergences apply:
   that loads has passed those checks. The lowered program never makes
   them.
 
-Every other use of `Ractor` stays reported: `Ractor.new`, and
-`shareable_proc` outside `define_method`'s block slot.
+Every other use of `Ractor` stays reported: `Ractor.new`,
+`make_shareable` with `copy: true`, and `shareable_proc` outside
+`define_method`'s block slot (`define_singleton_method`'s included).
 
 ## ERB → Ruby → IR
 
