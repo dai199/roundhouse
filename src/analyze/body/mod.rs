@@ -2231,17 +2231,12 @@ impl<'a> BodyTyper<'a> {
         let lambda = inner.take().expect("checked above");
         let mut wrapper = std::mem::replace(wrapper, lambda);
         let ty = self.compute(expr, ctx);
-        // Back in its wrapper, if the call is still the one it was.
-        if let ExprNode::Send { method, block, .. } = &mut *expr.node
-            && method.as_str() == "define_method"
-            && block.as_ref().is_some_and(|b| matches!(&*b.node, ExprNode::Lambda { .. }))
-            && let ExprNode::Send { block: inner, .. } = &mut *wrapper.node
-        {
-            let lambda = block.take().expect("checked above");
-            wrapper.ty = lambda.ty.clone();
-            *inner = Some(lambda);
-            *block = Some(wrapper);
-        }
+        // Back in its wrapper: `compute` keeps a call's block.
+        let ExprNode::Send { block: Some(slot), .. } = &mut *expr.node else { unreachable!() };
+        let lambda = std::mem::replace(slot, wrapper);
+        slot.ty = lambda.ty.clone();
+        let ExprNode::Send { block: inner, .. } = &mut *slot.node else { unreachable!() };
+        *inner = Some(lambda);
         Some(ty)
     }
 
