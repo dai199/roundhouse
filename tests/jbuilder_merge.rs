@@ -3,10 +3,12 @@
 //! Jbuilder's `merge!` adds each pair of its argument to the object
 //! being built. The lowering took `merge!` for a key, so the template
 //! wrote `"merge!":"{kind: \"widget\", version: 2}"`. A literal Hash
-//! whose keys the object sets nowhere else now writes its pairs; a
-//! value typed Hash is walked when the template runs. Any other shape
-//! (an Array, an untyped value, a key the object may already set) is
-//! refused: Jbuilder's answer there is not one pair per entry.
+//! whose keys the object sets nowhere else now writes its pairs. Any
+//! other value (an ivar, a method's answer, typed or not) is checked
+//! when the template runs: a Hash writes its pairs, and nil, a non-Hash
+//! or a key the object also sets raises, as Jbuilder's answer there is
+//! not one pair per entry. An Array literal, or a literal over a key the
+//! object may already set, is refused where it stands.
 
 #[path = "support/emit_and_run.rs"]
 mod emit_and_run;
@@ -47,14 +49,10 @@ got = probe("/gizmos.json")
 raise "index #{got.inspect}" unless got == [200, %({"kind":"widget","version":2,"done":true})]
 got = probe("/gizmos/1.json")
 raise "show #{got.inspect}" unless got == [200, %({"id":1})]
-# An ivar's type is not known to the template: refused, not guessed.
-refused = begin
-  probe("/gizmos.json", "", "POST")
-  nil
-rescue RuntimeError => e
-  e.message
-end
-raise "create #{refused.inspect}" unless refused.to_s.include?("merge! not supported")
+# An ivar's type is not known to the template: its pairs are written
+# when the template runs.
+got = probe("/gizmos.json", "", "POST")
+raise "create #{got.inspect}" unless got == [200, %({"region":"north","id":1})]
 puts "ALL OK"
 "##,
         )
@@ -155,6 +153,107 @@ rescue RuntimeError => e
   e.message
 end
 raise "extra #{refused.inspect}" unless refused.to_s.include?("extract! with dynamic attributes")
+puts "ALL OK"
+"##,
+        )
+        .assert_passes();
+}
+
+/// `json.merge!(value)` of a value whose type the template does not know
+/// (an ivar the controller builds, a method that answers a Hash or nil):
+/// checked when the template runs. Rails 8.1.4 + jbuilder 2.15.1 answer,
+/// for `json.enabled(true); json.merge!(@connection); json.tail 9`:
+///
+/// - `{"region" => "north", count: 2}`: `{"enabled":true,"region":"north","count":2,"tail":9}`
+/// - `{}`: `{"enabled":true,"tail":9}`
+/// - `{"enabled" => false}`: deep-merged into the earlier pair, `{"enabled":false,"tail":9}`
+/// - `{enabled: false}`: 500, `detected duplicate key "enabled"`
+/// - `{"tail" => 1}`: replaced by the later pair in place, `{"enabled":true,"tail":9}`
+/// - `{tail: 1}`: 500, `detected duplicate key "tail"`
+/// - `{a: 1, "a" => 2}`: 500, `detected duplicate key "a"`
+/// - `nil`: the whole object becomes `null`, and a later pair raises `Jbuilder::NullError`
+/// - `[1, 2]`, `3`: 500, `Jbuilder::MergeError` (`Can't merge [1, 2] into {"enabled" => true}`)
+///
+/// Pairs written as a stream cannot be taken back, merged into or
+/// replaced by `null`, so every case but the first two raises a
+/// `merge! not supported` error naming why, before the merge writes any
+/// pair, rather than write a second `"enabled"` or a wrong object.
+#[test]
+fn jbuilder_merge_bang_of_an_untyped_value_is_checked_at_run_time() {
+    emit_and_run::empty_app()
+        .write(
+            "db/schema.rb",
+            "ActiveRecord::Schema.define do\n  create_table \"widgets\" do |t|\n    t.string \"name\"\n  end\nend\n",
+        )
+        .write(
+            "app/models/application_record.rb",
+            "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n",
+        )
+        .write(
+            "app/models/widget.rb",
+            "class Widget < ApplicationRecord\n  def peers\n    name == \"paired\" ? { \"left\" => 1, right: \"b\" } : nil\n  end\nend\n",
+        )
+        .write("app/controllers/application_controller.rb", "class ApplicationController < ActionController::API\nend\n")
+        .write(
+            "app/controllers/gizmos_controller.rb",
+            r#"class GizmosController < ApplicationController
+  def index
+    @connection =
+      case params[:case]
+      when "hash" then { "region" => "north", count: 2 }
+      when "empty" then {}
+      when "earlier" then { "enabled" => false }
+      when "earlier_sym" then { enabled: false }
+      when "later" then { "tail" => 1 }
+      when "twice" then { a: 1, "a" => 2 }
+      when "array" then [1, 2]
+      when "int" then 3
+      end
+  end
+end
+"#,
+        )
+        .write(
+            "app/controllers/widgets_controller.rb",
+            "class WidgetsController < ApplicationController\n  def show\n    @widget = Widget.find(params[:id])\n  end\nend\n",
+        )
+        .write("app/views/gizmos/index.json.jbuilder", "json.enabled(true)\njson.merge!(@connection)\njson.tail 9\n")
+        .write("app/views/widgets/show.json.jbuilder", "json.merge!(@widget.peers || {})\njson.id @widget.id\n")
+        .write(
+            "config/routes.rb",
+            "Rails.application.routes.draw do\n  resources :gizmos, only: %i[index]\n  resources :widgets, only: %i[show]\nend\n",
+        )
+        .run_ruby(
+            r##"
+def probe(path, query = "")
+  status, _headers, body = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => path, "QUERY_STRING" => query, "rack.input" => StringIO.new(""))
+  text = +""
+  body.each { |part| text << part }
+  [status, text]
+end
+def refusal(path, query)
+  got = probe(path, query)
+  "rendered #{got.inspect}"
+rescue RuntimeError => e
+  e.message
+end
+got = probe("/gizmos.json", "case=hash")
+raise "hash #{got.inspect}" unless got == [200, %({"enabled":true,"region":"north","count":2,"tail":9})]
+got = probe("/gizmos.json", "case=empty")
+raise "empty #{got.inspect}" unless got == [200, %({"enabled":true,"tail":9})]
+{
+  "earlier" => "\"enabled\"", "earlier_sym" => "\"enabled\"", "later" => "\"tail\"", "twice" => "\"a\"",
+  "nil" => "nil", "array" => "not a Hash", "int" => "not a Hash"
+}.each do |c, why|
+  msg = refusal("/gizmos.json", "case=#{c}").to_s
+  raise "#{c} #{msg.inspect}" unless msg.include?("merge! not supported") && msg.include?(why)
+end
+paired = Widget.create!(name: "paired")
+got = probe("/widgets/#{paired.id}.json")
+raise "paired #{got.inspect}" unless got == [200, %({"left":1,"right":"b","id":#{paired.id}})]
+alone = Widget.create!(name: "alone")
+got = probe("/widgets/#{alone.id}.json")
+raise "alone #{got.inspect}" unless got == [200, %({"id":#{alone.id}})]
 puts "ALL OK"
 "##,
         )
