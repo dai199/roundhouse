@@ -40,6 +40,10 @@ const SETTINGS: &str = r##"class WidgetSettings
     settings.deep_transform_keys { |key| key.succ }
   end
 
+  def self.upcased_while_empty!(settings)
+    settings.deep_transform_keys! { |key| settings.empty? ? key.upcase : key }
+  end
+
   def self.suffixed!(settings, seen)
     settings.deep_transform_keys! do |key|
       seen << key
@@ -106,6 +110,7 @@ puts [child.inspect, seen.inspect, shared["left_"].equal?(child)].inspect
 lower = { "x" => 1 }
 upper = { "y" => 2 }
 puts [WidgetSettings.renamed!({ "a" => lower, "A" => upper }).inspect, upper.inspect].inspect
+puts WidgetSettings.upcased_while_empty!({ "a" => { "b" => 1 } }).inspect
 puts WidgetSettings.typed_values.inspect
 puts WidgetSettings.typed_keys.inspect
 puts WidgetSettings.typed_symbolized.inspect
@@ -134,6 +139,7 @@ const EXPECTED: &str = r#"{"top" => "new", "keep" => 1, "inner" => {"mode" => "n
 {"left_" => {"x__" => 1}, "right_" => [{"x__" => 1}]}
 ["{\"x__\" => 1}", "[\"left\", \"x\", \"right\", \"x_\"]", true]
 ["{\"A\" => {\"X\" => 1}}", "{\"y\" => 2}"]
+{"A" => {"B" => 1}}
 {size: "1", parts: [{name: "gear", count: "2"}, ["3", {deep: "4"}], "loose"]}
 {"SIZE" => 1, "PARTS" => [{"NAME" => "gear"}, [{"DEEP" => 4}]]}
 {size: 1, parts: [{name: "gear"}, {3 => {deep: nil}}]}
@@ -153,7 +159,11 @@ fn overlay() -> emit_and_run::Overlay {
 /// The receiver's keys that collide once transformed, Symbol and String
 /// alike: the non-bang forms write each original entry into a new Hash,
 /// the last write winning; the bang forms rename in place, one key at a
-/// time. Not in `CASES`: a natively built Hash keeps one key class.
+/// time. With them, the cases a native build cannot express: a block
+/// answer of another class than the value it replaces (a value shared
+/// by two parents, transformed twice), a block that raises partway, and
+/// frozen containers. Not in `CASES`: a natively built Hash keeps one
+/// key class.
 const RENAMES: &str = r#"class Renames
   def self.stringified(settings)
     settings.deep_transform_keys(&:to_s)
@@ -170,6 +180,29 @@ const RENAMES: &str = r#"class Renames
   def self.mapped!(settings, renames)
     settings.deep_transform_keys! { |key| renames[key] }
   end
+
+  def self.upcased(settings)
+    settings.deep_transform_keys(&:upcase)
+  end
+
+  def self.upcased!(settings)
+    settings.deep_transform_keys!(&:upcase)
+  end
+
+  def self.failing!(settings, failing)
+    settings.deep_transform_keys! do |key|
+      raise ArgumentError, key if key == failing
+      key.upcase
+    end
+  end
+
+  def self.boxed!(settings)
+    settings.deep_transform_values! { |value| [value + 1] }
+  end
+
+  def self.stringified_values!(settings)
+    settings.deep_transform_values!(&:to_s)
+  end
 end
 "#;
 
@@ -180,6 +213,29 @@ puts Renames.mapped({ a: 1, b: 2 }, renames).inspect
 puts Renames.stringified({ list: [{ a: 1, "a" => 2 }] }).inspect
 puts Renames.stringified!({ a: 1, "a" => 2 }).inspect
 puts Renames.mapped!({ a: 1, b: 2 }, renames).inspect
+child = { "x" => 1 }
+puts [Renames.boxed!({ "a" => child, "b" => [child] }).inspect, child.inspect].inspect
+partial = { "a" => { "b" => 1 }, "c" => 2 }
+begin
+  Renames.failing!(partial, "b")
+rescue ArgumentError => e
+  puts [e.message, partial.inspect].inspect
+end
+[{ "a" => [{ "b" => 1 }].freeze }, { "a" => [].freeze }, { "a" => {}.freeze }].each do |frozen|
+  begin
+    puts Renames.upcased!(frozen).inspect
+  rescue FrozenError => e
+    puts [e.message, frozen.inspect].inspect
+  end
+end
+puts Renames.upcased({ "a" => [{ "b" => 1 }].freeze }).inspect
+[{ "a" => [1].freeze }, { "a" => [].freeze }, { "a" => {}.freeze }, {}.freeze].each do |frozen|
+  begin
+    puts Renames.stringified_values!(frozen).inspect
+  rescue FrozenError => e
+    puts e.message
+  end
+end
 "##;
 
 const COLLISIONS_EXPECTED: &str = r#"{"a" => 2}
@@ -187,6 +243,16 @@ const COLLISIONS_EXPECTED: &str = r#"{"a" => 2}
 {"list" => [{"a" => 2}]}
 {"a" => 1}
 {c: 1}
+["{\"a\" => {\"x\" => [[3]]}, \"b\" => [{\"x\" => [[3]]}]}", "{\"x\" => [[3]]}"]
+["b", "{\"c\" => 2}"]
+["can't modify frozen Array: [{\"b\" => 1}]", "{}"]
+["can't modify frozen Array: []", "{}"]
+{"A" => {}}
+{"A" => [{"B" => 1}]}
+can't modify frozen Array: [1]
+can't modify frozen Array: []
+can't modify frozen Hash: {}
+can't modify frozen Hash: {}
 "#;
 
 /// `cases` run against ActiveSupport itself, or None when it is not installed.

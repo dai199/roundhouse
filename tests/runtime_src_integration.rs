@@ -1460,7 +1460,13 @@ fn every_runtime_method_body_concretely_typed() {
     // copy, and the bang form keeps its own stack of the Hashes and
     // Arrays it is inside instead of a list of key places (-1 in
     // active_support_ext.rb).
-    const CEILING: usize = 1102;
+    // MEASURED 1129 on bang deep transforms that read what they reach
+    // (1102): deep_transform_values! walks with its own stack as the bang
+    // key form does, the key form's frames carry the Hash and renamed key
+    // to store when the walk under them is done, and entering a frozen
+    // container raises; the frames and the values read from them are
+    // untyped (+27 in active_support_ext.rb).
+    const CEILING: usize = 1129;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

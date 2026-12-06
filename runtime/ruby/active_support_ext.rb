@@ -1005,9 +1005,11 @@ module ActiveSupport
   #
   # Not Rails' recursive walk with `&block` forwarded at every level:
   # a block forwarded down a recursive walk costs Spinel's analysis far
-  # more than the walk. A block-free walk lists the places to change, in
-  # the order Rails reaches them, and one loop calls the block on each;
-  # no block is forwarded at all.
+  # more than the walk. The non-bang forms list the places to change on
+  # their copy with a block-free walk, in the order Rails reaches them,
+  # and one loop calls the block on each. The bang forms walk with their
+  # own stack in one loop, since what they reach depends on what the
+  # block has already changed. No block is forwarded at all.
   def self.deep_transform_values(hash, &block)
     out = ActiveSupport.deep_containers_copy(hash)
     containers = []
@@ -1023,16 +1025,37 @@ module ActiveSupport
     out
   end
 
+  # Rails' bang form, `transform_values!` on each Hash and `map!` on
+  # each Array, so a value is read when the walk reaches it: a Hash
+  # reached through two parents has its values transformed again, the
+  # second time from the first time's answers, which may themselves be
+  # Arrays or Hashes to walk. So no list is made ahead of the loop; the
+  # loop keeps its own stack of the Hashes and Arrays it is inside.
   def self.deep_transform_values!(hash, &block)
-    containers = []
-    places = []
-    ActiveSupport.deep_value_places(hash, containers, places)
-    i = 0
-    while i < containers.length
-      container = containers[i]
-      place = places[i]
-      container[place] = block.call(container[place])
-      i += 1
+    walking = [hash]
+    pending = [ActiveSupport.deep_value_children(hash)]
+    next_at = [0]
+    while walking.length > 0
+      top = walking.length - 1
+      children = pending[top]
+      j = next_at[top]
+      if j < children.length
+        next_at[top] = j + 1
+        container = walking[top]
+        place = container.is_a?(Hash) ? children[j] : j
+        item = container[place]
+        if item.is_a?(Hash) || item.is_a?(Array)
+          walking << item
+          pending << ActiveSupport.deep_value_children(item)
+          next_at << 0
+        else
+          container[place] = block.call(item)
+        end
+      else
+        walking.pop
+        pending.pop
+        next_at.pop
+      end
     end
     hash
   end
@@ -1055,16 +1078,20 @@ module ActiveSupport
   end
 
   # Rails' bang form, `object[yield(key)] = object.delete(key)` for each
-  # key a Hash has when the walk reaches it. Which Hashes the walk then
-  # reaches depends on the block's answers: a renamed key can overwrite
-  # another key's value, and a Hash reached through two parents has
-  # other keys the second time. So no list is made ahead of the loop;
-  # the loop keeps its own stack of the Hashes and Arrays it is inside,
-  # each with the keys or items it had when reached.
+  # key a Hash has when the walk reaches it, the renamed key stored once
+  # the walk under it is done. Which Hashes the walk then reaches
+  # depends on the block's answers: a renamed key can overwrite another
+  # key's value, and a Hash reached through two parents has other keys
+  # the second time. So no list is made ahead of the loop; the loop
+  # keeps its own stack of the Hashes and Arrays it is inside, each with
+  # the keys it had when reached and the Hash and key to store it under.
   def self.deep_transform_keys!(hash, &block)
     walking = [hash]
     pending = [ActiveSupport.deep_key_children(hash)]
     next_at = [0]
+    owners = [hash]
+    owner_keys = [hash]
+    stores = [false]
     while walking.length > 0
       top = walking.length - 1
       children = pending[top]
@@ -1072,20 +1099,34 @@ module ActiveSupport
       if j < children.length
         next_at[top] = j + 1
         container = walking[top]
-        item = children[j]
-        if container.is_a?(Hash)
+        in_hash = container.is_a?(Hash)
+        if in_hash
           item = container.delete(children[j])
-          container[block.call(children[j])] = item
+          key = block.call(children[j])
+          container[key] = item unless item.is_a?(Hash) || item.is_a?(Array)
+        else
+          item = container[j]
+          key = j
         end
         if item.is_a?(Hash) || item.is_a?(Array)
           walking << item
           pending << ActiveSupport.deep_key_children(item)
           next_at << 0
+          owners << container
+          owner_keys << key
+          stores << in_hash
         end
       else
+        if stores[top]
+          owner = owners[top]
+          owner[owner_keys[top]] = walking[top]
+        end
         walking.pop
         pending.pop
         next_at.pop
+        owners.pop
+        owner_keys.pop
+        stores.pop
       end
     end
     hash
@@ -1155,12 +1196,31 @@ module ActiveSupport
     end
   end
 
-  # A Hash's keys or an Array's items, as they are now.
+  # What the bang key walk steps through: a Hash's keys as they are now,
+  # or the Array itself, read as it is at each step. Entering a frozen
+  # Array raises FrozenError, even an empty one, as Rails' `map!` does; a
+  # frozen Hash raises only when a key is taken out of it, as `delete` does.
   def self.deep_key_children(value)
     if value.is_a?(Hash)
       value.keys
     elsif value.is_a?(Array)
-      value.dup
+      value.concat([]) if value.frozen?
+      value
+    else
+      []
+    end
+  end
+
+  # What the bang value walk steps through: a Hash's keys, or the Array
+  # itself. Entering a frozen Hash or Array raises FrozenError, even an
+  # empty one, as Rails' `transform_values!` and `map!` do.
+  def self.deep_value_children(value)
+    if value.is_a?(Hash)
+      value.merge!({}) if value.frozen?
+      value.keys
+    elsif value.is_a?(Array)
+      value.concat([]) if value.frozen?
+      value
     else
       []
     end

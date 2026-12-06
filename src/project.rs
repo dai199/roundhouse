@@ -10370,6 +10370,7 @@ const RUBY_SPINEL_ONLY_METHODS: &[(&str, &str)] = &[
     ("ActiveSupport", "deep_value_places"),
     ("ActiveSupport", "deep_key_copies"),
     ("ActiveSupport", "deep_key_children"),
+    ("ActiveSupport", "deep_value_children"),
     ("ActiveSupport", "errors_to_hash"),
     ("ActiveSupport", "errors_messages"),
     ("ActiveSupport", "truncate_bytes"),
