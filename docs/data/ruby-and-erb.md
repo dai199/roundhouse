@@ -225,19 +225,25 @@ which needs the core classes' signatures.
 
 `value.freeze` stays a call in the IR. The constant folding that reads a
 list or Hash constant (`MODES = %w[a b].freeze`) looks through it. The
-Ruby, JRuby and Spinel trees write it back. The other emitters drop it
-(TypeScript writes `static MODES = ["a", "b"]`), so frozenness is
-enforced only in the Ruby family. A program that never mutates a frozen
-value behaves the same, but one that rescues the `FrozenError` does not.
+Ruby, JRuby and Spinel trees write it back; whether Spinel's runtime
+then refuses a mutation is Spinel's. TypeScript drops it (it writes
+`static MODES = ["a", "b"]`), so the value stays mutable there. A
+program that never mutates a frozen value behaves the same, but one
+that rescues the `FrozenError` does not.
 
 An app written for Ruby 4.0 may never start a Ractor and still use its
 idioms. Ingest reads them as the plain Ruby they amount to:
 
 - `Ractor.make_shareable(value)` freezes `value` and returns it, so it
-  becomes `value.freeze`. The constant folding reads
-  `NAME = Ractor.make_shareable(…)` as it reads `NAME = ….freeze`.
-  Ruby's version freezes deeply: the elements, keys and values, and a
-  Proc's captures too. `.freeze` freezes only the value itself, so in
+  becomes `value.freeze`. A model body's constant folding
+  (`ClassConsts`) reads `NAME = Ractor.make_shareable(…)` as it reads
+  `NAME = ….freeze`, so a validation naming it still lowers. The other
+  readers that look through `.freeze` (a library class's or the routes'
+  constants, enum key lists, `delegated_type` types) do not look through
+  this call: there it is a constant whose value is not a literal.
+  Ruby's version freezes deeply, the elements, keys and values too, and
+  for a Proc it raises `Ractor::IsolationError` unless what the Proc
+  captures is already shareable. `.freeze` freezes only the value itself, so in
   `Ractor.make_shareable({ "a" => [1] })` the emitted Hash is frozen but
   its Array is not. A program differs only if it mutates a nested value,
   which raises in Ruby, or asks whether one is `frozen?`. A call with
