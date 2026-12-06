@@ -30,8 +30,12 @@ fn lowered(model_body: &str) -> (Vec<String>, String) {
     let tree: HashMap<PathBuf, Vec<u8>> =
         files.into_iter().map(|(p, c)| (PathBuf::from(p), c.into_bytes())).collect();
     let mut app = ingest_app_from_tree(tree).expect("ingest tree");
-    let failures: Vec<String> = analyze_and_lower(&mut app)
+    // `check` reads the app before lowering, emit after it.
+    let mut checked = app.clone();
+    roundhouse::analyze::Analyzer::new(&checked).analyze(&mut checked);
+    let failures: Vec<String> = roundhouse::analyze::diagnose(&checked)
         .iter()
+        .chain(&analyze_and_lower(&mut app))
         .filter(|d| matches!(d.code(), "send_dispatch_failed" | "unsupported"))
         .map(|d| d.message.clone())
         .collect();
@@ -103,19 +107,19 @@ fn a_models_own_generator_keeps_its_spelling() {
 /// from a test (Rails 8.1: 48, 24, 32 and 24 characters).
 #[test]
 fn the_emitted_program_mints_tokens_of_the_asked_length() {
-    emit_and_run::real_blog()
-        .edit(
-            "app/models/article.rb",
-            "  has_many :comments, dependent: :destroy\n",
-            "  has_many :comments, dependent: :destroy\n\n  def self.mint_secret(n) = generate_unique_secure_token(length: n)\n\n  def self.mint_default_secret = generate_unique_secure_token\n",
-        )
-        .edit(
-            "test/models/article_test.rb",
-            "  test \"creates an article with valid attributes\" do",
-            "  test \"mints secure tokens of the asked length\" do\n    assert_equal 48, Article.mint_secret(48).length\n    assert_equal 24, Article.mint_default_secret.length\n    assert_not_equal Article.mint_secret(48), Article.mint_secret(48)\n    assert_match(/\\A[A-Za-z0-9]+\\z/, Article.mint_secret(12))\n    assert_equal 32, Article.generate_unique_secure_token(length: 32).length\n    assert_equal 24, Article.generate_unique_secure_token.length\n  end\n\n  test \"creates an article with valid attributes\" do",
-        )
-        .run_test("test/models/article_test.rb")
-        .assert_passes();
+    assert_check_clean_and_passes(|| {
+        emit_and_run::real_blog()
+            .edit(
+                "app/models/article.rb",
+                "  has_many :comments, dependent: :destroy\n",
+                "  has_many :comments, dependent: :destroy\n\n  def self.mint_secret(n) = generate_unique_secure_token(length: n)\n\n  def self.mint_default_secret = generate_unique_secure_token\n",
+            )
+            .edit(
+                "test/models/article_test.rb",
+                "  test \"creates an article with valid attributes\" do",
+                "  test \"mints secure tokens of the asked length\" do\n    assert_equal 48, Article.mint_secret(48).length\n    assert_equal 24, Article.mint_default_secret.length\n    assert_not_equal Article.mint_secret(48), Article.mint_secret(48)\n    assert_match(/\\A[A-Za-z0-9]+\\z/, Article.mint_secret(12))\n    assert_equal 32, Article.generate_unique_secure_token(length: 32).length\n    assert_equal 24, Article.generate_unique_secure_token.length\n  end\n\n  test \"creates an article with valid attributes\" do",
+            )
+    });
 }
 
 /// Only the model that defines its own generator keeps it: Article's
@@ -124,24 +128,24 @@ fn the_emitted_program_mints_tokens_of_the_asked_length() {
 /// characters).
 #[test]
 fn one_models_own_generator_leaves_another_models_call_to_rails() {
-    emit_and_run::real_blog()
-        .edit(
-            "app/models/article.rb",
-            "  has_many :comments, dependent: :destroy\n",
-            "  has_many :comments, dependent: :destroy\n\n  def self.generate_unique_secure_token(length: 24) = \"own-#{length}\"\n\n  def self.own_secret = generate_unique_secure_token(length: 48)\n",
-        )
-        .edit(
-            "app/models/comment.rb",
-            "  belongs_to :article\n",
-            "  belongs_to :article\n\n  def self.mint_secret = generate_unique_secure_token(length: 32)\n",
-        )
-        .edit(
-            "test/models/article_test.rb",
-            "  test \"creates an article with valid attributes\" do",
-            "  test \"each model's generator answers its own calls\" do\n    assert_equal \"own-48\", Article.own_secret\n    assert_equal \"own-48\", Article.generate_unique_secure_token(length: 48)\n    assert_equal 32, Comment.mint_secret.length\n    assert_equal 32, Comment.generate_unique_secure_token(length: 32).length\n  end\n\n  test \"creates an article with valid attributes\" do",
-        )
-        .run_test("test/models/article_test.rb")
-        .assert_passes();
+    assert_check_clean_and_passes(|| {
+        emit_and_run::real_blog()
+            .edit(
+                "app/models/article.rb",
+                "  has_many :comments, dependent: :destroy\n",
+                "  has_many :comments, dependent: :destroy\n\n  def self.generate_unique_secure_token(length: 24) = \"own-#{length}\"\n\n  def self.own_secret = generate_unique_secure_token(length: 48)\n",
+            )
+            .edit(
+                "app/models/comment.rb",
+                "  belongs_to :article\n",
+                "  belongs_to :article\n\n  def self.mint_secret = generate_unique_secure_token(length: 32)\n",
+            )
+            .edit(
+                "test/models/article_test.rb",
+                "  test \"creates an article with valid attributes\" do",
+                "  test \"each model's generator answers its own calls\" do\n    assert_equal \"own-48\", Article.own_secret\n    assert_equal \"own-48\", Article.generate_unique_secure_token(length: 48)\n    assert_equal 32, Comment.mint_secret.length\n    assert_equal 32, Comment.generate_unique_secure_token(length: 32).length\n  end\n\n  test \"creates an article with valid attributes\" do",
+            )
+    });
 }
 
 /// A test's own helper of the name is the method a receiverless call
@@ -149,14 +153,14 @@ fn one_models_own_generator_leaves_another_models_call_to_rails() {
 /// model's call beside it still mints (Rails 8.1: "fixed" and 32).
 #[test]
 fn a_test_helper_of_the_name_keeps_its_call() {
-    emit_and_run::real_blog()
-        .edit(
-            "test/models/article_test.rb",
-            "  test \"creates an article with valid attributes\" do",
-            "  def generate_unique_secure_token\n    \"fixed\"\n  end\n\n  test \"the helper answers the receiverless call\" do\n    assert_equal \"fixed\", generate_unique_secure_token\n    assert_equal 32, Article.generate_unique_secure_token(length: 32).length\n  end\n\n  test \"creates an article with valid attributes\" do",
-        )
-        .run_test("test/models/article_test.rb")
-        .assert_passes();
+    assert_check_clean_and_passes(|| {
+        emit_and_run::real_blog()
+            .edit(
+                "test/models/article_test.rb",
+                "  test \"creates an article with valid attributes\" do",
+                "  def generate_unique_secure_token\n    \"fixed\"\n  end\n\n  test \"the helper answers the receiverless call\" do\n    assert_equal \"fixed\", generate_unique_secure_token\n    assert_equal 32, Article.generate_unique_secure_token(length: 32).length\n  end\n\n  test \"creates an article with valid attributes\" do",
+            )
+    });
 }
 
 /// Ruby ignores a block on the call: the length still moves to the
@@ -179,25 +183,25 @@ fn a_block_on_the_call_leaves_the_length_to_move() {
 /// and the given value when one is passed; 32).
 #[test]
 fn the_emitted_program_mints_from_class_parameters_blocks_and_test_roots() {
-    emit_and_run::real_blog()
-        .edit(
-            "app/models/article.rb",
-            "  has_many :comments, dependent: :destroy\n",
-            "  has_many :comments, dependent: :destroy\n\n  def self.mint_with(klass) = klass.generate_unique_secure_token(length: 32)\n\n  def self.mint_for(klass) = klass.generate_unique_secure_token(length: 12)\n\n  def self.comment_secret = mint_with(Comment)\n\n  def self.article_secret = mint_with(Article)\n\n  def self.short_comment_secret = mint_for(Comment)\n\n  def self.either_secret(flag) = (flag ? Article : Comment).generate_unique_secure_token(length: 32)\n",
-        )
-        .edit(
-            "test/models/article_test.rb",
-            "  test \"creates an article with valid attributes\" do",
-            concat!(
-                "  test \"a class held in a parameter mints a token\" do\n    assert_equal 32, Article.comment_secret.length\n    assert_equal 32, Article.article_secret.length\n    assert_equal 12, Article.short_comment_secret.length\n  end\n\n  test \"a ternary picking a model mints a token\" do\n    assert_equal 32, Article.either_secret(true).length\n    assert_equal 32, Article.either_secret(false).length\n  end\n\n",
-                "  test \"a block on the call is ignored\" do\n    assert_equal 32, Article.generate_unique_secure_token(length: 32) { \"ignored\" }.length\n  end\n\n",
-                "  def token(value = Article.generate_unique_secure_token(length: 32))\n    value\n  end\n\n  test \"the helper's default mints a token\" do\n    assert_equal 32, token.length\n    assert_equal \"given\", token(\"given\")\n  end\n\n",
-                "  TOKEN = Article.generate_unique_secure_token(length: 32)\n\n  test \"a constant mints a token\" do\n    assert_equal 32, TOKEN.length\n  end\n\n",
+    assert_check_clean_and_passes(|| {
+        emit_and_run::real_blog()
+            .edit(
+                "app/models/article.rb",
+                "  has_many :comments, dependent: :destroy\n",
+                "  has_many :comments, dependent: :destroy\n\n  def self.mint_with(klass) = klass.generate_unique_secure_token(length: 32)\n\n  def self.mint_for(klass) = klass.generate_unique_secure_token(length: 12)\n\n  def self.comment_secret = mint_with(Comment)\n\n  def self.article_secret = mint_with(Article)\n\n  def self.short_comment_secret = mint_for(Comment)\n\n  def self.either_secret(flag) = (flag ? Article : Comment).generate_unique_secure_token(length: 32)\n",
+            )
+            .edit(
+                "test/models/article_test.rb",
                 "  test \"creates an article with valid attributes\" do",
-            ),
-        )
-        .run_test("test/models/article_test.rb")
-        .assert_passes();
+                concat!(
+                    "  test \"a class held in a parameter mints a token\" do\n    assert_equal 32, Article.comment_secret.length\n    assert_equal 32, Article.article_secret.length\n    assert_equal 12, Article.short_comment_secret.length\n  end\n\n  test \"a ternary picking a model mints a token\" do\n    assert_equal 32, Article.either_secret(true).length\n    assert_equal 32, Article.either_secret(false).length\n  end\n\n",
+                    "  test \"a block on the call is ignored\" do\n    assert_equal 32, Article.generate_unique_secure_token(length: 32) { \"ignored\" }.length\n  end\n\n",
+                    "  def token(value = Article.generate_unique_secure_token(length: 32))\n    value\n  end\n\n  test \"the helper's default mints a token\" do\n    assert_equal 32, token.length\n    assert_equal \"given\", token(\"given\")\n  end\n\n",
+                    "  TOKEN = Article.generate_unique_secure_token(length: 32)\n\n  test \"a constant mints a token\" do\n    assert_equal 32, TOKEN.length\n  end\n\n",
+                    "  test \"creates an article with valid attributes\" do",
+                ),
+            )
+    });
 }
 
 /// A parameter only a test hands a model stays untyped, so the call
@@ -239,4 +243,12 @@ fn assert_check_and_emit_report_the_call(app: impl Fn() -> emit_and_run::Overlay
     assert!(reported(&errors), "check: {errors:?}");
     let (_tree, errors) = app().emit(roundhouse::build_target::BuildTarget::Ruby);
     assert!(reported(&errors), "emit: {errors:?}");
+}
+
+/// `check`, before lowering, reports nothing for the overlay, and the
+/// emitted program passes.
+fn assert_check_clean_and_passes(app: impl Fn() -> emit_and_run::Overlay) {
+    let errors = app().check_errors();
+    assert!(errors.is_empty(), "check: {errors:?}");
+    app().run_test("test/models/article_test.rb").assert_passes();
 }
