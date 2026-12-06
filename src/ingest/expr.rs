@@ -10,8 +10,7 @@ use crate::expr::{Arm, BoolOpKind, BoolOpSurface, Expr, ExprNode, InterpPart, Li
 use crate::span::Span;
 
 use super::util::{
-    array_style_from, constant_id_str, constant_path_segments, make_shareable_value, shareable_proc_block,
-    slice_has_blank_line, symbol_value,
+    array_style_from, constant_id_str, constant_path_segments, slice_has_blank_line, symbol_value,
 };
 use super::{IngestError, IngestResult};
 
@@ -1208,15 +1207,6 @@ fn ingest_expr_node(node: &Node<'_>, file: &str) -> IngestResult<Expr> {
                     _ => ".".to_string(),
                 };
                 return Ok(source_file_path_lit(span, dir));
-            }
-            // `Ractor.make_shareable(value)` freezes `value` and answers it:
-            // `value.freeze`, which freezes the top only (docs/data/ruby-and-erb.md).
-            if let Some(value) = make_shareable_value(n) {
-                let value = ingest_expr(&value, file)?;
-                return Ok(Expr::new(
-                    span,
-                    ExprNode::Send { recv: Some(value), method: Symbol::from("freeze"), args: Vec::new(), block: None, parenthesized: false },
-                ));
             }
             if let Some(body) = writing_connection_block(&c) {
                 let mut body = match body {
@@ -3733,12 +3723,6 @@ fn ingest_call_block(
             file: file.into(),
             message: "scoped find-or-create cannot be lowered safely: forwarded initialization blocks are outside the directly attached block subset".into(),
         });
-    }
-    // `define_method(name, &Ractor.shareable_proc { … })` is `define_method(name) { … }`.
-    if enclosing_method == "define_method" {
-        if let Some(b) = shareable_proc_block(node) {
-            return Ok(Some(ingest_block_node_as_lambda(&b, file, true)?));
-        }
     }
     // `&:method_name` — symbol-to-proc shorthand. Ruby treats this as
     // `{ |x| x.method_name }`. Lower to an explicit Lambda so downstream

@@ -2199,7 +2199,44 @@ impl<'a> BodyTyper<'a> {
         }
     }
 
+    /// `Ractor.make_shareable(value)` is `value`, frozen. In `define_method`'s
+    /// block slot, `Ractor.shareable_proc { … }` is its block, typed as the
+    /// method body the plain block is. Every other use of `Ractor` is the
+    /// unsupported constant it was (docs/data/ruby-and-erb.md).
+    fn ractor_written(&self, expr: &mut Expr, ctx: &Ctx) -> Option<Ty> {
+        let ractor = || Ty::Class { id: crate::ident::ClassId(Symbol::from("Ractor")), args: vec![].into() };
+        if crate::expr::ractor_make_shareable_value(expr).is_some() {
+            let ExprNode::Send { recv: Some(r), args, .. } = &mut *expr.node else { return None };
+            r.ty = Some(ractor());
+            return Some(self.analyze_expr(&mut args[0], ctx));
+        }
+        let ExprNode::Send { method, block: Some(wrapper), .. } = &mut *expr.node else { return None };
+        if method.as_str() != "define_method" || crate::expr::ractor_shareable_proc_block(wrapper).is_none() {
+            return None;
+        }
+        let ExprNode::Send { recv: Some(r), block: inner, .. } = &mut *wrapper.node else { return None };
+        r.ty = Some(ractor());
+        let lambda = inner.take().expect("checked above");
+        let mut wrapper = std::mem::replace(wrapper, lambda);
+        let ty = self.compute(expr, ctx);
+        // Back in its wrapper, if the call is still the one it was.
+        if let ExprNode::Send { method, block, .. } = &mut *expr.node
+            && method.as_str() == "define_method"
+            && block.as_ref().is_some_and(|b| matches!(&*b.node, ExprNode::Lambda { .. }))
+            && let ExprNode::Send { block: inner, .. } = &mut *wrapper.node
+        {
+            let lambda = block.take().expect("checked above");
+            wrapper.ty = lambda.ty.clone();
+            *inner = Some(lambda);
+            *block = Some(wrapper);
+        }
+        Some(ty)
+    }
+
     fn compute(&self, expr: &mut Expr, ctx: &Ctx) -> Ty {
+        if let Some(ty) = self.ractor_written(expr, ctx) {
+            return ty;
+        }
         let expr_span = expr.span;
         let upload_array_fields = if matches!(&*expr.node, ExprNode::Send { method, .. } if method.as_str() == "expect") {
             ctx.self_ty.as_ref().and_then(|ty| match ty {
