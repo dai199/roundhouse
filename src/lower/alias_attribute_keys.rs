@@ -333,8 +333,9 @@ enum Receiver {
 /// implicit receiver is on the side of the model's method it is written in (`side`), either outside one; a class
 /// object (a constant, one the analyzer proved or typed `Class[Widget]`, `x.class`, a local [`receiver::prove`] finds
 /// holding one) on the class; a record it finds (`Widget.new`, a finder's, a local holding one) on a record; any other
-/// receiver typed as the model on either, as `Ty::Class` types a class object too. None for a receiver of another
-/// type (a relation's `where` is `Relation#where`).
+/// receiver typed as the model on either, as `Ty::Class` types a class object too, and so one that may be the model or
+/// a relation of it (a local assigned each in a branch). None for a receiver of another type (a relation's `where` is
+/// `Relation#where`).
 ///
 /// [`receiver::prove`]: super::attribute_aliases::receiver::prove
 pub(super) fn receiver_sides(recv: Option<&Expr>, side: Option<MethodReceiver>) -> &'static [bool] {
@@ -350,7 +351,13 @@ pub(super) fn receiver_sides(recv: Option<&Expr>, side: Option<MethodReceiver>) 
         || crate::analyze::singleton_of(ty).is_some()
         || matches!(&*r.node, ExprNode::Const { .. })
         || matches!(&*r.node, ExprNode::Send { recv: Some(_), method, args, .. } if method.as_str() == "class" && args.is_empty());
-    let typed = matches!(ty, Some(Ty::Class { .. }));
+    let typed = match ty {
+        Some(Ty::Class { .. }) => true,
+        Some(Ty::Union { variants }) => {
+            variants.iter().any(|v| matches!(v, Ty::Class { .. })) && variants.iter().any(|v| matches!(v, Ty::Relation { .. }))
+        }
+        _ => false,
+    };
     if class_object {
         &[false]
     } else if typed && r.decisions & INDEXER_INSTANCE_VALUE != 0 {
