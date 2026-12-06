@@ -4322,8 +4322,7 @@ impl<'a> BodyTyper<'a> {
                         // A list inference cannot prove is an Array[String], or a
                         // `to_query(key)` (the Object/Array/nil form), still refuse.
                         _ if method.as_str() == "presence_in" && args.len() == 1 && block.is_none()
-                            && (is_string_array(args[0].ty.as_ref()) || is_symbol_array(args[0].ty.as_ref())
-                                || (recv.is_some() && crate::lower::presence_in::is_available_locales_set(&args[0]))) => None,
+                            && crate::lower::presence_in::grounded_list(recv.is_some(), &args[0]) => None,
                         _ if method.as_str() == "to_query" && args.is_empty() && block.is_none()
                             && matches!(recv_ty, None | Some(Ty::Var { .. } | Ty::Untyped | Ty::Hash { .. })) => None,
                         _ if matches!(method.as_str(), "to_query" | "instance_values" | "acts_like?" | "presence_in" | "as_json" | "with_options" | "pretty_inspect") => Some("Object extension"),
@@ -9349,16 +9348,6 @@ pub(super) const RUBY_TOP_LEVEL: &[&str] = &[
     "Socket", "StringIO", "Struct", "Tempfile", "Thread", "Time", "Timeout", "URI", "YAML",
     "Zlib",
 ];
-
-/// `Array[String]` — what `ActiveSupport.presence_in(value, list)` declares for its list.
-fn is_string_array(ty: Option<&Ty>) -> bool {
-    matches!(ty, Some(Ty::Array { elem }) if **elem == Ty::Str)
-}
-
-/// `Array[Symbol]` — what `ActiveSupport.symbol_presence_in(value, list)` declares for its list.
-fn is_symbol_array(ty: Option<&Ty>) -> bool {
-    matches!(ty, Some(Ty::Array { elem }) if **elem == Ty::Sym)
-}
 
 /// A value the program drops: the expression itself and, through an `if`'s
 /// branches and a sequence's last statement, the one that would have

@@ -25,28 +25,29 @@
 //! Symbol, so the pair becomes `I18n.available_presence(value)`, which
 //! answers either spelling.
 
+use super::fused::walk_postorder;
 use crate::app::App;
 use crate::expr::{Expr, ExprNode};
 use crate::ident::Symbol;
+use crate::ty::Ty;
 
 pub fn apply_presence_in_grounding(app: &mut App) {
-    super::for_each_hook_body(app, &mut rewrite);
+    super::for_each_hook_body(app, &mut |body| walk_postorder(body, &mut rewrite_node));
     for view in &mut app.views {
-        rewrite(&mut view.body);
+        walk_postorder(&mut view.body, &mut rewrite_node);
     }
     for tm in &mut app.test_modules {
-        super::for_each_test_module_body(tm, &mut rewrite_test);
+        super::for_each_test_module_body(tm, &mut |body| walk_postorder(body, &mut rewrite_test_node));
     }
 }
 
-fn rewrite(expr: &mut Expr) {
-    expr.node.for_each_child_mut(&mut rewrite);
-    rewrite_node(expr);
-}
-
-fn rewrite_test(expr: &mut Expr) {
-    expr.node.for_each_child_mut(&mut rewrite_test);
-    rewrite_test_node(expr);
+/// The lists `presence_in` is grounded over, which the analyzer does not
+/// refuse: an `Array[String]` (`ActiveSupport.presence_in`), an
+/// `Array[Symbol]` (`ActiveSupport.symbol_presence_in`), and under a
+/// receiver the available-locales set (`I18n.available_presence`).
+pub(crate) fn grounded_list(has_recv: bool, list: &Expr) -> bool {
+    matches!(&list.ty, Some(Ty::Array { elem }) if matches!(**elem, Ty::Str | Ty::Sym))
+        || (has_recv && is_available_locales_set(list))
 }
 
 /// `I18n.config.available_locales_set`: the gem's Set of each available
@@ -77,14 +78,13 @@ fn available_locales_owner(expr: &Expr) -> Option<&[Symbol]> {
 /// reported (`analyze::diagnostics::unresolved_test_constants` is the
 /// narrow exception), so nothing refuses a list there the runtime cannot
 /// answer: `2.presence_in([1, 2])` rewritten would answer nil where Rails
-/// answers 2. Only the lists the analyzer grounds in an app body are
-/// rewritten (a String or Symbol Array, the available-locales set); any
-/// other stays the raw call, which fails when it runs instead.
+/// answers 2. Only a [`grounded_list`] is rewritten; any other stays the
+/// raw call, which fails when it runs instead.
 pub(crate) fn rewrite_test_node(expr: &mut Expr) {
-    if let ExprNode::Send { args, .. } = &*expr.node
+    if let ExprNode::Send { recv, method, args, .. } = &*expr.node
+        && method.as_str() == "presence_in"
         && let [list] = args.as_slice()
-        && (is_available_locales_set(list)
-            || matches!(&list.ty, Some(crate::ty::Ty::Array { elem }) if matches!(**elem, crate::ty::Ty::Str | crate::ty::Ty::Sym)))
+        && grounded_list(recv.is_some(), list)
     {
         rewrite_node(expr);
     }

@@ -588,7 +588,7 @@ fn rewrite_late_hook_node(e: &mut Expr, skip_cache: bool) {
     super::send_file::rewrite_node(e);
 }
 
-fn walk_postorder(expr: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
+pub(super) fn walk_postorder(expr: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
     expr.node.for_each_child_mut(&mut |c| walk_postorder(c, f));
     f(expr);
 }
