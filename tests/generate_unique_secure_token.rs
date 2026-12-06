@@ -237,6 +237,21 @@ fn a_call_on_a_receiver_holding_both_generators_is_reported() {
     });
 }
 
+/// The rewrite reaches model, controller, view and test bodies; a
+/// route's `direct` helper is emitted as written, so even a lone
+/// `length:` there would reach the runtime's positional length as a
+/// Hash.
+#[test]
+fn a_call_in_a_root_the_rewrite_does_not_reach_is_reported() {
+    assert_check_and_emit_report_the_call(|| {
+        emit_and_run::real_blog().edit(
+            "config/routes.rb",
+            "  root \"articles#index\"\n",
+            "  root \"articles#index\"\n\n  direct :invite do\n    \"/invites/#{Article.generate_unique_secure_token(length: 32)}\"\n  end\n",
+        )
+    });
+}
+
 fn assert_check_and_emit_report_the_call(app: impl Fn() -> emit_and_run::Overlay) {
     let reported = |errors: &[String]| errors.iter().any(|e| e.contains("generate_unique_secure_token keywords not supported"));
     let errors = app().check_errors();

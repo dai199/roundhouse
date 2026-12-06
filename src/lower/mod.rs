@@ -1767,6 +1767,13 @@ fn visit_sql_method(method: &mut crate::dialect::MethodDef, f: &mut impl FnMut(&
 /// children themselves, so each root is visited exactly once.
 pub(crate) fn for_each_emit_body_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     for_each_forwarding_body_ref(app, f);
+    for_each_non_forwarding_body_ref(app, f);
+}
+
+/// The roots [`for_each_emit_body_ref`] walks beyond
+/// [`for_each_forwarding_body_ref`]'s: association lambdas, `locals:`
+/// defaults, fixtures, `direct` route helpers and SQL functions.
+pub(crate) fn for_each_non_forwarding_body_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     for association in app.models.iter().flat_map(|model| model.associations()) {
         match association {
             crate::dialect::Association::BelongsTo { default: Some(e), .. }

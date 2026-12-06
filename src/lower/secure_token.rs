@@ -243,18 +243,20 @@ fn respellable(args: &[Expr]) -> bool {
 /// such a class beside one with its own generator, or carrying an
 /// option beside `length:`. The runtime's positional length would take
 /// the keywords as a Hash, so the call is reported rather than emitted
-/// to fail. Read before lowering (`check`)
+/// to fail. So is any keyword call in a root the rewrite does not walk
+/// (a `direct` route helper, a fixture, a SQL function), which is
+/// emitted as written. Read before lowering (`check`)
 /// and after it (emit) alike: a respelled call carries no Hash. A
 /// receiverless (or `self`) call is sent to its owner, one class, which
 /// [`rewrite_node`] decides alone.
 pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnostic> {
-    fn collect(expr: &Expr, generators: &HashSet<ClassId>, out: &mut Vec<crate::diagnostic::Diagnostic>) {
+    fn collect(expr: &Expr, generators: &HashSet<ClassId>, rewritten: bool, out: &mut Vec<crate::diagnostic::Diagnostic>) {
         if let ExprNode::Send { recv: recv @ Some(r), method, args, .. } = &*expr.node
             && method.as_str() == "generate_unique_secure_token"
             && !matches!(&*r.node, ExprNode::SelfRef)
             && args.iter().any(|a| matches!(&*a.node, ExprNode::Hash { .. }))
             && may_reach_rails(r.ty.as_ref(), generators)
-            && !(reaches_rails(recv, None, generators) && respellable(args))
+            && !(rewritten && reaches_rails(recv, None, generators) && respellable(args))
         {
             out.push(crate::diagnostic::Diagnostic::unsupported(
                 expr.span,
@@ -266,11 +268,13 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
                 ),
             ));
         }
-        expr.node.for_each_child(&mut |c| collect(c, generators, out));
+        expr.node.for_each_child(&mut |c| collect(c, generators, rewritten, out));
     }
     let generators = rails_generator_classes(app);
     let mut out = Vec::new();
-    super::for_each_emit_body_ref(app, &mut |body| collect(body, &generators, &mut out));
+    // The rewrite's roots: `lower::fused` walks these and no others.
+    super::for_each_forwarding_body_ref(app, &mut |body| collect(body, &generators, true, &mut out));
+    super::for_each_non_forwarding_body_ref(app, &mut |body| collect(body, &generators, false, &mut out));
     out
 }
 
