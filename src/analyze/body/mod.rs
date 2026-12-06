@@ -2229,9 +2229,10 @@ impl<'a> BodyTyper<'a> {
         let ExprNode::Send { recv: Some(r), block: inner, .. } = &mut *wrapper.node else { return None };
         r.ty = Some(ractor());
         let lambda = inner.take().expect("checked above");
-        let mut wrapper = std::mem::replace(wrapper, lambda);
+        let wrapper = std::mem::replace(wrapper, lambda);
         let ty = self.compute(expr, ctx);
-        // Back in its wrapper: `compute` keeps a call's block.
+        // Back in its wrapper. `compute` replaces a node only in its `Const` arm and never takes a call's block,
+        // so the call still holds the lambda, whatever the source.
         let ExprNode::Send { block: Some(slot), .. } = &mut *expr.node else { unreachable!() };
         let lambda = std::mem::replace(slot, wrapper);
         slot.ty = lambda.ty.clone();
