@@ -105,3 +105,56 @@ fn a_captured_local_reassigned_after_is_reported() {
         .check_errors();
     assert!(errors.iter().any(|e| e.contains("`renders_one` defines methods this call does not expand (it reassigns `ivar` after a defined method captured it)")), "{errors:#?}");
 }
+
+const TOAST: &str = r##"class ToastComponent < BaseComponent
+  renders_one :icon
+  renders_one :link
+
+  def initialize(opts = {})
+    @icon = opts[:icon]
+    @icon_name = opts[:icon_name]
+    @link = opts[:link]
+  end
+
+  def icon
+    if @icon then @icon elsif @icon_name then "named:#{@icon_name}" end
+  end
+
+  def link = @link || "#"
+end
+"##;
+
+const TOAST_PROBE: &str = r##"module ToastProbe
+  def self.run
+    a = ToastComponent.new(icon: "bell")
+    b = ToastComponent.new(icon_name: "star")
+    c = ToastComponent.new
+    got = [a.icon, a.icon?, b.icon, b.icon?, c.icon.inspect, c.icon?, c.link, c.link?]
+    c.icon = "x"
+    c.link = "/home"
+    got = got + [c.icon, c.icon?, c.link, c.link?]
+    e = EarlyComponent.new
+    got = got + [e.icon.inspect, e.icon?]
+    e.icon = "set"
+    got + [e.icon, e.icon?]
+  end
+end
+"##;
+
+/// The class's own `def` of a name the macro's `attr_accessor` defines is
+/// the later of the two in its body, as Ruby has it: written after the
+/// call it replaces the macro's reader, written before it is replaced.
+#[test]
+fn a_classs_own_def_and_the_macros_accessor_follow_source_order() {
+    let run = app()
+        .write("app/components/toast_component.rb", TOAST)
+        .write("app/components/early_component.rb", "class EarlyComponent < BaseComponent\n  def icon = \"own\"\n  renders_one :icon\nend\n")
+        .write("app/components/toast_probe.rb", TOAST_PROBE)
+        .run_ruby(r##"got = ToastProbe.run
+# Ruby 4.0.9 + ActiveSupport 8.1:
+raise got.inspect unless got == ["bell", true, "named:star", false, "nil", false, "#", false, "x", true, "/home", true, "nil", false, "set", true]
+puts "toast passed"
+"##);
+    run.assert_passes();
+    assert!(run.stdout.contains("toast passed"), "{}", run.stdout);
+}
