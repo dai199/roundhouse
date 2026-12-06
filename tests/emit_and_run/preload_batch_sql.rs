@@ -1,0 +1,252 @@
+//! A has_many, a has_one and a `has_rich_text` preload batch answers the
+//! rows `Relation.new(<target>).where(...)` answers, which it replaces with
+//! its own SELECT when that Relation would add no condition: so where the
+//! Relation adds one (a `scoping` of the target, a default scope,
+//! `unscoped { }`) and where it adds none (an STI base whose rows include
+//! a subclass's, a target whose table is an SQL keyword, `values`, quoted
+//! as the Relation quotes it), the batch and the Relation agree; so too for
+//! a target whose foreign key goes through a `serialize … coder:`, which the
+//! Relation dumps each id through as Rails does. Two owner
+//! classes share ids and one owner has two rich-text names; a preloaded
+//! owner reads what its lazy reader reads.
+
+use super::emit_and_run;
+
+fn app() -> emit_and_run::Overlay {
+    emit_and_run::empty_app()
+        .write(
+            "app/models/application_record.rb",
+            r##"class ApplicationRecord < ActiveRecord::Base
+  self.abstract_class = true
+end
+"##,
+        )
+        .write(
+            "app/models/post.rb",
+            r##"class Post < ApplicationRecord
+  has_many :remarks
+  has_one :note
+  has_many :hiddens
+  has_many :flags
+  has_many :values
+  has_many :tags
+  has_one :pin
+  has_rich_text :body
+  has_rich_text :summary
+
+  def self.with_everything
+    order(:id).preload(:remarks, :note, :hiddens, :flags, :rich_text_body, :rich_text_summary)
+  end
+end
+"##,
+        )
+        .write(
+            "app/models/album.rb",
+            r##"class Album < ApplicationRecord
+  has_rich_text :body
+end
+"##,
+        )
+        .write(
+            "app/models/remark.rb",
+            "class Remark < ApplicationRecord\nend\n",
+        )
+        .write(
+            "app/models/note.rb",
+            "class Note < ApplicationRecord\nend\n",
+        )
+        .write(
+            "app/models/hidden.rb",
+            "class Hidden < ApplicationRecord\n  default_scope { where(visible: true) }\nend\n",
+        )
+        .write(
+            "app/models/flag.rb",
+            "class Flag < ApplicationRecord\nend\n",
+        )
+        .write("app/models/red_flag.rb", "class RedFlag < Flag\nend\n")
+        .write(
+            "app/models/value.rb",
+            "class Value < ApplicationRecord\nend\n",
+        )
+        .write(
+            "app/models/post_key.rb",
+            "class PostKey\n  def self.load(data)\n    data.nil? ? nil : data.delete_prefix(\"post-\").to_i\n  end\n\n  def self.dump(value)\n    value.nil? ? nil : \"post-#{value}\"\n  end\nend\n",
+        )
+        .write(
+            "app/models/tag.rb",
+            "class Tag < ApplicationRecord\n  serialize :post_id, coder: PostKey\nend\n",
+        )
+        .write(
+            "app/models/pin.rb",
+            "class Pin < ApplicationRecord\n  serialize :post_id, coder: PostKey\nend\n",
+        )
+        .write(
+            "db/schema.rb",
+            r##"ActiveRecord::Schema.define do
+  create_table "posts", force: :cascade do |t|
+    t.string "title"
+  end
+  create_table "albums", force: :cascade do |t|
+    t.string "title"
+  end
+  create_table "remarks", force: :cascade do |t|
+    t.integer "post_id"
+    t.string "text"
+  end
+  create_table "notes", force: :cascade do |t|
+    t.integer "post_id"
+    t.string "text"
+  end
+  create_table "hiddens", force: :cascade do |t|
+    t.integer "post_id"
+    t.boolean "visible", default: true
+  end
+  create_table "flags", force: :cascade do |t|
+    t.string "type"
+    t.integer "post_id"
+  end
+  create_table "values", force: :cascade do |t|
+    t.integer "post_id"
+    t.string "text"
+  end
+  create_table "tags", force: :cascade do |t|
+    t.string "post_id"
+    t.string "text"
+  end
+  create_table "pins", force: :cascade do |t|
+    t.string "post_id"
+    t.string "text"
+  end
+  create_table "action_text_rich_texts", force: :cascade do |t|
+    t.string "name", null: false
+    t.text "body"
+    t.string "record_type", null: false
+    t.bigint "record_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+  end
+end
+"##,
+        )
+}
+
+const SEED: &str = r##"
+def check(label, ok)
+  raise "#{label}: the batch differs from the Relation it stands for" unless ok
+end
+p1 = Post.create!(title: "one")
+p2 = Post.create!(title: "two")
+a1 = Album.create!(title: "same id as one")
+raise "ids differ" unless a1.id == p1.id
+Remark.create!(post_id: p1.id, text: "a")
+Remark.create!(post_id: p2.id, text: "b")
+Remark.create!(post_id: p1.id, text: "c")
+Note.create!(post_id: p2.id, text: "n")
+Hidden.create!(post_id: p1.id, visible: true)
+Hidden.create!(post_id: p1.id, visible: false)
+RedFlag.create!(post_id: p1.id)
+Flag.create!(post_id: p1.id)
+Value.create!(post_id: p2.id, text: "v")
+Tag.create!(post_id: p1.id, text: "t")
+Pin.create!(post_id: p2.id, text: "p")
+p1.update!(body: "post body", summary: "post summary")
+a1.update!(body: "album body")
+p2.update!(summary: "second summary")
+POSTS = Post.order(:id).to_a
+IDS = POSTS.map(&:id)
+def ids_of(records) = records.map(&:id).sort
+"##;
+
+const SCRIPT: &str = r##"
+oracle = ->(klass, **cond) { ids_of(ActiveRecord::Relation.new(klass).where(post_id: IDS, **cond).to_a) }
+check("has_many", ids_of(Post._preload_batch_remarks(POSTS)) == oracle.(Remark))
+check("has_one", ids_of(Post._preload_batch_note(POSTS)) == oracle.(Note))
+Remark.where(text: "a").scoping do
+  check("has_many inside a scoping of the target", ids_of(Post._preload_batch_remarks(POSTS)) == oracle.(Remark))
+end
+Note.where(text: "none").scoping do
+  check("has_one inside a scoping of the target", ids_of(Post._preload_batch_note(POSTS)) == oracle.(Note))
+end
+check("a target whose table is an SQL keyword", ids_of(Post._preload_batch_values(POSTS)) == oracle.(Value))
+check("has_many whose foreign key has a coder", oracle.(Tag).size == 1 && ids_of(Post._preload_batch_tags(POSTS)) == oracle.(Tag))
+check("has_one whose foreign key has a coder", oracle.(Pin).size == 1 && ids_of(Post._preload_batch_pin(POSTS)) == oracle.(Pin))
+check("default-scoped target", ids_of(Post._preload_batch_hiddens(POSTS)) == oracle.(Hidden))
+Hidden.unscoped do
+  check("default-scoped target inside unscoped", ids_of(Post._preload_batch_hiddens(POSTS)) == oracle.(Hidden))
+end
+check("has_many of an STI base", ids_of(Post._preload_batch_flags(POSTS)) == oracle.(Flag))
+text = ->(owner, name) do
+  ids_of(ActiveRecord::Relation.new(ActionText::RichText).where(record_type: owner, name: name, record_id: IDS).to_a)
+end
+check("rich text body", ids_of(Post._preload_batch_rich_text_body(POSTS)) == text.("Post", "body"))
+check("rich text summary", ids_of(Post._preload_batch_rich_text_summary(POSTS)) == text.("Post", "summary"))
+check("the album's body is apart", text.("Post", "body") != text.("Album", "body") && text.("Post", "body").size == 1)
+# An owner without its id is asked for nothing: the SELECT lists no key
+# for it, so a row whose key is 0 is not read for it either.
+Db.exec("INSERT INTO remarks (post_id, text) VALUES (0, 'key 0')")
+Db.exec("INSERT INTO notes (post_id, text) VALUES (0, 'key 0')")
+Db.exec("INSERT INTO action_text_rich_texts (name, body, record_type, record_id, created_at, updated_at) VALUES ('body', 'key 0', 'Post', 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')")
+with_keyless = -> { [Post.new, Post.order(:id).to_a.first] }
+of_first = ->(klass) { ids_of(ActiveRecord::Relation.new(klass).where(post_id: IDS.first).to_a) }
+check("has_many, one owner without its id", ids_of(Post._preload_batch_remarks(with_keyless.())) == of_first.(Remark))
+check("has_one, one owner without its id", ids_of(Post._preload_batch_note(with_keyless.())) == of_first.(Note))
+first_body = ids_of(ActiveRecord::Relation.new(ActionText::RichText).where(record_type: "Post", name: "body", record_id: IDS.first).to_a)
+check("rich text, one owner without its id", ids_of(Post._preload_batch_rich_text_body(with_keyless.())) == first_body)
+sent = 0
+count_sent = ->(event) { sent += 1 unless event.payload[:name] == "SCHEMA" }
+only_keyless = nil
+ActiveSupport::Notifications.subscribed(count_sent, "sql.active_record") do
+  only_keyless = Post._preload_batch_remarks([Post.new])
+end
+check("has_many, only an owner without its id", only_keyless.empty?)
+raise "a batch with no key left sent #{sent} queries, want 0" unless sent == 0
+
+lazy = Post.order(:id).to_a.map do |post|
+  [post.remarks.map(&:text), post.note && post.note.text, ids_of(post.hiddens), post.body && post.body.id, post.summary && post.summary.id]
+end
+queries = 0
+counter = ->(event) { queries += 1 unless event.payload[:name] == "SCHEMA" }
+preloaded = nil
+ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+  preloaded = Post.with_everything.to_a.map do |post|
+    [post.remarks.map(&:text), post.note && post.note.text, ids_of(post.hiddens), post.body && post.body.id, post.summary && post.summary.id]
+  end
+end
+puts "PROBE lazy=#{lazy.inspect} preloaded=#{preloaded.inspect} queries=#{queries}"
+raise "preloaded #{preloaded.inspect} differs from lazy #{lazy.inspect}" unless preloaded == lazy
+raise "#{queries} queries, want one per association and one for the posts" unless queries == 7
+puts "probe passed"
+"##;
+
+// Counts the Relations the batches of plain targets build: none, as the
+// belongs_to batch builds none.
+const COUNT: &str = r##"
+built = 0
+ActiveRecord::Relation.prepend(Module.new do
+  define_method(:initialize) do |*args, **kw, &blk|
+    built += 1
+    super(*args, **kw, &blk)
+  end
+end)
+before = built
+Post._preload_batch_remarks(POSTS)
+Post._preload_batch_note(POSTS)
+Post._preload_batch_rich_text_body(POSTS)
+puts "PROBE relations=#{built - before}"
+raise "three batches of plain targets built #{built - before} relations, want 0" unless built - before == 0
+puts "probe passed"
+"##;
+
+#[test]
+fn a_preload_batch_answers_the_rows_of_the_relation_it_stands_for() {
+    let run = app().run_ruby(&format!("{SEED}{SCRIPT}"));
+    run.assert_passes();
+    assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
+}
+
+#[test]
+fn a_preload_batch_of_a_plain_target_builds_no_relation_on_ruby() {
+    let run = app().run_ruby(&format!("{SEED}{COUNT}"));
+    run.assert_passes();
+    assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
+}

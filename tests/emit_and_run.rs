@@ -22979,6 +22979,8 @@ mod preload_instance_dependent_belongs_to;
 mod preload_inverse_before_after_initialize;
 #[path = "emit_and_run/preload_onto_subclass.rs"]
 mod preload_onto_subclass;
+#[path = "emit_and_run/preload_batch_sql.rs"]
+mod preload_batch_sql;
 
 #[path = "emit_and_run/relation_merge_order.rs"]
 mod relation_merge_order;

@@ -4621,6 +4621,13 @@ module ActiveRecord
     # (`where("a = ?", x)`) and IN lists stay inline, as Rails writes
     # them.
     def bind_literal(val)
+      Relation.marked_literal(val)
+    end
+
+    # The same mark for SQL written outside a Relation (a preload batch's
+    # own SELECT), so the adapter binds those values as it binds this
+    # Relation's.
+    def self.marked_literal(val)
       text = ActiveRecord.adapter.escape_value(val)
       return text if text.include?("\x01") || text.include?("\x02")
       "\x01" + text + "\x02"
