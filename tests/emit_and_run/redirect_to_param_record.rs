@@ -214,11 +214,21 @@ fn a_strict_targets_untyped_test_record_fills_the_segment_with_its_id() {
 const ADMIN_TEST: &str = r#"require "test_helper"
 
 class AdminArticlesControllerTest < ActionDispatch::IntegrationTest
+  setup do
+    @admin_article = Admin::Article.create!(title: "Loaded", body: "A body long enough to save.")
+  end
+
   test "a namespaced model's redirect takes its to_param" do
     article = Admin::Article.create!(title: "Slugged", body: "A body long enough to save.")
     patch admin_article_url(article)
     assert_redirected_to "http://www.example.com/admin/articles/#{article.id}-admin"
     assert_redirected_to admin_article_url(article)
+  end
+
+  test "a scaffold ivar" do
+    patch admin_article_url(@admin_article)
+    assert_redirected_to "http://www.example.com/admin/articles/#{@admin_article.id}-admin"
+    assert_redirected_to admin_article_url(@admin_article)
   end
 end
 "#;
@@ -255,6 +265,17 @@ class BlogPostsControllerTest < ActionDispatch::IntegrationTest
     get "/posts/#{post.id}/jump"
     assert_redirected_to "http://www.example.com/posts/#{post.id}-blog"
     assert_redirected_to blog_post_url(post)
+  end
+
+  def load_post
+    @blog_post = BlogPost.create!(title: "Loaded")
+  end
+
+  test "an untyped ivar" do
+    load_post
+    get "/posts/#{@blog_post.id}/jump"
+    assert_redirected_to "http://www.example.com/posts/#{@blog_post.id}-blog"
+    assert_redirected_to blog_post_url(@blog_post)
   end
 end
 "#;
