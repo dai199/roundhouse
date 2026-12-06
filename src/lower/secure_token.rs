@@ -197,10 +197,10 @@ fn assign_token(span: Span, decl: &SecureTokenDecl) -> Expr {
 /// Only a call that reaches Rails' generator is respelled: one whose
 /// receiver holds only classes whose generator is Rails' (see
 /// [`holds_generators`]), or a receiverless (or `self`) call in the
-/// body of such a class that defines no instance method of the name. A call to
-/// any other method of the name — a test helper, a controller's, a
-/// model's own — keeps its spelling; one that may still reach Rails'
-/// keeps it too, and [`diagnose`] reports it.
+/// body of such a class that defines no instance method of the name.
+/// A call to any other method of the name — a test helper, a
+/// controller's, a model's own — keeps its spelling; one that may
+/// still reach Rails' keeps it too, and [`diagnose`] reports it.
 pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
     let span = expr.span;
     let ExprNode::Send { recv, method, args, parenthesized, .. } = &mut *expr.node else {
@@ -249,19 +249,20 @@ fn respellable(args: &[Expr]) -> bool {
     }
 }
 
-/// The calls [`rewrite_node`] leaves with their keywords although the
-/// receiver may still be a class whose generator is Rails': untyped (a
-/// class parameter only a test hands a model), typed as a union naming
-/// such a class beside one with its own generator, or carrying an
-/// option beside `length:` or a double-splatted Hash. A receiverless
-/// (or `self`) call is sent to its owner, one class, so it is reported
-/// only when that class's generator is Rails' and the keywords are not
-/// a lone `length:`. The runtime's positional length would take the
-/// keywords as a Hash, so the call is reported rather than emitted
-/// to fail. So is any keyword call in a root the rewrite does not walk
-/// (a `direct` route helper, a fixture, a SQL function), which is
-/// emitted as written. Read before lowering (`check`)
-/// and after it (emit) alike: a respelled call carries no Hash.
+/// The calls [`rewrite_node`] leaves with their keywords although they
+/// may still reach Rails' generator: the receiver untyped (a class
+/// parameter only a test hands a model) or typed as a union naming a
+/// class whose generator is Rails' beside one with its own, or the
+/// keywords more than a lone `length:` (another option, a
+/// double-splatted Hash). A receiverless (or `self`) call is sent to
+/// its owner, one class, so it is reported only when that class's
+/// generator is Rails' and the keywords are not a lone `length:`. So
+/// is any keyword call in a root the rewrite does not walk (a `direct`
+/// route helper, a fixture, a SQL function), which is emitted as
+/// written. The runtime's positional length would take the keywords as
+/// a Hash, so each is reported rather than emitted to fail. Read before
+/// lowering (`check`) and after it (emit) alike: a respelled call
+/// carries no Hash.
 pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnostic> {
     fn collect(
         expr: &Expr,
@@ -309,14 +310,12 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
 /// Whether `recv` may be a class whose generator is Rails': untyped,
 /// or naming one in any variant.
 fn may_reach_rails(recv: &Expr, generators: &Generators) -> bool {
-    fn may(ty: Option<&Ty>, class_ref: bool, generators: &Generators) -> bool {
-        match ty {
-            None | Some(Ty::Var { .. } | Ty::Untyped) => true,
-            Some(Ty::Union { variants }) => variants.iter().any(|v| may(Some(v), class_ref, generators)),
-            Some(ty) => names_generator(ty, class_ref, generators),
-        }
+    let class_ref = is_class_ref(recv);
+    let may = |ty: &Ty| matches!(ty, Ty::Var { .. } | Ty::Untyped) || names_generator(ty, class_ref, generators);
+    match recv.ty.as_ref() {
+        Some(Ty::Union { variants }) => variants.iter().any(may),
+        ty => ty.is_none_or(may),
     }
-    may(recv.ty.as_ref(), is_class_ref(recv), generators)
 }
 
 /// Whether `recv` holds only classes whose generator is Rails': typed
@@ -380,8 +379,8 @@ impl Generators {
             .collect();
         let extends = |call: &Expr| {
             matches!(&*call.node, ExprNode::Send { recv: None, method, args, block: None, .. }
-                if method.as_str() == "extend"
-                    && args.iter().any(|a| matches!(&*a.node, ExprNode::Const { path } if modules.contains(&crate::analyze::mixin_path_id(path)))))
+                if method.as_str() == "extend" && args.iter().any(|a| matches!(&*a.node,
+                    ExprNode::Const { path } if modules.contains(&crate::analyze::mixin_path_id(path)))))
         };
         let classes = app
             .models
@@ -390,7 +389,9 @@ impl Generators {
                 let extended = m.body.iter().any(|item| matches!(item, ModelBodyItem::Unknown { expr, .. } if extends(expr)));
                 (m.name.0.as_str(), m.methods().filter(named).collect::<Vec<_>>(), extended)
             })
-            .chain(app.library_classes.iter().map(|c| (c.name.0.as_str(), c.methods.iter().filter(named).collect(), c.unknown_calls.iter().any(extends))));
+            .chain(app.library_classes.iter().map(|c| {
+                (c.name.0.as_str(), c.methods.iter().filter(named).collect(), c.unknown_calls.iter().any(extends))
+            }));
         let (mut class_side_definers, mut definers) = (HashSet::default(), HashSet::default());
         for (class, defs, extended) in classes {
             if extended || defs.iter().any(|m| m.receiver == MethodReceiver::Class) {
