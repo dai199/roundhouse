@@ -3774,7 +3774,7 @@ pub(crate) fn typed_exception_const(segments: &[&str], span: Span) -> Expr {
 
 /// True when `e` is a bare `params` send: no receiver, no args, no
 /// block. This is the recv shape `params.expect(...)` parses to.
-pub(crate) fn is_bare_params(e: &Expr) -> bool {
+fn is_bare_params(e: &Expr) -> bool {
     matches!(
         &*e.node,
         ExprNode::Send { recv: None, method, args, block: None, .. }

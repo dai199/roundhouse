@@ -21567,8 +21567,6 @@ mod arguments_deserialize;
 mod i18n_config;
 #[path = "emit_and_run/presence_in_available_locales.rs"]
 mod presence_in_available_locales;
-#[path = "emit_and_run/expect_constant_splat.rs"]
-mod expect_constant_splat;
 #[path = "emit_and_run/computed_class_constants.rs"]
 mod computed_class_constants;
 #[path = "emit_and_run/guarded_absent_constant.rs"]
