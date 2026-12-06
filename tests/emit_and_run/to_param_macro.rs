@@ -81,6 +81,8 @@ raise "show rendered another record" unless page.include?("David Heinemeier") &&
 raise "show's edit link: #{page[/href="[^"]*edit"/]}" unless page.include?("href=\"/articles/#{slug}/edit\"")
 index = text(request("GET", "/articles"))
 raise "index links" unless index.include?("href=\"/articles/#{slug}\"") && index.include?("href=\"/articles/#{other.id}-another-one\"")
+json = text(request("GET", "/articles/#{slug}.json", "", "application/json"))
+raise "jbuilder url: #{json}" unless json.include?("/articles/#{slug}.json\"")
 puts "to_param routes passed"
 "##,
         )

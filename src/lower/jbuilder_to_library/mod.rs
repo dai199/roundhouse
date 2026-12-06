@@ -365,6 +365,7 @@ fn build_library_class(
             .map(|h| h.name.as_str().to_string())
             .collect(),
         models: known_models.iter().cloned().collect(),
+        own_to_param: std::rc::Rc::new(crate::lower::controller_to_library::rewrites::own_to_param_models(&app.models)),
         model_columns: std::rc::Rc::new(
             known_models.iter().map(|m| (m.clone(), columns_for_model(m, app))).collect(),
         ),
@@ -659,6 +660,8 @@ struct Ctx {
     /// template SOLO, with only framework stubs registered, so
     /// `boost.message.room` has no type to ask.
     models: crate::det::HashSet<String>,
+    /// The models that define their own `to_param`: a record of one fills a route segment with it, not its id.
+    own_to_param: std::rc::Rc<crate::det::HashSet<String>>,
     /// Each of those models' column-type tables, for an element of a
     /// collection the template names by its model (`array!(widgets,
     /// :created_at)` reads `Widget`'s columns as `arg_columns` reads
@@ -4471,8 +4474,11 @@ fn rewrite_path_arg_local(arg: &Expr, stem: &str, ctx: &Ctx) -> Expr {
         } if args.is_empty() => Some(method.clone()),
         _ => None,
     };
+    // `to_param` for a model that defines its own, as Rails fills the segment.
+    let param = |model: &str| if ctx.own_to_param.contains(model) { "to_param" } else { "id" };
     if let Some(n) = name {
-        return send(Some(var_ref(n)), "id", Vec::new(), None, false);
+        let model = crate::naming::singularize_camelize(n.as_str());
+        return send(Some(var_ref(n)), param(&model), Vec::new(), None, false);
     }
     // An ATTRIBUTE CHAIN whose last reader names a model —
     // `boost.message`, `boost.message.room`. Same record-standing-where-
@@ -4492,7 +4498,7 @@ fn rewrite_path_arg_local(arg: &Expr, stem: &str, ctx: &Ctx) -> Expr {
                 .models
                 .contains(&crate::naming::singularize_camelize(method.as_str()))
         {
-            return send(Some(arg.clone()), "id", Vec::new(), None, false);
+            return send(Some(arg.clone()), param(&crate::naming::singularize_camelize(method.as_str())), Vec::new(), None, false);
         }
     }
     arg.clone()
