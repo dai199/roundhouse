@@ -3096,12 +3096,7 @@ fn rewrite_route_helpers_with(
                 .iter()
                 .enumerate()
                 .map(|(i, arg)| {
-                    let id_segment = fills_id_segment(shape, i);
-                    // Not a value typed as a scalar: a call answering a
-                    // String or an Integer is its own `to_param`
-                    // (`shelf_path(Links.locale_for(user), 4)`).
-                    let needs_id = id_segment && passes_a_record(arg);
-                    if needs_id {
+                    if fills_id_segment(shape, i) && passes_a_record(arg) {
                         Expr::new(
                             arg.span,
                             ExprNode::Send {
@@ -3210,6 +3205,8 @@ fn rewrite_route_helpers_with(
 /// Whether a route-helper argument is taken for a record, by shape: an
 /// ivar, or a call on a capitalized constant (`Article.last`), that is
 /// not typed a scalar and is not already an `id` read.
+/// (A call answering a String or an Integer is its own `to_param`:
+/// `shelf_path(Links.locale_for(user), 4)`.)
 pub(crate) fn passes_a_record(arg: &Expr) -> bool {
     !types_to_a_scalar(arg)
         && match &*arg.node {
@@ -3550,7 +3547,7 @@ fn param_of(a: &Expr, own_to_param: &crate::det::HashSet<String>) -> Expr {
 }
 
 /// `a.<method>`, a no-argument read at `a`'s span.
-fn read_of(a: &Expr, method: &str) -> Expr {
+pub(crate) fn read_of(a: &Expr, method: &str) -> Expr {
     Expr::new(
         a.span,
         ExprNode::Send {

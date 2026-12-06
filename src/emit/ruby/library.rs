@@ -7394,7 +7394,6 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
     let route_helpers = route_helpers_of(app);
     let (helper_param_tys, helper_keyword_tys) = &route_helpers.types;
     let integer_columns = integer_columns(app);
-    let own_segments = crate::lower::routes::own_to_param_segments(app);
     let mut sig = RecordSignals {
         all_models: &all_models,
         slug_models: &slug_models,
@@ -7499,7 +7498,7 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
         .collect();
     for (lc, scope) in lcs.iter_mut().zip(scopes) {
         sig.own_methods = scope;
-        sig.own_segments = controller_classes.contains(lc.name.0.as_str()).then_some(&own_segments);
+        sig.own_segments = controller_classes.contains(lc.name.0.as_str()).then_some(&route_helpers.own_segments);
         sig.self_model = Some(lc.name.0.as_str().to_string())
             .filter(|n| all_models.contains(n));
         for m in &mut lc.methods {
@@ -7792,6 +7791,8 @@ struct RouteHelpers {
     names: crate::det::HashSet<Symbol>,
     /// The `RouteHelpers` helpers' parameter types.
     types: RouteHelperTypes,
+    /// `routes::own_to_param_segments`.
+    own_segments: crate::det::HashMap<String, Vec<bool>>,
 }
 
 fn build_route_helpers(app: &App) -> RouteHelpers {
@@ -7822,7 +7823,7 @@ fn build_route_helpers(app: &App) -> RouteHelpers {
                 .collect(),
         );
     }
-    RouteHelpers { names, types: (out, keywords) }
+    RouteHelpers { names, types: (out, keywords), own_segments: crate::lower::routes::own_to_param_segments(app) }
 }
 
 pub(crate) struct RecordSignals<'a> {
@@ -7896,24 +7897,17 @@ fn rewrite_route_params(expr: &mut Expr, sig: &RecordSignals<'_>) {
             declared.as_ref().and_then(|tys| tys.get(idx)),
             Some(crate::ty::Ty::Str)
         );
-        // A record no signal here names (`@record`, which a helper method
-        // the action calls assigns) at a segment its model fills with its
-        // own `to_param`. The controller lowering projects such an argument
-        // to `.id` at an id segment and leaves it whole at this one, so it
-        // takes `to_param`, which every record answers.
-        let own_segment = sig.own_segments.and_then(|t| t.get(helper.as_str())).and_then(|segs| segs.get(idx)) == Some(&true);
-        let resolved = arg_record_model(arg, sig);
-        if resolved.is_none() && own_segment && crate::lower::controller_to_library::rewrites::passes_a_record(arg) {
-            let record = std::mem::replace(arg, Expr::new(arg.span, ExprNode::Seq { exprs: vec![] }));
-            let mut to_param = Expr::new(
-                record.span,
-                ExprNode::Send { recv: Some(record), method: Symbol::from("to_param"), args: vec![], block: None, parenthesized: false },
-            );
-            to_param.ty = Some(crate::ty::Ty::Str);
-            *arg = to_param;
-            continue;
-        }
-        let Some(model) = resolved else {
+        let Some(model) = arg_record_model(arg, sig) else {
+            // A record no signal here names (`@record`, which a helper method
+            // the action calls assigns) at a segment its model fills with its
+            // own `to_param`. The controller lowering projects such an argument
+            // to `.id` at an id segment and leaves it whole at this one, so it
+            // takes `to_param`, which every record answers.
+            let own_segment = sig.own_segments.and_then(|t| t.get(helper.as_str())).is_some_and(|segs| segs.get(idx) == Some(&true));
+            if own_segment && crate::lower::controller_to_library::rewrites::passes_a_record(arg) {
+                *arg = crate::lower::typing::with_ty(crate::lower::controller_to_library::rewrites::read_of(arg, "to_param"), Ty::Str);
+                continue;
+            }
             // The record may ALREADY be projected: the view lowerer's
             // `rewrite_path_arg` turns a local record into `<local>.id`
             // long before this pass runs, so by here the argument is a
