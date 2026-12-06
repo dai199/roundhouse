@@ -438,7 +438,7 @@ pub fn lower_test_modules_with_inner_opts(
             // recognize, and both asserted a redirect to
             // `/rooms/#<Room:0x000000012339eda0>`.
             rewritten |= crate::lower::controller_to_library::rewrites::
-                project_route_helper_ids_in_place(&mut method.body, direct_helpers, &own_to_param);
+                project_route_helper_ids_in_place(&mut method.body, direct_helpers, &own_to_param, route_id_segments);
             // Inline assert_*/refute_* sends — replaces vacuous
             // Minitest dispatch with real `raise` so spinel's
             // assertion-correctness signal is non-fake. See

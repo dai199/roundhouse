@@ -158,3 +158,35 @@ fn a_strict_targets_tests_fill_the_segment_as_its_controllers_do() {
         }
     }
 }
+
+const FEATURED_TEST: &str = r#"require "test_helper"
+
+class FeaturedControllerTest < ActionDispatch::IntegrationTest
+  test "a helper naming no model fills the segment as its controller does" do
+    article = Article.create!(title: "Slugged", body: "A body long enough to save.")
+    get "/featured/#{article.id}/jump"
+    assert_redirected_to featured_url(article)
+  end
+end
+"#;
+
+/// A test's route helper sends a record `to_param` only where the segment table does, the table its controller reads:
+/// a helper whose route names no model (`as: :featured` on `PagesController`) keeps an id-shaped segment, so the
+/// controller redirects to the id, and the test, which typed the record and sent it `to_param`, expected another URL.
+/// Both take the id there, as upstream did; Rails would take `to_param`, a gap of the table's lookup.
+#[test]
+fn a_test_fills_a_segment_its_controller_fills_with_the_id() {
+    app()
+        .edit(
+            "config/routes.rb",
+            "  root \"articles#index\"\n",
+            "  root \"articles#index\"\n  get \"/featured/:id\" => \"pages#featured\", as: :featured\n  get \"/featured/:id/jump\" => \"pages#jump\"\n",
+        )
+        .write(
+            "app/controllers/pages_controller.rb",
+            "class PagesController < ApplicationController\n  def featured\n    render plain: Article.find(params.expect(:id)).title\n  end\n\n  def jump\n    @article = Article.find(params.expect(:id))\n    redirect_to featured_url(@article)\n  end\nend\n",
+        )
+        .write("test/controllers/featured_controller_test.rb", FEATURED_TEST)
+        .run_tests(&["test/controllers/featured_controller_test.rb"])
+        .assert_passes();
+}

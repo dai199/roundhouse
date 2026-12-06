@@ -3318,17 +3318,38 @@ fn params_option_value(arg: &Expr) -> Option<&Expr> {
 /// `direct` helpers: a block that receives its options hash as written
 /// (`options[:preview]`, where `"false"` would be truthy), so a scalar
 /// under one of their keys is left as it is.
-pub fn project_route_helper_ids(expr: &Expr, direct_helpers: &crate::det::HashSet<String>, own_to_param: &crate::det::HashSet<String>) -> Expr {
-    map_expr(expr, &|e: &Expr| project_route_helper_ids_node(e, direct_helpers, own_to_param))
+///
+/// A record whose model is in `own_to_param` sends `to_param` only at a
+/// segment `id_segments` (`routes::helper_id_segments`) marks not
+/// id-shaped: the controller's `rewrite_route_helpers` reads the same
+/// table, so a test's `assert_redirected_to` builds the URL its
+/// controller redirects to.
+pub fn project_route_helper_ids(
+    expr: &Expr,
+    direct_helpers: &crate::det::HashSet<String>,
+    own_to_param: &crate::det::HashSet<String>,
+    id_segments: &crate::det::HashMap<String, Vec<bool>>,
+) -> Expr {
+    map_expr(expr, &|e: &Expr| project_route_helper_ids_node(e, direct_helpers, own_to_param, id_segments))
 }
 
 /// In-place twin. Returns whether any argument was projected so the
 /// test lowerer can skip a follow-up typing pass.
-pub fn project_route_helper_ids_in_place(expr: &mut Expr, direct_helpers: &crate::det::HashSet<String>, own_to_param: &crate::det::HashSet<String>) -> bool {
-    map_expr_mut(expr, &|e: &Expr| project_route_helper_ids_node(e, direct_helpers, own_to_param))
+pub fn project_route_helper_ids_in_place(
+    expr: &mut Expr,
+    direct_helpers: &crate::det::HashSet<String>,
+    own_to_param: &crate::det::HashSet<String>,
+    id_segments: &crate::det::HashMap<String, Vec<bool>>,
+) -> bool {
+    map_expr_mut(expr, &|e: &Expr| project_route_helper_ids_node(e, direct_helpers, own_to_param, id_segments))
 }
 
-fn project_route_helper_ids_node(e: &Expr, direct_helpers: &crate::det::HashSet<String>, own_to_param: &crate::det::HashSet<String>) -> Option<Expr> {
+fn project_route_helper_ids_node(
+    e: &Expr,
+    direct_helpers: &crate::det::HashSet<String>,
+    own_to_param: &crate::det::HashSet<String>,
+    id_segments: &crate::det::HashMap<String, Vec<bool>>,
+) -> Option<Expr> {
     let ExprNode::Send { recv: Some(r), method, args, block, parenthesized } = &*e.node else {
         return None;
     };
@@ -3347,9 +3368,15 @@ fn project_route_helper_ids_node(e: &Expr, direct_helpers: &crate::det::HashSet<
     // A helper call nested in an argument (`next: inner_path(flag: true)`)
     // is projected first: the walk doesn't revisit a replacement, so once
     // this call is rebuilt the nested one would keep its own options.
+    // Read as `rewrite_route_helpers` reads it: a helper or position the table does not know is id-shaped.
+    let shape = id_segments.get(&method.as_str().strip_suffix("_url").map_or_else(|| method.to_string(), |stem| format!("{stem}_path")));
     let projected: Vec<Expr> = args
         .iter()
-        .map(|a| project_arg(&project_route_helper_ids(a, direct_helpers, own_to_param), direct, own_to_param))
+        .enumerate()
+        .map(|(i, a)| {
+            let id_segment = shape.map_or(true, |s| s.get(i).copied().unwrap_or(true));
+            project_arg(&project_route_helper_ids(a, direct_helpers, own_to_param, id_segments), direct, own_to_param, id_segment)
+        })
         .collect();
     Some(Expr::new(
         e.span,
@@ -3390,7 +3417,7 @@ fn types_to_a_scalar(arg: &Expr) -> bool {
 /// at all — campfire's `messages_controller_test` pages this way twice.
 ///
 /// Only the VALUES move. A key is a Symbol by construction.
-fn project_arg(a: &Expr, direct: bool, own_to_param: &crate::det::HashSet<String>) -> Expr {
+fn project_arg(a: &Expr, direct: bool, own_to_param: &crate::det::HashSet<String>, id_segment: bool) -> Expr {
     let query_text = |k: &Expr, v: &Expr| !direct && query_text_in_slot(k, v);
     if let ExprNode::Hash { entries, kwargs } = &*a.node {
         if entries.iter().any(|(k, v)| records_a_model(v) || query_text(k, v)) {
@@ -3423,7 +3450,7 @@ fn project_arg(a: &Expr, direct: bool, own_to_param: &crate::det::HashSet<String
     // A `direct` helper's block is given the record itself; its own
     // `route_for` takes the id where a segment wants one.
     if records_a_model(a) && !direct {
-        return param_of(a, own_to_param);
+        return if id_segment { read_of(a, "id") } else { param_of(a, own_to_param) };
     }
     a.clone()
 }

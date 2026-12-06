@@ -191,7 +191,7 @@ pub fn lower_jbuilder_to_library_classes(
             // the follow-up type when the projection is a no-op — the
             // cloning entry re-walked every jbuilder body twice.
             if crate::lower::controller_to_library::rewrites::
-                project_route_helper_ids_in_place(&mut method.body, &direct_helpers, &own_to_param)
+                project_route_helper_ids_in_place(&mut method.body, &direct_helpers, &own_to_param, &Default::default())
             {
                 crate::lower::typing::type_method_body(method, &classes, &empty_ivars);
             }
