@@ -109,7 +109,9 @@ pub fn lower_jbuilder_to_library_classes(
 ) -> Vec<LibraryClass> {
     let partials = std::rc::Rc::new(partial_params(app));
     let direct_helpers = crate::lower::routes::direct_helper_names(app);
-    let own_to_param = std::rc::Rc::new(crate::lower::routes::own_to_param_models(&app.models));
+    // None: no strict target's controller fills a segment with a model's own `to_param` (only the Ruby family's
+    // gets the segment table), so its views keep the id that controller redirects to.
+    let own_to_param = std::rc::Rc::new(crate::det::HashSet::default());
     let mut lcs: Vec<LibraryClass> = views
         .iter()
         .filter(|v| v.jbuilder && !v.analysis_only)

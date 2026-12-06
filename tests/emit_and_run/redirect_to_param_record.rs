@@ -126,3 +126,35 @@ fn a_helper_on_another_controller_takes_to_param() {
         .run_tests(&["test/controllers/elsewhere_controller_test.rb"])
         .assert_passes();
 }
+
+/// Every emitted file under `dir` whose path names a test, with its text.
+fn test_files(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).expect("readdir").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            test_files(&path, out);
+        } else if path.to_string_lossy().contains("test") && !path.to_string_lossy().ends_with(".map") {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                out.push((path.display().to_string(), text));
+            }
+        }
+    }
+}
+
+/// Only the Ruby family's controllers fill a segment with the record's `to_param` (only they get the segment
+/// table); a strict target's controller fills it with the id, so its tests must too, or the stock
+/// `assert_redirected_to article_url(@article)` expects a URL its controller never redirects to.
+#[test]
+fn a_strict_targets_tests_fill_the_segment_as_its_controllers_do() {
+    for target in [roundhouse::project::BuildTarget::Typescript, roundhouse::project::BuildTarget::Python] {
+        let (emitted, errors) = app().emit(target);
+        assert!(errors.is_empty(), "{target:?}: {errors:#?}");
+        let mut tests = Vec::new();
+        test_files(&emitted, &mut tests);
+        let helpers: Vec<&(String, String)> = tests.iter().filter(|(_, text)| text.contains("article_path")).collect();
+        assert!(!helpers.is_empty(), "{target:?}: no emitted test calls `article_path`");
+        for (path, text) in helpers {
+            assert!(!text.contains("to_param"), "{target:?}: {path} sends `to_param` where its controller sends `id`:\n{text}");
+        }
+    }
+}
