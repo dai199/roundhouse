@@ -7361,7 +7361,7 @@ pub(crate) fn apply_duration_lowering(lcs: &mut [LibraryClass], app: &App) {
 pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
     let all_models: crate::det::HashSet<String> =
         app.models.iter().map(|m| m.name.0.as_str().to_string()).collect();
-    let slug_models = models_overriding_to_param(app);
+    let slug_models = crate::lower::routes::own_to_param_models(&app.models);
     let assoc_targets = singular_association_targets(app);
     let owned_assocs = owned_singular_associations(app);
     let collection_targets = collection_association_targets(app);
@@ -7635,18 +7635,6 @@ fn record_answering_class_methods(app: &App) -> crate::det::HashMap<String, Stri
         out.remove(&k);
     }
     out
-}
-
-/// Model names (`Tag`, `User`) whose class defines its own `to_param`.
-fn models_overriding_to_param(app: &App) -> crate::det::HashSet<String> {
-    app.models
-        .iter()
-        .filter(|m| {
-            m.body.iter().any(|item| matches!(item, crate::dialect::ModelBodyItem::Method { method, .. }
-                if method.name.as_str() == "to_param"))
-        })
-        .map(|m| m.name.0.as_str().to_string())
-        .collect()
 }
 
 /// `(model, column)` for each integer column of a model's table: what
