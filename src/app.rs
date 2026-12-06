@@ -112,7 +112,7 @@ pub struct App {
     pub pins_unresolved_params: bool,
     /// `lower::ractor_shareable` rewrote `Ractor.make_shareable` and
     /// `&Ractor.shareable_proc` for a target without `Ractor`, so the
-    /// analysis reports one it missed. Set by `session::analyze_and_lower_for`.
+    /// analysis reports one it missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ractor_lowered: bool,
     /// Framework calls still use their lowered ABI; native argument

@@ -14,22 +14,21 @@ use crate::expr::{Expr, ExprNode};
 use crate::ident::Symbol;
 
 pub fn lower(app: &mut App) {
-    super::for_each_hook_body(app, &mut rewrite);
     super::for_each_emit_body(app, &mut rewrite);
-    super::for_each_test_body(app, &mut rewrite);
+    app.ractor_lowered = true;
 }
 
 fn rewrite(e: &mut Expr) {
     e.node.for_each_child_mut(&mut rewrite);
-    if let Some(value) = crate::expr::ractor_make_shareable_value(e) {
-        let value = value.clone();
+    if crate::expr::ractor_make_shareable_value(e).is_some() {
+        let ExprNode::Send { args, .. } = &mut *e.node else { unreachable!() };
+        let value = args.pop().expect("one argument");
         *e.node = ExprNode::Send { recv: Some(value), method: Symbol::from("freeze"), args: Vec::new(), block: None, parenthesized: false };
-        return;
-    }
-    if let ExprNode::Send { method, block: Some(block), .. } = &mut *e.node
+    } else if let ExprNode::Send { method, block: Some(block), .. } = &mut *e.node
         && method.as_str() == "define_method"
-        && let Some(lambda) = crate::expr::ractor_shareable_proc_block(block)
+        && crate::expr::ractor_shareable_proc_block(block).is_some()
+        && let ExprNode::Send { block: inner, .. } = &mut *block.node
     {
-        *block = lambda.clone();
+        *block = inner.take().expect("a literal block");
     }
 }
