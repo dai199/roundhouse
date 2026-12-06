@@ -964,80 +964,167 @@ module ActiveSupport
   # (`lower::symbolize_keys`): every String key interned, through nested
   # Hashes and Arrays. Rails asks `key.to_sym rescue key`; a String or a
   # Symbol is what answers `to_sym`, and any other key stays.
+  # Its own walk, as `deep_stringify_keys`'s, not `deep_transform_keys`
+  # with a block: a block forwarded down a recursive walk costs Spinel's
+  # analysis far more than the walk itself.
   def self.deep_symbolize_keys(hash)
-    ActiveSupport.deep_transform_keys(hash) do |key|
-      if key.is_a?(String)
-        key.to_sym
-      else
-        key
-      end
+    out = {}
+    hash.each do |key, value|
+      converted = if key.is_a?(String)
+                    key.to_sym
+                  else
+                    key
+                  end
+      out[converted] = ActiveSupport.deep_symbolize_keys_value(value)
+    end
+    out
+  end
+
+  def self.deep_symbolize_keys_value(value)
+    if value.is_a?(Hash)
+      ActiveSupport.deep_symbolize_keys(value)
+    elsif value.is_a?(Array)
+      value.map { |item| ActiveSupport.deep_symbolize_keys_value(item) }
+    else
+      value
     end
   end
 
   # AS `Hash#deep_transform_values` and `deep_transform_values!`
   # (core_ext/hash/deep_transform_values.rb), and `deep_transform_keys`
-  # and `deep_transform_keys!` (core_ext/hash/keys.rb), Rails 8.1: the
-  # same walk as Rails' private `_deep_transform_*_in_object` helpers.
-  # They are Hash reopens no compiled runtime can host, so
+  # and `deep_transform_keys!` (core_ext/hash/keys.rb), Rails 8.1. They
+  # are Hash reopens no compiled runtime can host, so
   # `lower::symbolize_keys` passes the receiver as the first argument
   # and keeps the block.
   #
   # The values walk yields every value that is neither a Hash nor an
-  # Array, through Arrays as well as Hashes. The non-bang forms build
+  # Array, through Arrays as well as Hashes; the keys walk yields each
+  # Hash key before the keys nested under it. The non-bang forms build
   # new containers and leave the receiver as it was; the bang forms
   # change each Hash and Array in place and answer the receiver itself.
-  def self.deep_transform_values(object, &block)
-    if object.is_a?(Hash)
-      object.transform_values { |value| ActiveSupport.deep_transform_values(value, &block) }
-    elsif object.is_a?(Array)
-      object.map { |item| ActiveSupport.deep_transform_values(item, &block) }
-    else
-      block.call(object)
+  #
+  # Not Rails' recursive walk with `&block` forwarded at every level:
+  # a block forwarded down a recursive walk costs Spinel's analysis far
+  # more than the walk. A block-free walk lists the places to change, in
+  # the order Rails reaches them, and one loop calls the block on each;
+  # no block is forwarded at all.
+  def self.deep_transform_values(hash, &block)
+    out = ActiveSupport.deep_containers_copy(hash)
+    containers = []
+    places = []
+    ActiveSupport.deep_value_places(out, containers, places)
+    i = 0
+    while i < containers.length
+      container = containers[i]
+      place = places[i]
+      container[place] = block.call(container[place])
+      i += 1
     end
+    out
   end
 
-  def self.deep_transform_values!(object, &block)
-    if object.is_a?(Hash)
-      # Rails' `transform_values!`: each value replaced under its own key, in order.
-      object.keys.each { |key| object[key] = ActiveSupport.deep_transform_values!(object[key], &block) }
-      object
-    elsif object.is_a?(Array)
-      object.map! { |item| ActiveSupport.deep_transform_values!(item, &block) }
-    else
-      block.call(object)
+  def self.deep_transform_values!(hash, &block)
+    containers = []
+    places = []
+    ActiveSupport.deep_value_places(hash, containers, places)
+    i = 0
+    while i < containers.length
+      container = containers[i]
+      place = places[i]
+      container[place] = block.call(container[place])
+      i += 1
     end
+    hash
   end
 
-  # The keys walk yields each Hash key before it walks the value under
-  # that key, as Rails does (`result[yield(key)] = walk(value)`).
-  def self.deep_transform_keys(object, &block)
-    if object.is_a?(Hash)
+  # Each key is taken out and put back under the block's answer, as
+  # Rails' bang form does (`object[yield(key)] = object.delete(key)`);
+  # the non-bang form does the same to a copy.
+  def self.deep_transform_keys(hash, &block)
+    out = ActiveSupport.deep_containers_copy(hash)
+    containers = []
+    places = []
+    ActiveSupport.deep_key_places(out, containers, places)
+    i = 0
+    while i < containers.length
+      container = containers[i]
+      key = places[i]
+      value = container.delete(key)
+      container[block.call(key)] = value
+      i += 1
+    end
+    out
+  end
+
+  def self.deep_transform_keys!(hash, &block)
+    containers = []
+    places = []
+    ActiveSupport.deep_key_places(hash, containers, places)
+    i = 0
+    while i < containers.length
+      container = containers[i]
+      key = places[i]
+      value = container.delete(key)
+      container[block.call(key)] = value
+      i += 1
+    end
+    hash
+  end
+
+  # A new Hash or Array for every one nested in `value`; other values are shared.
+  def self.deep_containers_copy(value)
+    if value.is_a?(Hash)
       out = {}
-      object.each do |key, value|
-        converted = block.call(key)
-        out[converted] = ActiveSupport.deep_transform_keys(value, &block)
-      end
+      value.each { |key, item| out[key] = ActiveSupport.deep_containers_copy(item) }
       out
-    elsif object.is_a?(Array)
-      object.map { |item| ActiveSupport.deep_transform_keys(item, &block) }
+    elsif value.is_a?(Array)
+      value.map { |item| ActiveSupport.deep_containers_copy(item) }
     else
-      object
+      value
     end
   end
 
-  def self.deep_transform_keys!(object, &block)
-    if object.is_a?(Hash)
-      object.keys.each do |key|
-        value = object.delete(key)
-        converted = block.call(key)
-        object[converted] = ActiveSupport.deep_transform_keys!(value, &block)
+  # Where each leaf value sits (its Hash and key, or its Array and
+  # index), depth first.
+  def self.deep_value_places(value, containers, places)
+    if value.is_a?(Hash)
+      value.keys.each do |key|
+        item = value[key]
+        if item.is_a?(Hash) || item.is_a?(Array)
+          ActiveSupport.deep_value_places(item, containers, places)
+        else
+          containers << value
+          places << key
+        end
       end
-      object
-    elsif object.is_a?(Array)
-      object.map! { |item| ActiveSupport.deep_transform_keys!(item, &block) }
-    else
-      object
+    elsif value.is_a?(Array)
+      i = 0
+      while i < value.length
+        item = value[i]
+        if item.is_a?(Hash) || item.is_a?(Array)
+          ActiveSupport.deep_value_places(item, containers, places)
+        else
+          containers << value
+          places << i
+        end
+        i += 1
+      end
     end
+    nil
+  end
+
+  # Each Hash key and the Hash it is in, a key before those nested under it.
+  def self.deep_key_places(value, containers, places)
+    if value.is_a?(Hash)
+      value.keys.each do |key|
+        containers << value
+        places << key
+        ActiveSupport.deep_key_places(value[key], containers, places)
+      end
+    elsif value.is_a?(Array)
+      value.each { |item| ActiveSupport.deep_key_places(item, containers, places) }
+    end
+    nil
   end
 
   # Not `stringify_keys`: Rails' indifferent hash converts only a Symbol key, and its Hash and Array values all the way down.

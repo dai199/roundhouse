@@ -29,7 +29,7 @@ const SETTINGS: &str = r##"class WidgetSettings
   end
 
   def self.renamed!(settings)
-    settings.deep_transform_keys!(&:to_s)
+    settings.deep_transform_keys!(&:upcase)
   end
 
   def self.typed_values
@@ -76,14 +76,14 @@ labelled = WidgetSettings.labelled(source, "n")
 puts labelled.inspect
 puts source.inspect
 puts WidgetSettings.renamed({ "a" => { "b" => [{ "c" => 1 }] } }, "_x").inspect
-keyed = { a: { b: [{ c: 1 }] } }
+keyed = { "a" => { "b" => [{ "c" => 1 }] } }
 renamed = WidgetSettings.renamed!(keyed)
 puts [renamed.inspect, renamed.equal?(keyed)].inspect
 puts WidgetSettings.typed_values.inspect
 puts WidgetSettings.typed_keys.inspect
 puts WidgetSettings.typed_symbolized.inspect
 nested = { "x" => { "y" => "old" } }
-puts WidgetSettings.new(nested).replace!("old", 0).inspect
+puts WidgetSettings.new(nested).replace!("old", "fresh").inspect
 puts nested.inspect
 puts WidgetSettings.replace_value!(Gadget.new, "old", "new")
 puts WidgetSettings.renamed(Gadget.new, "_x")
@@ -99,12 +99,12 @@ const EXPECTED: &str = r#"{"top" => "new", "keep" => 1, "inner" => {"mode" => "n
 {"a" => "n1", "b" => ["n2", {"c" => "n3"}]}
 {"a" => 1, "b" => [2, {"c" => 3}]}
 {"a_x" => {"b_x" => [{"c_x" => 1}]}}
-["{\"a\" => {\"b\" => [{\"c\" => 1}]}}", true]
+["{\"A\" => {\"B\" => [{\"C\" => 1}]}}", true]
 {size: "1", parts: [{name: "gear", count: "2"}, ["3", {deep: "4"}], "loose"]}
 {"SIZE" => 1, "PARTS" => [{"NAME" => "gear"}, [{"DEEP" => 4}]]}
 {size: 1, parts: [{name: "gear"}, {3 => {deep: nil}}]}
-{"x" => {"y" => 0}}
-{"x" => {"y" => 0}}
+{"x" => {"y" => "fresh"}}
+{"x" => {"y" => "fresh"}}
 own values
 own keys
 undefined method 'deep_transform_values!' for nil

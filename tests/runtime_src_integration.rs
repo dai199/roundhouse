@@ -1450,7 +1450,12 @@ fn every_runtime_method_body_concretely_typed() {
     // forms and deep_symbolize_keys walk any value nested in a Hash, so
     // each reads its untyped argument and its block's answer (+43 in
     // active_support_ext.rb); other files are unchanged.
-    const CEILING: usize = 1084;
+    // MEASURED 1103 on block-free deep transforms (1084): the walks list
+    // the places to change with a plain recursive walk and call the block
+    // in one loop, so Spinel never analyses a block forwarded down a
+    // recursion; deep_symbolize_keys has its own walk. The lists and the
+    // copy read untyped values (+19 in active_support_ext.rb).
+    const CEILING: usize = 1103;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
