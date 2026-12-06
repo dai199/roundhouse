@@ -1714,6 +1714,11 @@ pub(crate) fn for_each_forwarding_root_ref(app: &crate::App, f: &mut impl FnMut(
 /// roots: a rewrite that sees only one of them leaves the other copy to emit.
 pub(crate) fn for_each_emit_body(app: &mut crate::App, f: &mut impl FnMut(&mut crate::expr::Expr)) {
     for_each_forwarding_body(app, f);
+    for_each_non_forwarding_body(app, f);
+}
+
+/// Mutable twin of [`for_each_non_forwarding_body_ref`].
+fn for_each_non_forwarding_body(app: &mut crate::App, f: &mut impl FnMut(&mut crate::expr::Expr)) {
     for model in &mut app.models {
         for item in &mut model.body {
             if let crate::dialect::ModelBodyItem::Association { assoc, .. } = item {
