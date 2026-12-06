@@ -2900,8 +2900,9 @@ fn rewrite_location_in_kwargs(arg: &Expr, route_helpers: &crate::det::HashMap<St
 
 /// `RouteHelpers.<ivar_name>_path(@<ivar_name>.id)` — the explicit form
 /// that replaces Rails' polymorphic `redirect_to @x`. A model with its
-/// own `to_param` passes the record whole (`helper_id_segments` marks its
-/// segment), which the route-param projection sends `to_param`.
+/// own `to_param` passes the record whole
+/// (`ruby_family_helper_id_segments` marks its segment), which the
+/// route-param projection sends `to_param`.
 fn polymorphic_path(ivar_name: &Symbol, span: Span, route_helpers: &crate::det::HashMap<String, Vec<bool>>) -> Expr {
     let helper_name = format!("{}_path", ivar_name.as_str());
     let record = ivar(ivar_name.as_str(), span);
@@ -3320,8 +3321,8 @@ fn params_option_value(arg: &Expr) -> Option<&Expr> {
 /// under one of their keys is left as it is.
 ///
 /// A record whose model is in `own_to_param` sends `to_param` only at a
-/// segment `id_segments` (`routes::helper_id_segments`) marks not
-/// id-shaped: the controller's `rewrite_route_helpers` reads the same
+/// segment `id_segments` (`routes::ruby_family_helper_id_segments`)
+/// marks not id-shaped: the controller's `rewrite_route_helpers` reads the same
 /// table, so a test's `assert_redirected_to` builds the URL its
 /// controller redirects to.
 pub fn project_route_helper_ids(

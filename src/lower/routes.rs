@@ -309,21 +309,21 @@ pub fn standard_resource_actions() -> &'static [(&'static str, HttpMethod, &'sta
 /// `as_name` (a resources index and create), the first wins — they
 /// describe the same path template.
 ///
-/// A segment whose model defines its own `to_param` is not id-shaped:
-/// Rails fills it with that `to_param` (`redirect_to @article` is
-/// `/articles/1-hello` under `to_param :title`), so the record goes in
-/// whole and the route-param projection sends it `to_param`. `id`
-/// names one of the route's [`id_models`], `<x>_id` model `X`. Only the
-/// Ruby family's controllers read this; a strict target's fill every
-/// segment with the id, so its tests read [`strict_helper_id_segments`].
+/// By shape alone, as a strict target's controller fills the segments:
+/// every `id` / `<x>_id` takes the id, whatever `to_param` its model
+/// defines. The Ruby family reads [`ruby_family_helper_id_segments`].
 pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
-    segments(app, &own_to_param_models(&app.models))
+    segments(app, &crate::det::HashSet::default())
 }
 
-/// [`helper_id_segments`] by shape alone, as a strict target's controller fills them: every `id` / `<x>_id` takes
-/// the id, whatever `to_param` its model defines.
-pub fn strict_helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
-    segments(app, &crate::det::HashSet::default())
+/// [`helper_id_segments`] as the Ruby family fills them: a segment
+/// whose model defines its own `to_param` is not id-shaped. Rails
+/// fills it with that `to_param` (`redirect_to @article` is
+/// `/articles/1-hello` under `to_param :title`), so the record goes in
+/// whole and the route-param projection sends it `to_param`. `id`
+/// names one of the route's [`id_models`], `<x>_id` model `X`.
+pub fn ruby_family_helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
+    segments(app, &own_to_param_models(&app.models))
 }
 
 fn segments(app: &App, models: &crate::det::HashSet<String>) -> crate::det::HashMap<String, Vec<bool>> {

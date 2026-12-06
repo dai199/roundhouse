@@ -278,7 +278,7 @@ pub struct LowerControllerOptions<'a> {
     /// Whether to synthesize the full format-dispatch breadth.
     pub format_breadth: FormatBreadth,
     /// Per route helper, which positional segments are id-shaped —
-    /// `crate::lower::routes::helper_id_segments`. Empty (the default)
+    /// `crate::lower::routes::ruby_family_helper_id_segments`. Empty (the default)
     /// means the record→`.id` projection stays purely shape-directed,
     /// which is what it was before the table existed.
     pub route_id_segments: Option<&'a crate::det::HashMap<String, Vec<bool>>>,

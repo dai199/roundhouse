@@ -704,7 +704,7 @@ fn lower_controllers_for_spinel(app: &App, format_breadth: FormatBreadth, param_
     for r in crate::lower::routes::flatten_routes_reachable(app) {
         routed.entry(r.controller).or_default().insert(r.action);
     }
-    let route_ids = crate::lower::routes::helper_id_segments(app);
+    let route_ids = crate::lower::routes::ruby_family_helper_id_segments(app);
     crate::lower::lower_controllers_with_arel_views_assocs_and_routes(
         &app.controllers,
         model_extras,
@@ -1284,7 +1284,7 @@ pub(crate) fn emit_spinel_with_param_binds(app: &App, param_binds: bool) -> Vec<
             &app.fixtures,
             &app.models,
             fixture_extras,
-            &crate::lower::routes::helper_id_segments(app),
+            &crate::lower::routes::ruby_family_helper_id_segments(app),
             &crate::lower::routes::direct_helper_names(app),
             true,
         );
