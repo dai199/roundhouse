@@ -159,6 +159,58 @@ fn a_strict_targets_tests_fill_the_segment_as_its_controllers_do() {
     }
 }
 
+const HELPER_IVAR_TEST: &str = r#"require "test_helper"
+
+class HelperIvarsControllerTest < ActionDispatch::IntegrationTest
+  def load_article
+    @article = articles(:one)
+  end
+
+  test "an ivar a helper method assigns fills the segment" do
+    load_article
+    patch article_url(@article), params: { article: { title: "Renamed" } }
+    assert_redirected_to article_url(@article)
+  end
+end
+"#;
+
+/// A strict target's controller fills `:id` with the id whatever the record's model, so its tests' route helpers
+/// take the id too, an ivar a test helper method assigns included: nothing types that ivar, so once the segment
+/// table marked the segment `to_param`-shaped the record reached `article_path` whole.
+#[test]
+fn a_strict_targets_untyped_test_record_fills_the_segment_with_its_id() {
+    for target in [roundhouse::project::BuildTarget::Typescript, roundhouse::project::BuildTarget::Python] {
+        let (emitted, errors) = app().write("test/controllers/helper_ivars_controller_test.rb", HELPER_IVAR_TEST).emit(target);
+        assert!(errors.is_empty(), "{target:?}: {errors:#?}");
+        let mut tests = Vec::new();
+        test_files(&emitted, &mut tests);
+        let (path, text) = tests
+            .iter()
+            .find(|(path, _)| path.contains("helper_ivars_controller"))
+            .unwrap_or_else(|| panic!("{target:?}: no emitted helper-ivars test in {:?}", tests.iter().map(|(p, _)| p).collect::<Vec<_>>()));
+        let args: Vec<&str> = text
+            .match_indices("article_path(")
+            .filter(|(at, _)| !text[..*at].ends_with('_'))
+            .map(|(at, m)| {
+                let rest = &text[at + m.len()..];
+                let mut depth = 0;
+                let end = rest
+                    .char_indices()
+                    .find(|&(_, c)| {
+                        depth += match c { '(' => 1, ')' => -1, _ => 0 };
+                        depth < 0
+                    })
+                    .map_or(rest.len(), |(i, _)| i);
+                &rest[..end]
+            })
+            .collect();
+        assert_eq!(args.len(), 2, "{target:?}: {path} calls `article_path` twice:\n{text}");
+        for arg in args {
+            assert!(arg.ends_with(".id"), "{target:?}: {path} passes `article_path({arg})`, not the id:\n{text}");
+        }
+    }
+}
+
 const ADMIN_TEST: &str = r#"require "test_helper"
 
 class AdminArticlesControllerTest < ActionDispatch::IntegrationTest

@@ -421,7 +421,7 @@ fn lower_all(app: &roundhouse::App) -> Vec<LibraryClass> {
             &app.fixtures,
             &app.models,
             test_extras,
-            &roundhouse::lower::routes::helper_id_segments(app),
+            &roundhouse::lower::routes::strict_helper_id_segments(app),
             &roundhouse::lower::routes::direct_helper_names(app),
         )
     });

@@ -313,9 +313,20 @@ pub fn standard_resource_actions() -> &'static [(&'static str, HttpMethod, &'sta
 /// Rails fills it with that `to_param` (`redirect_to @article` is
 /// `/articles/1-hello` under `to_param :title`), so the record goes in
 /// whole and the route-param projection sends it `to_param`. `id`
-/// names one of the route's [`id_models`], `<x>_id` model `X`.
+/// names one of the route's [`id_models`], `<x>_id` model `X`. Only the
+/// Ruby family's controllers read this; a strict target's fill every
+/// segment with the id, so its tests read [`strict_helper_id_segments`].
 pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
-    let models = own_to_param_models(&app.models);
+    segments(app, &own_to_param_models(&app.models))
+}
+
+/// [`helper_id_segments`] by shape alone, as a strict target's controller fills them: every `id` / `<x>_id` takes
+/// the id, whatever `to_param` its model defines.
+pub fn strict_helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
+    segments(app, &crate::det::HashSet::default())
+}
+
+fn segments(app: &App, models: &crate::det::HashSet<String>) -> crate::det::HashMap<String, Vec<bool>> {
     let own_to_param = |resource: &str| models.contains(&naming::camelize(resource));
     let mut out: crate::det::HashMap<String, Vec<bool>> = crate::det::HashMap::default();
     for r in flatten_routes_for_helpers(app) {
