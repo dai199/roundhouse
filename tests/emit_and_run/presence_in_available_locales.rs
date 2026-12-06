@@ -106,3 +106,54 @@ fn the_available_locales_set_read_alone_is_still_refused() {
         .check_errors();
     assert!(errors.iter().any(|e| e.contains("no known method `available_locales_set`")), "{errors:?}");
 }
+
+/// The check in a source test: its body, a helper's default and a constant of the test class each lower as an app
+/// method's would. Read in a test root the lowering skipped, `I18n.config.available_locales_set` is emitted as a call
+/// to `I18n::Config#available_locales_set`, which has no runtime.
+const LOCALE_TEST: &str = r#"require "test_helper"
+
+class LocalePresenceTest < ActiveSupport::TestCase
+  PICKED = "ja".presence_in(I18n.config.available_locales_set)
+
+  test "a locale in the available set is itself, any other nil" do
+    assert_equal "en", "en".presence_in(I18n.config.available_locales_set)
+    assert_equal :ja, :ja.presence_in(I18n.config.available_locales_set)
+    assert_nil "de".presence_in(I18n.config.available_locales_set)
+    assert_equal "ja", PICKED
+    assert_equal "en", allowed("en")
+    assert_equal "ja", allowed("de")
+  end
+
+  test "a literal String or Symbol list is grounded as in an app body" do
+    assert_equal "b", "b".presence_in(%w[a b])
+    assert_nil "c".presence_in(%w[a b])
+    assert_equal :b, :b.presence_in(%i[a b])
+    assert_nil :c.presence_in(%i[a b])
+  end
+
+  private
+
+  def allowed(value, fallback = "ja".presence_in(I18n.config.available_locales_set))
+    value.presence_in(I18n.config.available_locales_set) || fallback
+  end
+end
+"#;
+
+#[test]
+fn a_source_test_takes_the_available_locales_check() {
+    let run = app().write("test/models/locale_presence_test.rb", LOCALE_TEST).run_test("test/models/locale_presence_test.rb");
+    run.assert_passes();
+    assert!(run.stdout.contains("2 tests passed"), "{}", run.stdout);
+}
+
+/// A test's own diagnostics are not reported, so nothing refuses a list there that the runtime cannot answer. One
+/// inference cannot prove a String or Symbol Array stays the raw call, which fails when it runs, rather than
+/// `ActiveSupport.presence_in`, which would answer nil where Rails answers the value.
+#[test]
+fn a_source_test_keeps_an_unproven_list_as_written() {
+    let test = "require \"test_helper\"\n\nclass UnprovenPresenceTest < ActiveSupport::TestCase\n  test \"unproven\" do\n    assert_equal 2, 2.presence_in([1, 2])\n  end\nend\n";
+    let (emitted, errors) = app().write("test/models/unproven_presence_test.rb", test).emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let emitted = std::fs::read_to_string(emitted.join("test/models/unproven_presence_test.rb")).unwrap();
+    assert!(emitted.contains("2.presence_in([1, 2])"), "{emitted}");
+}

@@ -55,6 +55,11 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
         let site = (None, &fold);
         walk_postorder(body, &mut |e| rewrite_test_node(e, &site));
     });
+    // Every root of a test, as the hook walk reaches every root of an app class: a constant and a helper's default
+    // too, which `for_each_test_body` leaves out.
+    for tm in &mut app.test_modules {
+        super::for_each_test_module_body(tm, &mut |body| walk_postorder(body, &mut super::presence_in::rewrite_test_node));
+    }
 }
 
 /// Independent rewrites that must observe ingested (or already

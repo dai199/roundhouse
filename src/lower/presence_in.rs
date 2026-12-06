@@ -34,11 +34,19 @@ pub fn apply_presence_in_grounding(app: &mut App) {
     for view in &mut app.views {
         rewrite(&mut view.body);
     }
+    for tm in &mut app.test_modules {
+        super::for_each_test_module_body(tm, &mut rewrite_test);
+    }
 }
 
 fn rewrite(expr: &mut Expr) {
     expr.node.for_each_child_mut(&mut rewrite);
     rewrite_node(expr);
+}
+
+fn rewrite_test(expr: &mut Expr) {
+    expr.node.for_each_child_mut(&mut rewrite_test);
+    rewrite_test_node(expr);
 }
 
 /// `I18n.config.available_locales_set`: the gem's Set of each available
@@ -53,6 +61,23 @@ pub(crate) fn is_available_locales_set(expr: &Expr) -> bool {
         && reader.as_str() == "config"
         && reader_args.is_empty()
         && matches!(&*i18n.node, ExprNode::Const { path } if path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).eq(["I18n"]))
+}
+
+/// [`rewrite_node`] for a test's roots. A test's own diagnostics are not
+/// reported (`analyze::diagnostics::unresolved_test_constants` is the
+/// narrow exception), so nothing refuses a list there the runtime cannot
+/// answer: `2.presence_in([1, 2])` rewritten would answer nil where Rails
+/// answers 2. Only the lists the analyzer grounds in an app body are
+/// rewritten (a String or Symbol Array, the available-locales set); any
+/// other stays the raw call, which fails when it runs instead.
+pub(crate) fn rewrite_test_node(expr: &mut Expr) {
+    if let ExprNode::Send { args, .. } = &*expr.node
+        && let [list] = args.as_slice()
+        && (is_available_locales_set(list)
+            || matches!(&list.ty, Some(crate::ty::Ty::Array { elem }) if matches!(**elem, crate::ty::Ty::Str | crate::ty::Ty::Sym)))
+    {
+        rewrite_node(expr);
+    }
 }
 
 pub(crate) fn rewrite_node(expr: &mut Expr) {
