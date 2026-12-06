@@ -101,7 +101,7 @@ fn an_accessor_the_macro_also_defines_is_reported() {
 #[test]
 fn a_captured_local_reassigned_after_is_reported() {
     let errors = app()
-        .edit("app/components/base_component.rb", "    define_method(:\"#{name}?\") { instance_variable_get(ivar).present? }\n  end\n\n  def self.renders_many", "    define_method(:\"#{name}?\") { instance_variable_get(ivar).present? }\n    ivar = :@content\n  end\n\n  def self.renders_many")
+        .edit("app/components/base_component.rb", "  end\n\n  def self.renders_many", "    ivar = :@content\n  end\n\n  def self.renders_many")
         .check_errors();
     assert!(errors.iter().any(|e| e.contains("`renders_one` defines methods this call does not expand (it reassigns `ivar` after a defined method captured it)")), "{errors:#?}");
 }
