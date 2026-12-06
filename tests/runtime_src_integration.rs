@@ -1440,7 +1440,12 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1040 on `Relation#reject` (1039): the block's answer it
     // tests is the caller's, untyped as `filter`'s and `filter_map`'s are
     // (+1 in active_record/relation.rb, #2466).
-    const CEILING: usize = 1040;
+    // MEASURED 1041 on `Previewer#open_tempfile` without Tempfile (1040): the
+    // File it opens is untyped, as the tempfile port's is (no runtime
+    // signature names File), and it is read for the yield and the close
+    // where `Tempfile.create`'s block parameter was read once (+1 in
+    // active_storage.rb). The ceiling is the measure.
+    const CEILING: usize = 1041;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
