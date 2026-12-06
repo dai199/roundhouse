@@ -21421,6 +21421,8 @@ mod module_reflection;
 mod gem_class_eval_mixins;
 #[path = "emit_and_run/hash_subclass_include.rs"]
 mod hash_subclass_include;
+#[path = "emit_and_run/hydration_defaults.rs"]
+mod hydration_defaults;
 #[path = "emit_and_run/module_query_class_unions.rs"]
 mod module_query_class_unions;
 #[path = "emit_and_run/guarded_declarations.rs"]
