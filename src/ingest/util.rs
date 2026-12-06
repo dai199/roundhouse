@@ -911,6 +911,19 @@ pub(super) fn make_shareable_value<'pr>(node: &Node<'pr>) -> Option<Node<'pr>> {
     (args.next().is_none() && value.as_keyword_hash_node().is_none() && value.as_splat_node().is_none()).then_some(value)
 }
 
+/// The literal block of `&Ractor.shareable_proc { … }` in block position.
+/// Passed to `define_method`, it defines the method that block defines
+/// (`define_method(name) { … }`): the method's self is its receiver
+/// either way, and what the wrapper adds is a check at definition that
+/// a program which runs has passed.
+pub(super) fn shareable_proc_block<'pr>(node: &Node<'pr>) -> Option<ruby_prism::BlockNode<'pr>> {
+    let call = node.as_block_argument_node()?.expression()?.as_call_node()?;
+    if !ractor_call(&call, "shareable_proc") || call.arguments().is_some() {
+        return None;
+    }
+    call.block()?.as_block_node()
+}
+
 /// The leading `::` belongs to the innermost path node in `::A::B`.
 pub(super) fn constant_path_is_rooted(p: &ruby_prism::ConstantPathNode<'_>) -> bool {
     match p.parent() {

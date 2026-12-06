@@ -4,8 +4,11 @@
 //! `value.freeze`: frozen at the top, which is what an emitted Ruby program
 //! honors (Ruby freezes deeply; see `docs/data/ruby-and-erb.md`). A model's
 //! `NAME = Ractor.make_shareable([...])` folds into the validation reading
-//! it as `NAME = [...].freeze` does. Any other use of `Ractor` stays
-//! reported.
+//! it as `NAME = [...].freeze` does.
+//!
+//! `define_method(name, &Ractor.shareable_proc { body })` defines the same
+//! method as `define_method(name) { body }`: the method's self is its
+//! receiver either way. Any other use of `Ractor` stays reported.
 
 use super::emit_and_run;
 
@@ -98,6 +101,81 @@ fn ractor_make_shareable_runs_as_freeze() {
     let run = make_shareable_app().run_test("test/models/widget_test.rb");
     run.assert_passes();
     assert_no_ractor(&run, &["app/models/widget.rb", "app/models/notifier.rb", "app/models/article.rb"]);
+}
+
+const GADGET: &str = r##"class Gadget
+  FLAGS = %i[pinned archived].freeze
+
+  def initialize(name, flags = [])
+    @name = name
+    @title = nil
+    @flags = flags
+  end
+
+  [:name, :title].each do |attr|
+    ivar = :"@#{attr}"
+    define_method(:"#{attr}?", &Ractor.shareable_proc { instance_variable_get(ivar).present? })
+  end
+
+  FLAGS.each do |flag|
+    define_method(:"#{flag}?", &Ractor.shareable_proc { @flags.include?(flag) })
+  end
+
+  def self.shout(key)
+    define_method(key, &Ractor.shareable_proc { |suffix = "!"| "#{key.to_s.upcase}#{suffix}" })
+  end
+
+  def self.typed(key)
+    define_method(key, &Ractor.shareable_proc { |type = Article| type.name })
+  end
+
+  def self.forward(key)
+    define_method(key, &Ractor.shareable_proc { |*args, **kwargs| [args, kwargs] })
+  end
+
+  shout :hello
+  typed :kind
+  forward :pass
+end
+"##;
+
+const GADGET_TEST: &str = r##"require "test_helper"
+
+class GadgetTest < ActiveSupport::TestCase
+  test "define_method with a shareable_proc defines its block's method" do
+    gadget = Gadget.new("n", [:pinned])
+    assert_equal [true, false], [gadget.name?, gadget.title?]
+    assert_equal [true, false], [gadget.pinned?, gadget.archived?]
+    assert_equal ["HELLO!", "HELLO?"], [gadget.hello, gadget.hello("?")]
+    assert_equal ["Article", "String"], [gadget.kind, gadget.kind(String)]
+    assert_equal [[1, 2], { a: 3 }], gadget.pass(1, 2, a: 3)
+  end
+
+  test "a shareable_proc's super reaches the method it overrides" do
+    assert_equal "padded", Article.new(title: "  padded  ").title
+  end
+end
+"##;
+
+fn define_method_app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .write("app/models/gadget.rb", GADGET)
+        .write("test/models/gadget_test.rb", GADGET_TEST)
+        .edit(
+            "app/models/article.rb",
+            "  validates :title, presence: true\n",
+            "  %i[title].each do |name|\n    define_method(:\"#{name}=\", &Ractor.shareable_proc { |value| super(value.to_s.strip) })\n  end\n\n  validates :title, presence: true\n",
+        )
+}
+
+#[test]
+fn define_method_with_a_shareable_proc_runs() {
+    let run = define_method_app().run_test("test/models/gadget_test.rb");
+    run.assert_passes();
+    assert_no_ractor(&run, &["app/models/gadget.rb", "app/models/article.rb"]);
+    // The loop over `FLAGS` unrolls into `def`s, as it does without the wrapper.
+    let gadget = std::fs::read_to_string(run.emitted.join("app/models/gadget.rb")).expect("emitted model");
+    assert!(gadget.contains("def pinned?"), "{gadget}");
 }
 
 #[test]

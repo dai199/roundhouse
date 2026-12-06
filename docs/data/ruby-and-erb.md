@@ -242,8 +242,18 @@ idioms. Ingest reads them as the plain Ruby they amount to:
   its Array is not. A program differs only if it mutates a nested value,
   which raises in Ruby, or asks whether one is `frozen?`. A call with
   `copy: true` returns a deep copy instead, and stays reported.
+- `define_method(name, &Ractor.shareable_proc { … })` defines the same
+  method as `define_method(name) { … }`, because the method's self is
+  its receiver either way. So the wrapper is dropped, and a loop that
+  unrolls the plain form unrolls this one too
+  (`ingest::define_method_loop`). Ruby's wrapper raises
+  `Ractor::IsolationError` while the class loads if the block captures
+  an unshareable value or a local that is assigned again. A program
+  that loads has passed that check, but the emitted program never makes
+  it. In any other position, the wrapper stays reported.
 
-Every other use of `Ractor` stays reported, `Ractor.new` among them.
+Every other use of `Ractor` stays reported: `Ractor.new`, and
+`shareable_proc` outside `define_method`.
 
 ## ERB → Ruby → IR
 
