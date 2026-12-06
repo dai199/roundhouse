@@ -486,12 +486,11 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                 let mut replacing: HashSet<(Symbol, MethodReceiver)> = HashSet::default();
                 for m in accessors {
                     let own_at = lc.methods.iter().find(|d| d.name == m.name && d.receiver == m.receiver).map(|d| d.name_span).filter(|at| at.file == expr.span.file);
-                    match own_at {
-                        Some(at) if at.start >= expr.span.end => continue,
-                        Some(_) => {
-                            replacing.insert((m.name.clone(), m.receiver));
+                    if let Some(at) = own_at {
+                        if at.start >= expr.span.end {
+                            continue;
                         }
-                        None => {}
+                        replacing.insert((m.name.clone(), m.receiver));
                     }
                     run.methods.push(m);
                 }
