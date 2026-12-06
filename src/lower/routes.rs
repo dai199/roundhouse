@@ -326,7 +326,7 @@ pub fn ruby_family_helper_id_segments(app: &App) -> crate::det::HashMap<String, 
     segments(app, &own_to_param_models(&app.models))
 }
 
-fn segments(app: &App, models: &crate::det::HashSet<String>) -> crate::det::HashMap<String, Vec<bool>> {
+fn segments(app: &App, own_to_param: &crate::det::HashSet<String>) -> crate::det::HashMap<String, Vec<bool>> {
     let mut out: crate::det::HashMap<String, Vec<bool>> = crate::det::HashMap::default();
     for r in flatten_routes_for_helpers(app) {
         if !r.named || r.as_name.is_empty() {
@@ -336,9 +336,9 @@ fn segments(app: &App, models: &crate::det::HashSet<String>) -> crate::det::Hash
             .path_params
             .iter()
             .map(|p| if p == "id" {
-                !id_models(r.controller.0.as_str(), &r.as_name).iter().any(|model| models.contains(model))
+                !id_models(r.controller.0.as_str(), &r.as_name).iter().any(|model| own_to_param.contains(model))
             } else {
-                p.strip_suffix("_id").is_some_and(|stem| !models.contains(&naming::camelize(stem)))
+                p.strip_suffix("_id").is_some_and(|stem| !own_to_param.contains(&naming::camelize(stem)))
             })
             .collect();
         out.entry(format!("{}_path", r.as_name)).or_insert(shape);
