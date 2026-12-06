@@ -385,8 +385,6 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
         let mut expanded: HashMap<Symbol, usize> = HashMap::default();
         let mut failed: HashSet<Symbol> = HashSet::default();
         let mut replayed_at: HashMap<usize, Vec<Expr>> = HashMap::default();
-        // The class's own `def`s an accessor the expansion defines later replaces.
-        let mut replaced: HashSet<(Symbol, MethodReceiver)> = HashSet::default();
         for (index, expr) in lc.unknown_calls.iter().enumerate() {
             let mut made: Vec<LibraryClass> = Vec::new();
             let ExprNode::Send { recv, method, args, block, .. } = &*expr.node else { continue };
@@ -510,7 +508,6 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                     }
                 }
                 slot_constants.extend(slots);
-                replaced.extend(replacing);
                 Ok(())
             });
             consumed.insert(index);
@@ -559,7 +556,8 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
             .map(|(name, _)| name.clone())
             .collect();
         let lc = &mut app.library_classes[lc_index];
-        lc.methods.retain(|m| !(m.receiver == MethodReceiver::Class && spent.contains(&m.name)) && !replaced.contains(&(m.name.clone(), m.receiver)));
+        // A method the expansion added over the class's own `def` (an accessor written after it) replaces it.
+        lc.methods.retain(|m| !(m.receiver == MethodReceiver::Class && spent.contains(&m.name)) && !added.iter().any(|a| a.name == m.name && a.receiver == m.receiver));
         lc.methods.extend(added);
         lc.constants.extend(slot_constants);
         let calls = std::mem::take(&mut lc.unknown_calls);
