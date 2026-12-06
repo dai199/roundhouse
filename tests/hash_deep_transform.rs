@@ -1,0 +1,223 @@
+//! ActiveSupport's `Hash#deep_transform_values`, `deep_transform_values!`,
+//! `deep_transform_keys` and `deep_transform_keys!` (and the
+//! `deep_symbolize_keys` built on them), on a typed Hash and on a
+//! parameter or instance variable with no static type. No compiled
+//! runtime reopens Hash, so each call goes through the shared
+//! `ActiveSupport` helper with its block; any other receiver keeps its
+//! own method, and nil raises NoMethodError, as in Rails.
+
+#[path = "support/prerequisite.rs"]
+mod prerequisite;
+#[path = "support/emit_and_run.rs"]
+mod emit_and_run;
+
+use roundhouse::project::BuildTarget;
+
+const SETTINGS: &str = r##"class WidgetSettings
+  def self.replace_value!(settings, target, replacement)
+    settings.deep_transform_values! do |value|
+      value == target ? replacement : value
+    end
+  end
+
+  def self.labelled(settings, prefix)
+    settings.deep_transform_values { |value| "#{prefix}#{value}" }
+  end
+
+  def self.renamed(settings, suffix)
+    settings.deep_transform_keys { |key| "#{key}#{suffix}" }
+  end
+
+  def self.renamed!(settings)
+    settings.deep_transform_keys!(&:to_s)
+  end
+
+  def self.typed_values
+    { size: 1, parts: [{ name: "gear", count: 2 }, [3, { deep: 4 }], "loose"] }.deep_transform_values { |value| value.to_s }
+  end
+
+  def self.typed_keys
+    { size: 1, parts: [{ name: "gear" }, [{ deep: 4 }]] }.deep_transform_keys { |key| key.to_s.upcase }
+  end
+
+  def self.typed_symbolized
+    { "size" => 1, "parts" => [{ "name" => "gear" }, { 3 => { "deep" => nil } }] }.deep_symbolize_keys
+  end
+
+  def initialize(settings)
+    @settings = settings
+  end
+
+  def replace!(target, replacement)
+    @settings.deep_transform_values! { |value| value == target ? replacement : value }
+  end
+end
+"##;
+
+const GADGET: &str = r#"class Gadget
+  def deep_transform_values!
+    "own values"
+  end
+
+  def deep_transform_keys
+    "own keys"
+  end
+end
+"#;
+
+const CASES: &str = r##"
+inner = { "mode" => "old", "list" => ["old", { "leaf" => "old" }, ["old"]] }
+settings = { "top" => "old", "keep" => 1, "inner" => inner }
+result = WidgetSettings.replace_value!(settings, "old", "new")
+puts result.inspect
+puts [result.equal?(settings), settings["inner"].equal?(inner), inner["list"][1]["leaf"]].inspect
+source = { "a" => 1, "b" => [2, { "c" => 3 }] }
+labelled = WidgetSettings.labelled(source, "n")
+puts labelled.inspect
+puts source.inspect
+puts WidgetSettings.renamed({ "a" => { "b" => [{ "c" => 1 }] } }, "_x").inspect
+keyed = { a: { b: [{ c: 1 }] } }
+renamed = WidgetSettings.renamed!(keyed)
+puts [renamed.inspect, renamed.equal?(keyed)].inspect
+puts WidgetSettings.typed_values.inspect
+puts WidgetSettings.typed_keys.inspect
+puts WidgetSettings.typed_symbolized.inspect
+nested = { "x" => { "y" => "old" } }
+puts WidgetSettings.new(nested).replace!("old", 0).inspect
+puts nested.inspect
+puts WidgetSettings.replace_value!(Gadget.new, "old", "new")
+puts WidgetSettings.renamed(Gadget.new, "_x")
+begin
+  WidgetSettings.replace_value!(nil, "old", "new")
+rescue NoMethodError => e
+  puts e.message
+end
+"##;
+
+const EXPECTED: &str = r#"{"top" => "new", "keep" => 1, "inner" => {"mode" => "new", "list" => ["new", {"leaf" => "new"}, ["new"]]}}
+[true, true, "new"]
+{"a" => "n1", "b" => ["n2", {"c" => "n3"}]}
+{"a" => 1, "b" => [2, {"c" => 3}]}
+{"a_x" => {"b_x" => [{"c_x" => 1}]}}
+["{\"a\" => {\"b\" => [{\"c\" => 1}]}}", true]
+{size: "1", parts: [{name: "gear", count: "2"}, ["3", {deep: "4"}], "loose"]}
+{"SIZE" => 1, "PARTS" => [{"NAME" => "gear"}, [{"DEEP" => 4}]]}
+{size: 1, parts: [{name: "gear"}, {3 => {deep: nil}}]}
+{"x" => {"y" => 0}}
+{"x" => {"y" => 0}}
+own values
+own keys
+undefined method 'deep_transform_values!' for nil
+"#;
+
+fn overlay() -> emit_and_run::Overlay {
+    emit_and_run::empty_app()
+        .write("app/models/widget_settings.rb", SETTINGS)
+        .write("app/models/gadget.rb", GADGET)
+}
+
+#[test]
+fn rails_deep_transform_oracle() {
+    let oracle = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/rails_oracle.rb");
+    let script = format!(
+        "require {oracle:?}\n\
+         unless RailsOracle.available?(\"activesupport\")\n\
+           warn \"skipping: #{{RailsOracle.label}} activesupport is not installed\"\n\
+           exit 77\n\
+         end\n\
+         RailsOracle.activate(\"activesupport\")\n\
+         require 'active_support/core_ext/hash/keys'\n\
+         require 'active_support/core_ext/hash/deep_transform_values'\n{SETTINGS}\n{GADGET}\n{CASES}"
+    );
+    let output = std::process::Command::new("ruby").args(["-e", &script]).output().expect("Rails oracle");
+    if output.status.code() == Some(77) {
+        prerequisite::missing(String::from_utf8_lossy(&output.stderr).trim());
+        return;
+    }
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), EXPECTED);
+}
+
+#[test]
+fn emitted_deep_transforms_match_rails() {
+    let run = overlay().run_ruby(CASES);
+    run.assert_passes();
+    assert_eq!(run.stdout, EXPECTED);
+    let source = std::fs::read_to_string(run.emitted.join("app/models/widget_settings.rb")).unwrap();
+    let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    for lowered in [
+        "if ::Hash === settings && settings.instance_of?(::Hash) ActiveSupport.deep_transform_values!(settings) do |value|",
+        "else settings.deep_transform_values! do |value|",
+        "ActiveSupport.deep_transform_values(settings) { |value|",
+        "ActiveSupport.deep_transform_keys(settings) { |key|",
+        "ActiveSupport.deep_transform_keys!(settings)",
+        "if ::Hash === @settings && @settings.instance_of?(::Hash) ActiveSupport.deep_transform_values!(@settings)",
+        "ActiveSupport.deep_transform_values({ size: 1,",
+        "ActiveSupport.deep_transform_keys({ size: 1,",
+        "ActiveSupport.deep_symbolize_keys({ \"size\" => 1,",
+    ] {
+        assert!(source.contains(lowered), "{lowered}\n{source}");
+    }
+}
+
+/// The helpers model a call with a block; a call without one, or on a
+/// receiver read more than once by a guard, keeps the call as written.
+#[test]
+fn other_forms_keep_their_calls() {
+    let source = r#"class OtherTransforms
+  def self.blockless(settings)
+    settings.deep_transform_values!
+  end
+
+  def self.computed(source)
+    source.fields.deep_transform_values { |value| value }
+  end
+end
+"#;
+    let (tree, errors) = emit_and_run::empty_app().write("app/models/other_transforms.rb", source).emit(BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:?}");
+    let emitted = std::fs::read_to_string(tree.join("app/models/other_transforms.rb")).unwrap();
+    assert!(!emitted.contains("ActiveSupport."), "{emitted}");
+    for kept in ["settings.deep_transform_values!", "source.fields.deep_transform_values { |value|"] {
+        assert!(emitted.contains(kept), "{kept}\n{emitted}");
+    }
+}
+
+/// The guard calls helpers only the Ruby family and Spinel ship, so a
+/// target without them keeps the untyped call as written.
+#[test]
+fn targets_without_the_helpers_keep_the_untyped_call() {
+    let (tree, _) = overlay().emit(BuildTarget::Typescript);
+    let emitted = std::fs::read_to_string(tree.join("app/models/widget_settings.ts")).unwrap();
+    assert!(!emitted.contains("instance_of"), "{emitted}");
+}
+
+/// Only the probe and the runtime file it calls, built with the
+/// generated signatures as emitted.
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn native_deep_transforms_match_rails_with_generated_signatures() {
+    let (tree, errors) = overlay().emit(BuildTarget::Spinel);
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut models: Vec<String> = std::fs::read_dir(tree.join("app/models"))
+        .unwrap()
+        .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+        .filter_map(|name| name.strip_suffix(".rb").map(str::to_string))
+        .collect();
+    models.sort();
+    let requires: String = models.iter().map(|m| format!("require_relative \"app/models/{m}\"\n")).collect();
+    std::fs::write(tree.join("contract.rb"), format!("require_relative \"runtime/active_support_ext\"\n{requires}{CASES}"))
+        .unwrap();
+    let spinel = std::env::var("SPINEL").unwrap_or_else(|_| "spinel".into());
+    for signatures in ["app/models", "."] {
+        let built = std::process::Command::new(&spinel)
+            .args(["--strict-require", "--rbs", signatures, "contract.rb", "-o", "contract"])
+            .current_dir(&tree)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "--rbs {signatures}: {}", String::from_utf8_lossy(&built.stderr));
+        let run = std::process::Command::new(tree.join("contract")).current_dir(&tree).output().unwrap();
+        assert!(run.status.success(), "--rbs {signatures}: {}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), EXPECTED, "--rbs {signatures}");
+    }
+}

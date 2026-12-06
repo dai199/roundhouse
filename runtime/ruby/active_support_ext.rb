@@ -960,6 +960,86 @@ module ActiveSupport
     end
   end
 
+  # AS `Hash#deep_symbolize_keys` over a Hash whose values may nest
+  # (`lower::symbolize_keys`): every String key interned, through nested
+  # Hashes and Arrays. Rails asks `key.to_sym rescue key`; a String or a
+  # Symbol is what answers `to_sym`, and any other key stays.
+  def self.deep_symbolize_keys(hash)
+    ActiveSupport.deep_transform_keys(hash) do |key|
+      if key.is_a?(String)
+        key.to_sym
+      else
+        key
+      end
+    end
+  end
+
+  # AS `Hash#deep_transform_values` and `deep_transform_values!`
+  # (core_ext/hash/deep_transform_values.rb), and `deep_transform_keys`
+  # and `deep_transform_keys!` (core_ext/hash/keys.rb), Rails 8.1: the
+  # same walk as Rails' private `_deep_transform_*_in_object` helpers.
+  # They are Hash reopens no compiled runtime can host, so
+  # `lower::symbolize_keys` passes the receiver as the first argument
+  # and keeps the block.
+  #
+  # The values walk yields every value that is neither a Hash nor an
+  # Array, through Arrays as well as Hashes. The non-bang forms build
+  # new containers and leave the receiver as it was; the bang forms
+  # change each Hash and Array in place and answer the receiver itself.
+  def self.deep_transform_values(object, &block)
+    if object.is_a?(Hash)
+      object.transform_values { |value| ActiveSupport.deep_transform_values(value, &block) }
+    elsif object.is_a?(Array)
+      object.map { |item| ActiveSupport.deep_transform_values(item, &block) }
+    else
+      block.call(object)
+    end
+  end
+
+  def self.deep_transform_values!(object, &block)
+    if object.is_a?(Hash)
+      # Rails' `transform_values!`: each value replaced under its own key, in order.
+      object.keys.each { |key| object[key] = ActiveSupport.deep_transform_values!(object[key], &block) }
+      object
+    elsif object.is_a?(Array)
+      object.map! { |item| ActiveSupport.deep_transform_values!(item, &block) }
+    else
+      block.call(object)
+    end
+  end
+
+  # The keys walk yields each Hash key before it walks the value under
+  # that key, as Rails does (`result[yield(key)] = walk(value)`).
+  def self.deep_transform_keys(object, &block)
+    if object.is_a?(Hash)
+      out = {}
+      object.each do |key, value|
+        converted = block.call(key)
+        out[converted] = ActiveSupport.deep_transform_keys(value, &block)
+      end
+      out
+    elsif object.is_a?(Array)
+      object.map { |item| ActiveSupport.deep_transform_keys(item, &block) }
+    else
+      object
+    end
+  end
+
+  def self.deep_transform_keys!(object, &block)
+    if object.is_a?(Hash)
+      object.keys.each do |key|
+        value = object.delete(key)
+        converted = block.call(key)
+        object[converted] = ActiveSupport.deep_transform_keys!(value, &block)
+      end
+      object
+    elsif object.is_a?(Array)
+      object.map! { |item| ActiveSupport.deep_transform_keys!(item, &block) }
+    else
+      object
+    end
+  end
+
   # Not `stringify_keys`: Rails' indifferent hash converts only a Symbol key, and its Hash and Array values all the way down.
   def self.indifferent(hash)
     out = {}

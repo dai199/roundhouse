@@ -1445,7 +1445,12 @@ fn every_runtime_method_body_concretely_typed() {
     // signature names File), and it is read for the yield and the close
     // where `Tempfile.create`'s block parameter was read once (+1 in
     // active_storage.rb). The ceiling is the measure.
-    const CEILING: usize = 1041;
+    // MEASURED 1084 on Hash deep transforms (main 1041):
+    // ActiveSupport.deep_transform_values, deep_transform_keys, their bang
+    // forms and deep_symbolize_keys walk any value nested in a Hash, so
+    // each reads its untyped argument and its block's answer (+43 in
+    // active_support_ext.rb); other files are unchanged.
+    const CEILING: usize = 1084;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

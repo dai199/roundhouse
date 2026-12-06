@@ -118,6 +118,13 @@ module ActiveSupport
   def self.stringify_keys: (Hash[Symbol, untyped] hash) -> Hash[String, untyped]
   def self.deep_stringify_keys: (Hash[untyped, untyped] hash) -> Hash[String, untyped]
   def self.deep_stringify_keys_value: (untyped value) -> untyped
+  # Untyped, as `index_by`'s list: a typed Hash argument does not link against `Hash[untyped, untyped]` on Spinel,
+  # and the walks take and answer any value nested in the Hash.
+  def self.deep_symbolize_keys: (untyped hash) -> Hash[untyped, untyped]
+  def self.deep_transform_values: (untyped object) { (untyped) -> untyped } -> untyped
+  def self.deep_transform_values!: (untyped object) { (untyped) -> untyped } -> untyped
+  def self.deep_transform_keys: (untyped object) { (untyped) -> untyped } -> untyped
+  def self.deep_transform_keys!: (untyped object) { (untyped) -> untyped } -> untyped
   def self.indifferent: (untyped hash) -> Hash[untyped, untyped]
   def self.indifferent_param: (untyped hash) -> untyped
   def self.indifferent_value: (untyped value, bool in_place) -> untyped

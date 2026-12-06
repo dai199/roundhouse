@@ -77,6 +77,17 @@ class UntypedKeyConversionCoverage(unittest.TestCase):
                 self.assertIn("spinel-framework", plan["jobs"])
                 self.assertIn("untyped_key_conversion", plan["spinel_tests"])
 
+    def test_deep_transform_lowering_and_helpers_run_the_native_suite(self):
+        for path in [
+            "src/lower/symbolize_keys.rs",
+            "runtime/ruby/active_support_ext.rb",
+            "tests/hash_deep_transform.rs",
+        ]:
+            with self.subTest(path=path):
+                plan = ci.select([path])
+                self.assertIn("spinel-framework", plan["jobs"])
+                self.assertIn("hash_deep_transform", plan["spinel_tests"])
+
 
 class EncryptsRefusalCoverage(unittest.TestCase):
     def test_model_encryption_refusal_runs_in_the_unit_floor(self):

@@ -95,6 +95,7 @@ SPINEL_TESTS = [
     "framework_tests_spinel",
     "object_blank",
     "untyped_key_conversion",
+    "hash_deep_transform",
     "spinel_web_push_crypto",
     "openssl_random",
     "openssl_registrations",
@@ -683,6 +684,7 @@ def native_coverage(path):
         suites.add("object_blank")
     if path in {"runtime/ruby/active_support_ext.rb", "src/lower/symbolize_keys.rs", "src/lower/config_reader.rs", "src/lower/mod.rs"}:
         suites.add("untyped_key_conversion")
+        suites.add("hash_deep_transform")
     # `Model.transaction` (rollback, nesting, savepoints) lives here; its
     # gate compiles it with the real_blog fixture.
     if path in {
