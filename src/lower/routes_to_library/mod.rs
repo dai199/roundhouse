@@ -477,9 +477,19 @@ pub(crate) fn controller_symbol(class_name: &str) -> String {
 
 /// Build the `RouteHelpers` module from `app.routes` as a list of
 /// `LibraryFunction`s, one per named route. Empty when the app has
-/// no routes.
+/// no routes. As a strict target calls them; the Ruby family reads
+/// [`lower_ruby_family_route_helpers`].
 pub fn lower_routes_to_library_functions(app: &App) -> Vec<LibraryFunction> {
-    lower_route_helpers(app, true)
+    lower_route_helpers(app, true, false)
+}
+
+/// [`lower_routes_to_library_functions`] as the Ruby family calls them:
+/// its controllers send a record of any model with its own `to_param`
+/// that `to_param` (`routes::ruby_family_helper_id_segments`), a
+/// namespaced or multiword one's included, so the `:id` segment of
+/// every route naming that model takes a String.
+pub fn lower_ruby_family_route_helpers(app: &App) -> Vec<LibraryFunction> {
+    lower_route_helpers(app, true, true)
 }
 
 /// The same helpers with a Hash query option kept a scalar, for the
@@ -487,10 +497,10 @@ pub fn lower_routes_to_library_functions(app: &App) -> Vec<LibraryFunction> {
 /// rendering's `keys` throws on the object it is passed, where the
 /// scalar form renders.
 pub fn lower_routes_to_library_functions_without_hash_query(app: &App) -> Vec<LibraryFunction> {
-    lower_route_helpers(app, false)
+    lower_route_helpers(app, false, false)
 }
 
-fn lower_route_helpers(app: &App, hash_query: bool) -> Vec<LibraryFunction> {
+fn lower_route_helpers(app: &App, hash_query: bool, ruby_family: bool) -> Vec<LibraryFunction> {
     let flat = flatten_routes_for_helpers(app);
     if flat.is_empty() {
         return Vec::new();
@@ -582,6 +592,7 @@ fn lower_route_helpers(app: &App, hash_query: bool) -> Vec<LibraryFunction> {
             query_keys.get(&helper).map(|v| v.as_slice()).unwrap_or(&[]),
             string_segments.get(&helper),
             None,
+            ruby_family,
         ));
     }
     // Format variants — one function per (route, format) a call site
@@ -601,6 +612,7 @@ fn lower_route_helpers(app: &App, hash_query: bool) -> Vec<LibraryFunction> {
             query_keys.get(name).map(|v| v.as_slice()).unwrap_or(&[]),
             string_segments.get(name),
             Some(ext),
+            ruby_family,
         ));
     }
     // Hash-form `url_for` resolvers ride along here rather than at each
@@ -1296,11 +1308,29 @@ fn build_url_options_function(
 /// Does the route's resource model override `to_param`? Rails feeds a
 /// path helper's `:id` segment from `record.to_param`, so an override
 /// (lobsters' Story#to_param → short_id) makes the helper's id param
-/// String-shaped, not Integer. The model is any of the
-/// route's [`crate::lower::routes::id_models`] names.
-fn model_overrides_to_param(controller: &str, helper_name: &str, app: &App) -> bool {
+/// String-shaped, not Integer.
+///
+/// In the Ruby family the model is any of the route's
+/// [`crate::lower::routes::id_models`] names, the models its controllers
+/// send `to_param`. A strict target's controller sends the id while its
+/// views send a slug model's `to_param`, so no one type fits both; its
+/// lookup names the models it always has: the controller's, flattened
+/// (`StoriesController` → `Story`), and the helper's last word, for an
+/// `as:`-named route on a foreign controller (lobsters' `/domains/:id
+/// => home#for_domain, as: "domain"` → `Domain`).
+fn model_overrides_to_param(controller: &str, helper_name: &str, app: &App, ruby_family: bool) -> bool {
     let as_name = helper_name.strip_suffix("_path").unwrap_or(helper_name);
-    crate::lower::routes::id_models(controller, as_name).iter().any(|model| named_model_overrides_to_param(model, app))
+    let models = if ruby_family {
+        crate::lower::routes::id_models(controller, as_name)
+    } else {
+        let base = controller.strip_suffix("Controller").unwrap_or(controller);
+        let word = as_name.rsplit('_').next().unwrap_or(as_name);
+        vec![
+            crate::naming::singularize_camelize(&crate::naming::underscore(base).replace('/', "_")),
+            crate::naming::singularize_camelize(word),
+        ]
+    };
+    models.iter().any(|model| named_model_overrides_to_param(model, app))
 }
 
 /// Whether the model named `model` fills its `:id` segment with a
@@ -1345,6 +1375,8 @@ fn build_helper_function(
     // `format: :json` asks for — see `format_variant_demand`. The
     // extension is a literal here, so it costs the base helper nothing.
     ext: Option<&str>,
+    // Whether the Ruby family calls it ([`lower_ruby_family_route_helpers`]).
+    ruby_family: bool,
 ) -> LibraryFunction {
     // `scope format: true`: the helper takes the format as one more
     // required, last segment param (`count.:format`).
@@ -1359,7 +1391,7 @@ fn build_helper_function(
     } else {
         route
     };
-    let slug_id = model_overrides_to_param(route.controller.0.as_str(), helper_name, app);
+    let slug_id = model_overrides_to_param(route.controller.0.as_str(), helper_name, app, ruby_family);
     // Slugness is PER PARAM: a nested parent's segment names its model
     // directly (`story_id` in `/stories/:story_id/suggestions` → Story,
     // whose to_param is a short_id slug) — the owning route's

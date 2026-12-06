@@ -7764,7 +7764,7 @@ type RouteHelperTypes = (crate::det::HashMap<String, Vec<crate::ty::Ty>>, Helper
 /// and of each query keyword by name.
 ///
 /// Read off the SAME builder the emit ships
-/// (`lower_routes_to_library_functions`), not re-derived from the route
+/// (`lower_ruby_family_route_helpers`), not re-derived from the route
 /// table: `param_ty`'s slug rule reads call-site evidence, and a second
 /// copy of that reasoning here would drift the first time either moved.
 /// The route helpers are `LibraryFunction`s and never appear in the
@@ -7797,7 +7797,7 @@ struct RouteHelpers {
 fn build_route_helpers(app: &App) -> RouteHelpers {
     #[cfg(test)]
     lookup_tests::ROUTE_HELPER_BUILDS.with(|n| n.set(n.get() + 1));
-    let functions = crate::lower::routes_to_library::lower_routes_to_library_functions(app);
+    let functions = crate::lower::routes_to_library::lower_ruby_family_route_helpers(app);
     let names = functions.iter().map(|f| f.name.clone()).collect();
     let mut out = crate::det::HashMap::default();
     let mut keywords: HelperKeywordTys = crate::det::HashMap::default();

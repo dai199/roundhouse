@@ -285,6 +285,15 @@ end
 /// to the bare id while the test projection sent `to_param`.
 #[test]
 fn a_multiword_models_as_route_takes_to_param() {
+    blog_post_app()
+        .write("test/controllers/blog_posts_controller_test.rb", BLOG_POST_TEST)
+        .run_tests(&["test/controllers/blog_posts_controller_test.rb", "test/controllers/articles_controller_test.rb"])
+        .assert_passes();
+}
+
+/// A multiword model with its own `to_param` (`BlogPost`), named by an `as:` route on another controller, whose
+/// controller redirects to a record of it.
+fn blog_post_app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .edit(
             "db/schema.rb",
@@ -304,9 +313,34 @@ fn a_multiword_models_as_route_takes_to_param() {
             "app/controllers/pages_controller.rb",
             "class PagesController < ApplicationController\n  def show\n    @blog_post = BlogPost.find(params.expect(:id))\n    render plain: @blog_post.title\n  end\n\n  def jump\n    @blog_post = BlogPost.find(params.expect(:id))\n    redirect_to @blog_post\n  end\nend\n",
         )
-        .write("test/controllers/blog_posts_controller_test.rb", BLOG_POST_TEST)
-        .run_tests(&["test/controllers/blog_posts_controller_test.rb", "test/controllers/articles_controller_test.rb"])
-        .assert_passes();
+}
+
+/// A strict target's controller fills `:id` with the record's id (only the Ruby family's sends `to_param`), so the
+/// helper it calls takes the primary key's type there: typing `blog_post_path`'s `id` a String for `BlogPost`'s own
+/// `to_param`, as the Ruby family's helper does, handed that String parameter the controller's Integer `.id`.
+#[test]
+fn a_strict_targets_helper_takes_the_id_its_controller_passes() {
+    for (target, helper, controller, call) in [
+        (
+            roundhouse::project::BuildTarget::Typescript,
+            "app/route_helpers.ts",
+            "app/controllers/pages_controller.ts",
+            ["export function blog_post_path(id: number)", "RouteHelpers.blog_post_path(this.blog_post.id)"],
+        ),
+        (
+            roundhouse::project::BuildTarget::Rust,
+            "src/route_helpers.rs",
+            "src/controllers/pages_controller.rs",
+            ["pub fn blog_post_path(id: i64)", "RouteHelpers::blog_post_path(self.blog_post.id())"],
+        ),
+    ] {
+        let (emitted, errors) = blog_post_app().emit(target);
+        assert!(errors.is_empty(), "{target:?}: {errors:#?}");
+        let helpers = std::fs::read_to_string(emitted.join(helper)).expect("route helpers");
+        assert!(helpers.contains(call[0]), "{target:?}: `blog_post_path` does not take the id as `{}`:\n{helpers}", call[0]);
+        let pages = std::fs::read_to_string(emitted.join(controller)).expect("pages controller");
+        assert!(pages.contains(call[1]), "{target:?}: the controller does not pass `{}`:\n{pages}", call[1]);
+    }
 }
 
 const FEATURED_TEST: &str = r#"require "test_helper"
