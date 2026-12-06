@@ -1,0 +1,77 @@
+//! A hand-rolled component base class's slot macros declare an accessor
+//! for the name they are given (`attr_accessor name`) and bind a local
+//! from it (`ivar = :"@#{name}"`) before the `define_method`s that read
+//! it. On a plain class, each call expands into the accessors and the
+//! methods it defines, with the local computed where the call is. The
+//! expected values are Ruby 4.0.9 with ActiveSupport 8.1's answers.
+
+use super::emit_and_run;
+
+const BASE: &str = r##"class BaseComponent
+  attr_accessor :content
+
+  def self.renders_one(name)
+    attr_accessor name
+    ivar = :"@#{name}"
+    define_method(:"#{name}?") { instance_variable_get(ivar).present? }
+  end
+
+  def self.renders_many(name)
+    attr_writer name
+    ivar = :"@#{name}"
+    define_method(name) { instance_variable_get(ivar) || [] }
+    define_method(:"#{name}?") { instance_variable_get(ivar).present? }
+  end
+end
+"##;
+
+fn app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .write("app/components/base_component.rb", BASE)
+        .write("app/components/modal_component.rb", "class ModalComponent < BaseComponent\n  renders_one :header\n  renders_one :body\nend\n")
+        .write("app/components/tabs_component.rb", "class TabsComponent < BaseComponent\n  renders_many :tabs\nend\n")
+        .write("app/components/slot_probe.rb", PROBE)
+}
+
+// In the tree, not the script: the Ruby tree's shake keeps a model-shaped predicate (`body?`) only where the tree calls it.
+const PROBE: &str = r##"module SlotProbe
+  def self.run
+    modal = ModalComponent.new
+    got = [modal.header?, modal.body?, modal.header.inspect]
+    modal.header = "Title"
+    modal.body = ""
+    modal.content = "x"
+    got = got + [modal.header?, modal.header, modal.body?, modal.content]
+    tabs = TabsComponent.new
+    got = got + [tabs.tabs, tabs.tabs?]
+    tabs.tabs = ["a", "b"]
+    got + [tabs.tabs, tabs.tabs?]
+  end
+end
+"##;
+
+const SCRIPT: &str = r##"got = SlotProbe.run
+# Ruby 4.0.9 + ActiveSupport 8.1:
+raise got.inspect unless got == [false, false, "nil", true, "Title", false, "x", [], false, ["a", "b"], true]
+puts "slot macros passed"
+"##;
+
+#[test]
+fn a_macro_local_computed_from_its_argument_is_captured() {
+    let run = app().run_ruby(SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("slot macros passed"), "{}", run.stdout);
+}
+
+/// A local the expansion cannot fold (a call of the class's own method) is
+/// computed once, where the call is, as Ruby runs the macro there.
+#[test]
+fn a_macro_local_from_a_class_method_is_computed_where_the_call_is() {
+    let run = app()
+        .edit("app/components/base_component.rb", "    ivar = :\"@#{name}\"\n    define_method(:\"#{name}?\")", "    ivar = slot_ivar(name)\n    define_method(:\"#{name}?\")")
+        .edit("app/components/base_component.rb", "  def self.renders_many", "  def self.slot_ivar(name)\n    puts \"slot #{name}\"\n    :\"@#{name}\"\n  end\n\n  def self.renders_many")
+        .run_ruby(SCRIPT);
+    run.assert_passes();
+    // Ruby 4.0.9: once per call, as the class loads.
+    assert!(run.stdout.contains("slot header\nslot body\n"), "{}", run.stdout);
+}

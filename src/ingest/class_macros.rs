@@ -402,6 +402,34 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                 run.call(method, args, block.as_ref(), &HashMap::default(), 0)
             }
             .and_then(|()| {
+                // `attr_accessor name` with the name the call gave: the reader and writer it defines, the class's own.
+                let mut accessors: Vec<MethodDef> = Vec::new();
+                run.out.retain(|st| {
+                    let ExprNode::Send { recv: None, method, args, block: None, .. } = &*st.node else { return true };
+                    let (reader, writer) = match method.as_str() {
+                        "attr_reader" => (true, false),
+                        "attr_writer" => (false, true),
+                        "attr_accessor" => (true, true),
+                        _ => return true,
+                    };
+                    // Not a name Ruby refuses (`attr_reader :ok?` raises NameError): that one stays, reported.
+                    let names: Option<Vec<Symbol>> = args
+                        .iter()
+                        .map(|a| match &*a.node {
+                            ExprNode::Lit { value: Literal::Sym { value } } => {
+                                ivar_name(&lit(a.span, Literal::Sym { value: Symbol::from(format!("@{}", value.as_str())) })).map(|_| value.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let Some(names) = names else { return true };
+                    for name in &names {
+                        let made = reader.then(|| super::library_class::synth_attr_reader(&lc.name, name, MethodReceiver::Instance)).into_iter();
+                        let made = made.chain(writer.then(|| super::library_class::synth_attr_writer(&lc.name, name, MethodReceiver::Instance)));
+                        accessors.extend(made.map(|m| MethodDef { name_span: st.span, ..m }));
+                    }
+                    false
+                });
                 // A value the defined bodies capture is the class's constant (`precedence BASE` -> `ROUNDHOUSE_MACRO_…_1 = BASE`).
                 let slots: Vec<(Symbol, Expr)> = run
                     .out
@@ -452,6 +480,8 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                 let mut kept: Vec<MethodDef> = std::mem::take(&mut run.methods).into_iter().rev().filter(|m| later.insert((m.name.clone(), m.receiver))).collect();
                 kept.reverse();
                 run.methods = kept;
+                // Not ordered against the run's `define_method`s: one of the same name is refused below as defined twice.
+                run.methods.extend(accessors);
                 for m in &run.methods {
                     let key = (m.name.clone(), m.receiver);
                     if own.contains(&key) || !defined.insert(key) {
