@@ -1,9 +1,9 @@
 //! Ruby 4.0's Ractor idioms in an app that never starts a Ractor.
 //!
-//! CRuby keeps `Ractor.make_shareable(value)` and `define_method(name,
+//! CRuby and JRuby keep `Ractor.make_shareable(value)` and `define_method(name,
 //! &Ractor.shareable_proc { … })` as written, so the emitted program is as
 //! shareable as its source: the value deep-frozen, the method callable
-//! from another Ractor. Every other target has no `Ractor` and reads them
+//! from another Ractor. Every other target reads them
 //! as `value.freeze` and `define_method(name) { … }`, which it supports as
 //! it supports the source written that way. A model's
 //! `NAME = Ractor.make_shareable([...])` folds into the validation reading
@@ -78,8 +78,20 @@ class WidgetTest < ActiveSupport::TestCase
 end
 "##;
 
+const LABELS: &str = "  LABELS = Ractor.make_shareable(%w[draft live])\n";
+const INDEX_LABELS: &str = "    @labels = Ractor.make_shareable(LABELS.map(&:upcase))\n";
+
+/// A controller constant, and an index action that runs the call (`articles_controller_test` gets the index).
+fn controller_labels(app: emit_and_run::Overlay, rewrite: fn(&str) -> String) -> emit_and_run::Overlay {
+    let controller = "app/controllers/articles_controller.rb";
+    let class = "class ArticlesController < ApplicationController\n";
+    let index = "  def index\n";
+    app.edit(controller, class, &format!("{class}{}", rewrite(LABELS)))
+        .edit(controller, index, &format!("{index}{}", rewrite(INDEX_LABELS)))
+}
+
 fn make_shareable_app() -> emit_and_run::Overlay {
-    emit_and_run::real_blog()
+    let app = emit_and_run::real_blog()
         .write("app/models/widget.rb", WIDGET)
         .write("app/models/notifier.rb", NOTIFIER)
         .write("test/models/widget_test.rb", WIDGET_TEST)
@@ -87,7 +99,8 @@ fn make_shareable_app() -> emit_and_run::Overlay {
             "app/models/article.rb",
             "  validates :title, presence: true\n",
             "  RESERVED = Ractor.make_shareable(%w[admin root])\n  validates :title, presence: true, exclusion: { in: RESERVED }\n",
-        )
+        );
+    controller_labels(app, str::to_string)
 }
 
 /// The source with each `Ractor` idiom written as what the other targets read it as:
@@ -141,24 +154,34 @@ fn assert_lowered_like_plain(app: impl Fn() -> emit_and_run::Overlay, twin: impl
 
 #[test]
 fn ractor_make_shareable_is_kept_on_ruby() {
-    let run = make_shareable_app().run_test("test/models/widget_test.rb");
+    let run = make_shareable_app().run_tests(&["test/models/widget_test.rb", "test/controllers/articles_controller_test.rb"]);
     run.assert_passes();
     let widget = emitted(&run.emitted, "app/models/widget.rb");
     assert!(widget.contains("NAMES = Ractor.make_shareable([:a, :b, { c: [:d] }])"), "{widget}");
+    let controller = emitted(&run.emitted, "app/controllers/articles_controller.rb");
+    assert!(controller.contains("LABELS = Ractor.make_shareable(%w[draft live])"), "{controller}");
+    assert!(controller.contains("@labels = Ractor.make_shareable(ArticlesController::LABELS.map { |x| x.upcase })"), "{controller}");
 }
 
 #[test]
 fn ractor_make_shareable_is_freeze_on_other_targets() {
-    let twin = || emit_and_run::real_blog()
-        .write("app/models/widget.rb", &plain(WIDGET))
-        .write("app/models/notifier.rb", &plain(NOTIFIER))
-        .write("test/models/widget_test.rb", WIDGET_TEST)
-        .edit(
-            "app/models/article.rb",
-            "  validates :title, presence: true\n",
-            "  RESERVED = %w[admin root].freeze\n  validates :title, presence: true, exclusion: { in: RESERVED }\n",
-        );
-    assert_lowered_like_plain(make_shareable_app, twin, &["app/models/widget.rb", "app/models/notifier.rb", "app/models/article.rb"]);
+    let twin = || {
+        let app = emit_and_run::real_blog()
+            .write("app/models/widget.rb", &plain(WIDGET))
+            .write("app/models/notifier.rb", &plain(NOTIFIER))
+            .write("test/models/widget_test.rb", WIDGET_TEST)
+            .edit(
+                "app/models/article.rb",
+                "  validates :title, presence: true\n",
+                "  RESERVED = %w[admin root].freeze\n  validates :title, presence: true, exclusion: { in: RESERVED }\n",
+            );
+        controller_labels(app, plain)
+    };
+    assert_lowered_like_plain(
+        make_shareable_app,
+        twin,
+        &["app/models/widget.rb", "app/models/notifier.rb", "app/models/article.rb", "app/controllers/articles_controller.rb"],
+    );
 }
 
 const GADGET: &str = r##"class Gadget
@@ -247,6 +270,20 @@ fn define_method_with_a_shareable_proc_is_its_block_on_other_targets() {
     assert_lowered_like_plain(define_method_app, twin, &["app/models/gadget.rb", "app/models/article.rb"]);
 }
 
+/// A strict target emits a model that uses both idioms as it emits the model written without them.
+#[test]
+fn ractor_idioms_are_lowered_on_typescript() {
+    use roundhouse::project::BuildTarget;
+    let article = |reserved: &str, writer: &str| {
+        let edited = format!("  RESERVED = {reserved}\n{writer}  validates :title, presence: true, exclusion: {{ in: RESERVED }}\n");
+        emit_and_run::real_blog().edit("app/models/article.rb", "  validates :title, presence: true\n", &edited)
+    };
+    let (tree, errors) = article("Ractor.make_shareable(%w[admin root])", ARTICLE_WRITER).emit(BuildTarget::Typescript);
+    let (twin, twin_errors) = article("%w[admin root].freeze", &plain(ARTICLE_WRITER)).emit(BuildTarget::Typescript);
+    assert!(errors.is_empty() && twin_errors.is_empty(), "{errors:#?}\n{twin_errors:#?}");
+    assert_eq!(emitted(&tree, "app/models/article.ts"), emitted(&twin, "app/models/article.ts"));
+}
+
 #[test]
 fn other_ractor_uses_stay_reported() {
     let errors = emit_and_run::real_blog()
@@ -257,10 +294,11 @@ fn other_ractor_uses_stay_reported() {
   def self.spawn = Ractor.new { 1 }
   def self.doubled(list) = list.map(&Ractor.shareable_proc { |x| x * 2 })
   def self.copied(value) = Ractor.make_shareable(value, copy: true)
+  def self.single = define_singleton_method(:one, &Ractor.shareable_proc { 1 })
 end
 "#,
         )
         .check_errors();
     let ractor: Vec<_> = errors.iter().filter(|e| e.contains("constant not supported (all targets): Ractor")).collect();
-    assert_eq!(ractor.len(), 4, "{errors:#?}");
+    assert_eq!(ractor.len(), 5, "{errors:#?}");
 }

@@ -2,11 +2,12 @@
 //! &Ractor.shareable_proc { … })` on a target other than CRuby and JRuby.
 //!
 //! CRuby and JRuby keep both calls as written, so the program stays as
-//! shareable across Ractors as its source. Every other target has no
-//! `Ractor`: there the first is `value.freeze` and the second
-//! `define_method(name) { … }`, which define the same method. This runs
-//! before the analysis, on the app that target lowers, so nothing after it
-//! sees the calls (docs/data/ruby-and-erb.md).
+//! shareable across Ractors as its source. No other target has `Ractor`
+//! (Spinel's is unchecked): there the first is `value.freeze` and the
+//! second `define_method(name) { … }`, which define the same method. This
+//! runs before the analysis, on the app that target lowers, and sets
+//! `App::ractor_lowered`, so a call it misses is reported
+//! (docs/data/ruby-and-erb.md).
 
 use crate::app::App;
 use crate::expr::{Expr, ExprNode};
