@@ -408,3 +408,37 @@ puts "helper-assigned record passed"
         )
         .assert_passes();
 }
+
+const HELPER_RECORD_TEST: &str = r#"require "test_helper"
+
+class HelperRecordsControllerTest < ActionDispatch::IntegrationTest
+  def load_record
+    @record = articles(:one)
+  end
+
+  test "an untyped record a helper method assigns fills the segment" do
+    load_record
+    get article_url(@record)
+    assert_response :success
+  end
+
+  test "an untyped record's redirect matches the controller's" do
+    load_record
+    patch article_url(@record), params: { article: { title: "Renamed" } }
+    assert_redirected_to "http://www.example.com/articles/#{@record.id}-post"
+    assert_redirected_to article_url(@record)
+  end
+end
+"#;
+
+/// A record a test helper method assigns, under an ivar that names no model (`@record`), fills a `to_param` segment
+/// with its `to_param`, as the controller's redirect does: nothing types that ivar in the test, the segment table kept
+/// the earlier projection off it, and the untyped-record fallback ran only in controllers, so the record reached
+/// `article_path` whole and its `to_s` was the URL.
+#[test]
+fn a_test_helper_assigned_record_fills_the_segment_with_to_param() {
+    app()
+        .write("test/controllers/helper_records_controller_test.rb", HELPER_RECORD_TEST)
+        .run_tests(&["test/controllers/helper_records_controller_test.rb"])
+        .assert_passes();
+}

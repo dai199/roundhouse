@@ -1336,7 +1336,7 @@ pub(crate) fn emit_spinel_with_param_binds(app: &App, param_binds: bool) -> Vec<
             // left. campfire's `user_profile_url(users(:jason))` reached
             // `?String user_id` as an Integer, and Spinel refused the
             // contradicted seed.
-            library::apply_route_param_lowering(&mut test_lcs, app);
+            library::apply_test_route_param_lowering(&mut test_lcs, app);
             // `1.minute.ago` in a class a test file carries (campfire's
             // `PushServiceTestHelper.sign`), as library classes get it.
             library::apply_duration_lowering(&mut test_lcs, app);

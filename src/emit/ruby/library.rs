@@ -7359,6 +7359,17 @@ pub(crate) fn apply_duration_lowering(lcs: &mut [LibraryClass], app: &App) {
 /// looks scalar" would have to enumerate those instead, and would wrap
 /// the next unfamiliar shape by default.
 pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
+    route_param_lowering(lcs, app, false);
+}
+
+/// `apply_route_param_lowering` over the classes a test file lowers to. A
+/// test's route helper fills a segment as its controller's does, so every
+/// class here reads the controller's own-`to_param` segment table.
+pub(crate) fn apply_test_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
+    route_param_lowering(lcs, app, true);
+}
+
+fn route_param_lowering(lcs: &mut [LibraryClass], app: &App, tests: bool) {
     let all_models: crate::det::HashSet<String> =
         app.models.iter().map(|m| m.name.0.as_str().to_string()).collect();
     let slug_models = crate::lower::routes::own_to_param_models(&app.models);
@@ -7499,7 +7510,7 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
     for (lc, scope) in lcs.iter_mut().zip(scopes) {
         sig.own_methods = scope;
         sig.own_to_param_segments =
-            controller_classes.contains(lc.name.0.as_str()).then_some(&route_helpers.own_to_param_segments);
+            (tests || controller_classes.contains(lc.name.0.as_str())).then_some(&route_helpers.own_to_param_segments);
         sig.self_model = Some(lc.name.0.as_str().to_string())
             .filter(|n| all_models.contains(n));
         for m in &mut lc.methods {
@@ -7848,8 +7859,9 @@ pub(crate) struct RecordSignals<'a> {
     helper_keyword_tys: &'a HelperKeywordTys,
     /// `(model, column)` for each integer column (`integer_columns`).
     integer_columns: &'a crate::det::HashSet<(String, String)>,
-    /// In a controller, the id segments its lowering leaves a record
-    /// whole at (`routes::own_to_param_segments`); `None` elsewhere.
+    /// In a controller or a test, the id segments the controller lowering
+    /// leaves a record whole at (`routes::own_to_param_segments`); `None`
+    /// elsewhere.
     own_to_param_segments: Option<&'a crate::det::HashMap<String, Vec<bool>>>,
     /// Controller class names (last path segment), so a class-side
     /// respelling (`ApplicationController.last_room_visited`) is
@@ -7902,10 +7914,11 @@ fn rewrite_route_params(expr: &mut Expr, sig: &RecordSignals<'_>) {
         );
         let Some(model) = arg_record_model(arg, sig) else {
             // A record no signal here names (`@record`, which a helper method
-            // the action calls assigns) at a segment its model fills with its
-            // own `to_param`. The controller lowering projects such an argument
-            // to `.id` at an id segment and leaves it whole at this one, so it
-            // takes `to_param`, which every record answers.
+            // the action or test calls assigns) at a segment its model fills
+            // with its own `to_param`. The controller lowering projects such an
+            // argument to `.id` at an id segment and leaves it whole at this
+            // one, so it takes `to_param`, which every record answers. A test's
+            // takes the same, so it builds the URL its controller does.
             use crate::lower::controller_to_library::rewrites::{passes_a_record, read_of};
             let own_to_param_segment = sig
                 .own_to_param_segments
