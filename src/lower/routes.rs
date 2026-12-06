@@ -308,16 +308,30 @@ pub fn standard_resource_actions() -> &'static [(&'static str, HttpMethod, &'sta
 /// generate no helper and are skipped. When two routes share an
 /// `as_name` (a resources index and create), the first wins — they
 /// describe the same path template.
+///
+/// A segment whose model defines its own `to_param` is not id-shaped:
+/// Rails fills it with that `to_param` (`redirect_to @article` is
+/// `/articles/1-hello` under `to_param :title`), so the record goes in
+/// whole and the route-param projection sends it `to_param`. `id`
+/// names the route's resource, `<x>_id` model `X`.
 pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
+    let models = crate::lower::controller_to_library::rewrites::own_to_param_models(&app.models);
+    let own_to_param = |resource: &str| models.contains(&naming::camelize(resource));
     let mut out: crate::det::HashMap<String, Vec<bool>> = crate::det::HashMap::default();
     for r in flatten_routes_for_helpers(app) {
         if !r.named || r.as_name.is_empty() {
             continue;
         }
+        let controller = r.controller.0.as_str();
+        let resource = naming::singularize(&naming::underscore(controller.strip_suffix("Controller").unwrap_or(controller)).replace('/', "_"));
         let shape: Vec<bool> = r
             .path_params
             .iter()
-            .map(|p| p == "id" || p.ends_with("_id"))
+            .map(|p| match p.strip_suffix("_id") {
+                _ if p == "id" => !own_to_param(&resource),
+                Some(stem) => !own_to_param(stem),
+                None => false,
+            })
             .collect();
         out.entry(format!("{}_path", r.as_name)).or_insert(shape);
     }

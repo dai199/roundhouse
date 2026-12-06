@@ -3813,9 +3813,9 @@ fn lower_action_body(
     };
 
     // `location: @ivar` in render/head →
-    // `RouteHelpers.<x>_path(@x.id)`, matching the documented Rails
+    // `RouteHelpers.<x>_path(@x.id)` (`@x` whole for a model with its own `to_param`), matching the documented Rails
     // polymorphic location form without runtime class dispatch.
-    let with_response_location = rewrite_response_location_kwarg(&with_render);
+    let with_response_location = rewrite_response_location_kwarg(&with_render, route_id_segments);
     let with_response_location = inertia::encode_inertia_values(&with_response_location);
     let with_nested_params = self::params::rewrite_nested_lookups(
         &with_response_location, params_privs, params_specs,

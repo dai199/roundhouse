@@ -2735,7 +2735,7 @@ pub(super) fn rewrite_redirect_to(
             // so we don't accidentally mangle an idiom we don't handle.
             let first = &args[0];
             let new_first = match &*first.node {
-                ExprNode::Ivar { name } => polymorphic_path(name, e.span),
+                ExprNode::Ivar { name } => polymorphic_path(name, e.span, route_helpers),
                 // `redirect_to @mod_mail_message.mod_mail` — a reader on
                 // an ivar, polymorphic the same way, when a one-segment
                 // `<reader>_path` helper exists to name it. That gate is
@@ -2826,14 +2826,14 @@ pub(super) fn rewrite_redirect_to(
 /// response location handling sees a path string. Mirrors the
 /// `redirect_to @x` polymorphic rewrite below; runs over render/head
 /// Sends specifically (not redirect_to, which has its own pass).
-pub(super) fn rewrite_response_location_kwarg(expr: &Expr) -> Expr {
+pub(super) fn rewrite_response_location_kwarg(expr: &Expr, route_helpers: &crate::det::HashMap<String, Vec<bool>>) -> Expr {
     map_expr(expr, &|e| match &*e.node {
         ExprNode::Send { recv: None, method, args, block, parenthesized }
             if (method.as_str() == "render" || method.as_str() == "head") && !args.is_empty() =>
         {
             let new_args: Vec<Expr> = args
                 .iter()
-                .map(|a| rewrite_location_in_kwargs(a))
+                .map(|a| rewrite_location_in_kwargs(a, route_helpers))
                 .collect();
             if new_args
                 .iter()
@@ -2861,7 +2861,7 @@ pub(super) fn rewrite_response_location_kwarg(expr: &Expr) -> Expr {
 /// If `arg` is a kwarg-Hash with a `location:` entry whose value is
 /// a polymorphic record ref (Ivar), rewrite that entry's value to a
 /// path-helper call. Other shapes pass through untouched.
-fn rewrite_location_in_kwargs(arg: &Expr) -> Expr {
+fn rewrite_location_in_kwargs(arg: &Expr, route_helpers: &crate::det::HashMap<String, Vec<bool>>) -> Expr {
     let ExprNode::Hash { entries, kwargs: true } = &*arg.node else {
         return arg.clone();
     };
@@ -2880,7 +2880,7 @@ fn rewrite_location_in_kwargs(arg: &Expr) -> Expr {
             match &*v.node {
                 ExprNode::Ivar { name } => {
                     changed = true;
-                    (k.clone(), polymorphic_path(name, v.span))
+                    (k.clone(), polymorphic_path(name, v.span, route_helpers))
                 }
                 _ => (k.clone(), v.clone()),
             }
@@ -2899,19 +2899,25 @@ fn rewrite_location_in_kwargs(arg: &Expr) -> Expr {
 }
 
 /// `RouteHelpers.<ivar_name>_path(@<ivar_name>.id)` — the explicit form
-/// that replaces Rails' polymorphic `redirect_to @x`.
-fn polymorphic_path(ivar_name: &Symbol, span: Span) -> Expr {
-    let ivar_id = Expr::new(
-        span,
-        ExprNode::Send {
-            recv: Some(ivar(ivar_name.as_str(), span)),
-            method: Symbol::from("id"),
-            args: vec![],
-            block: None,
-            parenthesized: false,
-        },
-    );
+/// that replaces Rails' polymorphic `redirect_to @x`. A model with its
+/// own `to_param` passes the record whole (`helper_id_segments` marks its
+/// segment), which the route-param projection sends `to_param`.
+fn polymorphic_path(ivar_name: &Symbol, span: Span, route_helpers: &crate::det::HashMap<String, Vec<bool>>) -> Expr {
     let helper_name = format!("{}_path", ivar_name.as_str());
+    let ivar_id = if route_helpers.get(&helper_name).is_some_and(|segs| segs == &[false]) {
+        ivar(ivar_name.as_str(), span)
+    } else {
+        Expr::new(
+            span,
+            ExprNode::Send {
+                recv: Some(ivar(ivar_name.as_str(), span)),
+                method: Symbol::from("id"),
+                args: vec![],
+                block: None,
+                parenthesized: false,
+            },
+        )
+    };
     Expr::new(
         span,
         ExprNode::Send {
@@ -3324,17 +3330,17 @@ fn params_option_value(arg: &Expr) -> Option<&Expr> {
 /// `direct` helpers: a block that receives its options hash as written
 /// (`options[:preview]`, where `"false"` would be truthy), so a scalar
 /// under one of their keys is left as it is.
-pub fn project_route_helper_ids(expr: &Expr, direct_helpers: &crate::det::HashSet<String>) -> Expr {
-    map_expr(expr, &|e: &Expr| project_route_helper_ids_node(e, direct_helpers))
+pub fn project_route_helper_ids(expr: &Expr, direct_helpers: &crate::det::HashSet<String>, own_to_param: &crate::det::HashSet<String>) -> Expr {
+    map_expr(expr, &|e: &Expr| project_route_helper_ids_node(e, direct_helpers, own_to_param))
 }
 
 /// In-place twin. Returns whether any argument was projected so the
 /// test lowerer can skip a follow-up typing pass.
-pub fn project_route_helper_ids_in_place(expr: &mut Expr, direct_helpers: &crate::det::HashSet<String>) -> bool {
-    map_expr_mut(expr, &|e: &Expr| project_route_helper_ids_node(e, direct_helpers))
+pub fn project_route_helper_ids_in_place(expr: &mut Expr, direct_helpers: &crate::det::HashSet<String>, own_to_param: &crate::det::HashSet<String>) -> bool {
+    map_expr_mut(expr, &|e: &Expr| project_route_helper_ids_node(e, direct_helpers, own_to_param))
 }
 
-fn project_route_helper_ids_node(e: &Expr, direct_helpers: &crate::det::HashSet<String>) -> Option<Expr> {
+fn project_route_helper_ids_node(e: &Expr, direct_helpers: &crate::det::HashSet<String>, own_to_param: &crate::det::HashSet<String>) -> Option<Expr> {
     let ExprNode::Send { recv: Some(r), method, args, block, parenthesized } = &*e.node else {
         return None;
     };
@@ -3355,7 +3361,7 @@ fn project_route_helper_ids_node(e: &Expr, direct_helpers: &crate::det::HashSet<
     // this call is rebuilt the nested one would keep its own options.
     let projected: Vec<Expr> = args
         .iter()
-        .map(|a| project_arg(&project_route_helper_ids(a, direct_helpers), direct))
+        .map(|a| project_arg(&project_route_helper_ids(a, direct_helpers, own_to_param), direct, own_to_param))
         .collect();
     Some(Expr::new(
         e.span,
@@ -3396,7 +3402,7 @@ fn types_to_a_scalar(arg: &Expr) -> bool {
 /// at all — campfire's `messages_controller_test` pages this way twice.
 ///
 /// Only the VALUES move. A key is a Symbol by construction.
-fn project_arg(a: &Expr, direct: bool) -> Expr {
+fn project_arg(a: &Expr, direct: bool, own_to_param: &crate::det::HashSet<String>) -> Expr {
     let query_text = |k: &Expr, v: &Expr| !direct && query_text_in_slot(k, v);
     if let ExprNode::Hash { entries, kwargs } = &*a.node {
         if entries.iter().any(|(k, v)| records_a_model(v) || query_text(k, v)) {
@@ -3413,7 +3419,7 @@ fn project_arg(a: &Expr, direct: bool) -> Expr {
                 .iter()
                 .map(|(k, v)| {
                     let v = if records_a_model(v) {
-                        to_s_of(id_of(v))
+                        to_s_of(param_of(v, own_to_param))
                     } else if query_text(k, v) {
                         to_s_of(v.clone())
                     } else {
@@ -3429,7 +3435,7 @@ fn project_arg(a: &Expr, direct: bool) -> Expr {
     // A `direct` helper's block is given the record itself; its own
     // `route_for` takes the id where a segment wants one.
     if records_a_model(a) && !direct {
-        return id_of(a);
+        return param_of(a, own_to_param);
     }
     a.clone()
 }
@@ -3511,6 +3517,32 @@ pub(crate) fn to_s_of(a: Expr) -> Expr {
             block: None,
             parenthesized: false,
         },
+    )
+}
+
+/// The models that define their own instance `to_param`: Rails fills a route segment from it, not from `id`.
+pub fn own_to_param_models(models: &[crate::dialect::Model]) -> crate::det::HashSet<String> {
+    models
+        .iter()
+        .filter(|m| m.methods().any(|d| d.name.as_str() == "to_param" && d.receiver == crate::dialect::MethodReceiver::Instance))
+        .map(|m| m.name.0.as_str().to_string())
+        .collect()
+}
+
+/// A record's route segment, as Rails renders it: its model's own `to_param`, else its id.
+fn param_of(a: &Expr, own_to_param: &crate::det::HashSet<String>) -> Expr {
+    let own = |t: &crate::ty::Ty| matches!(t, crate::ty::Ty::Class { id, .. } if own_to_param.contains(id.0.as_str()));
+    let slug = match a.ty.as_ref() {
+        Some(crate::ty::Ty::Union { variants }) => variants.iter().any(own),
+        Some(t) => own(t),
+        None => false,
+    };
+    if !slug {
+        return id_of(a);
+    }
+    Expr::new(
+        a.span,
+        ExprNode::Send { recv: Some(a.clone()), method: Symbol::from("to_param"), args: vec![], block: None, parenthesized: false },
     )
 }
 
