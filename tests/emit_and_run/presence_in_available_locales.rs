@@ -17,6 +17,10 @@ const PICKER: &str = r#"class LocalePicker
     value.to_s.presence_in(I18n.config.available_locales_set)
   end
 
+  def self.pick_rooted(value)
+    value.presence_in(::I18n.config.available_locales_set)
+  end
+
   def self.or_default(value)
     value.presence_in(I18n.config.available_locales_set) || I18n.default_locale
   end
@@ -44,6 +48,8 @@ end
 const ASSERTIONS: &str = r#"values = ["en", :en, "ja", :ja, "de", :de, nil, "", "EN", 1]
 got = values.map { |v| LocalePicker.pick(v) }
 raise "pick: #{got.inspect}" unless got == ["en", :en, "ja", :ja, nil, nil, nil, nil, nil, nil]
+got = values.map { |v| LocalePicker.pick_rooted(v) }
+raise "pick_rooted: #{got.inspect}" unless got == ["en", :en, "ja", :ja, nil, nil, nil, nil, nil, nil]
 got = values.map { |v| LocalePicker.pick_text(v) }
 raise "pick_text: #{got.inspect}" unless got == ["en", "en", "ja", "ja", nil, nil, nil, nil, nil, nil]
 got = values.map { |v| LocalePicker.or_default(v) }
@@ -93,6 +99,17 @@ fn a_value_present_in_the_available_locales_set_is_itself_on_spinel() {
     let run = app().run_spinel(ASSERTIONS);
     run.assert_passes();
     assert!(run.stdout.contains("available locales presence passed"), "{}", run.stdout);
+}
+
+/// A rooted `::I18n` keeps its root: the receiver is the set's own constant path, so a closer `I18n` cannot
+/// shadow it. A run alone passes either way where nothing does.
+#[test]
+fn a_rooted_available_locales_set_keeps_its_root() {
+    let (emitted, errors) = app().emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let picker = std::fs::read_to_string(emitted.join("app/models/locale_picker.rb")).unwrap();
+    assert!(picker.contains("::I18n.available_presence(value)"), "{picker}");
+    assert!(picker.contains(" I18n.available_presence(value)"), "{picker}");
 }
 
 /// Only `presence_in` reads the Set as a whole; `include?` on it has no runtime to call.

@@ -54,13 +54,23 @@ fn rewrite_test(expr: &mut Expr) {
 /// which `I18n.available_presence` answers whole; the Set itself has no
 /// runtime.
 pub(crate) fn is_available_locales_set(expr: &Expr) -> bool {
-    let ExprNode::Send { recv: Some(config), method, args, block: None, .. } = &*expr.node else { return false };
-    let ExprNode::Send { recv: Some(i18n), method: reader, args: reader_args, block: None, .. } = &*config.node else { return false };
-    method.as_str() == "available_locales_set"
+    available_locales_owner(expr).is_some()
+}
+
+/// The set's `I18n` path as written: a rooted
+/// `::I18n.config.available_locales_set` answers `["", "I18n"]`, so its
+/// rewrite is `::I18n.available_presence(value)`, still the top-level
+/// module where a closer `I18n` would shadow a bare one.
+fn available_locales_owner(expr: &Expr) -> Option<&[Symbol]> {
+    let ExprNode::Send { recv: Some(config), method, args, block: None, .. } = &*expr.node else { return None };
+    let ExprNode::Send { recv: Some(i18n), method: reader, args: reader_args, block: None, .. } = &*config.node else { return None };
+    let ExprNode::Const { path } = &*i18n.node else { return None };
+    (method.as_str() == "available_locales_set"
         && args.is_empty()
         && reader.as_str() == "config"
         && reader_args.is_empty()
-        && matches!(&*i18n.node, ExprNode::Const { path } if path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).eq(["I18n"]))
+        && path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).eq(["I18n"]))
+    .then_some(path.as_slice())
 }
 
 /// [`rewrite_node`] for a test's roots. A test's own diagnostics are not
@@ -89,20 +99,20 @@ pub(crate) fn rewrite_node(expr: &mut Expr) {
             && recv.is_some()
         {
             let receiver = recv.take().unwrap();
-            let owner = if is_available_locales_set(&args[0]) {
+            let owner = if let Some(i18n) = available_locales_owner(&args[0]).map(<[Symbol]>::to_vec) {
                 // Not the String table's either: the Set holds `:en` beside "en".
                 *method = Symbol::from("available_presence");
                 args[0] = receiver;
-                "I18n"
+                i18n
             } else {
                 // Not the String table's: its `is_a?(String)` would answer nil for every Symbol.
                 if matches!(&args[0].ty, Some(crate::ty::Ty::Array { elem }) if **elem == crate::ty::Ty::Sym) {
                     *method = Symbol::from("symbol_presence_in");
                 }
                 args.insert(0, receiver);
-                "ActiveSupport"
+                vec![Symbol::from("ActiveSupport")]
             };
-            *recv = Some(Expr::new(span, ExprNode::Const { path: vec![Symbol::from(owner)] }));
+            *recv = Some(Expr::new(span, ExprNode::Const { path: owner }));
             *parenthesized = true;
         }
     }
