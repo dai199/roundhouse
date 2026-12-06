@@ -148,6 +148,28 @@ fn one_models_own_generator_leaves_another_models_call_to_rails() {
     });
 }
 
+/// A model's instance method of the name leaves its class generator
+/// Rails': a call on the constant or on `self.class` still mints, and
+/// the instance's receiverless and `self` calls, and a call on an
+/// instance, still reach the instance method (Rails 8.1: 32 and 8
+/// characters; "inst-5", "inst-6" and "inst-7").
+#[test]
+fn an_instance_method_of_the_name_leaves_the_class_call_to_rails() {
+    assert_check_clean_and_passes(|| {
+        emit_and_run::real_blog()
+            .edit(
+                "app/models/article.rb",
+                "  has_many :comments, dependent: :destroy\n",
+                "  has_many :comments, dependent: :destroy\n\n  def generate_unique_secure_token(length: 24) = \"inst-#{length}\"\n\n  def own_token = generate_unique_secure_token(length: 5)\n\n  def self_token = self.generate_unique_secure_token(length: 6)\n\n  def class_token = self.class.generate_unique_secure_token(length: 8)\n",
+            )
+            .edit(
+                "test/models/article_test.rb",
+                "  test \"creates an article with valid attributes\" do",
+                "  test \"the class generator stays Rails'\" do\n    assert_equal 32, Article.generate_unique_secure_token(length: 32).length\n    assert_equal \"inst-5\", Article.new.own_token\n    assert_equal \"inst-6\", Article.new.self_token\n    assert_equal \"inst-7\", Article.new.generate_unique_secure_token(length: 7)\n    assert_equal 8, Article.new.class_token.length\n  end\n\n  test \"creates an article with valid attributes\" do",
+            )
+    });
+}
+
 /// A test's own helper of the name is the method a receiverless call
 /// reaches, not Rails' generator, so its call is left as written; the
 /// model's call beside it still mints (Rails 8.1: "fixed" and 32).

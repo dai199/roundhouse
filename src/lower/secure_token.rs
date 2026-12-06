@@ -195,9 +195,9 @@ fn assign_token(span: Span, decl: &SecureTokenDecl) -> Expr {
 /// runtime's yields, so Ruby ignores it.
 ///
 /// Only a call that reaches Rails' generator is respelled: one whose
-/// receiver is typed as a class in [`Site`]'s set, or as a class object
-/// naming only such classes (see [`holds_generators`]), or a
-/// receiverless (or `self`) call in such a class's own body. A call to
+/// receiver holds only classes in [`Site`]'s set (see
+/// [`holds_generators`]), or a receiverless (or `self`) call in the
+/// body of such a class that defines no instance method of the name. A call to
 /// any other method of the name — a test helper, a controller's, a
 /// model's own — keeps its spelling; one that may still reach Rails'
 /// keeps it too, and [`diagnose`] reports it.
@@ -221,9 +221,15 @@ pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
 }
 
 /// Whether a call with receiver `recv`, in a body of `owner`, reaches
-/// Rails' generator, as [`rewrite_node`] reads it.
-fn reaches_rails(recv: &Option<Expr>, owner: Option<&ClassId>, generators: &HashSet<ClassId>) -> bool {
-    super::receiver_in(recv, owner, generators) || holds_generators(recv, generators)
+/// Rails' generator, as [`rewrite_node`] reads it. A receiverless (or
+/// `self`) call in a class with an instance method of the name may be
+/// that method: the owner does not tell an instance body from a class
+/// body.
+fn reaches_rails(recv: &Option<Expr>, owner: Option<&ClassId>, generators: &Generators) -> bool {
+    match recv {
+        Some(r) if !matches!(&*r.node, ExprNode::SelfRef) => holds_generators(r, generators),
+        _ => owner.is_some_and(|o| generators.plain.contains(o)),
+    }
 }
 
 /// Whether `args` is a spelling [`rewrite_node`] moves to the runtime's
@@ -254,7 +260,7 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
     fn collect(
         expr: &Expr,
         owner: Option<&ClassId>,
-        generators: &HashSet<ClassId>,
+        generators: &Generators,
         rewritten: bool,
         out: &mut Vec<crate::diagnostic::Diagnostic>,
     ) {
@@ -270,9 +276,9 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
         {
             let receiver = match recv {
                 Some(r) if !matches!(&*r.node, ExprNode::SelfRef) => {
-                    may_reach_rails(r.ty.as_ref(), generators).then(|| r.ty.as_ref().map_or("untyped".into(), crate::ide::render_ty))
+                    may_reach_rails(r, generators).then(|| r.ty.as_ref().map_or("untyped".into(), crate::ide::render_ty))
                 }
-                _ => owner.filter(|o| generators.contains(*o)).map(|o| o.0.to_string()),
+                _ => owner.filter(|o| generators.plain.contains(*o)).map(|o| o.0.to_string()),
             };
             if let Some(receiver) = receiver {
                 out.push(crate::diagnostic::Diagnostic::unsupported(
@@ -287,7 +293,7 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
         }
         expr.node.for_each_child(&mut |c| collect(c, owner, generators, rewritten, out));
     }
-    let generators = rails_generator_classes(app);
+    let generators = Generators::of(app);
     let mut out = Vec::new();
     // The rewrite's roots: `lower::fused` walks these and no others.
     super::for_each_owned_hook_body_ref(app, &mut |owner, body| collect(body, owner, &generators, true, &mut out));
@@ -296,14 +302,17 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
     out
 }
 
-/// Whether a receiver typed `ty` may be a class whose generator is
-/// Rails': untyped, or naming one in any variant.
-fn may_reach_rails(ty: Option<&Ty>, generators: &HashSet<ClassId>) -> bool {
-    match ty {
-        None | Some(Ty::Var { .. } | Ty::Untyped) => true,
-        Some(Ty::Union { variants }) => variants.iter().any(|v| may_reach_rails(Some(v), generators)),
-        Some(ty) => names_generator(ty, generators),
+/// Whether `recv` may be a class whose generator is Rails': untyped,
+/// or naming one in any variant.
+fn may_reach_rails(recv: &Expr, generators: &Generators) -> bool {
+    fn may(ty: Option<&Ty>, class_ref: bool, generators: &Generators) -> bool {
+        match ty {
+            None | Some(Ty::Var { .. } | Ty::Untyped) => true,
+            Some(Ty::Union { variants }) => variants.iter().any(|v| may(Some(v), class_ref, generators)),
+            Some(ty) => names_generator(ty, class_ref, generators),
+        }
     }
+    may(recv.ty.as_ref(), is_class_ref(recv), generators)
 }
 
 /// Whether `recv` holds only classes whose generator is Rails': typed
@@ -311,36 +320,71 @@ fn may_reach_rails(ty: Option<&Ty>, generators: &HashSet<ClassId>) -> bool {
 /// `def self.mint(klass) = klass.generate_unique_secure_token(length: 32)`),
 /// or a union when several are, or when `flag ? Article : Comment`
 /// picks one, each variant naming a class in `generators`.
-/// [`super::receiver_in`] reads a class object's outer id, `Class`, and
-/// no union, and is left so for its other caller, whose receiver (of
-/// `errors`) is an instance.
-fn holds_generators(recv: &Option<Expr>, generators: &HashSet<ClassId>) -> bool {
-    match recv.as_ref().and_then(|r| r.ty.as_ref()) {
-        Some(Ty::Union { variants }) => variants.iter().all(|v| names_generator(v, generators)),
-        ty => ty.is_some_and(|ty| names_generator(ty, generators)),
+fn holds_generators(recv: &Expr, generators: &Generators) -> bool {
+    let class_ref = is_class_ref(recv);
+    match recv.ty.as_ref() {
+        Some(Ty::Union { variants }) => variants.iter().all(|v| names_generator(v, class_ref, generators)),
+        ty => ty.is_some_and(|ty| names_generator(ty, class_ref, generators)),
     }
 }
 
-/// Whether `ty` names a class in `generators`, as `C` or `Class[C]`.
-fn names_generator(ty: &Ty, generators: &HashSet<ClassId>) -> bool {
-    matches!(crate::analyze::singleton_of(Some(ty)).unwrap_or(ty), Ty::Class { id, .. } if generators.contains(id))
+/// Whether `ty` names a class whose generator is Rails'. `Class[C]` is
+/// a class object. A plain `C` types a constant and a `.class` read as
+/// it types an instance, so for a class with an instance method of the
+/// name it counts only when `class_ref` says the receiver is one of
+/// those (see [`is_class_ref`]).
+fn names_generator(ty: &Ty, class_ref: bool, generators: &Generators) -> bool {
+    match crate::analyze::singleton_of(Some(ty)) {
+        Some(Ty::Class { id, .. }) => generators.class_side.contains(id),
+        Some(_) => false,
+        None => matches!(ty, Ty::Class { id, .. }
+            if generators.plain.contains(id) || class_ref && generators.class_side.contains(id)),
+    }
 }
 
-/// The class whose body is being rewritten, and [`rails_generator_classes`].
-pub(crate) type Site<'a> = (Option<&'a ClassId>, &'a HashSet<ClassId>);
+/// Whether `recv` is spelled as a class: a constant or a `.class` read.
+fn is_class_ref(recv: &Expr) -> bool {
+    matches!(&*recv.node, ExprNode::Const { .. })
+        || matches!(&*recv.node, ExprNode::Send { recv: Some(_), method, args, .. } if method.as_str() == "class" && args.is_empty())
+}
+
+/// The class whose body is being rewritten, and its [`Generators`].
+pub(crate) type Site<'a> = (Option<&'a ClassId>, &'a Generators);
+
+/// The classes whose class-side generator is Rails'
+/// ([`rails_generator_classes`]), and those of them with no instance
+/// method of the name either, where a call typed as the class or sent
+/// to `self` can only be that generator.
+pub(crate) struct Generators {
+    class_side: HashSet<ClassId>,
+    plain: HashSet<ClassId>,
+}
+
+impl Generators {
+    pub(crate) fn of(app: &crate::app::App) -> Self {
+        Self { class_side: rails_generator_classes(app), plain: generator_classes(app, |_| true) }
+    }
+}
 
 /// The app's ActiveRecord classes whose `generate_unique_secure_token`
-/// is Rails': neither the class nor a superclass defines a method of
-/// that name. Library classes too, where an STI child without a table
-/// of its own lands.
+/// is Rails': neither the class nor a superclass defines a class method
+/// of that name (`def self.`, `class << self`). An instance method of
+/// the name leaves the class's own generator Rails'. Library classes
+/// too, where an STI child without a table of its own lands.
 pub(crate) fn rails_generator_classes(app: &crate::app::App) -> HashSet<ClassId> {
-    let is_it = |n: &Symbol| n.as_str() == "generate_unique_secure_token";
+    generator_classes(app, |m| m.receiver == crate::dialect::MethodReceiver::Class)
+}
+
+/// The ActiveRecord classes whose chain defines no method of the name
+/// that `opts_out` counts.
+fn generator_classes(app: &crate::app::App, opts_out: impl Fn(&crate::dialect::MethodDef) -> bool) -> HashSet<ClassId> {
+    let is_it = |m: &crate::dialect::MethodDef| m.name.as_str() == "generate_unique_secure_token" && opts_out(m);
     let defines: HashSet<&str> = app
         .models
         .iter()
-        .filter(|m| m.methods().any(|method| is_it(&method.name)))
+        .filter(|m| m.methods().any(is_it))
         .map(|m| m.name.0.as_str())
-        .chain(app.library_classes.iter().filter(|c| c.methods.iter().any(|m| is_it(&m.name))).map(|c| c.name.0.as_str()))
+        .chain(app.library_classes.iter().filter(|c| c.methods.iter().any(is_it)).map(|c| c.name.0.as_str()))
         .collect();
     let parents = app.class_parents();
     parents

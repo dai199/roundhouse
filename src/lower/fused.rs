@@ -31,7 +31,7 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
     let skip_exclude = super::exclude_predicate::app_defines_exclude(app);
     let skip_in = super::in_predicate::app_defines_in(app);
     let skip_including = super::including::app_defines_including(app);
-    let token_classes = super::secure_token::rails_generator_classes(app);
+    let token_classes = super::secure_token::Generators::of(app);
     let fold = super::errors_full_messages::Fold::of(app);
 
     let controllers: HashSet<crate::ident::ClassId> = app.controllers.iter().map(|c| c.name.clone()).collect();
