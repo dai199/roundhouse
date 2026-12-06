@@ -310,12 +310,14 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
 /// Whether `recv` may be a class whose generator is Rails': untyped,
 /// or naming one in any variant.
 fn may_reach_rails(recv: &Expr, generators: &Generators) -> bool {
-    let class_ref = is_class_ref(recv);
-    let may = |ty: &Ty| matches!(ty, Ty::Var { .. } | Ty::Untyped) || names_generator(ty, class_ref, generators);
-    match recv.ty.as_ref() {
-        Some(Ty::Union { variants }) => variants.iter().any(may),
-        ty => ty.is_none_or(may),
+    fn may(ty: Option<&Ty>, class_ref: bool, generators: &Generators) -> bool {
+        match ty {
+            None | Some(Ty::Var { .. } | Ty::Untyped) => true,
+            Some(Ty::Union { variants }) => variants.iter().any(|v| may(Some(v), class_ref, generators)),
+            Some(ty) => names_generator(ty, class_ref, generators),
+        }
     }
+    may(recv.ty.as_ref(), is_class_ref(recv), generators)
 }
 
 /// Whether `recv` holds only classes whose generator is Rails': typed
