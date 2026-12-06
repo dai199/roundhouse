@@ -268,7 +268,7 @@ fn is_ractor(e: &Expr) -> bool {
 
 /// The `value` of `Ractor.make_shareable(value)`: one positional argument
 /// and no block. With `copy: true` the call answers a deep copy, so it is
-/// not this one. CRuby and JRuby keep the call; every other target reads
+/// not this one. CRuby keeps the call; every other target reads
 /// it as `value.freeze` (`lower::ractor_shareable`).
 pub fn ractor_make_shareable_value(e: &Expr) -> Option<&Expr> {
     let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &*e.node else { return None };
@@ -279,7 +279,7 @@ pub fn ractor_make_shareable_value(e: &Expr) -> Option<&Expr> {
 
 /// The literal block of `Ractor.shareable_proc { … }` called with no
 /// arguments. In `define_method`'s block slot it defines the method that
-/// block defines; CRuby and JRuby keep the wrapper there, every other
+/// block defines; CRuby keeps the wrapper there, every other
 /// target drops it (`lower::ractor_shareable`).
 pub fn ractor_shareable_proc_block(e: &Expr) -> Option<&Expr> {
     let ExprNode::Send { recv: Some(r), method, args, block: Some(block), .. } = &*e.node else { return None };

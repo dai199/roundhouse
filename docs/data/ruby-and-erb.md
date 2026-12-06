@@ -251,18 +251,19 @@ as the plain Ruby they amount to:
   the wrapper adds is that the method can be called from another
   Ractor.
 
-The CRuby and JRuby trees write both calls back as the source has them,
+The CRuby (`ruby`) tree writes both calls back as the source has them,
 so the emitted program is as shareable across Ractors as its source.
 The exceptions are a `define_method` that ingest expands into a `def`
 (a loop over a constant list in `ingest::define_method_loop`, or a
 class macro the app calls in its body). Such a method is a plain
-`def` there, which any Ractor may call. Whether JRuby defines `Ractor`
-is JRuby's; no JRuby run checks it.
+`def` there, which any Ractor may call.
 
-No other target has `Ractor`, and whether Spinel compiles these two
-calls is undetermined: no Spinel run checks `make_shareable` or
-`shareable_proc`, so Spinel is given the lowered form. For every
-target but CRuby and JRuby, `lower::ractor_shareable` rewrites the
+No other target has `Ractor`. JRuby never shipped it (and
+`shareable_proc` is Ruby 4.0's), so the JRuby tree gets the lowered
+form. Whether Spinel compiles these two calls is undetermined: no
+Spinel run checks `make_shareable` or `shareable_proc`, so Spinel is
+given the lowered form too. For every target but CRuby,
+`lower::ractor_shareable` rewrites the
 calls before the analysis, into `value.freeze` and
 `define_method(name) { … }`, and the analysis then types neither call:
 one the rewrite misses is reported as the unsupported `Ractor` it is.

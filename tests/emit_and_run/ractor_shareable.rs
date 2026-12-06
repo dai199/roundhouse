@@ -1,6 +1,6 @@
 //! Ruby 4.0's Ractor idioms in an app that never starts a Ractor.
 //!
-//! CRuby and JRuby keep `Ractor.make_shareable(value)` and `define_method(name,
+//! CRuby keeps `Ractor.make_shareable(value)` and `define_method(name,
 //! &Ractor.shareable_proc { … })` as written, so the emitted program is as
 //! shareable as its source: the value deep-frozen, the method callable
 //! from another Ractor. Every other target reads them
@@ -134,7 +134,7 @@ fn emitted(run_dir: &std::path::Path, file: &str) -> String {
     std::fs::read_to_string(run_dir.join(file)).expect("emitted file")
 }
 
-/// On Spinel, which has no `Ractor`, the app reports what its plain twin reports, and its output calls no `Ractor`.
+/// On Spinel and JRuby, which have no `Ractor`, the app reports what its plain twin reports, and its output calls no `Ractor`.
 /// (The strict targets do not carry these plain classes at all.)
 fn assert_lowered_like_plain(app: impl Fn() -> emit_and_run::Overlay, twin: impl Fn() -> emit_and_run::Overlay, files: &[&str]) {
     use roundhouse::project::BuildTarget;
@@ -143,12 +143,14 @@ fn assert_lowered_like_plain(app: impl Fn() -> emit_and_run::Overlay, twin: impl
         out.sort();
         out
     };
-    let (tree, errors) = app().emit(BuildTarget::Spinel);
-    let (_twin_tree, twin_errors) = twin().emit(BuildTarget::Spinel);
-    assert_eq!(messages(errors), messages(twin_errors));
-    for file in files {
-        let text = emitted(&tree, file);
-        assert!(!text.contains("Ractor"), "{file} calls Ractor on spinel:\n{text}");
+    for target in [BuildTarget::Spinel, BuildTarget::Jruby] {
+        let (tree, errors) = app().emit(target);
+        let (_twin_tree, twin_errors) = twin().emit(target);
+        assert_eq!(messages(errors), messages(twin_errors), "{target:?}");
+        for file in files {
+            let text = emitted(&tree, file);
+            assert!(!text.contains("Ractor"), "{file} calls Ractor on {target:?}:\n{text}");
+        }
     }
 }
 
