@@ -26,6 +26,8 @@ use crate::dialect::ModelBodyItem;
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::span::Span;
 
+use super::is_ident;
+
 fn source(reader: &str) -> String {
     format!(
         "class ToParamSynth < ApplicationRecord\n\
@@ -39,18 +41,13 @@ fn source(reader: &str) -> String {
     )
 }
 
-fn is_reader(s: &str) -> bool {
-    let body = s.strip_suffix('?').unwrap_or(s);
-    let mut chars = body.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// The macro's reader, for `to_param :reader` written in a model's body.
 fn reader(expr: &Expr) -> Option<&str> {
     let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node else { return None };
     let [arg] = args.as_slice() else { return None };
     let ExprNode::Lit { value: Literal::Sym { value } } = &*arg.node else { return None };
-    (method.as_str() == "to_param" && is_reader(value.as_str())).then_some(value.as_str())
+    let name = value.as_str();
+    (method.as_str() == "to_param" && is_ident(name.strip_suffix('?').unwrap_or(name))).then_some(name)
 }
 
 fn respan(e: &mut Expr, span: Span) {
@@ -59,25 +56,23 @@ fn respan(e: &mut Expr, span: Span) {
 }
 
 pub(crate) fn expand_to_param_macros(app: &mut crate::App) {
-    for mi in 0..app.models.len() {
-        for i in 0..app.models[mi].body.len() {
-            let ModelBodyItem::Unknown { expr, .. } = &app.models[mi].body[i] else { continue };
+    let schema = &app.schema;
+    for model in &mut app.models {
+        for item in &mut model.body {
+            let ModelBodyItem::Unknown { expr, leading_comments, leading_blank_line } = item else { continue };
             let Some(reader) = reader(expr) else { continue };
             let span = expr.span;
             let src = source(reader);
             let (parsed, diags) = super::prism::scope(|| {
-                super::model::ingest_model(src.as_bytes(), "<to_param>", &app.schema, &Default::default())
+                super::model::ingest_model(src.as_bytes(), "<to_param>", schema, &Default::default())
             });
             assert!(diags.is_empty(), "the `to_param` template ingests cleanly: {diags:?}");
             let synth = parsed.ok().flatten().expect("the `to_param` template is a model");
             let mut method = synth.methods().next().expect("the template defines `to_param`").clone();
             respan(&mut method.body, span);
             method.name_span = span;
-            let model = &mut app.models[mi];
             method.enclosing_class = Some(model.name.0.clone());
-            let ModelBodyItem::Unknown { leading_comments, leading_blank_line, .. } = &mut model.body[i] else { unreachable!() };
-            let (leading_comments, leading_blank_line) = (std::mem::take(leading_comments), *leading_blank_line);
-            model.body[i] = ModelBodyItem::Method { method, leading_comments, leading_blank_line };
+            *item = ModelBodyItem::Method { method, leading_comments: std::mem::take(leading_comments), leading_blank_line: *leading_blank_line };
         }
     }
 }
