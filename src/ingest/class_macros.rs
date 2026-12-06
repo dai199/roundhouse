@@ -418,9 +418,7 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                     let names: Option<Vec<Symbol>> = args
                         .iter()
                         .map(|a| match &*a.node {
-                            ExprNode::Lit { value: Literal::Sym { value } } => {
-                                ivar_name(&lit(a.span, Literal::Sym { value: Symbol::from(format!("@{}", value.as_str())) })).map(|_| value.clone())
-                            }
+                            ExprNode::Lit { value: Literal::Sym { value } } if ivar_ident(value.as_str()) => Some(value.clone()),
                             _ => None,
                         })
                         .collect();
@@ -3038,11 +3036,14 @@ fn collapse_literal_send(e: &mut Expr) {
 // Not a name Ruby would reject at run time (`:@foo?`, `:@1x`): that call raises NameError, which an `@foo?` would not.
 fn ivar_name(arg: &Expr) -> Option<String> {
     let ExprNode::Lit { value: Literal::Sym { value } } = &*arg.node else { return None };
-    let bare = value.as_str().strip_prefix('@')?;
+    value.as_str().strip_prefix('@').filter(|bare| ivar_ident(bare)).map(str::to_string)
+}
+
+/// A name `@name` makes an ivar of: not `ok?` or `1x`.
+fn ivar_ident(bare: &str) -> bool {
     let mut chars = bare.chars();
-    let first = chars.next()?;
-    ((first.is_ascii_alphabetic() || first == '_' || !first.is_ascii()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()))
-        .then(|| bare.to_string())
+    chars.next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || !first.is_ascii())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii())
 }
 
 fn collapse_literal_index(e: &mut Expr) {
