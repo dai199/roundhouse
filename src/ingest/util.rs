@@ -889,6 +889,28 @@ pub(super) fn constant_path_segments(p: &ruby_prism::ConstantPathNode<'_>) -> Ve
         .collect()
 }
 
+/// A call of `name` on the top-level `Ractor` (`Ractor.x` or `::Ractor.x`).
+fn ractor_call(c: &ruby_prism::CallNode<'_>, name: &str) -> bool {
+    constant_id_str(&c.name()) == name
+        && c.receiver().is_some_and(|r| {
+            r.as_constant_read_node().is_some_and(|k| constant_id_str(&k.name()) == "Ractor")
+                || r.as_constant_path_node()
+                    .is_some_and(|p| p.parent().is_none() && p.name().is_some_and(|n| constant_id_str(&n) == "Ractor"))
+        })
+}
+
+/// The `value` of `Ractor.make_shareable(value)`, which freezes `value`
+/// and answers it. With `copy: true` it answers a copy, so that is not it.
+pub(super) fn make_shareable_value<'pr>(node: &Node<'pr>) -> Option<Node<'pr>> {
+    let call = node.as_call_node()?;
+    if !ractor_call(&call, "make_shareable") || call.block().is_some() {
+        return None;
+    }
+    let mut args = call.arguments()?.arguments().iter();
+    let value = args.next()?;
+    (args.next().is_none() && value.as_keyword_hash_node().is_none() && value.as_splat_node().is_none()).then_some(value)
+}
+
 /// The leading `::` belongs to the innermost path node in `::A::B`.
 pub(super) fn constant_path_is_rooted(p: &ruby_prism::ConstantPathNode<'_>) -> bool {
     match p.parent() {

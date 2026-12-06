@@ -10,7 +10,8 @@ use crate::expr::{Arm, BoolOpKind, BoolOpSurface, Expr, ExprNode, InterpPart, Li
 use crate::span::Span;
 
 use super::util::{
-    array_style_from, constant_id_str, constant_path_segments, slice_has_blank_line, symbol_value,
+    array_style_from, constant_id_str, constant_path_segments, make_shareable_value, slice_has_blank_line,
+    symbol_value,
 };
 use super::{IngestError, IngestResult};
 
@@ -1207,6 +1208,15 @@ fn ingest_expr_node(node: &Node<'_>, file: &str) -> IngestResult<Expr> {
                     _ => ".".to_string(),
                 };
                 return Ok(source_file_path_lit(span, dir));
+            }
+            // `Ractor.make_shareable(value)` freezes `value` and answers it:
+            // `value.freeze`, which freezes the top only (docs/data/ruby-and-erb.md).
+            if let Some(value) = make_shareable_value(n) {
+                let value = ingest_expr(&value, file)?;
+                return Ok(Expr::new(
+                    span,
+                    ExprNode::Send { recv: Some(value), method: Symbol::from("freeze"), args: Vec::new(), block: None, parenthesized: false },
+                ));
             }
             if let Some(body) = writing_connection_block(&c) {
                 let mut body = match body {

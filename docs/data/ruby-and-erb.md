@@ -221,6 +221,30 @@ no app ancestor defines is refused at the alias, including one of a
 core superclass's method (`class Errors < Hash; alias count size`),
 which needs the core classes' signatures.
 
+### `.freeze` and Ruby 4.0's Ractor idioms
+
+`value.freeze` stays a call in the IR. The constant folding that reads a
+list or Hash constant (`MODES = %w[a b].freeze`) looks through it. The
+Ruby, JRuby and Spinel trees write it back. The other emitters drop it
+(TypeScript writes `static MODES = ["a", "b"]`), so frozenness is
+enforced only in the Ruby family. A program that never mutates a frozen
+value behaves the same, but one that rescues the `FrozenError` does not.
+
+An app written for Ruby 4.0 may never start a Ractor and still use its
+idioms. Ingest reads them as the plain Ruby they amount to:
+
+- `Ractor.make_shareable(value)` freezes `value` and returns it, so it
+  becomes `value.freeze`. The constant folding reads
+  `NAME = Ractor.make_shareable(…)` as it reads `NAME = ….freeze`.
+  Ruby's version freezes deeply: the elements, keys and values, and a
+  Proc's captures too. `.freeze` freezes only the value itself, so in
+  `Ractor.make_shareable({ "a" => [1] })` the emitted Hash is frozen but
+  its Array is not. A program differs only if it mutates a nested value,
+  which raises in Ruby, or asks whether one is `frozen?`. A call with
+  `copy: true` returns a deep copy instead, and stays reported.
+
+Every other use of `Ractor` stays reported, `Ractor.new` among them.
+
 ## ERB → Ruby → IR
 
 ### Why compile to Ruby?
