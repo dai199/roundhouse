@@ -1854,7 +1854,11 @@ load), while `alphanumeric` is core and already carried by every target.
 Same length, different alphabet. The runtime's
 `Base.generate_unique_secure_token(length)` — Rails' public spelling of
 the same generator — uses it too; the `length:` keyword is lowered to
-that positional argument (`lower::secure_token::rewrite_node`).
+that positional argument (`lower::secure_token::rewrite_node`). Only a
+receiver that holds nothing but models without their own generator is
+respelled; one that may hold such a model besides (untyped, or a union
+with a model that defines its own) keeps the keyword and is reported
+as unsupported (`lower::secure_token::diagnose`).
 
 **Why it matters that this expands at all.** A dropped
 `has_secure_token` is not an absent method, it is a wrong column value:

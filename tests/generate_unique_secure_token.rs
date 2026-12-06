@@ -172,28 +172,71 @@ fn a_block_on_the_call_leaves_the_length_to_move() {
 
 /// The emitted program mints through Rails' generator from a parameter
 /// holding a class (typed `Class[Comment]` when one model is handed in,
-/// a union of class objects when two are), from a call carrying a
-/// block, and from a test helper's parameter default, a call site like
-/// its body (Rails 8.1: 32, 32 and 12 characters; 32; 32, and the given
-/// value when one is passed).
+/// a union of class objects when two are), from a ternary picking one
+/// of two models, from a call carrying a block, and from a test
+/// helper's parameter default and a test's constant, call sites like
+/// its body (Rails 8.1: 32, 32 and 12 characters; 32 and 32; 32; 32,
+/// and the given value when one is passed; 32).
 #[test]
-fn the_emitted_program_mints_from_class_parameters_blocks_and_helper_defaults() {
+fn the_emitted_program_mints_from_class_parameters_blocks_and_test_roots() {
     emit_and_run::real_blog()
         .edit(
             "app/models/article.rb",
             "  has_many :comments, dependent: :destroy\n",
-            "  has_many :comments, dependent: :destroy\n\n  def self.mint_with(klass) = klass.generate_unique_secure_token(length: 32)\n\n  def self.mint_for(klass) = klass.generate_unique_secure_token(length: 12)\n\n  def self.comment_secret = mint_with(Comment)\n\n  def self.article_secret = mint_with(Article)\n\n  def self.short_comment_secret = mint_for(Comment)\n",
+            "  has_many :comments, dependent: :destroy\n\n  def self.mint_with(klass) = klass.generate_unique_secure_token(length: 32)\n\n  def self.mint_for(klass) = klass.generate_unique_secure_token(length: 12)\n\n  def self.comment_secret = mint_with(Comment)\n\n  def self.article_secret = mint_with(Article)\n\n  def self.short_comment_secret = mint_for(Comment)\n\n  def self.either_secret(flag) = (flag ? Article : Comment).generate_unique_secure_token(length: 32)\n",
         )
         .edit(
             "test/models/article_test.rb",
             "  test \"creates an article with valid attributes\" do",
             concat!(
-                "  test \"a class held in a parameter mints a token\" do\n    assert_equal 32, Article.comment_secret.length\n    assert_equal 32, Article.article_secret.length\n    assert_equal 12, Article.short_comment_secret.length\n  end\n\n",
+                "  test \"a class held in a parameter mints a token\" do\n    assert_equal 32, Article.comment_secret.length\n    assert_equal 32, Article.article_secret.length\n    assert_equal 12, Article.short_comment_secret.length\n  end\n\n  test \"a ternary picking a model mints a token\" do\n    assert_equal 32, Article.either_secret(true).length\n    assert_equal 32, Article.either_secret(false).length\n  end\n\n",
                 "  test \"a block on the call is ignored\" do\n    assert_equal 32, Article.generate_unique_secure_token(length: 32) { \"ignored\" }.length\n  end\n\n",
                 "  def token(value = Article.generate_unique_secure_token(length: 32))\n    value\n  end\n\n  test \"the helper's default mints a token\" do\n    assert_equal 32, token.length\n    assert_equal \"given\", token(\"given\")\n  end\n\n",
+                "  TOKEN = Article.generate_unique_secure_token(length: 32)\n\n  test \"a constant mints a token\" do\n    assert_equal 32, TOKEN.length\n  end\n\n",
                 "  test \"creates an article with valid attributes\" do",
             ),
         )
         .run_test("test/models/article_test.rb")
         .assert_passes();
+}
+
+/// A parameter only a test hands a model stays untyped, so the call
+/// can't be shown to reach Rails' generator and keeps its keyword, which
+/// the runtime's positional length would take as a Hash.
+#[test]
+fn a_call_on_an_untyped_receiver_is_reported() {
+    assert_check_and_emit_report_the_call(|| {
+        emit_and_run::real_blog()
+            .edit(
+                "app/models/article.rb",
+                "  has_many :comments, dependent: :destroy\n",
+                "  has_many :comments, dependent: :destroy\n\n  def self.mint_with(klass) = klass.generate_unique_secure_token(length: 32)\n",
+            )
+            .edit(
+                "test/models/article_test.rb",
+                "  test \"creates an article with valid attributes\" do",
+                "  test \"a class handed in from a test mints a token\" do\n    assert_equal 32, Article.mint_with(Comment).length\n  end\n\n  test \"creates an article with valid attributes\" do",
+            )
+    });
+}
+
+/// A parameter handed both a model with its own generator and one whose
+/// generator is Rails' can't take one spelling for both.
+#[test]
+fn a_call_on_a_receiver_holding_both_generators_is_reported() {
+    assert_check_and_emit_report_the_call(|| {
+        emit_and_run::real_blog().edit(
+            "app/models/article.rb",
+            "  has_many :comments, dependent: :destroy\n",
+            "  has_many :comments, dependent: :destroy\n\n  def self.generate_unique_secure_token(length: 24) = \"own-#{length}\"\n\n  def self.mint_with(klass) = klass.generate_unique_secure_token(length: 32)\n\n  def self.own_secret = mint_with(Article)\n\n  def self.comment_secret = mint_with(Comment)\n",
+        )
+    });
+}
+
+fn assert_check_and_emit_report_the_call(app: impl Fn() -> emit_and_run::Overlay) {
+    let reported = |errors: &[String]| errors.iter().any(|e| e.contains("generate_unique_secure_token keywords not supported"));
+    let errors = app().check_errors();
+    assert!(reported(&errors), "check: {errors:?}");
+    let (_tree, errors) = app().emit(roundhouse::build_target::BuildTarget::Ruby);
+    assert!(reported(&errors), "emit: {errors:?}");
 }

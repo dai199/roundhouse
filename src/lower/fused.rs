@@ -56,19 +56,18 @@ pub fn apply_fused_independent_rewrites(app: &mut App) {
     }
     super::for_each_test_body(app, &mut |body| {
         let site = (None, &fold);
-        let tokens = (None, &token_classes);
-        walk_postorder(body, &mut |e| rewrite_test_node(e, &tokens, &site));
+        walk_postorder(body, &mut |e| rewrite_test_node(e, &site));
     });
-    // A helper's parameter default is a generator call site too
-    // (`def token(value = Article.generate_unique_secure_token(length: 32))`),
-    // and `for_each_test_body` reaches only the helper's body. Only the
-    // generator reads defaults here; the other test rewrites keep the
-    // surface of the walks they came from.
+    // Every emit-bound root of a test module is a generator call site —
+    // a helper's parameter default (`def token(value =
+    // Article.generate_unique_secure_token(length: 32))`), a constant —
+    // and `for_each_test_body` reaches only the bodies. The other test
+    // rewrites keep the surface of the walks they came from.
     let tokens = (None, &token_classes);
     for tm in &mut app.test_modules {
-        for default in tm.helpers.iter_mut().flat_map(|h| &mut h.params).filter_map(|p| p.default.as_mut()) {
-            walk_postorder(default, &mut |e| super::secure_token::rewrite_node(e, &tokens));
-        }
+        super::for_each_test_module_body(tm, &mut |body| {
+            walk_postorder(body, &mut |e| super::secure_token::rewrite_node(e, &tokens));
+        });
     }
 }
 
@@ -577,13 +576,8 @@ fn rewrite_view_node(
     super::time_calendar::rewrite_node(e);
 }
 
-fn rewrite_test_node(
-    e: &mut Expr,
-    tokens: &super::secure_token::Site<'_>,
-    full_messages: &super::errors_full_messages::Site<'_>,
-) {
+fn rewrite_test_node(e: &mut Expr, full_messages: &super::errors_full_messages::Site<'_>) {
     super::save_without_validation::rewrite_node(e);
-    super::secure_token::rewrite_node(e, tokens);
     super::preloader::rewrite_node(e);
     super::bigdecimal::rewrite_node(e);
     super::range_enumerable::rewrite_node(e);

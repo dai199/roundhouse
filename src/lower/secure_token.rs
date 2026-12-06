@@ -199,49 +199,109 @@ fn assign_token(span: Span, decl: &SecureTokenDecl) -> Expr {
 /// naming only such classes (see [`holds_generators`]), or a
 /// receiverless (or `self`) call in such a class's own body. A call to
 /// any other method of the name — a test helper, a controller's, a
-/// model's own — keeps its spelling.
+/// model's own — keeps its spelling; one that may still reach Rails'
+/// keeps it too, and [`diagnose`] reports it.
 pub(crate) fn rewrite_node(expr: &mut Expr, &(owner, generators): &Site<'_>) {
     let span = expr.span;
     let ExprNode::Send { recv, method, args, parenthesized, .. } = &mut *expr.node else {
         return;
     };
-    if method.as_str() != "generate_unique_secure_token" {
+    if method.as_str() != "generate_unique_secure_token" || !reaches_rails(recv, owner, generators) || !respellable(args) {
         return;
     }
-    if !super::receiver_in(recv, owner, generators) && !holds_generators(recv, generators) {
-        return;
-    }
-    let length = match args.as_mut_slice() {
-        [] => Expr::new(span, ExprNode::Lit { value: Literal::Int { value: DEFAULT_LENGTH } }),
-        [options] => {
-            let ExprNode::Hash { entries, .. } = &mut *options.node else { return };
-            let [(key, _)] = entries.as_slice() else { return };
-            if !matches!(&*key.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "length") {
-                return;
-            }
-            entries.pop().expect("one entry, checked above").1
+    let length = match args.pop() {
+        None => Expr::new(span, ExprNode::Lit { value: Literal::Int { value: DEFAULT_LENGTH } }),
+        Some(mut options) => {
+            let ExprNode::Hash { entries, .. } = &mut *options.node else { unreachable!("respellable: a Hash") };
+            entries.pop().expect("respellable: one entry").1
         }
-        _ => return,
     };
     *args = vec![length];
     *parenthesized = true;
 }
 
-/// Whether `recv` holds a class object whose generator is Rails': typed
+/// Whether a call with receiver `recv`, in a body of `owner`, reaches
+/// Rails' generator, as [`rewrite_node`] reads it.
+fn reaches_rails(recv: &Option<Expr>, owner: Option<&ClassId>, generators: &HashSet<ClassId>) -> bool {
+    super::receiver_in(recv, owner, generators) || holds_generators(recv, generators)
+}
+
+/// Whether `args` is a spelling [`rewrite_node`] moves to the runtime's
+/// positional length: none, or the one `length:` keyword.
+fn respellable(args: &[Expr]) -> bool {
+    match args {
+        [] => true,
+        [options] => matches!(&*options.node, ExprNode::Hash { entries, .. } if matches!(entries.as_slice(),
+            [(key, _)] if matches!(&*key.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "length"))),
+        _ => false,
+    }
+}
+
+/// The calls [`rewrite_node`] leaves with their keywords although the
+/// receiver may still be a class whose generator is Rails': untyped (a
+/// class parameter only a test hands a model), typed as a union naming
+/// such a class beside one with its own generator, or carrying an
+/// option beside `length:`. The runtime's positional length would take
+/// the keywords as a Hash, so the call is reported rather than emitted
+/// to fail. Read before lowering (`check`)
+/// and after it (emit) alike: a respelled call carries no Hash. A
+/// receiverless (or `self`) call is sent to its owner, one class, which
+/// [`rewrite_node`] decides alone.
+pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnostic> {
+    fn collect(expr: &Expr, generators: &HashSet<ClassId>, out: &mut Vec<crate::diagnostic::Diagnostic>) {
+        if let ExprNode::Send { recv: recv @ Some(r), method, args, .. } = &*expr.node
+            && method.as_str() == "generate_unique_secure_token"
+            && !matches!(&*r.node, ExprNode::SelfRef)
+            && args.iter().any(|a| matches!(&*a.node, ExprNode::Hash { .. }))
+            && may_reach_rails(r.ty.as_ref(), generators)
+            && !(reaches_rails(recv, None, generators) && respellable(args))
+        {
+            out.push(crate::diagnostic::Diagnostic::unsupported(
+                expr.span,
+                None,
+                "generate_unique_secure_token keywords",
+                format!(
+                    "the receiver, `{}`, may be a model whose generator is Rails', and only a lone `length:` on a receiver holding nothing but such models becomes the runtime's positional length",
+                    r.ty.as_ref().map_or("untyped".into(), crate::ide::render_ty)
+                ),
+            ));
+        }
+        expr.node.for_each_child(&mut |c| collect(c, generators, out));
+    }
+    let generators = rails_generator_classes(app);
+    let mut out = Vec::new();
+    super::for_each_emit_body_ref(app, &mut |body| collect(body, &generators, &mut out));
+    out
+}
+
+/// Whether a receiver typed `ty` may be a class whose generator is
+/// Rails': untyped, or naming one in any variant.
+fn may_reach_rails(ty: Option<&Ty>, generators: &HashSet<ClassId>) -> bool {
+    match ty {
+        None | Some(Ty::Var { .. } | Ty::Untyped) => true,
+        Some(Ty::Union { variants }) => variants.iter().any(|v| may_reach_rails(Some(v), generators)),
+        Some(ty) => names_generator(ty, generators),
+    }
+}
+
+/// Whether `recv` holds only classes whose generator is Rails': typed
 /// `Class[C]` when one model is handed in (`klass` in
 /// `def self.mint(klass) = klass.generate_unique_secure_token(length: 32)`),
-/// or a union of them when several are, each `C` in `generators`.
-/// [`super::receiver_in`] reads such a type's outer id, `Class`, and is
-/// left so for its other caller, whose receiver (of `errors`) is an
-/// instance.
+/// or a union when several are, or when `flag ? Article : Comment`
+/// picks one, each variant naming a class in `generators`.
+/// [`super::receiver_in`] reads a class object's outer id, `Class`, and
+/// no union, and is left so for its other caller, whose receiver (of
+/// `errors`) is an instance.
 fn holds_generators(recv: &Option<Expr>, generators: &HashSet<ClassId>) -> bool {
-    let holds = |ty: &Ty| {
-        matches!(crate::analyze::singleton_of(Some(ty)), Some(Ty::Class { id, .. }) if generators.contains(id))
-    };
     match recv.as_ref().and_then(|r| r.ty.as_ref()) {
-        Some(Ty::Union { variants }) => variants.iter().all(holds),
-        ty => ty.is_some_and(holds),
+        Some(Ty::Union { variants }) => variants.iter().all(|v| names_generator(v, generators)),
+        ty => ty.is_some_and(|ty| names_generator(ty, generators)),
     }
+}
+
+/// Whether `ty` names a class in `generators`, as `C` or `Class[C]`.
+fn names_generator(ty: &Ty, generators: &HashSet<ClassId>) -> bool {
+    matches!(crate::analyze::singleton_of(Some(ty)).unwrap_or(ty), Ty::Class { id, .. } if generators.contains(id))
 }
 
 /// The class whose body is being rewritten, and [`rails_generator_classes`].
