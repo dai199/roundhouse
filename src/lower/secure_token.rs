@@ -35,7 +35,7 @@
 
 use super::model_to_library::markers::fold_into_or_push;
 use super::model_to_library::{fn_sig, push_synth_instance_method};
-use crate::dialect::{AccessorKind, Model, ModelBodyItem, Param};
+use crate::dialect::{AccessorKind, MethodDef, MethodReceiver, Model, ModelBodyItem, Param};
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::det::HashSet;
 use crate::ident::{ClassId, Symbol};
@@ -109,7 +109,7 @@ pub(crate) fn secure_token_decls(body: &[ModelBodyItem]) -> Vec<SecureTokenDecl>
 /// Synthesize each declaration's `before_create` default and
 /// `regenerate_<attr>`.
 pub(crate) fn push_secure_token_methods(
-    methods: &mut Vec<crate::dialect::MethodDef>,
+    methods: &mut Vec<MethodDef>,
     model: &Model,
 ) {
     for decl in secure_token_decls(&model.body) {
@@ -361,60 +361,67 @@ pub(crate) struct Generators {
 }
 
 impl Generators {
+    /// Both sets from one walk of each class's chain. A class-side
+    /// definition of the name — `def self.`, `class << self`, or an
+    /// instance method of an app module the class `extend`s — takes a
+    /// class out of both; an instance method of the name, out of
+    /// `plain` only. A module the app does not define is not read.
     pub(crate) fn of(app: &crate::app::App) -> Self {
-        Self { class_side: rails_generator_classes(app), plain: generator_classes(app, |_| true) }
+        let named = |m: &&MethodDef| m.name.as_str() == "generate_unique_secure_token";
+        let modules: HashSet<&ClassId> = app
+            .library_classes
+            .iter()
+            .filter(|c| c.is_module && c.methods.iter().filter(named).any(|m| m.receiver == MethodReceiver::Instance))
+            .map(|c| &c.name)
+            .collect();
+        let extends = |call: &Expr| {
+            matches!(&*call.node, ExprNode::Send { recv: None, method, args, block: None, .. }
+                if method.as_str() == "extend"
+                    && args.iter().any(|a| matches!(&*a.node, ExprNode::Const { path } if modules.contains(&crate::analyze::mixin_path_id(path)))))
+        };
+        let classes = app
+            .models
+            .iter()
+            .map(|m| {
+                let extended = m.body.iter().any(|item| matches!(item, ModelBodyItem::Unknown { expr, .. } if extends(expr)));
+                (m.name.0.as_str(), m.methods().filter(named).collect::<Vec<_>>(), extended)
+            })
+            .chain(app.library_classes.iter().map(|c| (c.name.0.as_str(), c.methods.iter().filter(named).collect(), c.unknown_calls.iter().any(extends))));
+        let (mut class_side_definers, mut definers) = (HashSet::default(), HashSet::default());
+        for (class, defs, extended) in classes {
+            if extended || defs.iter().any(|m| m.receiver == MethodReceiver::Class) {
+                class_side_definers.insert(class);
+            }
+            if extended || !defs.is_empty() {
+                definers.insert(class);
+            }
+        }
+        let parents = app.class_parents();
+        let (mut class_side, mut plain) = (HashSet::default(), HashSet::default());
+        for &class in parents.keys() {
+            let chain: Vec<&str> = std::iter::once(class).chain(crate::app::class_ancestors(&parents, class)).collect();
+            if !chain.iter().any(|c| matches!(*c, "ActiveRecord::Base" | "ApplicationRecord"))
+                || chain.iter().any(|c| class_side_definers.contains(c))
+            {
+                continue;
+            }
+            let id = ClassId(Symbol::from(class));
+            if !chain.iter().any(|c| definers.contains(c)) {
+                plain.insert(id.clone());
+            }
+            class_side.insert(id);
+        }
+        Self { class_side, plain }
     }
 }
 
 /// The app's ActiveRecord classes whose `generate_unique_secure_token`
 /// is Rails': neither the class nor a superclass defines a class method
-/// of that name (`def self.`, `class << self`, or an instance method of
-/// an app module it `extend`s). An instance method of the name leaves
-/// the class's own generator Rails'. Library classes too, where an STI
-/// child without a table of its own lands.
+/// of that name (see [`Generators::of`]). An instance method of the
+/// name leaves the class's own generator Rails'. Library classes too,
+/// where an STI child without a table of its own lands.
 pub(crate) fn rails_generator_classes(app: &crate::app::App) -> HashSet<ClassId> {
-    generator_classes(app, |m| m.receiver == crate::dialect::MethodReceiver::Class)
-}
-
-/// The ActiveRecord classes whose chain defines no method of the name
-/// that `opts_out` counts, nor `extend`s an app module defining one (a
-/// class-side definition, which every caller counts). A module the app
-/// does not define is not read.
-fn generator_classes(app: &crate::app::App, opts_out: impl Fn(&crate::dialect::MethodDef) -> bool) -> HashSet<ClassId> {
-    let named = |m: &crate::dialect::MethodDef| m.name.as_str() == "generate_unique_secure_token";
-    let is_it = |m: &crate::dialect::MethodDef| named(m) && opts_out(m);
-    let modules: HashSet<&ClassId> =
-        app.library_classes.iter().filter(|c| c.is_module && c.methods.iter().any(|m| m.receiver == crate::dialect::MethodReceiver::Instance && named(m))).map(|c| &c.name).collect();
-    fn extends_one<'a>(mut calls: impl Iterator<Item = &'a Expr>, modules: &HashSet<&ClassId>) -> bool {
-        calls.any(|call| matches!(&*call.node, ExprNode::Send { recv: None, method, args, block: None, .. }
-            if method.as_str() == "extend"
-                && args.iter().any(|a| matches!(&*a.node, ExprNode::Const { path } if modules.contains(&crate::analyze::mixin_path_id(path))))))
-    }
-    let defines: HashSet<&str> = app
-        .models
-        .iter()
-        .filter(|m| {
-            let calls = m.body.iter().filter_map(|item| match item { ModelBodyItem::Unknown { expr, .. } => Some(expr), _ => None });
-            m.methods().any(is_it) || extends_one(calls, &modules)
-        })
-        .map(|m| m.name.0.as_str())
-        .chain(
-            app.library_classes
-                .iter()
-                .filter(|c| c.methods.iter().any(is_it) || extends_one(c.unknown_calls.iter(), &modules))
-                .map(|c| c.name.0.as_str()),
-        )
-        .collect();
-    let parents = app.class_parents();
-    parents
-        .keys()
-        .filter(|&&class| {
-            let chain: Vec<&str> = std::iter::once(class).chain(crate::app::class_ancestors(&parents, class)).collect();
-            chain.iter().any(|c| matches!(*c, "ActiveRecord::Base" | "ApplicationRecord"))
-                && !chain.iter().any(|c| defines.contains(c))
-        })
-        .map(|class| ClassId(Symbol::from(*class)))
-        .collect()
+    Generators::of(app).class_side
 }
 
 /// `self.<attr>`
