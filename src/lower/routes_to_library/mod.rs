@@ -1300,18 +1300,16 @@ fn build_url_options_function(
 /// route's [`crate::lower::routes::id_models`] names.
 fn model_overrides_to_param(controller: &str, helper_name: &str, app: &App) -> bool {
     let as_name = helper_name.strip_suffix("_path").unwrap_or(helper_name);
-    let names = crate::lower::routes::id_models(controller, as_name);
-    app.models.iter().any(|m| names.iter().any(|n| n == m.name.0.as_str()) && model_renders_own_param(m, app))
+    crate::lower::routes::id_models(controller, as_name).iter().any(|model| named_model_overrides_to_param(model, app))
 }
 
-/// Whether the resource's model fills its `:id` segment with a
+/// Whether the model named `model` fills its `:id` segment with a
 /// String: it overrides `to_param`, or its primary key is not an
 /// integer (`create_table id: :uuid`), where Rails' default
 /// `to_param` — `id.to_s` — is a uuid the helper must take as a
 /// String (roundhouse#90).
-fn named_model_overrides_to_param(resource: &str, app: &App) -> bool {
-    let model_name = crate::naming::camelize(resource);
-    app.models.iter().any(|m| m.name.0.as_str() == model_name && model_renders_own_param(m, app))
+fn named_model_overrides_to_param(model: &str, app: &App) -> bool {
+    app.models.iter().any(|m| m.name.0.as_str() == model && model_renders_own_param(m, app))
 }
 
 /// [`named_model_overrides_to_param`] for a model in hand, so a
@@ -1376,7 +1374,7 @@ fn build_helper_function(
             return true;
         }
         if let Some(stem) = p.strip_suffix("_id") {
-            if !stem.is_empty() && named_model_overrides_to_param(stem, app) {
+            if !stem.is_empty() && named_model_overrides_to_param(&crate::naming::camelize(stem), app) {
                 return true;
             }
         }

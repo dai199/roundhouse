@@ -327,7 +327,6 @@ pub fn ruby_family_helper_id_segments(app: &App) -> crate::det::HashMap<String, 
 }
 
 fn segments(app: &App, models: &crate::det::HashSet<String>) -> crate::det::HashMap<String, Vec<bool>> {
-    let own_to_param = |resource: &str| models.contains(&naming::camelize(resource));
     let mut out: crate::det::HashMap<String, Vec<bool>> = crate::det::HashMap::default();
     for r in flatten_routes_for_helpers(app) {
         if !r.named || r.as_name.is_empty() {
@@ -339,7 +338,7 @@ fn segments(app: &App, models: &crate::det::HashSet<String>) -> crate::det::Hash
             .map(|p| if p == "id" {
                 !id_models(r.controller.0.as_str(), &r.as_name).iter().any(|model| models.contains(model))
             } else {
-                p.strip_suffix("_id").is_some_and(|stem| !own_to_param(stem))
+                p.strip_suffix("_id").is_some_and(|stem| !models.contains(&naming::camelize(stem)))
             })
             .collect();
         out.entry(format!("{}_path", r.as_name)).or_insert(shape);
@@ -373,10 +372,10 @@ pub fn own_to_param_models(models: &[crate::dialect::Model]) -> crate::det::Hash
 /// or a namespaced route's top-level model (`admin_article` -> `Article`).
 pub(crate) fn id_models(controller: &str, as_name: &str) -> Vec<String> {
     let base = naming::underscore(controller.strip_suffix("Controller").unwrap_or(controller));
-    let words: Vec<&str> = as_name.split('_').collect();
+    let tails = std::iter::once(as_name).chain(as_name.match_indices('_').map(|(i, _)| &as_name[i + 1..]));
     [naming::classify_path(&base), naming::singularize_camelize(&base.replace('/', "_"))]
         .into_iter()
-        .chain((0..words.len()).map(|i| naming::singularize_camelize(&words[i..].join("_"))))
+        .chain(tails.map(naming::singularize_camelize))
         .collect()
 }
 
