@@ -25,3 +25,18 @@ fn an_extension_the_build_does_not_carry_is_reported() {
         .check_errors();
     assert!(errors.iter().any(|e| e.contains("`images:` option of a sitemap link")), "{errors:?}");
 }
+
+/// The block's LinkSet is typed: its `add` is not dispatched by name to every class that defines one. lobsters'
+/// mission_control-jobs `Applications#add` took the sitemap's link options as its adapters, and its servers lost
+/// their queue adapter type.
+#[test]
+fn a_sitemap_add_does_not_reach_another_class_s_add() {
+    let (emitted, errors) = app()
+        .write("app/models/shelf.rb", "class Shelf\n  def add(name, opts = {})\n    opts.size\n  end\nend\n")
+        .write("app/models/shelf_user.rb", "class ShelfUser\n  def self.use\n    Shelf.new.add(\"x\", { 1 => 2 })\n  end\nend\n")
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:?}");
+    let sig = std::fs::read_to_string(emitted.join("sig/app/models/shelf.rbs")).unwrap();
+    let add = sig.lines().find(|l| l.contains("def add")).unwrap_or_default().to_string();
+    assert!(add.contains("Hash[Integer, Integer]") && !add.contains("Symbol"), "{sig}");
+}

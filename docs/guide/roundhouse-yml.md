@@ -304,7 +304,9 @@ source_gems:
 - `source_gems`: the gem's own Ruby is compiled with the app, as a
   `PATH` gem's is. Roundhouse reads the version
   `Gemfile.lock` resolves from where Bundler installed it (`BUNDLE_PATH`
-  in `.bundle/config`, then `GEM_HOME` and `GEM_PATH`), and takes only the
+  in `.bundle/config`, then `GEM_HOME` and `GEM_PATH`; with none of them
+  set, the `Gem.path` of the `ruby` the app's directory selects, where
+  `bundle install` puts gems under rbenv, asdf or mise), and takes only the
   files `require "<gem>"` loads from its `lib/`: literal `require`,
   `require_relative` and `autoload` calls, followed from `lib/<gem>.rb`.
   An autoloaded file is compiled whether or not the app names its

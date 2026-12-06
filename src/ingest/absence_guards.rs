@@ -436,7 +436,8 @@ pub(super) fn mark(app: &mut App, source_gem: &SourceGemCode, shipped: &dyn Fn(&
             && ![root.to_string(), root.replace('_', "-"), feature.replace('/', "-")].iter().any(|n| lock.version_of(n).is_some())
             // Under a standard-library root, the first segment (`Net`) is every `net-*` gem's namespace, so the
             // constant names no gem: the gem's name (net-http-persistent) or a file it ships decides.
-            && (under_ruby_root || index.owners(&as_constant.join("::")).is_empty())
+            // Nor a family's shared first word (`dry/inflector` under locked dry-core's `Dry`): only a gem of that name ships it.
+            && (under_ruby_root || index.owners_past_family_prefix(&as_constant.join("::")).is_empty())
             && !shipped(feature)
     };
     unreached_gated_classes(app, source_gem_classes, &absent);
@@ -455,6 +456,7 @@ pub(super) fn mark(app: &mut App, source_gem: &SourceGemCode, shipped: &dyn Fn(&
             walk(&mut m.body, &everywhere, probe, &gone, &unloadable);
         }
     }
+    unconstructible_classes(app, source_gem_classes);
     let gone = |written: &[&Symbol]| gone_in("", written);
     // A mixin's method spliced into a controller is a copy of the module's: one a source gem alone wrote decides its
     // `require`s as the original does. The walk below then finds nothing left to rewrite in it.
@@ -669,6 +671,53 @@ fn unreached_gated_classes(app: &mut App, source_gem_classes: &crate::det::HashS
     }
 }
 
+/// A source gem's class whose `initialize` raises on every path, once a `require` of a feature nothing provides is
+/// the LoadError it raises (tzinfo's `RubyDataSource` without tzinfo-data): `new` never answers an instance, so
+/// its other instance methods never run.
+fn unconstructible_classes(app: &mut App, source_gem_classes: &crate::det::HashSet<String>) {
+    fn exits(e: &Expr) -> bool {
+        let mut found = matches!(&*e.node, ExprNode::Return { .. } | ExprNode::Retry | ExprNode::Next { .. } | ExprNode::Break { .. });
+        e.node.for_each_child(&mut |c| found |= exits(c));
+        found
+    }
+    fn raises(e: &Expr) -> bool {
+        match &*e.node {
+            ExprNode::Raise { .. } => true,
+            ExprNode::Send { recv: None, method, block: None, .. } => matches!(method.as_str(), "raise" | "fail"),
+            ExprNode::Seq { exprs } => exprs.iter().any(raises),
+            ExprNode::BeginRescue { body, rescues, .. } => raises(body) && rescues.iter().all(|r| raises(&r.body)),
+            _ => false,
+        }
+    }
+    let leaf = |name: &str| name.rsplit("::").next().unwrap_or(name).to_string();
+    let parents: crate::det::HashSet<String> = app.library_classes.iter().filter_map(|lc| lc.parent.as_ref().map(|p| leaf(p.0.as_str()))).collect();
+    for lc in app.library_classes.iter_mut() {
+        let name = lc.name.0.as_str();
+        // Not with a subclass: its own `initialize` may make an instance that runs these methods.
+        if lc.is_module || !source_gem_classes.contains(name) || parents.contains(&leaf(name)) {
+            continue;
+        }
+        let instance = |m: &crate::dialect::MethodDef| m.receiver == crate::dialect::MethodReceiver::Instance;
+        let mut inits = lc.methods.iter().filter(|m| instance(m) && m.name.as_str() == "initialize");
+        let (Some(init), None) = (inits.next(), inits.next()) else { continue };
+        if exits(&init.body) || !raises(&init.body) {
+            continue;
+        }
+        for m in lc.methods.iter_mut().filter(|m| instance(m)) {
+            if m.name.as_str() != "initialize" {
+                unreached(&mut m.body);
+                continue;
+            }
+            // Not left behind the raise: the tail calls the methods dropped here.
+            if let ExprNode::Seq { exprs } = &mut *m.body.node
+                && let Some(at) = exprs.iter().position(raises)
+            {
+                exprs.truncate(at + 1);
+            }
+        }
+    }
+}
+
 fn unreached(e: &mut Expr) {
     e.decisions |= crate::expr::UNCALLED_DEFINER;
     e.node.for_each_child_mut(&mut unreached);
@@ -841,5 +890,29 @@ mod tests {
         let body = |name: &str| format!("{:?}", class.methods.iter().find(|m| m.name.as_str() == name).expect(name).body);
         assert!(body("pretty!").contains("cannot load such file -- fancy_printer"), "{}", body("pretty!"));
         assert!(body("local_tag").contains("local_formatter") && !body("local_tag").contains("cannot load such file"), "{}", body("local_tag"));
+    }
+
+    const CRATE: &str = "module Shelf\n  class Crate\n    def self.inflector\n      require \"dry/inflector\"\n    end\n  end\nend\n";
+
+    /// A locked gem of a family (dry-core) does not ship another member's feature (`dry/inflector`): a gem's `require`
+    /// of it, when nothing locks dry-inflector, is the `LoadError` Ruby raises.
+    #[test]
+    fn a_family_member_s_feature_is_not_provided_by_another_member() {
+        let tree: crate::vfs::FileTree = [("db/schema.rb", "ActiveRecord::Schema.define do\nend\n"), ("lib/shelf/crate.rb", CRATE)]
+            .into_iter()
+            .map(|(path, source)| (std::path::PathBuf::from(path), source.as_bytes().to_vec()))
+            .collect();
+        let mut app = crate::ingest::ingest_app_from_tree(tree).expect("ingest");
+        let gem_file = super::super::sources::register(".roundhouse/source_gems/shelf-1.0.0/lib/shelf/crate.rb", CRATE);
+        let class = app.library_classes.iter_mut().find(|c| c.name.0.as_str() == "Shelf::Crate").expect("Shelf::Crate");
+        for m in &mut class.methods {
+            m.name_span.file = gem_file;
+        }
+        app.gem_lock = Some(crate::gems::Lockfile { specs: vec![("dry-core".to_string(), "1.2.0".to_string())], ..Default::default() });
+        let code = source_gem_code(&app);
+        mark(&mut app, &code, &|_| false, &[]);
+        let class = app.library_classes.iter().find(|c| c.name.0.as_str() == "Shelf::Crate").expect("Shelf::Crate");
+        let body = format!("{:?}", class.methods.iter().find(|m| m.name.as_str() == "inflector").expect("inflector").body);
+        assert!(body.contains("cannot load such file -- dry/inflector"), "{body}");
     }
 }

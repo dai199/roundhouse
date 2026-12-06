@@ -175,6 +175,12 @@ module ActiveStorage
   class Previewer
     def self.poster: (String path) -> String
 
+    private
+
+    def open_tempfile: [T] () { (File) -> T } -> T
+
+    public
+
     class VideoPreviewer < ActiveStorage::Previewer
       def self.preview_timeout: () -> (Integer | Float | nil)
     end

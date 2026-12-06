@@ -43,20 +43,7 @@ pub(crate) fn expand(app: &mut App) -> Vec<crate::diagnostic::Diagnostic> {
         let mut body = Vec::with_capacity(model.body.len());
         for item in std::mem::take(&mut model.body) {
             let expanded = match &item {
-                ModelBodyItem::Unknown { expr, .. } => match &*expr.node {
-                    ExprNode::Send { recv: None, method, block: Some(_), .. }
-                        if matches!(method.as_str(), "validate" | "validates_each") =>
-                    {
-                        source_text(&sources, expr.span).and_then(|text| generated_source(text, &owner, &mut counter)).and_then(|src| {
-                            super::validates_with::ingest_source_with_constants(
-                                &src,
-                                &model.name,
-                                &super::validates_with::constants_at(&sources, expr.span),
-                            )
-                        })
-                    }
-                    _ => None,
-                },
+                ModelBodyItem::Unknown { expr, .. } => expansion(&sources, &model.name, &owner, expr, &mut counter),
                 _ => None,
             };
             match expanded {
@@ -73,6 +60,49 @@ pub(crate) fn expand(app: &mut App) -> Vec<crate::diagnostic::Diagnostic> {
         model.body = body;
     }
     diagnostics
+}
+
+/// The body items one declaration becomes, or None for one it leaves the reported gap.
+fn expansion(
+    sources: &[crate::span::SourceFile],
+    model: &crate::ident::ClassId,
+    owner: &str,
+    expr: &crate::expr::Expr,
+    counter: &mut usize,
+) -> Option<(Vec<ModelBodyItem>, Vec<crate::diagnostic::Diagnostic>)> {
+    let ExprNode::Send { recv: None, method, block: Some(_), .. } = &*expr.node else { return None };
+    if !matches!(method.as_str(), "validate" | "validates_each") {
+        return None;
+    }
+    let src = generated_source(source_text(sources, expr.span)?, owner, counter)?;
+    super::validates_with::ingest_source_with_constants(&src, model, &super::validates_with::constants_at(sources, expr.span))
+}
+
+/// The declarations the ruby family runs as methods: `check` does not report them, and every other target refuses
+/// them ([`refuse`]).
+pub(crate) fn expands(app: &App, model: &crate::dialect::Model, expr: &crate::expr::Expr) -> bool {
+    let owner = crate::naming::underscore_words(model.name.0.as_str());
+    expansion(&app.sources, &model.name, &owner, expr, &mut 0).is_some()
+}
+
+/// One error per declaration [`expand`] would take, on a target that does not expand it: nothing else reports it there.
+pub(crate) fn refuse(app: &App, target: &str) -> Vec<crate::diagnostic::Diagnostic> {
+    let mut out = Vec::new();
+    for model in &app.models {
+        for item in &model.body {
+            let ModelBodyItem::Unknown { expr, .. } = item else { continue };
+            let ExprNode::Send { method, .. } = &*expr.node else { continue };
+            if expands(app, model, expr) {
+                out.push(crate::diagnostic::Diagnostic::unsupported(
+                    expr.span,
+                    Some(crate::ident::Symbol::from(target)),
+                    method.as_str(),
+                    format!("the block of `{}` in `{}` runs only on the Ruby family, so it would be dropped from the output", method.as_str(), model.name.0.as_str()),
+                ));
+            }
+        }
+    }
+    out
 }
 
 fn source_text(sources: &[crate::span::SourceFile], span: crate::span::Span) -> Option<&str> {

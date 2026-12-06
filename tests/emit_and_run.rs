@@ -145,6 +145,10 @@ mod dispatcher_json_contract;
 mod dispatcher_json;
 #[path = "emit_and_run/preloader_runtime.rs"]
 mod preloader_runtime;
+#[path = "support/previewer_open_tempfile_app.rs"]
+mod previewer_open_tempfile_app;
+#[path = "emit_and_run/previewer_open_tempfile.rs"]
+mod previewer_open_tempfile;
 #[path = "emit_and_run/framework_surface_rest.rs"]
 mod framework_surface_rest;
 #[path = "emit_and_run/date_calendar_duration.rs"]
@@ -325,6 +329,14 @@ mod array_excluding;
 mod array_excluding_runs;
 #[path = "emit_and_run/integer_query_find_by.rs"]
 mod integer_query_find_by;
+#[path = "emit_and_run/interpolated_constantize.rs"]
+mod interpolated_constantize;
+#[path = "support/interpolated_constantize_app.rs"]
+mod interpolated_constantize_app;
+#[path = "support/built_predicate_send_app.rs"]
+mod built_predicate_send_app;
+#[path = "emit_and_run/built_predicate_send.rs"]
+mod built_predicate_send;
 #[path = "emit_and_run/time_zone_default.rs"]
 mod time_zone_default;
 #[path = "emit_and_run/view_presence_url_encode.rs"]
@@ -646,6 +658,8 @@ mod campfire_caches;
 mod action_text_markdown;
 #[path = "emit_and_run/nested_class_requires_its_namespace.rs"]
 mod nested_class_requires_its_namespace;
+#[path = "emit_and_run/runtime_namespace_declarations.rs"]
+mod runtime_namespace_declarations;
 #[path = "emit_and_run/nested_include_require_top.rs"]
 mod nested_include_require_top;
 #[path = "emit_and_run/nested_include_after_constants.rs"]
@@ -21669,6 +21683,10 @@ mod concern_define_loop_contract;
 mod concern_define_loop;
 #[path = "emit_and_run/mutated_loop_constant.rs"]
 mod mutated_loop_constant;
+#[path = "emit_and_run/qualified_loop_constant.rs"]
+mod qualified_loop_constant;
+#[path = "support/qualified_loop_app.rs"]
+mod qualified_loop_app;
 #[path = "support/solid_queue_worker.rs"]
 mod solid_queue_worker_contract;
 #[path = "emit_and_run/solid_queue_surface.rs"]
@@ -23700,3 +23718,7 @@ mod setter_assignment_value;
 mod required_ignored_lib_file_contract;
 #[path = "emit_and_run/required_ignored_lib_file.rs"]
 mod required_ignored_lib_file;
+#[path = "support/const_class_eval_defs.rs"]
+mod const_class_eval_defs_contract;
+#[path = "emit_and_run/const_class_eval_defs.rs"]
+mod const_class_eval_defs;
