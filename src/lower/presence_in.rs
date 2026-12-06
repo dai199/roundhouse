@@ -36,6 +36,13 @@ pub fn apply_presence_in_grounding(app: &mut App) {
     for view in &mut app.views {
         walk_postorder(&mut view.body, &mut rewrite_node);
     }
+    rewrite_test_roots(app);
+}
+
+/// Every root of a test, as the hook walk reaches every root of an app
+/// class: a constant and a helper's default too, which
+/// `for_each_test_body` leaves out.
+pub(crate) fn rewrite_test_roots(app: &mut App) {
     for tm in &mut app.test_modules {
         super::for_each_test_module_body(tm, &mut |body| walk_postorder(body, &mut rewrite_test_node));
     }
@@ -80,7 +87,7 @@ fn available_locales_owner(expr: &Expr) -> Option<&[Symbol]> {
 /// answer: `2.presence_in([1, 2])` rewritten would answer nil where Rails
 /// answers 2. Only a [`grounded_list`] is rewritten; any other stays the
 /// raw call, which fails when it runs instead.
-pub(crate) fn rewrite_test_node(expr: &mut Expr) {
+fn rewrite_test_node(expr: &mut Expr) {
     if let ExprNode::Send { recv, method, args, .. } = &*expr.node
         && method.as_str() == "presence_in"
         && let [list] = args.as_slice()
@@ -99,14 +106,14 @@ pub(crate) fn rewrite_node(expr: &mut Expr) {
             && recv.is_some()
         {
             let receiver = recv.take().unwrap();
-            let owner = if let Some(i18n) = available_locales_owner(&args[0]).map(<[Symbol]>::to_vec) {
+            let owner = if let Some(i18n) = available_locales_owner(&args[0]).map(|path| path.to_vec()) {
                 // Not the String table's either: the Set holds `:en` beside "en".
                 *method = Symbol::from("available_presence");
                 args[0] = receiver;
                 i18n
             } else {
                 // Not the String table's: its `is_a?(String)` would answer nil for every Symbol.
-                if matches!(&args[0].ty, Some(crate::ty::Ty::Array { elem }) if **elem == crate::ty::Ty::Sym) {
+                if matches!(&args[0].ty, Some(Ty::Array { elem }) if **elem == Ty::Sym) {
                     *method = Symbol::from("symbol_presence_in");
                 }
                 args.insert(0, receiver);
