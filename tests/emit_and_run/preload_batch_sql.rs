@@ -189,21 +189,23 @@ p2.update!(summary: "second summary")
 POSTS = Post.order(:id).to_a
 IDS = POSTS.map(&:id)
 def ids_of(records) = records.map(&:id).sort
+# Owners that hold no association yet: a batch over owners that already hold it leaves them as they are.
+def fresh_posts = Post.order(:id).to_a
 "##;
 
 const SCRIPT: &str = r##"
 oracle = ->(klass, **cond) { ids_of(ActiveRecord::Relation.new(klass).where(post_id: IDS, **cond).to_a) }
-check("has_many", ids_of(Post._preload_batch_remarks(POSTS)) == oracle.(Remark))
-check("has_one", ids_of(Post._preload_batch_note(POSTS)) == oracle.(Note))
+check("has_many", ids_of(Post._preload_batch_remarks(fresh_posts)) == oracle.(Remark))
+check("has_one", ids_of(Post._preload_batch_note(fresh_posts)) == oracle.(Note))
 Remark.where(text: "a").scoping do
-  check("has_many inside a scoping of the target", ids_of(Post._preload_batch_remarks(POSTS)) == oracle.(Remark))
+  check("has_many inside a scoping of the target", ids_of(Post._preload_batch_remarks(fresh_posts)) == oracle.(Remark))
 end
 Note.where(text: "none").scoping do
-  check("has_one inside a scoping of the target", ids_of(Post._preload_batch_note(POSTS)) == oracle.(Note))
+  check("has_one inside a scoping of the target", ids_of(Post._preload_batch_note(fresh_posts)) == oracle.(Note))
 end
-check("a target whose table is an SQL keyword", ids_of(Post._preload_batch_values(POSTS)) == oracle.(Value))
-check("has_many whose foreign key has a coder", oracle.(Tag).size == 1 && ids_of(Post._preload_batch_tags(POSTS)) == oracle.(Tag))
-check("has_one whose foreign key has a coder", oracle.(Pin).size == 1 && ids_of(Post._preload_batch_pin(POSTS)) == oracle.(Pin))
+check("a target whose table is an SQL keyword", ids_of(Post._preload_batch_values(fresh_posts)) == oracle.(Value))
+check("has_many whose foreign key has a coder", oracle.(Tag).size == 1 && ids_of(Post._preload_batch_tags(fresh_posts)) == oracle.(Tag))
+check("has_one whose foreign key has a coder", oracle.(Pin).size == 1 && ids_of(Post._preload_batch_pin(fresh_posts)) == oracle.(Pin))
 # The rows are named here, not read from the lazy reader: its JOIN names
 # the join model's table bare, as on main, and does not read a keyword one.
 batched = Post.order(:id).to_a
@@ -212,16 +214,16 @@ check("through, a keyword join table and a target table named apart", batched.ma
 spots = Spot.all.to_a
 Spot._preload_batch_value(spots)
 check("belongs_to whose target table is an SQL keyword", spots.map { |spot| spot.value&.id } == [Value.first.id])
-check("default-scoped target", ids_of(Post._preload_batch_hiddens(POSTS)) == oracle.(Hidden))
+check("default-scoped target", ids_of(Post._preload_batch_hiddens(fresh_posts)) == oracle.(Hidden))
 Hidden.unscoped do
-  check("default-scoped target inside unscoped", ids_of(Post._preload_batch_hiddens(POSTS)) == oracle.(Hidden))
+  check("default-scoped target inside unscoped", ids_of(Post._preload_batch_hiddens(fresh_posts)) == oracle.(Hidden))
 end
-check("has_many of an STI base", ids_of(Post._preload_batch_flags(POSTS)) == oracle.(Flag))
+check("has_many of an STI base", ids_of(Post._preload_batch_flags(fresh_posts)) == oracle.(Flag))
 text = ->(owner, name) do
   ids_of(ActiveRecord::Relation.new(ActionText::RichText).where(record_type: owner, name: name, record_id: IDS).to_a)
 end
-check("rich text body", ids_of(Post._preload_batch_rich_text_body(POSTS)) == text.("Post", "body"))
-check("rich text summary", ids_of(Post._preload_batch_rich_text_summary(POSTS)) == text.("Post", "summary"))
+check("rich text body", ids_of(Post._preload_batch_rich_text_body(fresh_posts)) == text.("Post", "body"))
+check("rich text summary", ids_of(Post._preload_batch_rich_text_summary(fresh_posts)) == text.("Post", "summary"))
 check("the album's body is apart", text.("Post", "body") != text.("Album", "body") && text.("Post", "body").size == 1)
 # An owner without its id is asked for nothing: the SELECT lists no key
 # for it, so a row whose key is 0 is not read for it either.
@@ -278,6 +280,76 @@ puts "PROBE relations=#{built - before}"
 raise "three batches of plain targets built #{built - before} relations, want 0" unless built - before == 0
 puts "probe passed"
 "##;
+
+// A has_many, has_one, rich-text or joined-through batch over owners that
+// already hold the association: as Rails' preloader, no query, each owner
+// keeps the very records it held, and the batch still answers them for the
+// next level; an owner that does not hold it, beside one that does, gets
+// its own rows.
+const KEEP: &str = r##"
+snapshot = ->(list) { list.map { |p| [p.remarks_target.map(&:object_id), p.note&.object_id, p.words_target.map(&:object_id), p.rich_text_body&.object_id] } }
+owners = Post.order(:id).preload(:remarks, :note, :words, :rich_text_body).to_a
+held = snapshot.(owners)
+queries = 0
+counter = ->(event) { queries += 1 unless event.payload[:name] == "SCHEMA" }
+answered = nil
+ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+  answered = [Post._preload_batch_remarks(owners), Post._preload_batch_note(owners), Post._preload_batch_words(owners), Post._preload_batch_rich_text_body(owners)]
+end
+puts "PROBE queries=#{queries}"
+check("owners that hold the association are not asked for", queries == 0)
+check("each owner keeps the records it held", snapshot.(owners) == held)
+check("the batch answers the held records", answered[0].map(&:object_id).sort == held.flat_map { |h| h[0] }.sort &&
+  answered[1].map(&:object_id).sort == held.map { |h| h[1] }.compact.sort &&
+  answered[2].map(&:object_id).sort == held.flat_map { |h| h[2] }.sort &&
+  answered[3].map(&:object_id).sort == held.map { |h| h[3] }.compact.sort)
+fresh = Post.order(:id).to_a.last
+mixed = Post._preload_batch_remarks([owners.first, fresh])
+check("an owner beside one that holds the association gets its own rows",
+  ids_of(fresh.remarks_target) == ids_of(Remark.where(post_id: fresh.id).to_a) &&
+  owners.first.remarks_target.map(&:object_id) == held[0][0] &&
+  ids_of(mixed) == ids_of(owners.first.remarks_target + fresh.remarks_target))
+# The same for the other three kinds, each with the owner that has rows of
+# that kind as the one that does not hold them yet: the batch loads it with
+# one query, it reads the association afterwards with none, and the owner
+# beside it keeps what it held.
+# The owners that hold the association get rows of that kind now, after
+# they were loaded: a batch that asked for them too would answer those rows
+# or put them over what the owner holds.
+Note.create!(post_id: p1.id, text: "late")
+p2.update!(body: "late body")
+one, two = Post.order(:id).to_a
+batch_queries = 0
+batch_counter = ->(event) { batch_queries += 1 unless event.payload[:name] == "SCHEMA" }
+mixed_answers = nil
+ActiveSupport::Notifications.subscribed(batch_counter, "sql.active_record") do
+  mixed_answers = [Post._preload_batch_note([owners.first, two]), Post._preload_batch_words([owners.first, two]),
+                   Post._preload_batch_rich_text_body([owners.last, one])]
+end
+reads = 0
+read_counter = ->(event) { reads += 1 unless event.payload[:name] == "SCHEMA" }
+got = nil
+ActiveSupport::Notifications.subscribed(read_counter, "sql.active_record") do
+  got = [two.note&.text, ids_of(two.words.to_a), one.rich_text_body&.id]
+end
+body_id = ActiveRecord::Relation.new(ActionText::RichText).where(record_type: "Post", name: "body", record_id: one.id).to_a.first&.id
+puts "PROBE mixed batch_queries=#{batch_queries} reads=#{reads} got=#{got.inspect} body_id=#{body_id.inspect}"
+check("has_one, through, rich text: an owner beside one that holds the association is loaded by one query each",
+  batch_queries == 3 && reads == 0 && !body_id.nil? && got == ["n", [w2.id], body_id])
+check("has_one, through, rich text: the owner that holds the association keeps its records", snapshot.(owners) == held)
+check("has_one, through, rich text: the batch answers the held records and the rows of the owner it asked for, no other",
+  ids_of(mixed_answers[0]) == ids_of(Note.where(post_id: two.id).to_a) &&
+  ids_of(mixed_answers[1]) == ids_of(owners.first.words_target + two.words_target) &&
+  ids_of(mixed_answers[2]) == [body_id])
+puts "probe passed"
+"##;
+
+#[test]
+fn a_preload_batch_leaves_a_loaded_association_as_it_is_on_ruby() {
+    let run = app().run_ruby(&format!("{SEED}{KEEP}"));
+    run.assert_passes();
+    assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
+}
 
 #[test]
 fn a_preload_batch_answers_the_rows_of_the_relation_it_stands_for() {

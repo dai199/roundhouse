@@ -14782,8 +14782,14 @@ end
 "#
                 );
             }
+            // An owner whose association is already loaded keeps it and is
+            // not asked for (Rails' preloader: `associate_records_to_owner`
+            // returns for a loaded owner, and its key is left out of the
+            // query); its records are still answered for the next level, as
+            // Rails answers `already_loaded_records`. As the belongs_to
+            // batch above does.
             PreloadKind::HasMany { fk, owner_key, target, direct } => {
-                let collect_keys = collect_owner_keys(owner_key);
+                let collect_keys = collect_owner_keys(owner_key).replace('\n', "\n  ");
                 let load = fk_batch_load(target, fk, direct.as_ref());
                 let _ = write!(
                     src,
@@ -14791,7 +14797,9 @@ end
 def self._preload_batch_{name}(records)
   ids = []
   records.each do |r|
-{collect_keys}
+    unless r.{name}_loaded?
+  {collect_keys}
+    end
   end
   loaded = []
   if ids.length > 0
@@ -14804,7 +14812,13 @@ def self._preload_batch_{name}(records)
     grouped[k] << rec
   end
   records.each do |r|
-    r._preload_{name}(grouped[r.{owner_key}] || [])
+    if r.{name}_loaded?
+      r.{name}_target.each do |held|
+        loaded << held
+      end
+    else
+      r._preload_{name}(grouped[r.{owner_key}] || [])
+    end
   end
   loaded
 end
@@ -14812,7 +14826,7 @@ end
                 );
             }
             PreloadKind::HasOne { fk, owner_key, target, direct } => {
-                let collect_keys = collect_owner_keys(owner_key);
+                let collect_keys = collect_owner_keys(owner_key).replace('\n', "\n  ");
                 let load = fk_batch_load(target, fk, direct.as_ref());
                 let _ = write!(
                     src,
@@ -14820,7 +14834,9 @@ end
 def self._preload_batch_{name}(records)
   ids = []
   records.each do |r|
-{collect_keys}
+    unless r.{name}_loaded?
+  {collect_keys}
+    end
   end
   by_id = {{}}
   loaded = []
@@ -14832,7 +14848,12 @@ def self._preload_batch_{name}(records)
     by_id[k] = rec if by_id[k].nil?
   end
   records.each do |r|
-    r._preload_{name}(by_id[r.{owner_key}])
+    if r.{name}_loaded?
+      held = r.{name}
+      loaded << held unless held.nil?
+    else
+      r._preload_{name}(by_id[r.{owner_key}])
+    end
   end
   loaded
 end
@@ -14960,7 +14981,7 @@ end
 def self._preload_batch_{name}(records)
   ids = []
   records.each do |r|
-    ids << r.id
+    ids << r.id unless r.{name}_loaded?
   end
   grouped = {{}}
   loaded = []
@@ -14975,7 +14996,13 @@ def self._preload_batch_{name}(records)
     end
   end
   records.each do |r|
-    r._preload_{name}(grouped[r.id] || [])
+    if r.{name}_loaded?
+      r.{name}_target.each do |held|
+        loaded << held
+      end
+    else
+      r._preload_{name}(grouped[r.id] || [])
+    end
   end
   loaded
 end
@@ -15067,7 +15094,7 @@ end
 def self._preload_batch_{name}(records)
   ids = []
   records.each do |r|
-    ids << r.id
+    ids << r.id unless r.{name}_loaded?
   end
   by_id = {{}}
   loaded = []
@@ -15078,7 +15105,12 @@ def self._preload_batch_{name}(records)
     by_id[rec.record_id] = rec
   end
   records.each do |r|
-    r._preload_{name}(by_id[r.id])
+    if r.{name}_loaded?
+      held = r.{name}
+      loaded << held unless held.nil?
+    else
+      r._preload_{name}(by_id[r.id])
+    end
   end
   loaded
 end
