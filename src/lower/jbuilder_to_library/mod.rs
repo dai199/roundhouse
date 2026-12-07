@@ -4264,15 +4264,15 @@ fn record_partial_call(
     }
     let n = ctx.temps.get();
     ctx.temps.set(n + 1);
-    let rec = Symbol::from(format!("__rec{n}"));
-    let part = Symbol::from(format!("__part{n}"));
+    let rec = fresh_local(&format!("__rec{n}"), ctx);
+    let part = fresh_local(&format!("__part{n}"), ctx);
     let assign = |name: &Symbol, value: Expr| {
         Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: name.clone() }, value })
     };
     let mut stmts = vec![assign(&rec, arg.clone())];
     let mut as_var = None;
     for (key, value) in evals {
-        let name = Symbol::from(format!("__opt{n}_{key}"));
+        let name = fresh_local(&format!("__opt{n}_{key}"), ctx);
         stmts.push(assign(&name, rewrite_h_escape(&rewrite_route_helpers(value, ctx))));
         if key.as_str() == "as" {
             as_var = Some(name);
@@ -4452,10 +4452,10 @@ fn dynamic_partial_call(
     let n = ctx.temps.get();
     ctx.temps.set(n + 1);
     let kinds: Vec<Symbol> = (0..values.len())
-        .map(|i| Symbol::from(if i == 0 { format!("__kind{n}") } else { format!("__kind{n}_{i}") }))
+        .map(|i| fresh_local(&if i == 0 { format!("__kind{n}") } else { format!("__kind{n}_{i}") }, ctx))
         .collect();
-    let built = Symbol::from(format!("__path{n}"));
-    let part = Symbol::from(format!("__part{n}"));
+    let built = fresh_local(&format!("__path{n}"), ctx);
+    let part = fresh_local(&format!("__part{n}"), ctx);
     let assign = |name: &Symbol, value: Expr| {
         Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: name.clone() }, value })
     };

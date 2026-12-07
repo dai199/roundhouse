@@ -107,6 +107,18 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "Widget",
         "jb_local0_label = \"kept\"\nkind = \"pair\"\nkey = :label\njson.partial!(\"things/#{kind}\", key => \"hello\")\njson.c jb_local0_label\n",
     ),
+    // Template locals named like the temporaries of a record partial
+    // with a run-time `as:`, and of a run-time path.
+    (
+        "record_temp_names_widget",
+        "Widget",
+        "__rec0 = \"r\"\n__part0 = \"p\"\n__opt0_as = \"o\"\njson.partial!(@thing, as: \"widget\".to_sym)\njson.r __rec0\njson.p __part0\njson.o __opt0_as\n",
+    ),
+    (
+        "path_temp_names_widget",
+        "Widget",
+        "kind = \"labelled\"\n__kind0 = \"k\"\n__path0 = \"p\"\n__part0 = \"q\"\njson.partial!(\"things/#{kind}\", label: \"x\")\njson.k __kind0\njson.p __path0\njson.q __part0\n",
+    ),
     (
         "path_sprocket",
         "Sprocket",
@@ -154,6 +166,8 @@ const RAILS: &[(&str, &str)] = &[
     ("temp_names_widget", r#"{"label":"X","old":"a","new":"b"}"#),
     ("temp_key_names_widget", r#"{"label":"x","old":"a","new":"b"}"#),
     ("pair_names_widget", r#"{"a":"hello","b":null,"c":"kept"}"#),
+    ("record_temp_names_widget", r#"{"id":1,"name":"alpha","r":"r","p":"p","o":"o"}"#),
+    ("path_temp_names_widget", r#"{"label":"x","k":"k","p":"p","q":"q"}"#),
 ];
 
 /// A refusal the emitted app raises where Rails renders.
