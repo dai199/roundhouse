@@ -23,7 +23,7 @@ end
         )
         .write(
             "app/models/part.rb",
-            "class Part < ApplicationRecord\nend\n",
+            "class Part < ApplicationRecord\n  belongs_to :item\nend\n",
         )
         .write(
             "db/schema.rb",
@@ -236,6 +236,39 @@ found = Item.find(id)
 check("find", found.title == "t" && found.count == 7 && !found.changed?)
 picked = Item.select(:id, :title).where(id: id).to_a.first
 check("a partial select", picked.title == "t")
+# A loaded record has no key before the factory writes it: the key's
+# writer, which keeps a loaded belongs_to target unless the key changes,
+# must not ask the new Integer key whether it equals nil (a C call where
+# YJIT compares two fixnums inline).
+$integer_nil = 0
+Integer.prepend(Module.new do
+  def ==(other)
+    $integer_nil += 1 if other.nil?
+    super
+  end
+end)
+parts = Part.where(item_id: id).to_a
+compares = $integer_nil
+puts "PROBE integer_nil_compares=#{compares}"
+check("loading compares no Integer key with nil", compares == 0)
+check("a loaded part's belongs_to is not loaded yet and reads its target", parts.size == 2 && parts.none?(&:item_loaded?) && parts.first.item.id == id)
+kept = parts.first
+kept.item
+kept.item_id = id
+check("writing the key a loaded target has keeps it", kept.item_loaded?)
+kept.item_id = 0
+check("writing another key drops it", !kept.item_loaded?)
+keyless = Part.new
+check("a part with no key reads no target, and holds that answer", keyless.item.nil? && keyless.item_loaded?)
+keyless.item_id = nil
+check("writing no key again keeps that answer", keyless.item_loaded?)
+keyless.item_id = id
+check("writing its first key drops it", !keyless.item_loaded? && keyless.item.id == id)
+far = Part.new
+far.item_id = 2**62
+check("a key no item has reads no target, and holds that answer", far.item.nil? && far.item_loaded?)
+far.item_id = 2**62
+check("writing an equal key that is another object keeps that answer", far.item_loaded?)
 raise "loading wrote the title #{writes} times, want 1 (the row's)" unless writes == 1
 puts "probe passed"
 "##;

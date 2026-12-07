@@ -3135,14 +3135,31 @@ fn keep_target_unless_key_changes(write: &Expr, name: &Symbol, fk: &Symbol) -> E
         span,
         ExprNode::Assign { target: LValue::Var { id: VarId(0), name: was.clone() }, value: fk_read() },
     );
+    // `was.nil? ? <fk>.nil? : <fk> == was`: the same answer as `<fk> == was`,
+    // without asking an Integer key whether it equals nil. A record the
+    // hydration factory loads without its column defaults has no key before
+    // its first write, and `Integer#==` with nil leaves YJIT's fixnum
+    // comparison for a C call on every loaded record's key.
+    let was_read = || Expr::new(span, ExprNode::Var { id: VarId(0), name: was.clone() });
+    let nil_test = |recv: Expr| Expr::new(
+        span,
+        ExprNode::Send { recv: Some(recv), method: Symbol::from("nil?"), args: vec![], block: None, parenthesized: false },
+    );
     let unchanged = Expr::new(
         span,
-        ExprNode::Send {
-            recv: Some(fk_read()),
-            method: Symbol::from("=="),
-            args: vec![Expr::new(span, ExprNode::Var { id: VarId(0), name: was })],
-            block: None,
-            parenthesized: false,
+        ExprNode::If {
+            cond: nil_test(was_read()),
+            then_branch: nil_test(fk_read()),
+            else_branch: Expr::new(
+                span,
+                ExprNode::Send {
+                    recv: Some(fk_read()),
+                    method: Symbol::from("=="),
+                    args: vec![was_read()],
+                    block: None,
+                    parenthesized: false,
+                },
+            ),
         },
     );
     let reset = Expr::new(
