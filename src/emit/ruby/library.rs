@@ -962,11 +962,20 @@ fn nested_dependencies(kid: &LibraryClass, kids: &[&LibraryClass]) -> BTreeSet<S
     let names: BTreeSet<String> = kids.iter().map(|class| class.name.0.as_str().to_string())
         .collect();
     let mut requires = nested_names_in_paths(kid, &paths, &names);
-    // The kids that enclose this one open first: Ruby defines
-    // `class AlphaVerifier < ZetaBase` before the `class FetchError` its
-    // body holds, and a reopen written ahead of it would define the
-    // class without its superclass.
-    requires.extend(names.iter().filter(|name| kid.name.0.as_str().starts_with(&format!("{name}::"))).cloned());
+    // A kid nested in another kid is written inside a reopen of it whose
+    // header names that class's superclass (`outer_header`), so the
+    // block waits for the superclass: `class AlphaVerifier < ZetaBase`
+    // around `class FetchError` needs `ZetaBase`. Not for the enclosing
+    // kid itself: the reopen makes the order irrelevant, and a namespace
+    // whose constant reads this kid (`VALUE = Provider.value`) must come
+    // after it, which waiting for the namespace would make a cycle.
+    for outer in kids.iter().filter(|outer| kid.name.0.as_str().starts_with(&format!("{}::", outer.name.0.as_str()))) {
+        let header: BTreeSet<Vec<String>> = outer.parent.iter()
+            .map(|class| class.0.as_str().split("::").map(str::to_string).collect())
+            .collect();
+        requires.extend(nested_names_in_paths(outer, &header, &names).into_iter()
+            .filter(|name| name.as_str() != kid.name.0.as_str()));
+    }
     requires
 }
 

@@ -72,12 +72,13 @@ fn emitted_app_file(files: &[(&str, &str)], stem: &str) -> String {
         .unwrap_or_else(|| panic!("no {stem} emitted"))
 }
 
+/// The base comes before every block that names it: the subclass's own,
+/// and the reopen of the subclass that holds its nested class.
 fn assert_base_first(widget: &str) {
     let base = widget.find("class ZetaBase").expect("the base is emitted");
     let sub = widget.find("class AlphaVerifier <").expect("the subclass is emitted");
-    let inner = widget.find("class FetchError").expect("the inner class is emitted");
+    assert!(widget.contains("class FetchError"), "the inner class is emitted:\n{widget}");
     assert!(base < sub, "the superclass must come first:\n{widget}");
-    assert!(sub < inner, "the enclosing class must come before its nested class:\n{widget}");
 }
 
 /// The same layout as the app's own autoloaded classes: the splice is the
@@ -132,4 +133,29 @@ fn an_autoloaded_lib_subclass_is_written_after_its_superclass() {
         "app/models/widget.rb",
     );
     assert_base_first(&widget);
+}
+
+const NS_WIDGET: &str = "require \"widget/oauth\"\n\nclass Widget\n  ROOT = OAuth::Provider.value\nend\n";
+const NS_OAUTH: &str = "require \"widget/oauth/provider\"\n\nclass Widget\n  module OAuth\n    VALUE = Provider.value + 1\n  end\nend\n";
+const NS_PROVIDER: &str = "class Widget\n  module OAuth\n    module Provider\n      def self.value = 1\n    end\n  end\nend\n";
+
+/// A spliced namespace whose constant reads a module nested in it: Ruby
+/// defines the nested module first (`oauth.rb` requires its file), and
+/// the nested module's block reopens the namespace, so it needs nothing
+/// written ahead. Waiting for the enclosing namespace made the two wait
+/// on each other and wrote `VALUE` first. Ruby 4.0.7 on the gem as
+/// written prints `1` and `2`.
+#[test]
+fn a_namespace_constant_reading_its_nested_module_loads_after_it() {
+    let run = emit_and_run::empty_app()
+        .write("roundhouse.yml", "")
+        .write("Gemfile.lock", LOCK)
+        .write("Gemfile", "source \"https://rubygems.org\"\n\ngem \"widget\"\n")
+        .write("config/application.rb", "Bundler.require(*Rails.groups)\n")
+        .write("vendor/gems/widget-1.0.0/lib/widget.rb", NS_WIDGET)
+        .write("vendor/gems/widget-1.0.0/lib/widget/oauth.rb", NS_OAUTH)
+        .write("vendor/gems/widget-1.0.0/lib/widget/oauth/provider.rb", NS_PROVIDER)
+        .run_ruby("p Widget::ROOT\np Widget::OAuth::VALUE\n");
+    run.assert_passes();
+    assert_eq!(run.stdout.lines().rev().take(2).collect::<Vec<_>>(), ["2", "1"], "{}", run.stderr);
 }
