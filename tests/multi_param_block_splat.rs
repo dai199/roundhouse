@@ -1,0 +1,126 @@
+//! A block that takes more than one parameter splats ONE yielded Array
+//! across them, as Ruby does: `pairs.each { |field, key, value| … }`
+//! over `[["label", :name, "x"], …]` binds `field` to `"label"`, never
+//! to the whole row.
+//!
+//! The analyzer bound the first parameter to the row and left the rest
+//! unbound. A module method that received `field` was then typed from
+//! that call site as `Array[(String | Symbol)]`, and spinel's checked
+//! `Array[untyped]` slot raised `TypeError: wrong argument type String
+//! (expected Array)` on the String Ruby passes there.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use roundhouse::ingest::ingest_app_from_tree;
+use roundhouse::project::{target_files, BuildTarget};
+
+const APPLICATION_RECORD: &str =
+    "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n";
+const APPLICATION_CONTROLLER: &str = "class ApplicationController < ActionController::Base\nend\n";
+const SCHEMA: &str = r#"ActiveRecord::Schema.define do
+  create_table "widgets", force: :cascade do |t|
+    t.string "name"
+  end
+end
+"#;
+const ROUTES: &str = "Rails.application.routes.draw do\n  root \"widgets#index\"\nend\n";
+
+const GADGET_TOOLS: &str = r##"module GadgetTools
+  def self.fill(hash)
+    rows = [ [ "label", :name, "x" ], [ "value", :size, "y" ] ]
+    rows.each { |field, key, value| replace!(hash, field, key, value) }
+    hash
+  end
+
+  def self.pad(hash)
+    names = [ [ "label", "x" ], [ "value", "y" ] ]
+    names.each { |field, value| stamp!(hash, field, value) }
+    hash
+  end
+
+  def self.replace!(hash, field, key, value)
+    hash[field] = "#{key}=#{value}" if hash.key?(field)
+    hash
+  end
+
+  def self.stamp!(hash, field, value)
+    hash[field] = value if hash.key?(field)
+    hash
+  end
+
+  def self.whole(rows)
+    rows.each { |row| keep(row) }
+  end
+
+  def self.keep(row)
+    row.length
+  end
+end
+"##;
+
+const WIDGETS_CONTROLLER: &str = r#"class WidgetsController < ApplicationController
+  def index
+    GadgetTools.pad({ "label" => "a" })
+    GadgetTools.whole([ [ "label", "x" ] ])
+    render json: GadgetTools.fill({ "label" => "a" })
+  end
+end
+"#;
+
+fn spinel_rbs() -> String {
+    let mut tree: HashMap<PathBuf, Vec<u8>> = HashMap::new();
+    for (path, content) in [
+        ("app/models/application_record.rb", APPLICATION_RECORD),
+        ("app/controllers/application_controller.rb", APPLICATION_CONTROLLER),
+        ("db/schema.rb", SCHEMA),
+        ("config/routes.rb", ROUTES),
+        ("app/models/widget.rb", "class Widget < ApplicationRecord\nend\n"),
+        ("app/models/gadget_tools.rb", GADGET_TOOLS),
+        ("app/controllers/widgets_controller.rb", WIDGETS_CONTROLLER),
+    ] {
+        tree.insert(PathBuf::from(path), content.as_bytes().to_vec());
+    }
+    let mut app = ingest_app_from_tree(tree).expect("ingest");
+    roundhouse::session::analyze_and_lower(&mut app);
+    let files = target_files(&app, Path::new("."), BuildTarget::Spinel).expect("spinel files");
+    files
+        .into_iter()
+        .find(|(p, _)| p == "app/models/gadget_tools.rbs")
+        .expect("gadget_tools.rbs emitted")
+        .1
+}
+
+fn sig<'a>(rbs: &'a str, method: &str) -> &'a str {
+    let head = format!("def self.{method}: ");
+    rbs.lines()
+        .map(str::trim)
+        .find(|l| l.starts_with(&head))
+        .unwrap_or_else(|| panic!("no sig for {method}:\n{rbs}"))
+}
+
+/// Three parameters over rows of mixed elements: none of them is the row.
+#[test]
+fn three_params_over_rows_do_not_bind_the_row() {
+    let rbs = spinel_rbs();
+    let replace = sig(&rbs, "replace!");
+    assert!(!replace.contains("Array["), "a splatted parameter is no Array:\n{rbs}");
+}
+
+/// Two parameters over rows of Strings: each is a String.
+#[test]
+fn two_params_over_string_rows_bind_strings() {
+    let rbs = spinel_rbs();
+    let stamp = sig(&rbs, "stamp!");
+    assert!(!stamp.contains("Array["), "a splatted parameter is no Array:\n{rbs}");
+    assert!(stamp.contains("String field"), "{rbs}");
+    assert!(stamp.contains("String value"), "{rbs}");
+}
+
+/// A lone parameter still takes the whole row.
+#[test]
+fn one_param_keeps_the_row() {
+    let rbs = spinel_rbs();
+    let keep = sig(&rbs, "keep");
+    assert!(keep.contains("Array[String]"), "{rbs}");
+}
