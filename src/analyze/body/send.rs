@@ -692,7 +692,11 @@ impl<'a> BodyTyper<'a> {
         // never the first to the whole Array. Binding it whole typed
         // `field` as an Array, and a method that received it was signed
         // `Array[...]` for what is a String at run time.
-        if param_tys.len() == 1 && (params.len() >= 2 || (params.len() == 1 && splats)) {
+        // A lambda passed as a block (`&->(row, unused = nil) { … }`,
+        // `&lambda { |row, unused = nil| … }`) keeps its arity and does
+        // not splat: `row` is the whole Array there (CRuby 4.0.7).
+        let strict_lambda = matches!(block.hint(), Some(crate::expr::IrHint::StrictLambdaBlock));
+        if !strict_lambda && param_tys.len() == 1 && (params.len() >= 2 || (params.len() == 1 && splats)) {
             match &param_tys[0] {
                 Ty::Tuple { elems } => {
                     param_tys = (0..params.len()).map(|i| elems.get(i).cloned().unwrap_or(Ty::Nil)).collect();

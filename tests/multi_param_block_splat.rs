@@ -53,6 +53,29 @@ const GADGET_TOOLS: &str = r##"module GadgetTools
     rows.each { |row| keep(row) }
   end
 
+  def self.strict(rows)
+    rows.map(&->(row, unused = nil) { hold(row) })
+    rows.map(&lambda { |row, unused = nil| grip(row) })
+    rows.map(&proc { |field, unused = nil| name(field) })
+    rows.map { |(field, value)| tag(field) }
+  end
+
+  def self.hold(row)
+    row.length
+  end
+
+  def self.grip(row)
+    row.length
+  end
+
+  def self.name(field)
+    field.length
+  end
+
+  def self.tag(field)
+    field.length
+  end
+
   def self.keep(row)
     row.length
   end
@@ -63,6 +86,7 @@ const WIDGETS_CONTROLLER: &str = r#"class WidgetsController < ApplicationControl
   def index
     GadgetTools.pad({ "label" => "a" })
     GadgetTools.whole([ [ "label", "x" ] ])
+    GadgetTools.strict([ [ "label", "x" ] ])
     render json: GadgetTools.fill({ "label" => "a" })
   end
 end
@@ -123,4 +147,23 @@ fn one_param_keeps_the_row() {
     let rbs = spinel_rbs();
     let keep = sig(&rbs, "keep");
     assert!(keep.contains("Array[String]"), "{rbs}");
+}
+
+/// A lambda passed as a block keeps its arity and does not splat
+/// (CRuby 4.0.7: `[["a", "b"]].map(&->(row, unused = nil) { row })` is
+/// `[["a", "b"]]`), with `->` or with `lambda`.
+#[test]
+fn a_lambda_block_does_not_splat() {
+    let rbs = spinel_rbs();
+    assert!(sig(&rbs, "hold").contains("Array[String] row"), "{rbs}");
+    assert!(sig(&rbs, "grip").contains("Array[String] row"), "{rbs}");
+}
+
+/// A `proc` with a required and an optional parameter splats like a block,
+/// and a destructured `|(field, value)|` unpacks the row.
+#[test]
+fn a_proc_block_and_a_destructured_param_take_elements() {
+    let rbs = spinel_rbs();
+    assert!(sig(&rbs, "name").contains("String field"), "{rbs}");
+    assert!(sig(&rbs, "tag").contains("String field"), "{rbs}");
 }

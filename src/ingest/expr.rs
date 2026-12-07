@@ -3838,7 +3838,11 @@ fn ingest_call_block(
                 {
                     if let Some(blk) = call.block() {
                         if let Some(b) = blk.as_block_node() {
-                            return Ok(Some(ingest_block_node_as_lambda(&b, file, false)?));
+                            let mut lambda = ingest_block_node_as_lambda(&b, file, false)?;
+                            if constant_id_str(&call.name()) == "lambda" {
+                                lambda.set_hint(Some(crate::expr::IrHint::StrictLambdaBlock));
+                            }
+                            return Ok(Some(lambda));
                         }
                     }
                 }
@@ -3855,10 +3859,12 @@ fn ingest_call_block(
                 let mut rest_param = lambda_rest_param(lam.parameters());
                 let body = unless_shadowed(lam.parameters(), || ingest_block_body(|| lam.parameters(), lam.body(), &mut rest_param, file))?;
                 let block_style = block_style_from_opening(lam.opening_loc().as_slice());
-                return Ok(Some(Expr::new(
+                let mut lambda = Expr::new(
                     Span::synthetic(),
                     ExprNode::Lambda { extra_params, rest_param, params, block_param: None, block_locals: Vec::new(), body, block_style },
-                )));
+                );
+                lambda.set_hint(Some(crate::expr::IrHint::StrictLambdaBlock));
+                return Ok(Some(lambda));
             }
             // Any other proc-valued expression is evaluated once and passed as the block.
             return Ok(Some(ingest_expr(&expr, file)?));
