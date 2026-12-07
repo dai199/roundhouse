@@ -60,3 +60,64 @@ fn a_struct_block_over_splatted_members_or_its_own_initialize_keeps_its_defs() {
     run.assert_passes();
     assert!(run.stdout.contains("struct block splat and initialize passed"), "{}", run.stdout);
 }
+
+/// The class a struct block that is not read as one keeps: main's refusal,
+/// not a class with other members or other storage than Ruby's.
+fn refused(path: &str, source: &str) {
+    let errors = emit_and_run::real_blog().write(path, source).check_errors();
+    assert!(errors.iter().any(|e| e.contains("nested def")), "{source}\n{errors:#?}");
+}
+
+/// `Struct.new(*KEYS)` reads `KEYS` only as a frozen literal the body writes
+/// once: written again (`KEYS += …`, Ruby's members are `[:left, :right]`)
+/// or changed in place through another name (Ruby's are `[:right]`), the
+/// literal is not what `Struct.new` reads.
+#[test]
+fn a_splat_of_a_constant_written_again_or_changed_through_another_name_is_refused() {
+    refused(
+        "app/models/gizmo.rb",
+        "class Gizmo\n  KEYS = %i[left].freeze\n  KEYS += [:right]\n\n  Pair = Struct.new(*KEYS) do\n    def both = [left, right]\n  end\nend\n",
+    );
+    refused(
+        "app/models/gizmo.rb",
+        "class Gizmo\n  KEYS = [:left]\n  OTHER = KEYS\n  OTHER.replace([:right])\n\n  Pair = Struct.new(*KEYS) do\n    def both = members\n  end\nend\n",
+    );
+}
+
+/// A Struct member is not an instance variable in Ruby: an `initialize` that
+/// also writes `@a` leaves the member `a` as `super` set it. Here they would
+/// share storage, so that block is refused.
+#[test]
+fn a_struct_block_whose_initialize_writes_a_member_s_ivar_is_refused() {
+    refused(
+        "app/models/gizmo.rb",
+        "class Gizmo\n  Pair = Struct.new(:a) do\n    def initialize(a)\n      super(a)\n      @a = a + 1\n    end\n  end\nend\n",
+    );
+}
+
+/// The base a struct with its own `initialize` gets is `PairStruct`: not
+/// when the body already names a constant so.
+#[test]
+fn a_struct_block_s_base_does_not_take_a_sibling_constant_s_name() {
+    refused(
+        "app/models/gizmo.rb",
+        "class Gizmo\n  PairStruct = Struct.new(:tag)\n\n  Pair = Struct.new(:value) do\n    def initialize(value)\n      super(value)\n    end\n  end\nend\n",
+    );
+}
+
+/// The members' readers are the struct class's own in Ruby, ahead of a
+/// module its block includes; only the generated `initialize` is below it.
+#[test]
+fn a_struct_block_s_member_reader_wins_over_an_included_module() {
+    let app = || {
+        emit_and_run::real_blog()
+            .write("app/models/labeled.rb", "module Labeled\n  def a = \"module\"\nend\n")
+            .write(
+                "app/models/gizmo.rb",
+                "class Gizmo\n  Pair = Struct.new(:a) do\n    include Labeled\n\n    def initialize(a)\n      super(a)\n    end\n  end\nend\n",
+            )
+    };
+    let errors = app().check_errors();
+    assert!(errors.is_empty(), "{errors:#?}");
+    app().run_ruby("got = Gizmo::Pair.new(2).a\nraise got.inspect unless got == 2\n").assert_passes();
+}
