@@ -4498,8 +4498,22 @@ fn dynamic_partial_call(
         stmts.push(assign(&v, value.clone()));
         dyn_vars.push((k, v));
     }
+    // Ruby evaluates the literal locals before `partial!` runs, so before
+    // the path is looked up: a value that is not a plain read is bound
+    // here, ahead of the switch and its `MissingTemplate`. They follow
+    // the run-time keys, which `dynamic_partial_locals` only takes first.
+    let mut bound: Vec<(Symbol, Expr)> = Vec::new();
+    for (i, (name, value)) in locals.iter().enumerate() {
+        if value_is_plain_read(value) {
+            bound.push((name.clone(), value.clone()));
+        } else {
+            let temp = Symbol::from(format!("__lit{n}_{i}"));
+            stmts.push(assign(&temp, value.clone()));
+            bound.push((name.clone(), var_ref(temp)));
+        }
+    }
     for candidate in candidates.iter().rev() {
-        let (mut bind, call) = partial_call_with(candidate, locals.to_vec(), &dyn_vars, n, ctx);
+        let (mut bind, call) = partial_call_with(candidate, bound.clone(), &dyn_vars, n, ctx);
         bind.push(assign(&part, call));
         switch = Expr::new(
             Span::synthetic(),

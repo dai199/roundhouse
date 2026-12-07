@@ -28,6 +28,8 @@
 //! as_nil widget: {"id":1,"name":"alpha"}
 //! keyword_key widget: {"k":"hello"}
 //! key_after_literal widget: {"label":"new"}
+//! missing_local widget: ActionView::Template::Error (cause RuntimeError: stop)
+//! missing_key_local widget: ActionView::Template::Error (cause RuntimeError: stop)
 //! ```
 
 #[path = "support/emit_and_run.rs"]
@@ -72,6 +74,18 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "key_after_literal_widget",
         "Widget",
         "kind = \"labelled\"\nkey = :label\njson.partial!(\"things/#{kind}\", label: \"old\", key => \"new\")\n",
+    ),
+    // A path no partial answers, with a literal local that raises: Ruby
+    // evaluates the locals before `partial!` looks the path up.
+    (
+        "missing_local_widget",
+        "Widget",
+        "kind = \"missing\"\njson.partial!(\"things/#{kind}\", widget: @thing, note: raise(\"stop\"))\n",
+    ),
+    (
+        "missing_key_local_widget",
+        "Widget",
+        "kind = \"missing\"\nkey = :widget\njson.partial!(\"things/#{kind}\", key => @thing, note: raise(\"stop\"))\n",
     ),
     (
         "path_sprocket",
@@ -171,7 +185,8 @@ puts "ALL OK"
 /// A path with two interpolations renders the partial the record's
 /// class names, the run-time local name binding the record, and a
 /// class with no partial raises `ActionView::MissingTemplate` with
-/// Rails' message.
+/// Rails' message. A literal local that raises does so before the path
+/// is looked up, as Ruby evaluates the arguments first.
 #[test]
 fn jbuilder_partial_path_with_two_interpolations_and_a_run_time_local_name_renders() {
     app()
@@ -187,6 +202,10 @@ fn jbuilder_partial_path_with_two_interpolations_and_a_run_time_local_name_rende
 end
 error = failure("/things/1/path_sprocket")
 raise "path_sprocket: #{{error.inspect}}" unless error && error[0] == "ActionView::MissingTemplate" && error[1].start_with?("Missing partial api/sprockets/_sprocket")
+%w[missing_local_widget missing_key_local_widget].each do |action|
+  error = failure("/things/1/#{{action}}")
+  raise "#{{action}}: #{{error.inspect}}" unless error == ["RuntimeError", "stop"]
+end
 error = failure("/things/1/key_after_literal_widget")
 raise "key_after_literal: #{{error.inspect}}" unless error && error[1].include?("jbuilder call with unrecognised arguments not supported")
 puts "ALL OK"
