@@ -4493,21 +4493,22 @@ fn dynamic_partial_call(
     stmts.push(assign(&built, interp("", None, "")));
     let mut dyn_vars = Vec::new();
     for (j, (key, value)) in dyn_locals.iter().enumerate() {
-        let (k, v) = (Symbol::from(format!("__lkey{n}_{j}")), Symbol::from(format!("__lval{n}_{j}")));
+        let (k, v) = (fresh_local(&format!("jb_lkey{n}_{j}"), ctx), fresh_local(&format!("jb_lval{n}_{j}"), ctx));
         stmts.push(assign(&k, send(Some(key.clone()), "to_s", Vec::new(), None, false)));
         stmts.push(assign(&v, value.clone()));
         dyn_vars.push((k, v));
     }
     // Ruby evaluates the literal locals before `partial!` runs, so before
-    // the path is looked up: a value that is not a plain read is bound
-    // here, ahead of the switch and its `MissingTemplate`. They follow
-    // the run-time keys, which `dynamic_partial_locals` only takes first.
+    // the path is looked up, in source order: each value is bound here,
+    // ahead of the switch and its `MissingTemplate`, a plain read too, as
+    // a later value may assign the variable it reads. They follow the
+    // run-time keys, which `dynamic_partial_locals` only takes first.
     let mut bound: Vec<(Symbol, Expr)> = Vec::new();
     for (i, (name, value)) in locals.iter().enumerate() {
-        if value_is_plain_read(value) {
+        if matches!(&*value.node, ExprNode::Lit { .. }) {
             bound.push((name.clone(), value.clone()));
         } else {
-            let temp = Symbol::from(format!("__lit{n}_{i}"));
+            let temp = fresh_local(&format!("jb_lit{n}_{i}"), ctx);
             stmts.push(assign(&temp, value.clone()));
             bound.push((name.clone(), var_ref(temp)));
         }
@@ -4583,7 +4584,7 @@ fn partial_call_with(
                         Some(i) => locals.remove(i).1,
                         None if dyn_locals.is_empty() => nil_lit(),
                         None => {
-                            let local = Symbol::from(format!("__local{n}_{p}"));
+                            let local = fresh_local(&format!("jb_local{n}_{p}"), ctx);
                             let assign = |value: Expr| {
                                 Expr::new(
                                     Span::synthetic(),

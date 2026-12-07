@@ -30,6 +30,10 @@
 //! key_after_literal widget: {"label":"new"}
 //! missing_local widget: ActionView::Template::Error (cause RuntimeError: stop)
 //! missing_key_local widget: ActionView::Template::Error (cause RuntimeError: stop)
+//! snapshot widget: {"label":"old"}
+//! snapshot_key widget: {"label":"old"}
+//! temp_names widget: {"label":"X","old":"a","new":"b"}
+//! temp_key_names widget: {"label":"x","old":"a","new":"b"}
 //! ```
 
 #[path = "support/emit_and_run.rs"]
@@ -86,6 +90,30 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "missing_key_local_widget",
         "Widget",
         "kind = \"missing\"\nkey = :widget\njson.partial!(\"things/#{kind}\", key => @thing, note: raise(\"stop\"))\n",
+    ),
+    // A later local that assigns the variable an earlier one reads: the
+    // earlier one passes the value it had.
+    (
+        "snapshot_widget",
+        "Widget",
+        "kind = \"labelled\"\nlabel = \"old\"\njson.partial!(\"things/#{kind}\", label: label, note: (label = \"new\"))\n",
+    ),
+    (
+        "snapshot_key_widget",
+        "Widget",
+        "kind = \"labelled\"\nkey = :label\nvalue = \"old\"\njson.partial!(\"things/#{kind}\", key => value, note: (value = \"new\"))\n",
+    ),
+    // Template locals named like the temporaries the call binds keep
+    // their values.
+    (
+        "temp_names_widget",
+        "Widget",
+        "kind = \"labelled\"\n__lit0_1 = \"a\"\njb_lit0_1 = \"b\"\njson.partial!(\"things/#{kind}\", label: \"x\".upcase, note: \"y\".upcase)\njson.old __lit0_1\njson.new jb_lit0_1\n",
+    ),
+    (
+        "temp_key_names_widget",
+        "Widget",
+        "kind = \"labelled\"\nkey = :label\n__lval0_0 = \"a\"\njb_lval0_0 = \"b\"\njson.partial!(\"things/#{kind}\", key => \"x\")\njson.old __lval0_0\njson.new jb_lval0_0\n",
     ),
     (
         "path_sprocket",
@@ -196,6 +224,10 @@ fn jbuilder_partial_path_with_two_interpolations_and_a_run_time_local_name_rende
   "/things/1/path_widget" => %({{"api_widget":"alpha"}}),
   "/things/1/path_gadget" => %({{"api_gadget":5}}),
   "/things/1/keyword_key_widget" => %({{"k":"hello"}}),
+  "/things/1/snapshot_widget" => %({{"label":"old"}}),
+  "/things/1/snapshot_key_widget" => %({{"label":"old"}}),
+  "/things/1/temp_names_widget" => %({{"label":"X","old":"a","new":"b"}}),
+  "/things/1/temp_key_names_widget" => %({{"label":"x","old":"a","new":"b"}}),
 }}.each do |path, want|
   got = probe(path)
   raise "#{{path}}: #{{got.inspect}}" unless got == [200, want]

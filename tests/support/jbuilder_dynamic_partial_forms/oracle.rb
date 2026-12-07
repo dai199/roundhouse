@@ -25,6 +25,10 @@ path = "type = @thing.class.name.underscore\njson.partial!(\"api/\#{type.plurali
   "things/_klass.json.jbuilder" => "json.k local_assigns[:class]\n",
   "things/missing_local.json.jbuilder" => "kind = \"missing\"\njson.partial!(\"things/\#{kind}\", widget: @thing, note: raise(\"stop\"))\n",
   "things/missing_key_local.json.jbuilder" => "kind = \"missing\"\nkey = :widget\njson.partial!(\"things/\#{kind}\", key => @thing, note: raise(\"stop\"))\n",
+  "things/snapshot.json.jbuilder" => "kind = \"labelled\"\nlabel = \"old\"\njson.partial!(\"things/\#{kind}\", label: label, note: (label = \"new\"))\n",
+  "things/snapshot_key.json.jbuilder" => "kind = \"labelled\"\nkey = :label\nvalue = \"old\"\njson.partial!(\"things/\#{kind}\", key => value, note: (value = \"new\"))\n",
+  "things/temp_names.json.jbuilder" => "kind = \"labelled\"\n__lit0_1 = \"a\"\njb_lit0_1 = \"b\"\njson.partial!(\"things/\#{kind}\", label: \"x\".upcase, note: \"y\".upcase)\njson.old __lit0_1\njson.new jb_lit0_1\n",
+  "things/temp_key_names.json.jbuilder" => "kind = \"labelled\"\nkey = :label\n__lval0_0 = \"a\"\njb_lval0_0 = \"b\"\njson.partial!(\"things/\#{kind}\", key => \"x\")\njson.old __lval0_0\njson.new jb_lval0_0\n",
   "things/as_nil.json.jbuilder" => "json.partial!(@thing, as: params[:local])\n",
   "things/keyword_key.json.jbuilder" => "kind = \"klass\"\nkey = :class\njson.partial!(\"things/\#{kind}\", key => \"hello\")\n",
   "things/key_after_literal.json.jbuilder" => "kind = \"labelled\"\nkey = :label\njson.partial!(\"things/\#{kind}\", label: \"old\", key => \"new\")\n",
@@ -58,7 +62,7 @@ class Gadget < ActiveRecord::Base; end
 class Sprocket < ActiveRecord::Base; end
 class ThingsController < ActionController::Base
   prepend_view_path File.join(Rails.root, "app/views")
-  %w[record ignored other_name path as_nil keyword_key key_after_literal missing_local missing_key_local].each do |action|
+  %w[record ignored other_name path as_nil keyword_key key_after_literal missing_local missing_key_local snapshot snapshot_key temp_names temp_key_names].each do |action|
     define_method(action) { @thing = params[:model].constantize.find(params[:id]) }
   end
   def listed = (@things = Widget.order(:id).to_a)
@@ -72,6 +76,7 @@ Sprocket.create!(name: "gamma")
   ["path", "Widget"], ["path", "Gadget"], ["path", "Sprocket"], ["listed", nil],
   ["as_nil", "Widget"], ["keyword_key", "Widget"], ["key_after_literal", "Widget"],
   ["missing_local", "Widget"], ["missing_key_local", "Widget"],
+  ["snapshot", "Widget"], ["snapshot_key", "Widget"], ["temp_names", "Widget"], ["temp_key_names", "Widget"],
 ].each do |action, model|
   env = Rack::MockRequest.env_for("/things/1/#{action}.json")
   env["action_dispatch.request.path_parameters"] = {controller: "things", action: action, id: "1", model: model, format: "json"}
