@@ -3170,13 +3170,15 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
         if let ExprNode::Send { recv, method, args, .. } = &*expr.node {
             let recv_ty = recv.as_ref().and_then(|r| r.ty.as_ref());
             let admitted = expr.decisions & crate::expr::KERNEL_CONVERSION != 0;
-            // `s.public_send(:setbyte, i, b)` is typed as the call it names.
-            let sends_setbyte = matches!(method.as_str(), "send" | "public_send" | "__send__")
-                && args.first().is_some_and(|arg| match &*arg.node {
-                    ExprNode::Lit { value: crate::expr::Literal::Sym { value } } => value.as_str() == "setbyte",
-                    ExprNode::Lit { value: crate::expr::Literal::Str { value } } => value == "setbyte",
-                    _ => false,
-                });
+            // `s.public_send(:setbyte, i, b)` / `path.public_send(:file?)` is typed as the call it names.
+            let sent_name = matches!(method.as_str(), "send" | "public_send" | "__send__")
+                .then(|| args.first().and_then(|arg| match &*arg.node {
+                    ExprNode::Lit { value: crate::expr::Literal::Sym { value } } => Some(value.as_str()),
+                    ExprNode::Lit { value: crate::expr::Literal::Str { value } } => Some(value.as_str()),
+                    _ => None,
+                }))
+                .flatten();
+            let sends_setbyte = sent_name == Some("setbyte");
             let construct = match (recv, method.as_str()) {
                 (None, "Rational") if kernel.contains(&"Rational") || admitted => Some("Kernel#Rational"),
                 (None, "Integer") if kernel.contains(&"Integer") => Some("Kernel#Integer"),
@@ -3237,7 +3239,9 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
                 // whichever arm of the receiver it is (`Rails::AppPath?`, `Rails::AppPath | Pathname`).
                 (Some(_), "expand_path") if recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#expand_path"),
                 (Some(_), "file?") if recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#file?"),
+                (Some(_), _) if sent_name == Some("file?") && recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#file?"),
                 (Some(_), "directory?") if recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#directory?"),
+                (Some(_), _) if sent_name == Some("directory?") && recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#directory?"),
                 (Some(_), "to_session_value") if recv_ty.is_some_and(names_flash) => Some("ActionDispatch::Flash#to_session_value"),
                 // Ruby's Integer has no width; a fixed-width one wraps the literal's high limbs away.
                 _ if expr.decisions & crate::expr::WIDE_INTEGER_LITERAL != 0 => Some("Integer literal wider than 64 bits"),

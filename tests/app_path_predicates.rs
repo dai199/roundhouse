@@ -102,9 +102,11 @@ fn every_strict_target_refuses_file_and_directory_on_any_app_path_arm() {
                  def self.file_nullable(value) = value.file?\n  \
                  def self.file_with_string(value) = value.file?\n  \
                  def self.file_with_pathname(value) = value.file?\n  \
+                 def self.file_reflective = Rails.root.public_send(:file?)\n  \
                  def self.dir_nullable(value) = value.directory?\n  \
                  def self.dir_with_string(value) = value.directory?\n  \
-                 def self.dir_with_pathname(value) = value.directory?\n\
+                 def self.dir_with_pathname(value) = value.directory?\n  \
+                 def self.dir_reflective = Rails.root.send(\"directory?\")\n\
                  end\n";
     let sig = "class Probe < ApplicationRecord\n  \
                def self.file_nullable: (Rails::AppPath?) -> bool\n  \
@@ -125,13 +127,13 @@ fn every_strict_target_refuses_file_and_directory_on_any_app_path_arm() {
         let wanted_dir = format!("Rails::AppPath#directory? not supported ({})", target.as_str());
         assert_eq!(
             errors.iter().filter(|e| e.contains(&wanted_file)).count(),
-            3,
+            4,
             "{}: {errors:?}",
             target.as_str()
         );
         assert_eq!(
             errors.iter().filter(|e| e.contains(&wanted_dir)).count(),
-            3,
+            4,
             "{}: {errors:?}",
             target.as_str()
         );
