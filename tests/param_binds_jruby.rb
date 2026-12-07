@@ -34,6 +34,60 @@ begin
   raise "uncached JDBC ownership leaked" unless owner.open_statements.empty?
   puts "jruby: NUL writer parity and uncached lease cleanup passed"
 
+  # A thread copies the fiber storage of the request that starts it, the
+  # query cache slot included. The thread reads the database, not the
+  # rows that request cached.
+  Db.exec("CREATE TABLE cache_owner_rows (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+  Db.exec("INSERT INTO cache_owner_rows (id, body) VALUES (1, 'old')")
+  read_body = lambda do
+    stmt = Db.prepare("SELECT body FROM cache_owner_rows WHERE id = 1")
+    begin
+      Db.step?(stmt) ? Db.column_text(stmt, 0) : ""
+    ensure
+      Db.finalize(stmt)
+    end
+  end
+  go = Queue.new
+  # A thread copies its creator's storage when it starts, not when
+  # `Thread.new` returns: each one here says it has started before its
+  # creator changes that storage again.
+  started = Queue.new
+  started_inside = nil
+  Db.with_connection do
+    Db.query_cache_begin
+    begin
+      expect_text("the request's own read", "old", read_body.call)
+      # A write is not asked who owns the cache: a fiber and a thread the
+      # request starts still empty the cache the request reads through,
+      # by `exec` and by `exec_returning`.
+      Fiber.new { Db.with_connection { Db.exec("UPDATE cache_owner_rows SET body = 'mid' WHERE id = 1") } }.resume
+      expect_text("the request's read after a fiber it started wrote", "mid", read_body.call)
+      Thread.new do
+        Db.with_connection do
+          Db.finalize(Db.exec_returning("UPDATE cache_owner_rows SET body = 'late' WHERE id = 1 RETURNING id"))
+        end
+      end.join
+      expect_text("the request's read after a thread it started wrote", "late", read_body.call)
+      Db.exec("UPDATE cache_owner_rows SET body = 'old' WHERE id = 1")
+      # The request caches the row again, so the thread started next copies
+      # a cache that holds it: read through that copy, the row would be old.
+      expect_text("the request's read once the row is old again", "old", read_body.call)
+      raise "a thread started inside the request has its query cache on" if Thread.new { Db.query_cache_enabled? }.value
+      started_inside = Thread.new do
+        started << true
+        go.pop
+        Db.with_connection { read_body.call }
+      end
+      raise "the thread the request started did not start" if started.pop(timeout: 10).nil?
+    ensure
+      Db.query_cache_end
+    end
+  end
+  Db.exec("UPDATE cache_owner_rows SET body = 'new' WHERE id = 1")
+  go << true
+  expect_text("a thread the request started reads the row as it is now", "new", started_inside.value)
+  puts "jruby: a thread a request starts does not read the request's query cache"
+
   Db.with_connection do
     Db.query_cache_begin
     begin

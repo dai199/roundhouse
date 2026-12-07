@@ -798,6 +798,8 @@ module Db
     # invalidates the whole query cache on write; so do we.
     complete_before_write(sql)
     Fiber[:rh_qc_gen] = qc_generation + 1
+    # The slot, not `own_qcache`: a write made by a fiber or a thread the
+    # request started still empties the cache the request reads through.
     qcache = Fiber[:rh_qcache]
     qcache.clear unless qcache.nil?
     conn = sql == "BEGIN" && !in_lease? ? reserve_txn_connection : current_dbh
@@ -1330,7 +1332,22 @@ module Db
     # turn the cache back on inside the same request, and a later write
     # must still reach them. A lease's end drops an abandoned request's
     # (`release_open_statements`).
+    Fiber[:rh_qcache_owner] = Fiber.current
     Fiber[:rh_qcache] = {}
+  end
+
+  # This fiber's query cache, or nil. Fiber storage is copied into a
+  # thread or fiber started from this one, and the copy would share the
+  # Hash: the job drain thread, which a request's first job starts, read
+  # that request's cache for the life of the process, and only its own
+  # writes emptied it. The cache carries the fiber that turned it on, as
+  # the partial replays do (`own_partials`); another reads the database.
+  # A write is not asked who owns the cache: whoever copied the slot
+  # still empties it (`write`), as before.
+  def self.own_qcache
+    qcache = Fiber[:rh_qcache]
+    return nil if qcache.nil? || !Fiber[:rh_qcache_owner].equal?(Fiber.current)
+    qcache
   end
   # Whether a statement's SQL writes, for one prepared rather than run
   # through `Db.write`. The Spinel shim asks SQLite (`sqlite3_stmt_readonly`);
@@ -1511,7 +1528,7 @@ module Db
 
   # Is the replay cache on for this fiber? (`ActiveRecord::Base.uncached`)
   def self.query_cache_enabled?
-    !Fiber[:rh_qcache].nil?
+    !own_qcache.nil?
   end
 
   # Statement identity => owning handle, on the leased connection. This
@@ -1563,7 +1580,7 @@ module Db
     # value containing `?` would also skip qcache — a safe miss, never a
     # wrong result.)
     parameterized = sql.include?("?")
-    qcache = Fiber[:rh_qcache]
+    qcache = own_qcache
     if !qcache.nil? && !parameterized && (hit = qcache[sql])
       # A replay is not a round trip, and `capture_sql` does not count
       # it — the same rule as Rails' SQLCounter, which skips CACHE
@@ -1647,7 +1664,7 @@ module Db
     sql = binds[0].to_s
     key = binds[1].to_s
     return prepare_plain(key) if binds.length <= 2
-    qcache = Fiber[:rh_qcache]
+    qcache = own_qcache
     cacheable = !qcache.nil? && !key.include?("?")
     if cacheable && (hit = qcache[key])
       return replay_handle(hit, key)
@@ -1670,7 +1687,7 @@ module Db
   # request result cache still applies. Partial replays already promote
   # to a transient statement, which finalize closes.
   def self.prepare_uncached(sql)
-    qcache = Fiber[:rh_qcache]
+    qcache = own_qcache
     parameterized = sql.include?("?")
     if !qcache.nil? && !parameterized && (hit = qcache[sql])
       return replay_handle(hit, sql)
@@ -1849,7 +1866,7 @@ module Db
       return
     end
     if (c = entry[:capture])
-      qcache = Fiber[:rh_qcache]
+      qcache = own_qcache
       # A capture a write crossed holds rows from both sides of it;
       # Rails' cache never sees those (the write empties it after the
       # read), so it is not published.
