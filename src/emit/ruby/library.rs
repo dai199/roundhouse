@@ -961,7 +961,13 @@ fn nested_dependencies(kid: &LibraryClass, kids: &[&LibraryClass]) -> BTreeSet<S
     }
     let names: BTreeSet<String> = kids.iter().map(|class| class.name.0.as_str().to_string())
         .collect();
-    nested_names_in_paths(kid, &paths, &names)
+    let mut requires = nested_names_in_paths(kid, &paths, &names);
+    // The kids that enclose this one open first: Ruby defines
+    // `class AlphaVerifier < ZetaBase` before the `class FetchError` its
+    // body holds, and a reopen written ahead of it would define the
+    // class without its superclass.
+    requires.extend(names.iter().filter(|name| kid.name.0.as_str().starts_with(&format!("{name}::"))).cloned());
+    requires
 }
 
 fn nested_names_in_paths(owner: &LibraryClass, paths: &BTreeSet<Vec<String>>, names: &BTreeSet<String>) -> BTreeSet<String> {
@@ -974,16 +980,23 @@ fn nested_names_in_paths(owner: &LibraryClass, paths: &BTreeSet<Vec<String>>, na
         let rooted = path.first().is_some_and(String::is_empty);
         let path = path.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("::");
         let mut scope = Some(owner.name.0.as_str());
+        // Each candidate with the length of the scope it was looked up in:
+        // Ruby finds the path's FIRST segment in that scope, so a name
+        // that covers no more than the scope (an enclosing namespace of
+        // the owner itself) is not what the path names. Counted, a
+        // nested class's `< Outer::Base` named `Outer` and the base it
+        // waits on was never written ahead of it.
         let mut candidates = Vec::new();
         if !rooted {
             while let Some(prefix) = scope {
-                candidates.push(format!("{prefix}::{path}"));
+                candidates.push((format!("{prefix}::{path}"), prefix.len()));
                 scope = prefix.rsplit_once("::").map(|(outer, _)| outer);
             }
         }
-        candidates.push(path);
-        if let Some(name) = candidates.iter().find_map(|candidate| {
+        candidates.push((path, 0));
+        if let Some(name) = candidates.iter().find_map(|(candidate, scope_len)| {
             names.iter().filter(|name| name.as_str() != owner.name.0.as_str()
+                && name.len() > *scope_len
                 && (candidate == *name || candidate.starts_with(&format!("{name}::"))))
                 .max_by_key(|name| name.len()).cloned()
         }) {
