@@ -1032,7 +1032,8 @@ module ActiveSupport
   # Arrays or Hashes to walk. So no list is made ahead of the loop; the
   # loop keeps its own stack of the Hashes and Arrays it is inside, and
   # stores each one back where it was reached once the walk under it is
-  # done, as `transform_values!` and `map!` store what they yield.
+  # done, as `transform_values!` and `map!` store what they yield; not
+  # into a Hash entry the block has deleted meanwhile.
   def self.deep_transform_values!(hash, &block)
     walking = [hash]
     pending = [ActiveSupport.deep_value_children(hash)]
@@ -1061,7 +1062,10 @@ module ActiveSupport
       else
         if top > 0
           owner = owners[top]
-          owner[places[top]] = walking[top]
+          place = places[top]
+          # `transform_values!` stores into the entry it is on, so an entry
+          # the block deleted meanwhile stays deleted; `map!` stores by index.
+          owner[place] = walking[top] if owner.is_a?(Array) || owner.key?(place)
         end
         walking.pop
         pending.pop

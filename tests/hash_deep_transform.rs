@@ -65,6 +65,20 @@ const SETTINGS: &str = r##"class WidgetSettings
     end
   end
 
+  def self.dropping_value!(settings)
+    settings.deep_transform_values! do |value|
+      settings.delete("a") if value == 1
+      value + 100
+    end
+  end
+
+  def self.clearing_slot!(settings, items)
+    settings.deep_transform_values! do |value|
+      items.clear if value == 1
+      value + 100
+    end
+  end
+
   def self.suffixed!(settings, seen)
     settings.deep_transform_keys! do |key|
       seen << key
@@ -137,6 +151,10 @@ puts WidgetSettings.replacing_slot!({ "a" => slot }, slot).inspect
 slot = [{ "b" => 1 }]
 puts WidgetSettings.replacing_values!({ "a" => slot }, slot).inspect
 puts WidgetSettings.replacing_value_hash!({ "a" => { "b" => 1 } }).inspect
+puts WidgetSettings.dropping_value!({ "a" => { "b" => 1 } }).inspect
+puts WidgetSettings.dropping_value!({ "a" => { "b" => 1 }, "k1" => 11, "k2" => 12, "k3" => 13, "k4" => 14, "k5" => 15, "k6" => 16, "k7" => 17, "k8" => 18 }).inspect
+slot = [{ "b" => 1 }, 5]
+puts WidgetSettings.clearing_slot!({ "a" => slot }, slot).inspect
 puts WidgetSettings.typed_values.inspect
 puts WidgetSettings.typed_keys.inspect
 puts WidgetSettings.typed_symbolized.inspect
@@ -169,6 +187,9 @@ const EXPECTED: &str = r#"{"top" => "new", "keep" => 1, "inner" => {"mode" => "n
 {"A" => [{"B" => 1}]}
 {"a" => [{"b" => 2}]}
 {"a" => {"b" => 2}}
+{}
+{"k1" => 111, "k2" => 112, "k3" => 113, "k4" => 114, "k5" => 115, "k6" => 116, "k7" => 117, "k8" => 118}
+{"a" => [{"b" => 101}]}
 {size: "1", parts: [{name: "gear", count: "2"}, ["3", {deep: "4"}], "loose"]}
 {"SIZE" => 1, "PARTS" => [{"NAME" => "gear"}, [{"DEEP" => 4}]]}
 {size: 1, parts: [{name: "gear"}, {3 => {deep: nil}}]}
