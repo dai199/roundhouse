@@ -126,9 +126,9 @@ module ActiveSupport
   def self.deep_transform_values!: (untyped hash) { (untyped) -> untyped } -> untyped
   def self.deep_transform_keys: (untyped hash) { (untyped) -> untyped } -> untyped
   def self.deep_transform_keys!: (untyped hash) { (untyped) -> untyped } -> untyped
-  def self.deep_containers_copy: (untyped value) -> untyped
-  def self.deep_value_places: (untyped value, Array[untyped] containers, Array[untyped] places) -> nil
-  def self.deep_key_copies: (untyped value, Array[untyped] containers, Array[untyped] keys, Array[untyped] items) -> untyped
+  def self.deep_walk_shell: (untyped value) -> untyped
+  def self.deep_walk_source: (untyped value) -> untyped
+  def self.deep_walk_children: (untyped value) -> Array[untyped]
   def self.deep_key_children: (untyped value) -> Array[untyped]
   def self.deep_value_children: (untyped value) -> Array[untyped]
   def self.deep_walk_cycle: (Array[untyped] walking, untyped item, bool through_arrays_only) -> nil

@@ -1472,7 +1472,15 @@ fn every_runtime_method_body_concretely_typed() {
     // in place of the key walk's per-frame flag, and deep_walk_cycle
     // raises SystemStackError on a cycle instead of growing the stack
     // (-4 in active_support_ext.rb).
-    const CEILING: usize = 1125;
+    // MEASURED 1151 on deep transforms that reach each container when
+    // Rails does (1125): the non-bang forms walk with their own stack as
+    // the bang forms do, copying a Hash or reading an Array when they
+    // reach it, in place of a list made up front; deep_transform_values!
+    // skips and does not store an entry the block deleted. A frame's
+    // owner is the frame below it, so no owner list is kept. The frames
+    // and the values read from them are untyped (+26 in
+    // active_support_ext.rb).
+    const CEILING: usize = 1151;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
