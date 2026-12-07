@@ -21,6 +21,11 @@ path = "type = @thing.class.name.underscore\njson.partial!(\"api/\#{type.plurali
   "gadgets/_gadget.json.jbuilder" => "json.gadget gadget.name\njson.size gadget.size\n",
   "api/widgets/_widget.json.jbuilder" => "json.api_widget widget.name\n",
   "api/gadgets/_gadget.json.jbuilder" => "json.api_gadget gadget.size\n",
+  "things/_labelled.json.jbuilder" => "json.label label\n",
+  "things/_klass.json.jbuilder" => "json.k local_assigns[:class]\n",
+  "things/as_nil.json.jbuilder" => "json.partial!(@thing, as: params[:local])\n",
+  "things/keyword_key.json.jbuilder" => "kind = \"klass\"\nkey = :class\njson.partial!(\"things/\#{kind}\", key => \"hello\")\n",
+  "things/key_after_literal.json.jbuilder" => "kind = \"labelled\"\nkey = :label\njson.partial!(\"things/\#{kind}\", label: \"old\", key => \"new\")\n",
   "things/record.json.jbuilder" => record,
   "things/ignored.json.jbuilder" => "json.partial!(@thing, partial: \"nope/\#{@thing.id}\", as: :widget)\n",
   "things/other_name.json.jbuilder" => "json.partial!(@thing, as: \"other\".to_sym)\n",
@@ -51,7 +56,7 @@ class Gadget < ActiveRecord::Base; end
 class Sprocket < ActiveRecord::Base; end
 class ThingsController < ActionController::Base
   prepend_view_path File.join(Rails.root, "app/views")
-  %w[record ignored other_name path].each do |action|
+  %w[record ignored other_name path as_nil keyword_key key_after_literal].each do |action|
     define_method(action) { @thing = params[:model].constantize.find(params[:id]) }
   end
   def listed = (@things = Widget.order(:id).to_a)
@@ -63,6 +68,7 @@ Sprocket.create!(name: "gamma")
 [
   ["record", "Widget"], ["record", "Gadget"], ["ignored", "Widget"], ["other_name", "Widget"],
   ["path", "Widget"], ["path", "Gadget"], ["path", "Sprocket"], ["listed", nil],
+  ["as_nil", "Widget"], ["keyword_key", "Widget"], ["key_after_literal", "Widget"],
 ].each do |action, model|
   env = Rack::MockRequest.env_for("/things/1/#{action}.json")
   env["action_dispatch.request.path_parameters"] = {controller: "things", action: action, id: "1", model: model, format: "json"}

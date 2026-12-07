@@ -25,6 +25,9 @@
 //! path gadget: {"api_gadget":5}
 //! path sprocket: ActionView::Template::Error (cause ActionView::MissingTemplate: Missing partial api/sprockets/_sprocket with {…})
 //! listed: {"results":[{"id":1,"name":"alpha"}]}
+//! as_nil widget: {"id":1,"name":"alpha"}
+//! keyword_key widget: {"k":"hello"}
+//! key_after_literal widget: {"label":"new"}
 //! ```
 
 #[path = "support/emit_and_run.rs"]
@@ -55,6 +58,21 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "Gadget",
         "type = @thing.class.name.underscore\njson.partial!(\"api/#{type.pluralize}/#{type}\", type.to_sym => @thing)\n",
     ),
+    // `as:` nil is no `as:`.
+    ("as_nil_widget", "Widget", "json.partial!(@thing, as: params[:local])\n"),
+    // A run-time key that is a reserved word binds the parameter the
+    // partial takes it under (`class_`).
+    (
+        "keyword_key_widget",
+        "Widget",
+        "kind = \"klass\"\nkey = :class\njson.partial!(\"things/#{kind}\", key => \"hello\")\n",
+    ),
+    // A run-time key after a literal local may replace it: refused.
+    (
+        "key_after_literal_widget",
+        "Widget",
+        "kind = \"labelled\"\nkey = :label\njson.partial!(\"things/#{kind}\", label: \"old\", key => \"new\")\n",
+    ),
     (
         "path_sprocket",
         "Sprocket",
@@ -82,6 +100,8 @@ fn app() -> emit_and_run::Overlay {
         .write("app/views/gadgets/_gadget.json.jbuilder", "json.gadget gadget.name\njson.size gadget.size\n")
         .write("app/views/api/widgets/_widget.json.jbuilder", "json.api_widget widget.name\n")
         .write("app/views/api/gadgets/_gadget.json.jbuilder", "json.api_gadget gadget.size\n")
+        .write("app/views/things/_labelled.json.jbuilder", "json.label label\n")
+        .write("app/views/things/_klass.json.jbuilder", "json.k local_assigns[:class]\n")
         .write(
             "app/controllers/application_controller.rb",
             "class ApplicationController < ActionController::API\nend\n",
@@ -134,6 +154,7 @@ fn jbuilder_record_partial_with_run_time_options_renders_the_record_partial() {
   "/things/1/record_widget" => %({{"id":1,"name":"alpha"}}),
   "/things/1/record_gadget" => %({{"gadget":"beta","size":5}}),
   "/things/1/ignored_widget" => %({{"id":1,"name":"alpha"}}),
+  "/things/1/as_nil_widget" => %({{"id":1,"name":"alpha"}}),
   "/listed" => %({{"results":[{{"id":1,"name":"alpha"}}]}}),
 }}.each do |path, want|
   got = probe(path)
@@ -159,12 +180,15 @@ fn jbuilder_partial_path_with_two_interpolations_and_a_run_time_local_name_rende
 {{
   "/things/1/path_widget" => %({{"api_widget":"alpha"}}),
   "/things/1/path_gadget" => %({{"api_gadget":5}}),
+  "/things/1/keyword_key_widget" => %({{"k":"hello"}}),
 }}.each do |path, want|
   got = probe(path)
   raise "#{{path}}: #{{got.inspect}}" unless got == [200, want]
 end
 error = failure("/things/1/path_sprocket")
 raise "path_sprocket: #{{error.inspect}}" unless error && error[0] == "ActionView::MissingTemplate" && error[1].start_with?("Missing partial api/sprockets/_sprocket")
+error = failure("/things/1/key_after_literal_widget")
+raise "key_after_literal: #{{error.inspect}}" unless error && error[1].include?("jbuilder call with unrecognised arguments not supported")
 puts "ALL OK"
 "##
         ))

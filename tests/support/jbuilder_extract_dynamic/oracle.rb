@@ -21,6 +21,11 @@ TEMPLATES = {
   "after_same_record" => "json.call(@widget, :id, :name)\njson.call(@widget, params[:field]) unless params[:field].nil?",
   "other_key" => "json.size 0\njson.call(@widget, params[:field])",
   "in_block" => "json.data do\n  json.call(@widget, @field.to_sym) if @field\nend",
+  "literal_then_name" => "json.call(@widget, :id, params[:field])",
+  "splat_nil" => "json.call(@widget, *@none)",
+  "found_record" => "json.extract!(Widget.find(params[:id]), *@attrs)",
+  "reassigned" => "w = @widget\njson.call(w, :name)\nw = Widget.new(name: \"other\")\njson.call(w, params[:field])",
+  "guarded_merge" => "json.merge!({ \"size\" => 0 })\njson.call(@widget, params[:field]) if params[:field]",
 }.freeze
 
 root = Dir.mktmpdir("jbuilder-extract-dynamic")
@@ -54,6 +59,7 @@ class WidgetsController < ActionController::Base
       @widget = Widget.find(params[:id])
       @attrs = %i[name size]
       @field = params[:field]
+      @none = nil
     end
   end
 end
@@ -75,6 +81,14 @@ Widget.create!(name: "alpha", size: 3)
   ["other_key", "field=size"],
   ["in_block", "field=size"],
   ["in_block", ""],
+  ["literal_then_name", "field=id"],
+  ["literal_then_name", "field=name"],
+  ["splat_nil", ""],
+  ["found_record", ""],
+  ["reassigned", "field=name"],
+  ["guarded_merge", ""],
+  ["guarded_merge", "field=name"],
+  ["guarded_merge", "field=size"],
 ].each do |action, query|
   env = Rack::MockRequest.env_for("/widgets/1/#{action}.json?#{query}")
   env["action_dispatch.request.path_parameters"] = {controller: "widgets", action: action, id: "1", format: "json"}

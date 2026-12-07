@@ -30,6 +30,12 @@ const ACTIONS: &[(&str, &str)] = &[
     ("after_same_record", "json.call(@widget, :id, :name)\njson.call(@widget, params[:field]) unless params[:field].nil?"),
     ("other_key", "json.size 0\njson.call(@widget, params[:field])"),
     ("in_block", "json.data do\n  json.call(@widget, @field.to_sym) if @field\nend"),
+    ("literal_then_name", "json.call(@widget, :id, params[:field])"),
+    ("splat_nil", "json.call(@widget, *@none)"),
+    ("found_record", "json.extract!(Widget.find(params[:id]), *@attrs)"),
+    ("reassigned", "w = @widget\njson.call(w, :name)\nw = Widget.new(name: \"other\")\njson.call(w, params[:field])"),
+    ("guarded_merge", "json.merge!({ \"size\" => 0 })\njson.call(@widget, params[:field]) if params[:field]"),
+    ("literal_set_elsewhere", "json.size 0\njson.extract!(@widget, :size, params[:field])"),
 ];
 
 fn app() -> emit_and_run::Overlay {
@@ -38,8 +44,9 @@ fn app() -> emit_and_run::Overlay {
     let mut overlay = emit_and_run::empty_app();
     for (action, line) in ACTIONS {
         let ivars = match *action {
-            "splat_ivar" => "\n    @attrs = %i[name size]",
+            "splat_ivar" | "found_record" => "\n    @attrs = %i[name size]",
             "in_block" => "\n    @field = params[:field]",
+            "splat_nil" => "\n    @none = nil",
             _ => "",
         };
         controller.push_str(&format!(
@@ -152,6 +159,12 @@ fn jbuilder_extract_with_names_known_at_run_time_renders_as_rails_does() {
   ["/widgets/1/other_key", "field=name", %({{"title":"t","size":0,"name":"alpha","done":true}})],
   ["/widgets/1/in_block", "field=size", %({{"title":"t","data":{{"size":3}},"done":true}})],
   ["/widgets/1/in_block", "", %({{"title":"t","done":true}})],
+  ["/widgets/1/literal_then_name", "field=id", %({{"title":"t","id":1,"done":true}})],
+  ["/widgets/1/literal_then_name", "field=name", %({{"title":"t","id":1,"name":"alpha","done":true}})],
+  ["/widgets/1/splat_nil", "", %({{"title":"t","done":true}})],
+  ["/widgets/1/found_record", "", %({{"title":"t","name":"alpha","size":3,"done":true}})],
+  ["/widgets/1/guarded_merge", "", %({{"title":"t","size":0,"done":true}})],
+  ["/widgets/1/guarded_merge", "field=name", %({{"title":"t","size":0,"name":"alpha","done":true}})],
 ].each do |path, query, want|
   got = probe(path, query)
   raise "#{{path}}?#{{query}}: #{{got.inspect}}" unless got == [200, want]
@@ -177,13 +190,36 @@ fn jbuilder_extract_with_a_run_time_name_another_statement_sets_is_refused() {
     app()
         .run_ruby(&format!(
             r##"{PROBE}
-message = refusal("/widgets/1/other_key", "field=size")
-raise "other_key was not refused" if message.nil?
-raise "other_key: #{{message}}" unless message.include?("extract! with dynamic attributes not supported") && message.include?("is also set by another statement")
+[
+  ["/widgets/1/other_key", "field=size"],
+  # The same name from a record the template reassigned in between:
+  # another value, which Jbuilder writes in place of the first.
+  ["/widgets/1/reassigned", "field=name"],
+  ["/widgets/1/guarded_merge", "field=size"],
+].each do |path, query|
+  message = refusal(path, query)
+  raise "#{{path}}?#{{query}} was not refused: #{{probe(path, query).inspect}}" if message.nil?
+  raise "#{{path}}?#{{query}}: #{{message}}" unless message.include?("extract! with dynamic attributes not supported") && message.include?("is also set by another statement")
+end
+# A literal name another statement sets is refused where it stands.
+message = refusal("/widgets/1/literal_set_elsewhere", "field=name")
+raise "literal_set_elsewhere: #{{message.inspect}}" unless message.to_s.include?("extract! with dynamic attributes not supported (all targets)")
 puts "ALL OK"
 "##
         ))
         .assert_passes();
+}
+
+/// The record of a run-time `extract!` is evaluated once, before the
+/// names: `Widget.find` is not repeated in each reader, and runs even
+/// when the list is empty.
+#[test]
+fn jbuilder_extract_with_run_time_names_evaluates_the_record_once() {
+    let (emitted, _errors) = app().emit(roundhouse::project::BuildTarget::Ruby);
+    let view = std::fs::read_to_string(emitted.join("app/views/widgets/found_record_json.rb")).expect("view");
+    assert_eq!(view.matches("Widget.find(").count(), 1, "{view}");
+    let find = view.find("Widget.find(").unwrap();
+    assert!(find < view.find(".each").expect("the names are looped"), "{view}");
 }
 
 /// A String literal names its key exactly as a Symbol does, and

@@ -1968,6 +1968,39 @@ fn literal_names_of(args: &[Expr]) -> Vec<Symbol> {
         .collect()
 }
 
+/// Whether `stmt` may give `obj` (a plain read) another value or
+/// change the record it holds: an assignment to it, or a writer or bang
+/// method called on it. Any `Assign` to the same name, anywhere in the
+/// statement, counts.
+fn may_change(stmt: &Expr, obj: &Expr) -> bool {
+    let mut found = false;
+    fn walk(e: &Expr, obj: &Expr, found: &mut bool) {
+        match &*e.node {
+            ExprNode::Assign { target: LValue::Var { name, .. }, .. } => {
+                if matches!(&*obj.node, ExprNode::Var { name: n, .. } if n == name) {
+                    *found = true;
+                }
+            }
+            ExprNode::Assign { target: LValue::Ivar { name }, .. } => {
+                if matches!(&*obj.node, ExprNode::Ivar { name: n } if n == name) {
+                    *found = true;
+                }
+            }
+            ExprNode::Send { recv: Some(recv), method, .. } => {
+                let m = method.as_str();
+                let writes = (m.ends_with('=') && !matches!(m, "==" | "!=" | "<=" | ">=" | "===")) || (m.ends_with('!') && m != "!");
+                if writes && same_plain_read(recv, obj) {
+                    *found = true;
+                }
+            }
+            _ => {}
+        }
+        e.node.for_each_child(&mut |c| walk(c, obj, found));
+    }
+    walk(stmt, obj, &mut found);
+    found
+}
+
 /// Whether two receivers are the same plain read (a local, an ivar,
 /// `self`), so reading one attribute of each gives one value.
 fn same_plain_read(a: &Expr, b: &Expr) -> bool {
@@ -2039,7 +2072,13 @@ fn mark_dynamic_extracts(classified: &[JbStmt<'_>], raw_stmts: &[&Expr], ctx: &C
             continue;
         }
         let keys = match stmt {
-            JbStmt::Extract { obj: other, attrs } if j < *i && same_plain_read(other, obj) => {
+            // Only while nothing between the two reassigns or changes
+            // the record: then a second read is the same value.
+            JbStmt::Extract { obj: other, attrs }
+                if j < *i
+                    && same_plain_read(other, obj)
+                    && !raw_stmts[j + 1..=*i].iter().any(|s| may_change(s, obj)) =>
+            {
                 written.extend(attrs.iter().map(|a| a.as_str().to_string()));
                 continue;
             }
@@ -2050,6 +2089,13 @@ fn mark_dynamic_extracts(classified: &[JbStmt<'_>], raw_stmts: &[&Expr], ctx: &C
     }
     let Some(around) = keys_without(raw_stmts[*i], *site as *const Expr, ctx) else { return };
     taken.extend(around);
+    // A literal name of the call is always written: one that another
+    // statement sets, or an earlier `extract!` wrote, would be a second
+    // pair. Refused, as a literal-only call over a set key is not.
+    let literals = literal_names_of(args);
+    if literals.iter().any(|l| taken.iter().chain(&written).any(|k| k == l.as_str())) {
+        return;
+    }
     // Only a name the record answers can reach a pair: any other raises
     // before it, as in Rails.
     let answers = |k: &String| names.iter().chain(&undispatched).any(|n| n.as_str() == k);
@@ -2103,6 +2149,17 @@ fn emit_dynamic_extract(
     let assign = |target: &Symbol, value: Expr| {
         Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: target.clone() }, value })
     };
+    // The record is evaluated once, before the names, as Ruby evaluates
+    // the receiver argument first. A plain read is read where it is used.
+    let bound;
+    let obj: &Expr = if matches!(&*obj.node, ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::SelfRef) {
+        obj
+    } else {
+        let name = fresh_local(&format!("jb_record{n}"), ctx);
+        out.push(assign(&name, rewrite_h_escape(&rewrite_route_helpers(obj, ctx))));
+        bound = var_ref(name);
+        &bound
+    };
     let if_else = |cond: Expr, then_branch: Expr, else_branch: Expr| {
         Expr::new(Span::synthetic(), ExprNode::If { cond, then_branch, else_branch })
     };
@@ -2117,18 +2174,30 @@ fn emit_dynamic_extract(
     for (i, arg) in args.iter().enumerate() {
         values.push(match arg {
             ExtractArg::Name(_) => None,
-            ExtractArg::One(e) | ExtractArg::Splat(e) => {
+            ExtractArg::One(e) => {
                 let name = fresh_local(&format!("jb_names{n}_{i}"), ctx);
                 out.push(assign(&name, rewrite_h_escape(&rewrite_route_helpers(e, ctx))));
+                Some(name)
+            }
+            // `*nil` passes no names.
+            ExtractArg::Splat(e) => {
+                let name = fresh_local(&format!("jb_names{n}_{i}"), ctx);
+                let value = rewrite_h_escape(&rewrite_route_helpers(e, ctx));
+                let empty = Expr::new(Span::synthetic(), ExprNode::Array { elements: Vec::new(), style: Default::default() });
+                out.push(assign(
+                    &name,
+                    Expr::new(
+                        Span::synthetic(),
+                        ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: Default::default(), left: value, right: empty },
+                    ),
+                ));
                 Some(name)
             }
         });
     }
     // The names this call writes, once a run-time one may repeat one.
     let dynamic = args.iter().filter(|a| !matches!(a, ExtractArg::Name(_))).count();
-    let tracks = dynamic > 1
-        || args.iter().any(|a| matches!(a, ExtractArg::Splat(_)))
-        || args.iter().skip_while(|a| matches!(a, ExtractArg::Name(_))).any(|a| matches!(a, ExtractArg::Name(_)));
+    let tracks = dynamic > 1 || args.iter().any(|a| matches!(a, ExtractArg::Splat(_))) || args.len() > dynamic;
     let seen = fresh_local(&format!("jb_written{n}"), ctx);
     if tracks {
         out.push(assign(&seen, Expr::new(Span::synthetic(), ExprNode::Array { elements: Vec::new(), style: Default::default() })));
@@ -2707,7 +2776,15 @@ fn object_keys(stmt: &JbStmt<'_>, ctx: &Ctx) -> Option<Vec<String>> {
             let mut keys: Vec<String> = Vec::new();
             if let Some(info) = ctx.dynamic_extracts.borrow().get(&(*src as *const Expr as usize)) {
                 keys.extend(literal_names_of(args).into_iter().map(|a| a.as_str().to_string()));
-                keys.extend(info.names.iter().map(|a| a.as_str().to_string()));
+                // A run-time name another statement sets is refused, and
+                // one an earlier `extract!` wrote is not written again:
+                // neither is a key this statement adds.
+                keys.extend(
+                    info.names
+                        .iter()
+                        .map(|a| a.as_str().to_string())
+                        .filter(|k| !info.taken.contains(k) && !info.written.contains(k)),
+                );
             }
             Some(keys)
         }
@@ -3844,6 +3921,11 @@ fn dynamic_partial_locals<'a>(
                 }
             }
             ExprNode::Lit { .. } => return None,
+            // A run-time key after a literal local may replace it (the
+            // Hash keeps the last value of a key), and is evaluated after
+            // it: only run-time keys first are lowered, which a literal
+            // local of the same name then replaces, as the lowering does.
+            _ if !locals.is_empty() => return None,
             _ => {}
         }
     }
@@ -4184,10 +4266,16 @@ fn record_partial_call(
             let name = send(Some(var_ref(as_var.clone())), "to_s", Vec::new(), None, false);
             let error = crate::lower::controller_to_library::rewrites::typed_exception_const(&["NameError"], Span::synthetic());
             let message = lit_str(format!("undefined local variable or method '{local}'"));
+            // A nil or false `as:` is no `as:`: the model's own name.
+            let unset = send(Some(var_ref(as_var.clone())), "!", Vec::new(), None, false);
+            let same = send(Some(name), "==", vec![lit_str(local.as_str().to_string())], None, false);
             render = Expr::new(
                 Span::synthetic(),
                 ExprNode::If {
-                    cond: send(Some(name), "==", vec![lit_str(local.as_str().to_string())], None, false),
+                    cond: Expr::new(
+                        Span::synthetic(),
+                        ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: Default::default(), left: unset, right: same },
+                    ),
                     then_branch: render,
                     else_branch: Expr::new(
                         Span::synthetic(),
@@ -4484,11 +4572,19 @@ fn partial_call_with(
                                 )
                             };
                             bind.push(assign(nil_lit()));
+                            // The name a caller passes for this parameter:
+                            // `class` for `class_` (`safe_local`).
+                            let raw = p
+                                .as_str()
+                                .strip_suffix('_')
+                                .filter(|r| crate::naming::safe_local(r) == p.as_str())
+                                .unwrap_or(p.as_str())
+                                .to_string();
                             for (k, v) in dyn_locals {
                                 bind.push(Expr::new(
                                     Span::synthetic(),
                                     ExprNode::If {
-                                        cond: send(Some(var_ref(k.clone())), "==", vec![lit_str(p.as_str().to_string())], None, false),
+                                        cond: send(Some(var_ref(k.clone())), "==", vec![lit_str(raw.clone())], None, false),
                                         then_branch: assign(var_ref(v.clone())),
                                         else_branch: seq(Vec::new()),
                                     },
