@@ -2155,9 +2155,16 @@ fn emit_dynamic_extract(
         Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: target.clone() }, value })
     };
     // The record is evaluated once, before the names, as Ruby evaluates
-    // the receiver argument first. A plain read is read where it is used.
+    // the receiver argument first. A plain read is read where it is used
+    // unless a name argument could assign the variable it reads.
+    let names_are_plain = args.iter().all(|a| match a {
+        ExtractArg::Name(_) => true,
+        ExtractArg::One(e) | ExtractArg::Splat(e) => value_is_plain_read(e),
+    });
     let bound;
-    let obj: &Expr = if matches!(&*obj.node, ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::SelfRef) {
+    let obj: &Expr = if matches!(&*obj.node, ExprNode::SelfRef)
+        || (names_are_plain && matches!(&*obj.node, ExprNode::Var { .. } | ExprNode::Ivar { .. }))
+    {
         obj
     } else {
         let name = fresh_local(&format!("jb_record{n}"), ctx);

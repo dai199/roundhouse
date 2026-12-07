@@ -37,6 +37,9 @@ const ACTIONS: &[(&str, &str)] = &[
     ("guarded_merge", "json.merge!({ \"size\" => 0 })\njson.call(@widget, params[:field]) if params[:field]"),
     ("literal_set_elsewhere", "json.size 0\njson.extract!(@widget, :size, params[:field])"),
     ("repeated_literal", "json.call(@widget, :id, :id, *@none)"),
+    // A name argument that assigns the receiver's ivar: the record is
+    // the one the receiver read, first.
+    ("receiver_assigned", "json.extract!(@widget, (@widget = Widget.new(name: \"name\")).name)"),
 ];
 
 fn app() -> emit_and_run::Overlay {
@@ -166,6 +169,7 @@ fn jbuilder_extract_with_names_known_at_run_time_renders_as_rails_does() {
   ["/widgets/1/found_record", "", %({{"title":"t","name":"alpha","size":3,"done":true}})],
   ["/widgets/1/guarded_merge", "", %({{"title":"t","size":0,"done":true}})],
   ["/widgets/1/guarded_merge", "field=name", %({{"title":"t","size":0,"name":"alpha","done":true}})],
+  ["/widgets/1/receiver_assigned", "", %({{"title":"t","name":"alpha","done":true}})],
 ].each do |path, query, want|
   got = probe(path, query)
   raise "#{{path}}?#{{query}}: #{{got.inspect}}" unless got == [200, want]
