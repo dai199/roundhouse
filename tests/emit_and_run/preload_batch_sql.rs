@@ -8,7 +8,11 @@
 //! a target whose foreign key goes through a `serialize … coder:`, which the
 //! Relation dumps each id through as Rails does. Two owner
 //! classes share ids and one owner has two rich-text names; a preloaded
-//! owner reads what its lazy reader reads.
+//! owner reads what its lazy reader reads. A belongs_to batch and a
+//! through batch write each table as the Relation does too: the model's
+//! own table, quoted when it is a keyword (`values`, and a join model whose
+//! table is `references`), and a target whose `table_name`, `lexicon`, is
+//! not its class's conventional table.
 
 use super::emit_and_run;
 
@@ -31,6 +35,8 @@ end
   has_many :values
   has_many :tags
   has_one :pin
+  has_many :references
+  has_many :words, -> { order("text") }, through: :references
   has_rich_text :body
   has_rich_text :summary
 
@@ -77,6 +83,18 @@ end
             "class Tag < ApplicationRecord\n  serialize :post_id, coder: PostKey\nend\n",
         )
         .write(
+            "app/models/reference.rb",
+            "class Reference < ApplicationRecord\n  belongs_to :post\n  belongs_to :word\nend\n",
+        )
+        .write(
+            "app/models/word.rb",
+            "class Word < ApplicationRecord\n  self.table_name = \"lexicon\"\nend\n",
+        )
+        .write(
+            "app/models/spot.rb",
+            "class Spot < ApplicationRecord\n  belongs_to :value\nend\n",
+        )
+        .write(
             "app/models/pin.rb",
             "class Pin < ApplicationRecord\n  serialize :post_id, coder: PostKey\nend\n",
         )
@@ -112,6 +130,16 @@ end
   create_table "tags", force: :cascade do |t|
     t.string "post_id"
     t.string "text"
+  end
+  create_table "references", force: :cascade do |t|
+    t.integer "post_id"
+    t.integer "word_id"
+  end
+  create_table "lexicon", force: :cascade do |t|
+    t.string "text"
+  end
+  create_table "spots", force: :cascade do |t|
+    t.integer "value_id"
   end
   create_table "pins", force: :cascade do |t|
     t.string "post_id"
@@ -149,6 +177,12 @@ Flag.create!(post_id: p1.id)
 Value.create!(post_id: p2.id, text: "v")
 Tag.create!(post_id: p1.id, text: "t")
 Pin.create!(post_id: p2.id, text: "p")
+w1 = Word.create!(text: "w1")
+w2 = Word.create!(text: "w2")
+Reference.create!(post_id: p1.id, word_id: w1.id)
+Reference.create!(post_id: p1.id, word_id: w2.id)
+Reference.create!(post_id: p2.id, word_id: w2.id)
+Spot.create!(value_id: Value.first.id)
 p1.update!(body: "post body", summary: "post summary")
 a1.update!(body: "album body")
 p2.update!(summary: "second summary")
@@ -170,6 +204,14 @@ end
 check("a target whose table is an SQL keyword", ids_of(Post._preload_batch_values(POSTS)) == oracle.(Value))
 check("has_many whose foreign key has a coder", oracle.(Tag).size == 1 && ids_of(Post._preload_batch_tags(POSTS)) == oracle.(Tag))
 check("has_one whose foreign key has a coder", oracle.(Pin).size == 1 && ids_of(Post._preload_batch_pin(POSTS)) == oracle.(Pin))
+# The rows are named here, not read from the lazy reader: its JOIN names
+# the join model's table bare, as on main, and does not read a keyword one.
+batched = Post.order(:id).to_a
+Post._preload_batch_words(batched)
+check("through, a keyword join table and a target table named apart", batched.map { |post| ids_of(post.words.to_a) } == [[w1.id, w2.id], [w2.id]])
+spots = Spot.all.to_a
+Spot._preload_batch_value(spots)
+check("belongs_to whose target table is an SQL keyword", spots.map { |spot| spot.value&.id } == [Value.first.id])
 check("default-scoped target", ids_of(Post._preload_batch_hiddens(POSTS)) == oracle.(Hidden))
 Hidden.unscoped do
   check("default-scoped target inside unscoped", ids_of(Post._preload_batch_hiddens(POSTS)) == oracle.(Hidden))

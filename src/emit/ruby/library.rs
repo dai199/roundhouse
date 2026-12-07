@@ -14259,7 +14259,7 @@ enum PreloadKind {
     /// Batched form of the through-reader join:
     /// `SELECT <t>.*, <thr>.<thr_fk> AS __src FROM <t> JOIN <thr> ON
     /// <thr>.<src_fk> = <t>.id WHERE <thr>.<thr_fk> IN (...)`.
-    Through { target: String, join: String, group_col: String, order: Option<String>, string_key: bool },
+    Through { target: String, table: String, join: String, group_col: String, order: Option<String>, string_key: bool },
     /// A through loaded hop first (`through_hop_preload_kind`): the owner's
     /// `hop` batch, then `hop_model`'s `source` batch over the hop records,
     /// or, when `apart` is `(target column, hop record's key read)`, one
@@ -14359,7 +14359,7 @@ fn direct_preload_kind(model: &crate::dialect::Model, assoc: &crate::dialect::As
             Some(PreloadKind::BelongsTo {
                 fk: foreign_key.as_str().to_string(),
                 target: target.0.as_str().to_string(),
-                table: target_model.table.0.as_str().to_string(),
+                table: table_literal(app, target),
                 key_list: if string_key { "escape_string_list" } else { "escape_int_list" },
             })
         }
@@ -14408,7 +14408,20 @@ fn direct_select(app: &App, owner: &crate::dialect::Model, owner_key: &str, targ
     if crate::lower::serialize::coded_serialize_decls(target_model).iter().any(|d| d.column.as_str() == fk) {
         return None;
     }
-    Some(crate::naming::sql_ident(target_model.table.0.as_str()).replace('"', "\\\""))
+    Some(table_literal(app, target))
+}
+
+/// A class's table as the Relation spells it (`_table_sql`: the model's own
+/// table, an SQL keyword such as `values` quoted), with its double quotes
+/// escaped for the Ruby string literal a batch's SQL is written in. A class
+/// that is not an app model keeps the conventional name.
+fn table_literal(app: &App, class: &ClassId) -> String {
+    let table = app
+        .models
+        .iter()
+        .find(|m| &m.name == class)
+        .map_or_else(|| crate::naming::pluralize_snake(class.0.as_str()), |m| m.table.0.as_str().to_string());
+    crate::naming::sql_ident(&table).replace('"', "\\\"")
 }
 
 /// A has_many / has_one batch's load: the target's rows whose `fk` is one
@@ -14565,7 +14578,6 @@ fn through_hop_preload_kind(model: &crate::dialect::Model, assoc: &crate::dialec
 /// resolving each against the app model registry and its table metadata.
 fn preload_targets(model: &crate::dialect::Model, app: &App) -> Vec<(String, PreloadKind)> {
     use crate::dialect::Association;
-    use crate::naming::pluralize_snake;
 
     let model_exists = |id: &ClassId| app.models.iter().any(|m| &m.name == id);
     // The owner's own key is a uuid / string: the batches keyed by it
@@ -14618,13 +14630,14 @@ fn preload_targets(model: &crate::dialect::Model, app: &App) -> Vec<(String, Pre
                 else {
                     continue;
                 };
-                let thr_table = pluralize_snake(thr_target.0.as_str());
-                let target_table = pluralize_snake(target.0.as_str());
+                let thr_table = table_literal(app, thr_target);
+                let target_table = table_literal(app, target);
                 let owner_type = through_owner_type_predicate(&thr_table, as_interface, &model.name);
                 out.push((
                     name.as_str().to_string(),
                     PreloadKind::Through {
                         target: target.0.as_str().to_string(),
+                        table: target_table.clone(),
                         join: format!(
                             "INNER JOIN {thr_table} ON {thr_table}.{src_fk} = {target_table}.id{owner_type}"
                         ),
@@ -14935,9 +14948,8 @@ end
 "#
                 );
             }
-            PreloadKind::Through { target, join, group_col, order, string_key } => {
+            PreloadKind::Through { target, table, join, group_col, order, string_key } => {
                 let (key_list, to_key) = key_helpers(*string_key);
-                let table = crate::naming::pluralize_snake(target.as_str());
                 let order_sql = match order {
                     Some(o) => format!(" ORDER BY {o}"),
                     None => String::new(),
@@ -15161,7 +15173,13 @@ end
     let mut joins = String::new();
     for (name, kind) in &targets {
         let (table, on) = match kind {
-            PreloadKind::BelongsTo { fk, table, .. } => (table.clone(), format!("{{t}}.id = {own}.{fk}")),
+            // The target's own table, bare: the batch's `table` is spelled
+            // for the string literal its SELECT is written in
+            // (`table_literal`), and this JOIN is written through `{:?}`.
+            PreloadKind::BelongsTo { fk, target, .. } => {
+                let Some(t) = app.models.iter().find(|m| m.name.0.as_str() == target) else { continue };
+                (t.table.0.as_str().to_string(), format!("{{t}}.id = {own}.{fk}"))
+            }
             PreloadKind::HasOne { fk, owner_key, target, .. } => {
                 let Some(t) = app.models.iter().find(|m| m.name.0.as_str() == target) else { continue };
                 (t.table.0.as_str().to_string(), format!("{{t}}.{fk} = {own}.{owner_key}"))
