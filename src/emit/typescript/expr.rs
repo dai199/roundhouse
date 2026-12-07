@@ -1921,7 +1921,7 @@ pub(super) fn js_expr(e: &Expr) -> Js {
             Js::new(e.span, JsExpr::Template(tpl))
         }
         ExprNode::SelfRef => Js::ident(e.span, "this"),
-        ExprNode::Lambda { params, body, .. } => {
+        ExprNode::Lambda { params, rest_param, body, .. } => {
             // Async coloring (Phase 3): a Lambda whose body contains
             // a Send to a name in the active async set must itself
             // be `async`, otherwise the inner `await` emit sites are
@@ -1935,8 +1935,7 @@ pub(super) fn js_expr(e: &Expr) -> Js {
                 hit
             });
             let js_params: Vec<JsParam> = if splat {
-                let names: Vec<&str> = params.iter().map(|p| p.as_str()).collect();
-                vec![js_param(format!("[{}]", names.join(", ")))]
+                vec![js_param(row_pattern(params, rest_param.as_ref()))]
             } else {
                 params.iter().map(|p| js_param(p.as_str())).collect()
             };
@@ -2164,8 +2163,20 @@ fn splats_rows(recv: Option<&Expr>, method: &str, blk: &Expr) -> bool {
     if matches!(blk.hint(), Some(crate::expr::IrHint::StrictLambdaBlock)) {
         return false;
     }
-    // An optional parameter is refused on this target, so two required ones are the shape that reaches here.
-    matches!(&*blk.node, ExprNode::Lambda { params, .. } if params.len() >= 2)
+    // An optional parameter is refused on this target; a rest beside one
+    // required parameter splats too (`|field, *rest|`), as in the analyzer.
+    matches!(&*blk.node, ExprNode::Lambda { params, rest_param, .. }
+        if params.len() >= 2 || (params.len() == 1 && rest_param.is_some()))
+}
+
+/// The array pattern a splatting block's parameters bind: `[field, other]`,
+/// `[field, ...rest]`.
+fn row_pattern(params: &[Symbol], rest_param: Option<&Symbol>) -> String {
+    let mut names: Vec<String> = params.iter().map(|p| p.as_str().to_string()).collect();
+    if let Some(rest) = rest_param {
+        names.push(format!("...{}", rest.as_str()));
+    }
+    format!("[{}]", names.join(", "))
 }
 
 /// Puts back the `SPLAT_BLOCK` a call found when it returns.
@@ -2293,20 +2304,31 @@ fn try_js_async_hof(
 ) -> Option<Js> {
     // Block must be a Lambda — that's the only shape carrying
     // params + body in a way we can splice into a for-of header.
-    let ExprNode::Lambda { params, body, .. } = &*block.node else {
+    let ExprNode::Lambda { params, rest_param, body, .. } = &*block.node else {
         return None;
     };
     if !body_has_async_send(body) {
         return None;
     }
     let recv = recv?;
+    // A block that takes each row apart (`splats_rows`): the loop binds the
+    // row, which a filter keeps whole, and the body reads its elements.
+    let splat = SPLAT_BLOCK.with(|c| std::ptr::eq(c.get(), block));
 
     // Single-param HOFs: the bound name from the block's `params[0]`
     // becomes the for-of binding; the body emits with that name in
     // scope (the body-typer already assigned the right VarId at
     // ingest, so js_expr will pick it up).
-    let single_param = || -> Option<String> { Some(params.first()?.as_str().to_string()) };
-    let for_of = |binding: String, body_stmts: Vec<JsStmt>| {
+    let single_param = || -> Option<String> {
+        if splat {
+            return Some("__row".to_string());
+        }
+        Some(params.first()?.as_str().to_string())
+    };
+    let for_of = |binding: String, mut body_stmts: Vec<JsStmt>| {
+        if splat && binding == "__row" {
+            body_stmts.insert(0, const_decl(&row_pattern(params, rest_param.as_ref()), synth_ident("__row")));
+        }
         JsStmt::synth(JsStmtNode::ForOf { binding, iterable: js_expr(recv), body: body_stmts })
     };
 

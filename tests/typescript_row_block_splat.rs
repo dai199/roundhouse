@@ -23,18 +23,34 @@ const ROWS: &str = r#"class RowBlocks
   def self.whole
     [["a", "b"]].map { |row| row.length }
   end
+
+  def self.rest
+    [["a", "b"]].map { |field, *others| field.upcase }
+  end
+
+  def self.loaded
+    [["a", "b"]].map { |field, other| Article.all; field.upcase }
+  end
+
+  def self.kept
+    [["a", "b"]].select { |field, other| Article.all; field == "a" }
+  end
 end
 "#;
 
 fn emitted_rows() -> String {
+    emitted_rows_for(BuildTarget::Typescript)
+}
+
+fn emitted_rows_for(target: BuildTarget) -> String {
     let (emitted, errors) = emit_and_run::real_blog()
         .write("app/models/row_blocks.rb", ROWS)
         .edit(
             "app/controllers/articles_controller.rb",
             "  def index\n",
-            "  def index\n    @rows = [RowBlocks.mapped, RowBlocks.eached, RowBlocks.whole]\n",
+            "  def index\n    @rows = [RowBlocks.mapped, RowBlocks.eached, RowBlocks.whole, RowBlocks.rest, RowBlocks.loaded, RowBlocks.kept]\n",
         )
-        .emit(BuildTarget::Typescript);
+        .emit(target);
     assert!(errors.is_empty(), "{errors:?}");
     std::fs::read_to_string(emitted.join("app/models/row_blocks.ts")).expect("row_blocks.ts emitted")
 }
@@ -59,4 +75,27 @@ fn a_block_with_several_parameters_destructures_each_row() {
 fn a_lone_parameter_keeps_the_row() {
     let ts = emitted_rows();
     assert!(method(&ts, "whole").contains(".map(row =>"), "{ts}");
+}
+
+/// A rest beside one required parameter splats too (`|field, *others|`
+/// binds `field` to `"a"` and `others` to `["b"]`): it becomes a rest
+/// element of the pattern.
+#[test]
+fn a_rest_parameter_destructures_each_row() {
+    let ts = emitted_rows();
+    assert!(method(&ts, "rest").contains("([field, ...others]) =>"), "{ts}");
+}
+
+/// Under an async database the blocks that read it become `for … of`
+/// loops; the loop binds the row, takes it apart first, and a filter keeps
+/// the whole row.
+#[test]
+fn the_async_loop_destructures_each_row() {
+    let ts = emitted_rows_for(BuildTarget::TypescriptWorker);
+    let loaded = method(&ts, "loaded");
+    assert!(loaded.contains("for (const __row of"), "{ts}");
+    assert!(loaded.contains("const [field, other] = __row;"), "{ts}");
+    let kept = method(&ts, "kept");
+    assert!(kept.contains("const [field, other] = __row;"), "{ts}");
+    assert!(kept.contains("__r.push(__row)"), "{ts}");
 }
