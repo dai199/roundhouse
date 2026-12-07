@@ -3764,9 +3764,26 @@ fn ingest_call_block(
     if let Some(ba) = node.as_block_argument_node() {
         if let Some(expr) = ba.expression() {
             // `&(->(row) { … })`, `&(lambda { … })`, `&begin; …; end`: the
-            // grouping is surface only, so the shapes below classify the
-            // single expression inside it (a lambda keeps its strictness).
-            let expr = without_grouping(expr);
+            // grouped expression is ingested as a proc-valued expression,
+            // as before, so what the targets emit for it is unchanged (the
+            // shapes below would turn `&begin … end` into a literal block,
+            // which splats the row a lambda keeps whole). What it groups
+            // only decides the hint, so the analyzer keeps the arity too.
+            let inner = without_grouping(ba.expression().expect("the block argument's expression"));
+            if inner.location().start_offset() != expr.location().start_offset() {
+                let strict = inner.as_lambda_node().is_some()
+                    || inner.as_call_node().is_some_and(|call| {
+                        constant_id_str(&call.name()) == "lambda"
+                            && call.receiver().is_none()
+                            && call.arguments().is_none()
+                            && call.block().is_some_and(|b| b.as_block_node().is_some())
+                    });
+                let mut forwarded = ingest_expr(&expr, file)?;
+                if strict && matches!(&*forwarded.node, ExprNode::Lambda { .. }) {
+                    forwarded.set_hint(Some(crate::expr::IrHint::StrictLambdaBlock));
+                }
+                return Ok(Some(forwarded));
+            }
             if expr.as_symbol_node().is_some() {
                 let method_name = symbol_value(&expr).unwrap_or_default();
                 // Symbol#to_proc is arity-adaptive: for a 1-arg yield

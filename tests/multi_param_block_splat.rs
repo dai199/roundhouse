@@ -9,6 +9,9 @@
 //! `Array[untyped]` slot raised `TypeError: wrong argument type String
 //! (expected Array)` on the String Ruby passes there.
 
+#[path = "support/emit_and_run.rs"]
+mod emit_and_run;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -195,12 +198,60 @@ fn a_proc_block_and_a_destructured_param_take_elements() {
 
 /// Parentheses, nested or not, and a lone `begin … end` around the lambda
 /// change nothing (CRuby 4.0.7: `[["a", "b"]].map(&(->(row, unused = nil)
-/// { row }))` is `[["a", "b"]]`); a parenthesized `proc` still splats.
+/// { row }))` is `[["a", "b"]]`). `&(lambda { … })`, `&begin … end` and
+/// `&(proc { … })` are forwarded as expressions, whose block the analyzer
+/// does not bind from the yield: untyped, never an element or the row.
 #[test]
 fn a_grouped_lambda_block_does_not_splat() {
     let rbs = spinel_rbs();
-    for method in ["clasp", "cling", "brace", "bind"] {
+    for method in ["clasp", "brace"] {
         assert!(sig(&rbs, method).contains("Array[String] row"), "{method}:\n{rbs}");
     }
-    assert!(sig(&rbs, "label").contains("String field"), "{rbs}");
+    for method in ["cling", "bind"] {
+        assert!(!sig(&rbs, method).contains("String row"), "{method}:\n{rbs}");
+    }
+    // The grouped `proc` is forwarded too: its field is untyped, never the row.
+    assert!(!sig(&rbs, "label").contains("Array["), "{rbs}");
+}
+
+const LAMBDA_ROWS: &str = r#"class LambdaRows
+  def self.rows
+    [["a", "b"]]
+  end
+
+  def self.grouped_kernel
+    rows.map(&(lambda { |row, unused = nil| row }))
+  end
+
+  def self.begun
+    rows.map(&begin; ->(row, unused = nil) { row }; end)
+  end
+
+  def self.grouped_proc
+    rows.map(&(proc { |field, unused = nil| field }))
+  end
+end
+"#;
+
+/// `&(lambda { … })` and `&begin … end` are still written back as the
+/// grouped expression, so they pass a lambda and answer the whole row, as
+/// CRuby 4.0.7 does: unwrapped into a literal block, they splatted it. The
+/// grouped `proc` still splats. (`&->`, `&lambda { … }` and `&(->…)`
+/// are written as literal blocks on main as well, a separate gap.)
+#[test]
+fn grouped_lambda_blocks_run_as_lambdas_once_emitted() {
+    let run = emit_and_run::empty_app()
+        .write("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\nend\n")
+        .write("config/routes.rb", "Rails.application.routes.draw do\nend\n")
+        .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"probes\" do |t|\n    t.string \"name\"\n  end\nend\n")
+        .write("app/models/lambda_rows.rb", LAMBDA_ROWS)
+        .run_ruby(
+            r#"
+got = %i[grouped_kernel begun grouped_proc].to_h { |m| [m, LambdaRows.public_send(m)] }
+want = { grouped_kernel: [["a", "b"]], begun: [["a", "b"]], grouped_proc: ["a"] }
+wrong = got.reject { |m, v| v == want[m] }
+raise "splatted where Ruby does not: #{wrong.inspect}" unless wrong.empty?
+"#,
+        );
+    run.assert_passes();
 }
