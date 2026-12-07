@@ -378,6 +378,7 @@ fn build_library_class(
             names.extend(method.params.iter().map(|p| p.name.clone()));
             names
         }),
+        allocated: Default::default(),
         partials: partials.clone(),
         partial_key,
         template: format!("{dir}/{base}"),
@@ -700,6 +701,9 @@ struct Ctx {
     /// `merge_hash0`), its assignments and block parameters. A
     /// generated local is named apart from these (`fresh_local`).
     bound_names: std::rc::Rc<crate::det::HashSet<Symbol>>,
+    /// Every name `fresh_local` has handed out for this template, so
+    /// two generated locals are never given the same name.
+    allocated: std::rc::Rc<std::cell::RefCell<crate::det::HashSet<Symbol>>>,
     /// Every jbuilder partial's parameters, for the calls this template
     /// makes to them.
     partials: std::rc::Rc<PartialParams>,
@@ -2371,14 +2375,19 @@ fn literal_merge_pairs(value: &Expr) -> Option<Vec<(String, &Expr)>> {
 
 /// `base`, or `base_2`, `base_3`, … when the template already binds or
 /// reads that name (`Ctx::bound_names`), so a generated local never
-/// overwrites one of the template's. `base` carries the caller's
-/// counter, which keeps two generated names apart.
+/// overwrites one of the template's, or another generated one: each
+/// name handed out is kept (`Ctx::allocated`). Two bases may still
+/// meet once suffixed (`jb_local0_label` taken makes it
+/// `jb_local0_label_2`, the base for a parameter `label_2`).
 fn fresh_local(base: &str, ctx: &Ctx) -> Symbol {
-    std::iter::once(base.to_string())
+    let mut allocated = ctx.allocated.borrow_mut();
+    let name = std::iter::once(base.to_string())
         .chain((2u32..).map(|i| format!("{base}_{i}")))
         .map(Symbol::from)
-        .find(|n| !ctx.bound_names.contains(n))
-        .expect("an unused name")
+        .find(|n| !ctx.bound_names.contains(n) && !allocated.contains(n))
+        .expect("an unused name");
+    allocated.insert(name.clone());
+    name
 }
 
 /// A sound literal `json.merge!({ … })`: each pair as `json.<key>

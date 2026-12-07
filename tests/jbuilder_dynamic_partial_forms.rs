@@ -13,29 +13,13 @@
 //!   type.to_sym => @thing)`).
 //!
 //! All were refused as "jbuilder call with unrecognised arguments".
-//! Expected values are Rails 8.1.4 with jbuilder 2.15.1 on the same
-//! templates and rows (`support/jbuilder_dynamic_partial_forms/oracle.rb`):
-//!
-//! ```text
-//! record widget: {"id":1,"name":"alpha"}
-//! record gadget: {"gadget":"beta","size":5}
-//! ignored widget: {"id":1,"name":"alpha"}
-//! other_name widget: ActionView::Template::Error (cause NameError: undefined local variable or method 'widget' for an instance of #<Class:…>)
-//! path widget: {"api_widget":"alpha"}
-//! path gadget: {"api_gadget":5}
-//! path sprocket: ActionView::Template::Error (cause ActionView::MissingTemplate: Missing partial api/sprockets/_sprocket with {…})
-//! listed: {"results":[{"id":1,"name":"alpha"}]}
-//! as_nil widget: {"id":1,"name":"alpha"}
-//! keyword_key widget: {"k":"hello"}
-//! key_after_literal widget: {"label":"new"}
-//! missing_local widget: ActionView::Template::Error (cause RuntimeError: stop)
-//! missing_key_local widget: ActionView::Template::Error (cause RuntimeError: stop)
-//! snapshot widget: {"label":"old"}
-//! snapshot_key widget: {"label":"old"}
-//! temp_names widget: {"label":"X","old":"a","new":"b"}
-//! temp_key_names widget: {"label":"x","old":"a","new":"b"}
-//! ```
+//! Expected values are `RAILS`: what Rails 8.1.4 with jbuilder 2.15.1
+//! renders for the same templates and rows, which
+//! `jbuilder_dynamic_partial_forms_match_rails_when_available` checks
+//! by running `support/jbuilder_dynamic_partial_forms/oracle.rb` on them.
 
+#[path = "support/prerequisite.rs"]
+mod prerequisite;
 #[path = "support/emit_and_run.rs"]
 mod emit_and_run;
 
@@ -115,12 +99,78 @@ const ACTIONS: &[(&str, &str, &str)] = &[
         "Widget",
         "kind = \"labelled\"\nkey = :label\n__lval0_0 = \"a\"\njb_lval0_0 = \"b\"\njson.partial!(\"things/#{kind}\", key => \"x\")\njson.old __lval0_0\njson.new jb_lval0_0\n",
     ),
+    // A template local named like the local a parameter takes a
+    // run-time key in, beside two parameters whose names meet once
+    // suffixed (`label`, `label_2`).
+    (
+        "pair_names_widget",
+        "Widget",
+        "jb_local0_label = \"kept\"\nkind = \"pair\"\nkey = :label\njson.partial!(\"things/#{kind}\", key => \"hello\")\njson.c jb_local0_label\n",
+    ),
     (
         "path_sprocket",
         "Sprocket",
         "type = @thing.class.name.underscore\njson.partial!(\"api/#{type.pluralize}/#{type}\", type.to_sym => @thing)\n",
     ),
 ];
+
+/// The partials under app/views, and the collection template.
+const PARTIALS: &[(&str, &str)] = &[
+    ("widgets/_widget.json.jbuilder", "json.id widget.id\njson.name widget.name\n"),
+    ("gadgets/_gadget.json.jbuilder", "json.gadget gadget.name\njson.size gadget.size\n"),
+    ("api/widgets/_widget.json.jbuilder", "json.api_widget widget.name\n"),
+    ("api/gadgets/_gadget.json.jbuilder", "json.api_gadget gadget.size\n"),
+    ("things/_labelled.json.jbuilder", "json.label label\n"),
+    ("things/_klass.json.jbuilder", "json.k local_assigns[:class]\n"),
+    ("things/_pair.json.jbuilder", "json.a local_assigns[:label]\njson.b local_assigns[:label_2]\n"),
+    (
+        "things/listed.json.jbuilder",
+        "json.results(@things) do |item|\n  type = item.class.name.underscore\n  json.partial!(item, partial: \"#{type.pluralize}/#{type}\", as: type.to_sym, cached: true)\nend\n",
+    ),
+];
+
+/// What Rails 8.1.4 with jbuilder 2.15.1 renders for each action of
+/// `ACTIONS` (and `listed`), as `support/jbuilder_dynamic_partial_forms/oracle.rb`
+/// prints it: the body, or the error with its cause.
+/// `jbuilder_dynamic_partial_forms_match_rails_when_available` runs
+/// the oracle on these templates and compares; the emitted app's bodies
+/// are checked against the same table.
+const RAILS: &[(&str, &str)] = &[
+    ("record_widget", r#"{"id":1,"name":"alpha"}"#),
+    ("record_gadget", r#"{"gadget":"beta","size":5}"#),
+    ("ignored_widget", r#"{"id":1,"name":"alpha"}"#),
+    ("other_name_widget", "ActionView::Template::Error (cause NameError: undefined local variable or method 'widget' for an instance of"),
+    ("path_widget", r#"{"api_widget":"alpha"}"#),
+    ("path_gadget", r#"{"api_gadget":5}"#),
+    ("path_sprocket", "ActionView::Template::Error (cause ActionView::MissingTemplate: Missing partial api/sprockets/_sprocket with"),
+    ("listed", r#"{"results":[{"id":1,"name":"alpha"}]}"#),
+    ("as_nil_widget", r#"{"id":1,"name":"alpha"}"#),
+    ("keyword_key_widget", r#"{"k":"hello"}"#),
+    ("key_after_literal_widget", r#"{"label":"new"}"#),
+    ("missing_local_widget", "ActionView::Template::Error (cause RuntimeError: stop)"),
+    ("missing_key_local_widget", "ActionView::Template::Error (cause RuntimeError: stop)"),
+    ("snapshot_widget", r#"{"label":"old"}"#),
+    ("snapshot_key_widget", r#"{"label":"old"}"#),
+    ("temp_names_widget", r#"{"label":"X","old":"a","new":"b"}"#),
+    ("temp_key_names_widget", r#"{"label":"x","old":"a","new":"b"}"#),
+    ("pair_names_widget", r#"{"a":"hello","b":null,"c":"kept"}"#),
+];
+
+/// A refusal the emitted app raises where Rails renders.
+const REFUSED: &[&str] = &["key_after_literal_widget"];
+
+/// `RAILS`' rendered bodies, as a Ruby Hash from request path to body.
+fn rails_bodies() -> String {
+    let mut hash = String::from("{\n");
+    for (action, want) in RAILS {
+        if want.starts_with('{') && !REFUSED.contains(action) {
+            let path = if *action == "listed" { "/listed".to_string() } else { format!("/things/1/{action}") };
+            hash.push_str(&format!("  {path:?} => {want:?},\n"));
+        }
+    }
+    hash.push('}');
+    hash
+}
 
 fn app() -> emit_and_run::Overlay {
     let mut controller = String::from("class ThingsController < ApplicationController\n");
@@ -133,17 +183,10 @@ fn app() -> emit_and_run::Overlay {
     }
     controller.push_str("  def listed\n    @things = Widget.order(:id).to_a\n  end\nend\n");
     routes.push_str("  get \"listed\", to: \"things#listed\", defaults: { format: :json }\nend\n");
+    for (file, source) in PARTIALS {
+        overlay = overlay.write(&format!("app/views/{file}"), source);
+    }
     overlay
-        .write(
-            "app/views/things/listed.json.jbuilder",
-            "json.results(@things) do |item|\n  type = item.class.name.underscore\n  json.partial!(item, partial: \"#{type.pluralize}/#{type}\", as: type.to_sym, cached: true)\nend\n",
-        )
-        .write("app/views/widgets/_widget.json.jbuilder", "json.id widget.id\njson.name widget.name\n")
-        .write("app/views/gadgets/_gadget.json.jbuilder", "json.gadget gadget.name\njson.size gadget.size\n")
-        .write("app/views/api/widgets/_widget.json.jbuilder", "json.api_widget widget.name\n")
-        .write("app/views/api/gadgets/_gadget.json.jbuilder", "json.api_gadget gadget.size\n")
-        .write("app/views/things/_labelled.json.jbuilder", "json.label label\n")
-        .write("app/views/things/_klass.json.jbuilder", "json.k local_assigns[:class]\n")
         .write(
             "app/controllers/application_controller.rb",
             "class ApplicationController < ActionController::API\nend\n",
@@ -183,36 +226,30 @@ Gadget.create!(name: "beta", size: 5)
 Sprocket.create!(name: "gamma")
 "##;
 
-/// The record forms render the record's own partial, with a `partial:`
-/// that is not a literal evaluated and set aside, and a run-time `as:`
-/// checked against the name the partial reads: any other name raises
-/// the partial's `NameError`, as it does in Rails.
+/// Every body Rails renders (`RAILS`) is the emitted app's. The record
+/// forms render the record's own partial, with a `partial:` that is not
+/// a literal evaluated and set aside, and a run-time `as:` checked
+/// against the name the partial reads: any other name raises the
+/// partial's `NameError`, as it does in Rails.
 #[test]
 fn jbuilder_record_partial_with_run_time_options_renders_the_record_partial() {
     app()
         .run_ruby(&format!(
             r##"{PROBE}
-{{
-  "/things/1/record_widget" => %({{"id":1,"name":"alpha"}}),
-  "/things/1/record_gadget" => %({{"gadget":"beta","size":5}}),
-  "/things/1/ignored_widget" => %({{"id":1,"name":"alpha"}}),
-  "/things/1/as_nil_widget" => %({{"id":1,"name":"alpha"}}),
-  "/listed" => %({{"results":[{{"id":1,"name":"alpha"}}]}}),
-}}.each do |path, want|
+{bodies}.each do |path, want|
   got = probe(path)
   raise "#{{path}}: #{{got.inspect}}" unless got == [200, want]
 end
 error = failure("/things/1/other_name_widget")
 raise "other_name: #{{error.inspect}}" unless error && error[0] == "NameError" && error[1].start_with?("undefined local variable or method 'widget'")
 puts "ALL OK"
-"##
+"##,
+            bodies = rails_bodies(),
         ))
         .assert_passes();
 }
 
-/// A path with two interpolations renders the partial the record's
-/// class names, the run-time local name binding the record, and a
-/// class with no partial raises `ActionView::MissingTemplate` with
+/// A path with two interpolations whose class has no partial raises `ActionView::MissingTemplate` with
 /// Rails' message. A literal local that raises does so before the path
 /// is looked up, as Ruby evaluates the arguments first.
 #[test]
@@ -220,18 +257,6 @@ fn jbuilder_partial_path_with_two_interpolations_and_a_run_time_local_name_rende
     app()
         .run_ruby(&format!(
             r##"{PROBE}
-{{
-  "/things/1/path_widget" => %({{"api_widget":"alpha"}}),
-  "/things/1/path_gadget" => %({{"api_gadget":5}}),
-  "/things/1/keyword_key_widget" => %({{"k":"hello"}}),
-  "/things/1/snapshot_widget" => %({{"label":"old"}}),
-  "/things/1/snapshot_key_widget" => %({{"label":"old"}}),
-  "/things/1/temp_names_widget" => %({{"label":"X","old":"a","new":"b"}}),
-  "/things/1/temp_key_names_widget" => %({{"label":"x","old":"a","new":"b"}}),
-}}.each do |path, want|
-  got = probe(path)
-  raise "#{{path}}: #{{got.inspect}}" unless got == [200, want]
-end
 error = failure("/things/1/path_sprocket")
 raise "path_sprocket: #{{error.inspect}}" unless error && error[0] == "ActionView::MissingTemplate" && error[1].start_with?("Missing partial api/sprockets/_sprocket")
 %w[missing_local_widget missing_key_local_widget].each do |action|
@@ -244,4 +269,48 @@ puts "ALL OK"
 "##
         ))
         .assert_passes();
+}
+
+/// The Rails side of `RAILS`: the oracle renders `ACTIONS` and
+/// `PARTIALS` (sent on its stdin) under Rails and prints one line per
+/// action, which must be `RAILS`' line, the error lines by their start.
+#[test]
+fn jbuilder_dynamic_partial_forms_match_rails_when_available() {
+    use std::io::Write;
+    let mut views = serde_json::Map::new();
+    for (file, source) in PARTIALS {
+        views.insert(file.to_string(), (*source).into());
+    }
+    let mut cases = vec![serde_json::json!(["listed", null])];
+    for (action, model, template) in ACTIONS {
+        views.insert(format!("things/{action}.json.jbuilder"), (*template).into());
+        cases.push(serde_json::json!([action, model]));
+    }
+    let input = serde_json::json!({ "views": views, "cases": cases }).to_string();
+    let mut child = emit_and_run::ruby()
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/jbuilder_dynamic_partial_forms/oracle.rb"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("Rails jbuilder oracle");
+    // The oracle exits 77 before reading when Rails is unavailable.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let oracle = child.wait_with_output().unwrap();
+    if oracle.status.code() == Some(77) {
+        prerequisite::missing("jbuilder dynamic partial oracle: RailsOracle railties/jbuilder are unavailable");
+        return;
+    }
+    assert!(oracle.status.success(), "{}", String::from_utf8_lossy(&oracle.stderr));
+    let stdout = String::from_utf8(oracle.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), RAILS.len(), "{stdout}");
+    for (action, want) in RAILS {
+        let line = lines
+            .iter()
+            .find_map(|l| l.strip_prefix(&format!("{action}: ")))
+            .unwrap_or_else(|| panic!("{action} missing from the oracle:\n{stdout}"));
+        let same = if want.starts_with('{') { line == *want } else { line.starts_with(want) };
+        assert!(same, "{action}: Rails rendered {line:?}, RAILS has {want:?}");
+    }
 }
