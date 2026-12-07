@@ -159,3 +159,26 @@ fn a_namespace_constant_reading_its_nested_module_loads_after_it() {
     run.assert_passes();
     assert_eq!(run.stdout.lines().rev().take(2).collect::<Vec<_>>(), ["2", "1"], "{}", run.stderr);
 }
+
+const TOKEN_WIDGET: &str = "require \"widget/oauth\"\n\nclass Widget\n  ROOT = OAuth::Provider::VALUE\nend\n";
+const TOKEN_OAUTH: &str = "class Widget\n  module OAuth\n    TOKEN = 7\n  end\nend\n\nrequire \"widget/oauth/provider\"\n";
+const TOKEN_PROVIDER: &str = "class Widget\n  module OAuth\n    module Provider\n      VALUE = TOKEN + 1\n    end\n  end\nend\n";
+
+/// A nested module whose constant reads a constant of its enclosing
+/// namespace (`TOKEN`, found in `Widget::OAuth`) waits for that
+/// namespace's block, even when another constant asks for the nested
+/// module first. Ruby 4.0.7 on the gem as written prints `8` and `8`.
+#[test]
+fn a_nested_constant_reading_its_namespace_constant_loads_after_it() {
+    let run = emit_and_run::empty_app()
+        .write("roundhouse.yml", "")
+        .write("Gemfile.lock", LOCK)
+        .write("Gemfile", "source \"https://rubygems.org\"\n\ngem \"widget\"\n")
+        .write("config/application.rb", "Bundler.require(*Rails.groups)\n")
+        .write("vendor/gems/widget-1.0.0/lib/widget.rb", TOKEN_WIDGET)
+        .write("vendor/gems/widget-1.0.0/lib/widget/oauth.rb", TOKEN_OAUTH)
+        .write("vendor/gems/widget-1.0.0/lib/widget/oauth/provider.rb", TOKEN_PROVIDER)
+        .run_ruby("p Widget::ROOT\np Widget::OAuth::Provider::VALUE\n");
+    run.assert_passes();
+    assert_eq!(run.stdout.lines().rev().take(2).collect::<Vec<_>>(), ["8", "8"], "{}", run.stderr);
+}
