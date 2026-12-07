@@ -3236,6 +3236,8 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
                 // `Rails.root`'s stand-in is runtime/ruby/rails.rb's, which only the ruby family and spinel load,
                 // whichever arm of the receiver it is (`Rails::AppPath?`, `Rails::AppPath | Pathname`).
                 (Some(_), "expand_path") if recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#expand_path"),
+                (Some(_), "file?") if recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#file?"),
+                (Some(_), "directory?") if recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#directory?"),
                 (Some(_), "to_session_value") if recv_ty.is_some_and(names_flash) => Some("ActionDispatch::Flash#to_session_value"),
                 // Ruby's Integer has no width; a fixed-width one wraps the literal's high limbs away.
                 _ if expr.decisions & crate::expr::WIDE_INTEGER_LITERAL != 0 => Some("Integer literal wider than 64 bits"),
