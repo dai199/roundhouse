@@ -1927,8 +1927,19 @@ pub(super) fn js_expr(e: &Expr) -> Js {
             // be `async`, otherwise the inner `await` emit sites are
             // syntax errors.
             let body_async = body_has_async_send(body);
-            let js_params: Vec<JsParam> =
-                params.iter().map(|p| js_param(p.as_str())).collect();
+            let splat = SPLAT_BLOCK.with(|c| {
+                let hit = std::ptr::eq(c.get(), e);
+                if hit {
+                    c.set(std::ptr::null());
+                }
+                hit
+            });
+            let js_params: Vec<JsParam> = if splat {
+                let names: Vec<&str> = params.iter().map(|p| p.as_str()).collect();
+                vec![js_param(format!("[{}]", names.join(", ")))]
+            } else {
+                params.iter().map(|p| js_param(p.as_str())).collect()
+            };
             // Multi-statement bodies need a block form so each
             // statement separates cleanly. Single-expression bodies
             // stay in the concise `args => expr` form. Lambdas open a
@@ -2126,6 +2137,44 @@ pub(super) fn js_expr(e: &Expr) -> Js {
 thread_local! {
     // Not a flag the next lambda consumes: an argument's own block can be emitted before this one
     static VOID_BLOCK: std::cell::Cell<*const Expr> = const { std::cell::Cell::new(std::ptr::null()) };
+    // The block whose parameters take one yielded row apart (`[a, b]`), by the same identity rule.
+    static SPLAT_BLOCK: std::cell::Cell<*const Expr> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// The Array methods that yield each element as ONE value, the shapes the
+/// analyzer splats across a block's parameters (`block_params_for`).
+const ROW_YIELDING_METHODS: &[&str] = &[
+    "each", "map", "collect", "flat_map", "collect_concat", "select", "filter", "reject", "find", "detect",
+    "sort_by", "group_by", "min_by", "max_by", "partition", "sum", "filter_map", "map!", "collect!", "index",
+    "find_index", "any?", "all?", "none?", "one?", "to_h", "sort_by!", "select!", "reject!", "keep_if", "delete_if",
+];
+
+/// Whether `blk` takes apart each row `recv` yields to `method`, as Ruby
+/// does: an Array of Arrays (or tuples) yielded to a block that takes
+/// more than one parameter (`rows.map { |field, other| … }` binds
+/// `field` to `row[0]`). JS hands the callback the whole row, so the arrow
+/// destructures it. A lambda passed as a block keeps its arity.
+fn splats_rows(recv: Option<&Expr>, method: &str, blk: &Expr) -> bool {
+    let Some(Ty::Array { elem }) = recv.and_then(|r| strip_nullable(r.ty.as_ref())) else {
+        return false;
+    };
+    if !matches!(&**elem, Ty::Array { .. } | Ty::Tuple { .. }) || !ROW_YIELDING_METHODS.contains(&method) {
+        return false;
+    }
+    if matches!(blk.hint(), Some(crate::expr::IrHint::StrictLambdaBlock)) {
+        return false;
+    }
+    // An optional parameter is refused on this target, so two required ones are the shape that reaches here.
+    matches!(&*blk.node, ExprNode::Lambda { params, .. } if params.len() >= 2)
+}
+
+/// Puts back the `SPLAT_BLOCK` a call found when it returns.
+struct RestoreSplatBlock(*const Expr);
+
+impl Drop for RestoreSplatBlock {
+    fn drop(&mut self) {
+        SPLAT_BLOCK.with(|c| c.set(self.0));
+    }
 }
 
 /// Send emission that folds a trailing block (Ruby `do ... end` /
@@ -2144,6 +2193,8 @@ fn js_send_with_block(
     };
     let predicate = recv.and(ruby_predicate_block(method, blk));
     let blk = predicate.as_ref().unwrap_or(blk);
+    let splat = splats_rows(recv, method, blk);
+    let _restore = RestoreSplatBlock(SPLAT_BLOCK.with(|c| c.replace(if splat { blk as *const Expr } else { std::ptr::null() })));
     // `N.times { |i| body }` — JS Numbers have no `.times` method,
     // so a fall-through emit produces `3.times(i => …)` which tsc
     // (and esbuild's parser) reject. Rewrite to a counted loop that
@@ -2209,6 +2260,9 @@ fn js_send_with_block(
     }
     let mut all_args: Vec<Expr> = args.to_vec();
     all_args.push(blk.clone());
+    if splat {
+        SPLAT_BLOCK.with(|c| c.set(all_args.last().map_or(std::ptr::null(), |b| b as *const Expr)));
+    }
     let void = matches!(method, "each" | "each_with_index" | "reverse_each" | "each_key" | "each_value" | "each_pair" | "each_char" | "times" | "upto" | "downto");
     let outer = VOID_BLOCK.with(|c| c.replace(if void { all_args.last().map_or(std::ptr::null(), |b| b as *const Expr) } else { std::ptr::null() }));
     // The block is already in `all_args`. Passing it here keeps
