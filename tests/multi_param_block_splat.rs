@@ -58,6 +58,11 @@ const GADGET_TOOLS: &str = r##"module GadgetTools
     rows.map(&lambda { |row, unused = nil| grip(row) })
     rows.map(&proc { |field, unused = nil| name(field) })
     rows.map { |(field, value)| tag(field) }
+    rows.map(&(->(row, unused = nil) { clasp(row) }))
+    rows.map(&(lambda { |row, unused = nil| cling(row) }))
+    rows.map(&((->(row, unused = nil) { brace(row) })))
+    rows.map(&begin; ->(row, unused = nil) { bind(row) }; end)
+    rows.map(&(proc { |field, unused = nil| label(field) }))
   end
 
   def self.hold(row)
@@ -78,6 +83,26 @@ const GADGET_TOOLS: &str = r##"module GadgetTools
 
   def self.keep(row)
     row.length
+  end
+
+  def self.clasp(row)
+    row.length
+  end
+
+  def self.cling(row)
+    row.length
+  end
+
+  def self.brace(row)
+    row.length
+  end
+
+  def self.bind(row)
+    row.length
+  end
+
+  def self.label(field)
+    field.length
   end
 end
 "##;
@@ -166,4 +191,16 @@ fn a_proc_block_and_a_destructured_param_take_elements() {
     let rbs = spinel_rbs();
     assert!(sig(&rbs, "name").contains("String field"), "{rbs}");
     assert!(sig(&rbs, "tag").contains("String field"), "{rbs}");
+}
+
+/// Parentheses, nested or not, and a lone `begin … end` around the lambda
+/// change nothing (CRuby 4.0.7: `[["a", "b"]].map(&(->(row, unused = nil)
+/// { row }))` is `[["a", "b"]]`); a parenthesized `proc` still splats.
+#[test]
+fn a_grouped_lambda_block_does_not_splat() {
+    let rbs = spinel_rbs();
+    for method in ["clasp", "cling", "brace", "bind"] {
+        assert!(sig(&rbs, method).contains("Array[String] row"), "{method}:\n{rbs}");
+    }
+    assert!(sig(&rbs, "label").contains("String field"), "{rbs}");
 }

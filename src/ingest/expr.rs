@@ -3705,6 +3705,40 @@ fn ingest_forwardable_arguments(
     Ok(args)
 }
 
+/// `node` with any parentheses, and any `begin … end` without a rescue,
+/// else or ensure, unwrapped while each holds exactly one expression.
+fn without_grouping(mut node: Node<'_>) -> Node<'_> {
+    loop {
+        let statements = if let Some(p) = node.as_parentheses_node() {
+            match p.body() {
+                Some(body) => match body.as_statements_node() {
+                    Some(statements) => statements,
+                    None => {
+                        node = body;
+                        continue;
+                    }
+                },
+                None => return node,
+            }
+        } else if let Some(b) = node.as_begin_node() {
+            if b.rescue_clause().is_some() || b.else_clause().is_some() || b.ensure_clause().is_some() {
+                return node;
+            }
+            match b.statements() {
+                Some(statements) => statements,
+                None => return node,
+            }
+        } else {
+            return node;
+        };
+        let mut body = statements.body().iter();
+        match (body.next(), body.next()) {
+            (Some(only), None) => node = only,
+            _ => return node,
+        }
+    }
+}
+
 /// Ingest a `CallNode`'s block — the `do |...| ... end` or `{ |...| ... }`
 /// attached to a method call. Represented as a `Lambda` expression.
 /// Returns `None` for block-argument nodes (`&block`) which aren't closures.
@@ -3729,6 +3763,10 @@ fn ingest_call_block(
     // emitters see a real closure.
     if let Some(ba) = node.as_block_argument_node() {
         if let Some(expr) = ba.expression() {
+            // `&(->(row) { … })`, `&(lambda { … })`, `&begin; …; end`: the
+            // grouping is surface only, so the shapes below classify the
+            // single expression inside it (a lambda keeps its strictness).
+            let expr = without_grouping(expr);
             if expr.as_symbol_node().is_some() {
                 let method_name = symbol_value(&expr).unwrap_or_default();
                 // Symbol#to_proc is arity-adaptive: for a 1-arg yield
