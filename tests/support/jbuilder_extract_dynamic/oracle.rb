@@ -26,6 +26,7 @@ TEMPLATES = {
   "found_record" => "json.extract!(Widget.find(params[:id]), *@attrs)",
   "reassigned" => "w = @widget\njson.call(w, :name)\nw = Widget.new(name: \"other\")\njson.call(w, params[:field])",
   "guarded_merge" => "json.merge!({ \"size\" => 0 })\njson.call(@widget, params[:field]) if params[:field]",
+  "repeated_literal" => "json.call(@widget, :id, :id, *@none)",
 }.freeze
 
 root = Dir.mktmpdir("jbuilder-extract-dynamic")
@@ -89,6 +90,7 @@ Widget.create!(name: "alpha", size: 3)
   ["guarded_merge", ""],
   ["guarded_merge", "field=name"],
   ["guarded_merge", "field=size"],
+  ["repeated_literal", ""],
 ].each do |action, query|
   env = Rack::MockRequest.env_for("/widgets/1/#{action}.json?#{query}")
   env["action_dispatch.request.path_parameters"] = {controller: "widgets", action: action, id: "1", format: "json"}

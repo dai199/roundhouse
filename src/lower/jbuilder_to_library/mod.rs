@@ -2096,6 +2096,11 @@ fn mark_dynamic_extracts(classified: &[JbStmt<'_>], raw_stmts: &[&Expr], ctx: &C
     if literals.iter().any(|l| taken.iter().chain(&written).any(|k| k == l.as_str())) {
         return;
     }
+    // A literal name given twice is one pair in Jbuilder, and the
+    // literals ahead of the first run-time name are written as they come.
+    if literals.iter().enumerate().any(|(i, l)| literals[..i].contains(l)) {
+        return;
+    }
     // Only a name the record answers can reach a pair: any other raises
     // before it, as in Rails.
     let answers = |k: &String| names.iter().chain(&undispatched).any(|n| n.as_str() == k);
