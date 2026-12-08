@@ -1126,6 +1126,10 @@ mod qualified_loop_constant;
 mod typeid_port;
 #[path = "spinel_toolchain/form_field_empty_value.rs"]
 mod form_field_empty_value;
+#[path = "support/form_field_reader_app.rs"]
+mod form_field_reader_app;
+#[path = "spinel_toolchain/form_field_reader.rs"]
+mod form_field_reader;
 #[path = "support/template_iteration_app.rs"]
 mod template_iteration_app;
 #[path = "spinel_toolchain/template_iteration.rs"]
