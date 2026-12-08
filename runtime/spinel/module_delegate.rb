@@ -63,7 +63,8 @@ class Module
         else
           instance_variable_get(to)
         end
-        if target.nil? && allow_nil
+        # Rails still calls a method nil itself answers (`to_s` is "").
+        if target.nil? && allow_nil && !nil.respond_to?(method)
           nil
         else
           target.send(method, *args, **kwargs, &block)

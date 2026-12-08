@@ -6,7 +6,8 @@
 //! - a value that is not a Symbol or String (`to: Registry`) is the target
 //!   itself;
 //! - `:@ivar` reads the instance variable, and `:@@cvar` the class variable;
-//! - `allow_nil: true` with a nil instance variable answers nil;
+//! - `allow_nil: true` with a nil instance variable answers nil, except
+//!   for a method nil itself answers (`to_s` gives `""`);
 //! - `prefix: true` with a constant `to:` raises `TypeError` when the
 //!   delegation is declared ("no implicit conversion of Module into String",
 //!   from Rails' own `/^[^a-z_]/.match?(to)`), and with an `:@ivar`
@@ -27,7 +28,7 @@ mod emit_and_run;
 /// lowered at ingest (`src/ingest/delegate.rs`) and never reaches the
 /// runtime, which serves code the emitted tree loads as Ruby (gems).
 const REGISTRY: &str = "module Registry\n  def self.label\n    \"reg\"\n  end\nend\n";
-const WIDGET: &str = "class Widget\n  delegate :label, to: Registry\n  delegate :size, to: :@box\n  delegate :length, to: :@nothing, allow_nil: true\n\n  def initialize\n    @box = [1, 2]\n    @nothing = nil\n  end\nend\n";
+const WIDGET: &str = "class Widget\n  delegate :label, to: Registry\n  delegate :size, to: :@box\n  delegate :length, to: :@nothing, allow_nil: true\n  delegate :to_s, to: :@nothing, allow_nil: true\n\n  def initialize\n    @box = [1, 2]\n    @nothing = nil\n  end\nend\n";
 
 /// Runs `check` (a Ruby expression) against the emitted app, after the
 /// script defines `Widget`, and asserts it equals `want` (a Ruby literal),
@@ -53,6 +54,11 @@ fn an_ivar_target_reads_the_instance_variable() {
 #[test]
 fn allow_nil_answers_nil_for_a_nil_ivar_target() {
     assert_answers("Widget.new.length", "nil");
+}
+
+#[test]
+fn allow_nil_still_calls_a_method_nil_answers() {
+    assert_answers("Widget.new.to_s", "\"\"");
 }
 
 #[test]
