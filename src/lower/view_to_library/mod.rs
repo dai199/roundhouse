@@ -6527,6 +6527,7 @@ fn store_reader_names(
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. }
                     if method.receiver == crate::dialect::MethodReceiver::Instance
+                        && method.unsupported_formals.is_none()
                         && method.params.iter().all(|p| (p.default.is_some() || p.rest) && !p.forwarding)
                         && method.visibility == crate::dialect::MethodVisibility::Public =>
                 {
