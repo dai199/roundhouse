@@ -1,0 +1,41 @@
+//! A form field named after a model's own reader (a `def` or a `delegate`), not a column, renders the reader's
+//! value: Rails' field reads `public_send(field)`. lobsters' mod note form writes `f.hidden_field :username`, which
+//! `ModNote` delegates to its user, and the field rendered no `value=`. Shared by `emit_and_run::form_field_reader`
+//! (ruby) and `spinel_toolchain::form_field_reader` (the Spinel lane).
+
+use super::emit_and_run;
+
+pub const TEST: &str = "test/controllers/field_readers_controller_test.rb";
+
+const CONTROLLER: &str = "class FieldReadersController < ApplicationController\n  def show\n    @comment = Comment.find(params[:id])\n  end\nend\n";
+
+const VIEW: &str = "<%= form_with model: @comment, url: \"/field_readers\" do |f| %>\n<%= f.hidden_field :title %>\n<%= f.text_field :shout %>\n<%= f.text_field :commenter %>\n<% end %>\n";
+
+pub fn app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .edit(
+            "app/models/comment.rb",
+            "  belongs_to :article\n",
+            "  belongs_to :article\n  delegate :title, to: :article\n\n  def shout\n    commenter.upcase\n  end\n",
+        )
+        .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/field_readers/:id\", to: \"field_readers#show\"\n")
+        .write("app/controllers/field_readers_controller.rb", CONTROLLER)
+        .write("app/views/field_readers/show.html.erb", VIEW)
+        .write(
+            TEST,
+            r#"require "test_helper"
+
+class FieldReadersControllerTest < ActionDispatch::IntegrationTest
+  test "a field named after a reader renders its value" do
+    article = Article.create!(title: "Readers", body: "Body long enough.")
+    comment = article.comments.create!(commenter: "bea", body: "hello")
+    get "/field_readers/#{comment.id}"
+    assert_response :success
+    assert_includes response.body, %(type="hidden" value="Readers" name="comment[title]" id="comment_title")
+    assert_includes response.body, %(type="text" value="BEA" name="comment[shout]" id="comment_shout")
+    assert_includes response.body, %(type="text" value="bea" name="comment[commenter]" id="comment_commenter")
+  end
+end
+"#,
+        )
+}
