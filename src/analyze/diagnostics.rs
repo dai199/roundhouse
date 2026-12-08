@@ -1318,6 +1318,7 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
                 message: format!("no known method `{}` on {}", method.as_str(), render_ty(recv_ty)),
             });
         }
+        regexp_call_refusal(expr, out);
         expr.node.for_each_child(&mut |child| collect_constants(child, out));
     }
     // Declaration DSL arguments are handled by the class-body ledger;
@@ -1977,6 +1978,17 @@ fn unresolved_name(expr: &Expr) -> Option<crate::ident::Symbol> {
     }
 }
 
+fn regexp_call_refusal(expr: &Expr, out: &mut Vec<Diagnostic>) {
+    if let Some(name) = crate::lower::string_core_ext::regexp_call_on_ruby_family_only(expr) {
+        out.push(Diagnostic::unsupported(
+            expr.span,
+            Some(Symbol::from("strict targets")),
+            format!("String#{name} with a Regexp"),
+            "the Regexp form runs on the Ruby family's and Spinel's runtime only".to_string(),
+        ));
+    }
+}
+
 fn diagnose_expr(expr: &Expr, out: &mut Vec<Diagnostic>) {
     diagnose_expr_in(expr, out, true)
 }
@@ -2158,6 +2170,7 @@ fn diagnose_expr_in(expr: &Expr, out: &mut Vec<Diagnostic>, value_used: bool) {
             }
         }
         ExprNode::Send { recv: Some(r), method, .. } => {
+            regexp_call_refusal(expr, out);
             // A resolved content-type writer can answer an unresolved RHS.
             // Its result warning is already carried by the typer; it is not
             // evidence that the receiver lacks the writer.
