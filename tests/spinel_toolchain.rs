@@ -328,6 +328,10 @@ mod backticks;
 mod string_setbyte_contract;
 #[path = "spinel_toolchain/string_setbyte.rs"]
 mod string_setbyte;
+#[path = "support/string_remove.rs"]
+mod string_remove;
+#[path = "spinel_toolchain/string_remove.rs"]
+mod string_remove_native;
 #[path = "support/class_side_default.rs"]
 mod class_side_default_contract;
 #[path = "spinel_toolchain/class_side_default.rs"]
