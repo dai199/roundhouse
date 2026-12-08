@@ -7,16 +7,16 @@ use super::emit_and_run;
 
 pub const TEST: &str = "test/controllers/scoped_preloads_controller_test.rb";
 
-const CONTROLLER: &str = "class ScopedPreloadsController < ApplicationController\n  def index\n    @by_commenter = Article.order(title: :asc).includes(:by_commenter)\n    @by_body = Article.order(title: :asc).includes(:by_body)\n    @from_bea = Article.order(title: :asc).includes(:from_bea)\n  end\nend\n";
+const CONTROLLER: &str = "class ScopedPreloadsController < ApplicationController\n  def index\n    @by_commenter = Article.order(title: :asc).includes(:by_commenter)\n    @by_body = Article.order(title: :asc).includes(:by_body)\n    @from_bea = Article.order(title: :asc).includes(:from_bea)\n    @by_qualified = Article.order(title: :asc).includes(:by_qualified)\n    @unordered = Article.order(title: :asc).includes(:unordered)\n  end\nend\n";
 
-const VIEW: &str = "<% @by_commenter.each do |a| %><%= a.by_commenter.map(&:commenter).join(\",\") %>|<% end %><% @by_body.each do |a| %><%= a.by_body.map(&:body).join(\",\") %>|<% end %><% @from_bea.each do |a| %><%= a.from_bea.map(&:commenter).join(\",\") %>|<% end %>\n";
+const VIEW: &str = "<% @by_commenter.each do |a| %><%= a.by_commenter.map(&:commenter).join(\",\") %>|<% end %><% @by_body.each do |a| %><%= a.by_body.map(&:body).join(\",\") %>|<% end %><% @from_bea.each do |a| %><%= a.from_bea.map(&:commenter).join(\",\") %>|<% end %><% @by_qualified.each do |a| %><%= a.by_qualified.map(&:body).join(\",\") %>|<% end %><% @unordered.each do |a| %><%= a.unordered.map(&:body).join(\",\") %>|<% end %>\n";
 
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .edit(
             "app/models/article.rb",
             "  has_many :comments, dependent: :destroy\n",
-            "  has_many :comments, dependent: :destroy\n  has_many :by_commenter, -> { order(\"commenter desc\") }, class_name: \"Comment\"\n  has_many :by_body, -> { order(body: :asc) }, class_name: \"Comment\"\n  has_many :from_bea, -> { where(commenter: \"bea\") }, class_name: \"Comment\"\n",
+            "  has_many :comments, dependent: :destroy\n  has_many :by_commenter, -> { order(\"commenter desc\") }, class_name: \"Comment\"\n  has_many :by_body, -> { order(body: :asc) }, class_name: \"Comment\"\n  has_many :from_bea, -> { where(commenter: \"bea\") }, class_name: \"Comment\"\n  has_many :by_qualified, -> { order(:\"comments.body\") }, class_name: \"Comment\"\n  has_many :unordered, -> { order({}) }, class_name: \"Comment\"\n",
         )
         .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/scoped_preloads\", to: \"scoped_preloads#index\"\n")
         .write("app/controllers/scoped_preloads_controller.rb", CONTROLLER)
@@ -38,7 +38,7 @@ class ScopedPreloadsControllerTest < ActionDispatch::IntegrationTest
     b.comments.create!(commenter: "dan", body: "bb")
     get "/scoped_preloads"
     assert_response :success
-    assert_includes response.body, "cal,bea,abe|dan,abe|aa,mm,zz|bb,yy|bea||"
+    assert_includes response.body, "cal,bea,abe|dan,abe|aa,mm,zz|bb,yy|bea||aa,mm,zz|bb,yy|zz,mm,aa|yy,bb|"
   end
 end
 "#,

@@ -281,8 +281,9 @@ fn scope_order_sql(scope: Option<&Expr>) -> Option<Option<String>> {
     let mut terms = Vec::new();
     for arg in args {
         match &*arg.node {
+            ExprNode::Lit { value: Literal::Str { value } } if value.trim().is_empty() => {}
             ExprNode::Lit { value: Literal::Str { value } } => terms.push(value.clone()),
-            ExprNode::Lit { value: Literal::Sym { value } } => terms.push(format!("{} ASC", crate::naming::sql_ident(value.as_str()))),
+            ExprNode::Lit { value: Literal::Sym { value } } => terms.push(format!("{} ASC", order_column_sql(value.as_str()))),
             ExprNode::Hash { entries, .. } => {
                 for (k, v) in entries {
                     let ExprNode::Lit { value: Literal::Sym { value: col } } = &*k.node else { return None };
@@ -294,13 +295,24 @@ fn scope_order_sql(scope: Option<&Expr>) -> Option<Option<String>> {
                     if dir != "ASC" && dir != "DESC" {
                         return None;
                     }
-                    terms.push(format!("{} {dir}", crate::naming::sql_ident(col.as_str())));
+                    terms.push(format!("{} {dir}", order_column_sql(col.as_str())));
                 }
             }
             _ => return None,
         }
     }
-    Some(Some(terms.join(", ")))
+    // Rails drops blank order arguments (`compact_blank!`), so `order({})` orders nothing.
+    Some((!terms.is_empty()).then(|| terms.join(", ")))
+}
+
+/// `:"comments.body"` names the table and the column, which Rails quotes apart (`quote_table_name`).
+fn order_column_sql(name: &str) -> String {
+    match name.split_once('.') {
+        Some((table, column)) if !column.contains('.') => {
+            format!("{}.{}", crate::naming::sql_ident(table), crate::naming::sql_ident(column))
+        }
+        _ => crate::naming::sql_ident(name),
+    }
 }
 
 // ---------------------------------------------------------------------------
