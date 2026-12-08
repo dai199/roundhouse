@@ -248,6 +248,10 @@ fn attach_preloads(
         if registry.get(&edge.to).is_some_and(|i| i.default_scoped) {
             continue;
         }
+        // A scope this batch cannot carry keeps the lazy reader, which builds its Relation through it.
+        let Some(order) = scope_order_sql(edge.scope.as_ref()) else {
+            continue;
+        };
         let Some(table_ref) = registry.get(&edge.to).and_then(|i| i.table.clone()) else {
             continue;
         };
@@ -256,9 +260,47 @@ fn attach_preloads(
             target_class: edge.to.clone(),
             target_table: table_ref,
             foreign_key: edge.foreign_key.clone(),
+            order,
         });
     }
     ArelOp::Select(sel)
+}
+
+/// `Some(None)` for no scope, `Some(Some(sql))` for an `order(...)` of
+/// strings, symbols and `col: :asc/:desc` pairs, `None` for anything else.
+fn scope_order_sql(scope: Option<&Expr>) -> Option<Option<String>> {
+    let Some(scope) = scope else { return Some(None) };
+    let body = match &*scope.node {
+        ExprNode::Lambda { body, .. } => body,
+        _ => scope,
+    };
+    let ExprNode::Send { recv: None, method, args, block: None, .. } = &*body.node else { return None };
+    if method.as_str() != "order" || args.is_empty() {
+        return None;
+    }
+    let mut terms = Vec::new();
+    for arg in args {
+        match &*arg.node {
+            ExprNode::Lit { value: Literal::Str { value } } => terms.push(value.clone()),
+            ExprNode::Lit { value: Literal::Sym { value } } => terms.push(format!("{} ASC", crate::naming::sql_ident(value.as_str()))),
+            ExprNode::Hash { entries, .. } => {
+                for (k, v) in entries {
+                    let ExprNode::Lit { value: Literal::Sym { value: col } } = &*k.node else { return None };
+                    let dir = match &*v.node {
+                        ExprNode::Lit { value: Literal::Sym { value } } => value.as_str().to_ascii_uppercase(),
+                        ExprNode::Lit { value: Literal::Str { value } } => value.to_ascii_uppercase(),
+                        _ => return None,
+                    };
+                    if dir != "ASC" && dir != "DESC" {
+                        return None;
+                    }
+                    terms.push(format!("{} {dir}", crate::naming::sql_ident(col.as_str())));
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(Some(terms.join(", ")))
 }
 
 // ---------------------------------------------------------------------------
