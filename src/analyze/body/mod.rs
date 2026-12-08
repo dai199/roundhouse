@@ -3224,11 +3224,12 @@ impl<'a> BodyTyper<'a> {
                 // call: `CurrencyDb.load` runs `YamlDb.load` with `self ==
                 // CurrencyDb`. Typing it as the class the `def` sits in made
                 // every subclass factory answer the base class.
+                // (`allocate` skips the declared-constructor check: it never runs `initialize`)
                 if ctx.class_side
-                    && method.as_str() == "new"
+                    && ((method.as_str() == "new" && !self.has_declared_constructor(recv_ty.as_ref()))
+                        || (method.as_str() == "allocate" && args.is_empty()))
                     && recv.as_ref().map_or(true, |r| matches!(&*r.node, ExprNode::SelfRef))
                     && matches!(recv_ty, Some(Ty::Class { .. }))
-                    && !self.has_declared_constructor(recv_ty.as_ref())
                 {
                     for a in args.iter_mut() {
                         self.analyze_expr(a, ctx);

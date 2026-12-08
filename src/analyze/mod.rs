@@ -7708,6 +7708,7 @@ impl Analyzer {
                     Some(r) if r.ty.as_ref().is_none_or(|t| t.is_unknown()) && !matches!(&*r.node, ExprNode::Const { .. }) => {
                         vec![unknown_receiver()]
                     }
+                    Some(r) if matches!(r.ty, Some(Ty::SelfInstance)) => self_class.cloned().into_iter().collect(),
                     Some(r) => r
                         .ty
                         .as_ref()
@@ -7850,7 +7851,18 @@ impl Analyzer {
                     // `new` is some other method entirely.
                     let record_initialize = method.as_str() == "new"
                         && recv.as_ref().is_some_and(|r| matches!(&*r.node, ExprNode::Const { .. }));
+                    let sent = match args.first().map(|a| &*a.node) {
+                        Some(ExprNode::Lit { value: Literal::Sym { value } })
+                            if matches!(method.as_str(), "send" | "__send__" | "public_send") =>
+                        {
+                            Some(value.clone())
+                        }
+                        _ => None,
+                    };
                     for class_id in recv_classes {
+                        if let Some(sent) = &sent {
+                            out.push((class_id.clone(), sent.clone(), arg_tys[1..].to_vec(), kw_tys.clone(), site_recv));
+                        }
                         if record_initialize
                             && !self.data_factories_without_custom_initialize.contains(&class_id)
                         {
