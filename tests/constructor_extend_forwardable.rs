@@ -49,8 +49,10 @@ fn an_extend_of_an_unknown_module_is_still_refused() {
     assert!(errors.iter().any(|e| e.contains(REFUSAL)), "not refused: {errors:#?}");
 }
 
-/// Delegators that name a constructor method, and SingleForwardable,
-/// whose delegators land on the class side, keep the refusal.
+/// Delegators that name a constructor method, or a name only a constant
+/// holds, an `extend Forwardable` in the singleton body, and
+/// SingleForwardable, whose delegators land on the class side, keep the
+/// refusal.
 #[test]
 fn a_delegator_naming_a_constructor_method_is_still_refused() {
     let unrefused = [
@@ -60,6 +62,13 @@ fn a_delegator_naming_a_constructor_method_is_still_refused() {
         "extend Forwardable\n  def_delegator :@setup, :run, :initialize",
         "extend Forwardable\n  def_delegators :@setup, :initialize",
         "extend Forwardable\n  delegate [:new] => :@factory",
+        // A name only a constant holds, in the singleton body and in the class body.
+        "NAME = :new\n  class << self\n    extend Forwardable\n    def_delegator :@factory, :build, NAME\n  end\n  extend Forwardable",
+        "NAME = :initialize\n  extend Forwardable\n  def_delegator :@setup, :run, NAME",
+        // `new` among names the target partly defines: lowering keeps `run` and drops `new`.
+        "class Factory\n    def run\n      1\n    end\n  end\n  @factory = Factory.new\n  class << self\n    extend Forwardable\n    def_delegators :@factory, :run, :new\n  end\n  extend Forwardable",
+        // Forwardable extended onto the singleton class itself.
+        "class << self\n    extend Forwardable\n  end\n  extend Forwardable",
     ]
     .into_iter()
     .filter(|extend| !app(extend).emit(BuildTarget::Ruby).1.iter().any(|e| e.contains(REFUSAL)))
