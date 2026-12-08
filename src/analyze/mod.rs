@@ -7877,8 +7877,13 @@ impl Analyzer {
                         }
                         _ => None,
                     };
+                    // Not `recv_classes`: it reads an Array's or a Relation's elements, and their `send` is the container's.
+                    let sent_to_elements = recv
+                        .as_ref()
+                        .and_then(|r| r.ty.as_ref())
+                        .is_some_and(|t| !t.is_unknown() && !matches!(t, Ty::SelfInstance) && direct_class_ids(t).is_empty());
                     for class_id in recv_classes {
-                        if let Some(sent) = sent.as_ref().filter(|_| !self.defines_source_method(&class_id, method, site_recv)) {
+                        if let Some(sent) = sent.as_ref().filter(|_| !sent_to_elements && !self.defines_source_method(&class_id, method, site_recv)) {
                             out.push((class_id.clone(), sent.clone(), arg_tys[1..].to_vec(), kw_tys.clone(), site_recv));
                         }
                         if record_initialize
@@ -10009,6 +10014,15 @@ fn class_object_arg_ty(arg: &Expr, ty: Ty) -> Ty {
 /// Class ids a typed call receiver contributes to param unify and the
 /// reverse call graph. Mirrors the receivers dispatch actually chases:
 /// bare Class, Relation→model, Array elem, and Class arms of a Union.
+fn direct_class_ids(ty: &Ty) -> Vec<ClassId> {
+    match ty {
+        _ if let Some(of) = singleton_of(Some(ty)) => direct_class_ids(of),
+        Ty::Class { id, .. } => vec![id.clone()],
+        Ty::Union { variants } => variants.iter().flat_map(direct_class_ids).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn class_ids_for_call_receiver(ty: &Ty) -> Vec<ClassId> {
     match ty {
         _ if let Some(of) = singleton_of(Some(ty)) => class_ids_for_call_receiver(of),

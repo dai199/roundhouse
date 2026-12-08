@@ -111,3 +111,11 @@ fn a_class_side_send_leaves_the_instance_send_a_dispatch() {
     );
     assert_eq!(found.len(), 1, "{found:?}");
 }
+
+#[test]
+fn an_arrays_send_is_the_arrays_own() {
+    let found = errors(
+        "class Thing < ApplicationRecord\n  def push(left = 0)\n    left + 1\n  end\n\n  def go\n    [Thing.new].send(:push, \"x\")\n  end\nend\n",
+    );
+    assert!(!found.iter().any(|e| e.contains("IncompatibleBinop")), "{found:?}");
+}
