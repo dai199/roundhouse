@@ -320,7 +320,32 @@ const MIXINS_WITHOUT_CONSTRUCTOR_HOOK: &[(&str, bool)] = &[
 /// none is `new` or `allocate`, and `extended` is `Module`'s own, so the
 /// class's `new` is still `Class#new`. An `extend` adds nothing to the
 /// `initialize` the instance runs, so this answers both questions.
-const EXTENDS_WITHOUT_CONSTRUCTOR_HOOK: &[&str] = &["Forwardable", "SingleForwardable"];
+///
+/// Not SingleForwardable: its delegators land on the class itself, so
+/// `def_delegator :@factory, :build, :new` replaces `new`. What a
+/// Forwardable delegator declares is checked on its own
+/// (`names_constructor_method`).
+const EXTENDS_WITHOUT_CONSTRUCTOR_HOOK: &[&str] = &["Forwardable"];
+
+/// Whether a delegator declaration (Forwardable's `def_delegator`
+/// family and `delegate`/`instance_delegate`, SingleForwardable's
+/// `single_delegate` family) names `new`, `allocate` or `initialize`, as a
+/// forwarded method or the name it defines. In a `class << self` that
+/// extends Forwardable, or a class body that extends SingleForwardable,
+/// that defines the class's own `new` (Ruby 4.0.7); in a class body that
+/// extends Forwardable it can replace `initialize`. Either way the
+/// constructor is no longer the one the source spells, so the lookup is
+/// unmodeled, whichever side the call stands on.
+fn names_constructor_method(args: &[Expr]) -> bool {
+    fn names(expr: &Expr) -> bool {
+        match &*expr.node {
+            ExprNode::Array { elements, .. } => elements.iter().any(names),
+            ExprNode::Hash { entries, .. } => entries.iter().any(|(key, _)| names(key)),
+            _ => literal_method_name(expr).is_some_and(|name| matches!(name, "new" | "allocate" | "initialize")),
+        }
+    }
+    args.iter().any(names)
+}
 
 /// Whether `name` is a catalog mixin that leaves `question` unaffected.
 fn catalog_leaves(name: &str, question: Question) -> bool {
@@ -1302,6 +1327,10 @@ fn mutates_constructor_lookup_method(
                     .any(|module| super::constant_names_class(arg, module)),
             }) || !known_modules.name(arg)
         }),
+        "def_delegator" | "def_delegators" | "def_instance_delegator" | "def_instance_delegators"
+        | "def_single_delegator" | "def_single_delegators" | "delegate" | "instance_delegate" | "single_delegate" => {
+            names_constructor_method(args)
+        }
         "define_method" | "define_singleton_method" => args.first().is_none_or(|arg| {
             literal_method_name(arg).is_none_or(|name| {
                 matches!(name, "new" | "initialize") || defines_constructor_lookup_callback(name)
