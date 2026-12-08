@@ -9,14 +9,14 @@ pub const TEST: &str = "test/controllers/field_readers_controller_test.rb";
 
 const CONTROLLER: &str = "class FieldReadersController < ApplicationController\n  def show\n    @comment = Comment.find(params[:id])\n  end\nend\n";
 
-const VIEW: &str = "<%= form_with model: @comment, url: \"/field_readers\" do |f| %>\n<%= f.hidden_field :title %>\n<%= f.text_field :shout %>\n<%= f.text_field :commenter %>\n<% end %>\n";
+const VIEW: &str = "<%= form_with model: @comment, url: \"/field_readers\" do |f| %>\n<%= f.hidden_field :title %>\n<%= f.text_field :shout %>\n<%= f.text_field :commenter %>\n<%= f.text_field :nothing %>\n<% end %>\n";
 
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .edit(
             "app/models/comment.rb",
             "  belongs_to :article\n",
-            "  belongs_to :article\n  delegate :title, to: :article\n\n  def shout\n    commenter.upcase\n  end\n",
+            "  belongs_to :article\n  delegate :title, to: :article\n\n  def shout\n    commenter.upcase\n  end\n\n  def nothing\n    \"\"\n  end\n",
         )
         .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/field_readers/:id\", to: \"field_readers#show\"\n")
         .write("app/controllers/field_readers_controller.rb", CONTROLLER)
@@ -34,6 +34,7 @@ class FieldReadersControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, %(type="hidden" value="Readers" name="comment[title]" id="comment_title")
     assert_includes response.body, %(type="text" value="BEA" name="comment[shout]" id="comment_shout")
     assert_includes response.body, %(type="text" value="bea" name="comment[commenter]" id="comment_commenter")
+    assert_includes response.body, %(type="text" value="" name="comment[nothing]" id="comment_nothing")
   end
 end
 "#,
