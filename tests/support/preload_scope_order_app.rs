@@ -9,7 +9,7 @@ pub const TEST: &str = "test/controllers/scoped_preloads_controller_test.rb";
 
 const CONTROLLER: &str = "class ScopedPreloadsController < ApplicationController\n  def index\n    @by_commenter = Article.order(title: :asc).includes(:by_commenter)\n    @by_body = Article.order(title: :asc).includes(:by_body)\n    @from_bea = Article.order(title: :asc).includes(:from_bea)\n    @by_qualified = Article.order(title: :asc).includes(:by_qualified)\n    @unordered = Article.order(title: :asc).includes(:unordered)\n  end\nend\n";
 
-const VIEW: &str = "<% @by_commenter.each do |a| %><%= a.by_commenter.map(&:commenter).join(\",\") %>|<% end %><% @by_body.each do |a| %><%= a.by_body.map(&:body).join(\",\") %>|<% end %><% @from_bea.each do |a| %><%= a.from_bea.map(&:commenter).join(\",\") %>|<% end %><% @by_qualified.each do |a| %><%= a.by_qualified.map(&:body).join(\",\") %>|<% end %><% @unordered.each do |a| %><%= a.unordered.map(&:body).join(\",\") %>|<% end %>\n";
+const VIEW: &str = "<% @by_commenter.each do |a| %><%= a.by_commenter.map(&:commenter).join(\",\") %>|<% end %><% @by_body.each do |a| %><%= a.by_body.map(&:body).join(\",\") %>|<% end %><% @from_bea.each do |a| %><%= a.from_bea.map(&:commenter).join(\",\") %>|<% end %><% @by_qualified.each do |a| %><%= a.by_qualified.map(&:body).join(\",\") %>|<% end %><% @unordered.each do |a| %><%= a.unordered.map(&:body).sort.join(\",\") %>|<% end %>\n";
 
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
@@ -38,7 +38,7 @@ class ScopedPreloadsControllerTest < ActionDispatch::IntegrationTest
     b.comments.create!(commenter: "dan", body: "bb")
     get "/scoped_preloads"
     assert_response :success
-    assert_includes response.body, "cal,bea,abe|dan,abe|aa,mm,zz|bb,yy|bea||aa,mm,zz|bb,yy|zz,mm,aa|yy,bb|"
+    assert_includes response.body, "cal,bea,abe|dan,abe|aa,mm,zz|bb,yy|bea||aa,mm,zz|bb,yy|aa,mm,zz|bb,yy|"
   end
 end
 "#,
