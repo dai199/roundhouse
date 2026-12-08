@@ -6522,12 +6522,12 @@ fn store_reader_names(
         for (name, _ty) in crate::lower::model_to_library::attribute_api_decls(&m.body) {
             set.insert(name.as_str().to_string());
         }
-        // Rails' field reads `public_send(field)`: a public hand-written or delegated reader answers too.
+        // Rails' field reads `public_send(field)`: a public hand-written reader callable with no argument, or a delegated one, answers too.
         for item in &m.body {
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. }
                     if method.receiver == crate::dialect::MethodReceiver::Instance
-                        && method.params.is_empty()
+                        && method.params.iter().all(|p| (p.default.is_some() || p.rest) && !p.forwarding)
                         && method.visibility == crate::dialect::MethodVisibility::Public =>
                 {
                     set.insert(method.name.as_str().to_string());

@@ -9,14 +9,14 @@ pub const TEST: &str = "test/controllers/field_readers_controller_test.rb";
 
 const CONTROLLER: &str = "class FieldReadersController < ApplicationController\n  def show\n    @comment = Comment.find(params[:id])\n  end\nend\n";
 
-const VIEW: &str = "<%= form_with model: @comment, url: \"/field_readers\" do |f| %>\n<%= f.hidden_field :title %>\n<%= f.text_field :shout %>\n<%= f.text_field :commenter %>\n<%= f.text_field :nothing %>\n<%= f.text_field :whisper %>\n<% end %>\n";
+const VIEW: &str = "<%= form_with model: @comment, url: \"/field_readers\" do |f| %>\n<%= f.hidden_field :title %>\n<%= f.text_field :shout %>\n<%= f.text_field :commenter %>\n<%= f.text_field :nothing %>\n<%= f.text_field :whisper %>\n<%= f.text_field :greeting %>\n<% end %>\n";
 
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .edit(
             "app/models/comment.rb",
             "  belongs_to :article\n",
-            "  belongs_to :article\n  delegate :title, to: :article\n\n  def shout\n    commenter.upcase\n  end\n\n  def nothing\n    \"\"\n  end\n\n  private\n\n  def whisper\n    commenter.downcase\n  end\n",
+            "  belongs_to :article\n  delegate :title, to: :article\n\n  def shout\n    commenter.upcase\n  end\n\n  def nothing\n    \"\"\n  end\n\n  def greeting(prefix = \"hi \")\n    prefix + commenter\n  end\n\n  private\n\n  def whisper\n    commenter.downcase\n  end\n",
         )
         .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/field_readers/:id\", to: \"field_readers#show\"\n")
         .write("app/controllers/field_readers_controller.rb", CONTROLLER)
@@ -36,6 +36,7 @@ class FieldReadersControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, %(type="text" value="bea" name="comment[commenter]" id="comment_commenter")
     assert_includes response.body, %(type="text" value="" name="comment[nothing]" id="comment_nothing")
     assert_includes response.body, %(type="text" name="comment[whisper]" id="comment_whisper")
+    assert_includes response.body, %(type="text" value="hi bea" name="comment[greeting]" id="comment_greeting")
   end
 end
 "#,
