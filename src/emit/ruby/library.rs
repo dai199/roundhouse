@@ -7923,6 +7923,16 @@ fn rewrite_route_params(expr: &mut Expr, sig: &RecordSignals<'_>) {
             declared.as_ref().and_then(|tys| tys.get(idx)),
             Some(crate::ty::Ty::Str)
         );
+        // The controller rewrite's own `.id` (spanned as the record it reads, which a written `x.id` is not) knows no
+        // `to_param`: a slug model's record goes back in whole for the projection below.
+        if let ExprNode::Send { recv: Some(r), method, args: id_args, block: None, .. } = &*arg.node
+            && method.as_str() == "id"
+            && id_args.is_empty()
+            && r.span == arg.span
+            && arg_record_model(r, sig).is_some_and(|m| sig.slug_models.contains(m.as_str()))
+        {
+            *arg = r.clone();
+        }
         let Some(model) = arg_record_model(arg, sig) else {
             // The record may ALREADY be projected: the view lowerer's
             // `rewrite_path_arg` turns a local record into `<local>.id`

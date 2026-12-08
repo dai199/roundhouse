@@ -105,6 +105,10 @@ mod time_tag;
 mod attribute_name_escape;
 #[path = "emit_and_run/multiparameter_params.rs"]
 mod multiparameter_params;
+#[path = "support/format_variant_to_param_app.rs"]
+mod format_variant_to_param_app;
+#[path = "emit_and_run/format_variant_to_param.rs"]
+mod format_variant_to_param;
 #[path = "emit_and_run/session_options_key.rs"]
 mod session_options_key;
 #[path = "emit_and_run/httpdate_from_now.rs"]

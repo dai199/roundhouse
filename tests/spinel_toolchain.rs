@@ -108,6 +108,10 @@ mod command_argument_parens_app;
 mod command_argument_parens;
 #[path = "support/helper_returned_tags_app.rs"]
 mod helper_returned_tags_app;
+#[path = "support/format_variant_to_param_app.rs"]
+mod format_variant_to_param_app;
+#[path = "spinel_toolchain/format_variant_to_param.rs"]
+mod format_variant_to_param;
 #[path = "spinel_toolchain/helper_returned_tags.rs"]
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
