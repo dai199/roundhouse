@@ -67,6 +67,10 @@ fn a_delegator_naming_a_constructor_method_is_still_refused() {
         "NAME = :initialize\n  extend Forwardable\n  def_delegator :@setup, :run, NAME",
         // `new` among names the target partly defines: lowering keeps `run` and drops `new`.
         "class Factory\n    def run\n      1\n    end\n  end\n  @factory = Factory.new\n  class << self\n    extend Forwardable\n    def_delegators :@factory, :run, :new\n  end\n  extend Forwardable",
+        // A mapping whose keys include `to`, a splatted argument list, a double-splatted mapping.
+        "extend Forwardable\n  instance_delegate initialize: :@setup, to: :@other",
+        "ARGS = [:@setup, :run, :initialize]\n  extend Forwardable\n  def_delegator(*ARGS)",
+        "OPTS = { initialize: :@setup }\n  extend Forwardable\n  instance_delegate(**OPTS)",
         // Forwardable extended onto the singleton class itself.
         "class << self\n    extend Forwardable\n  end\n  extend Forwardable",
     ]

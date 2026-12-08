@@ -341,39 +341,38 @@ fn forwardable_extend(expr: &Expr, known_modules: &KnownModules) -> bool {
 
 /// Whether a delegator declaration (Forwardable's `def_delegator` family
 /// and `delegate`/`instance_delegate`, SingleForwardable's
-/// `single_delegate` family) may define `new`, `allocate` or `initialize`:
-/// it names one, as a forwarded method or the name it defines, or names a
-/// method by anything but a literal (`NAME`, a splat), which may be one.
-/// In a `class << self` that extends Forwardable, or a class body that
-/// extends SingleForwardable, `:new` defines the class's own `new`; in a
-/// class body that extends Forwardable, `:initialize` replaces the
-/// instance's (Ruby 4.0.7). Either way the constructor is no longer the
-/// one the source spells, so the lookup is unmodeled, whichever side the
-/// call stands on. ActiveSupport's `delegate :a, to: :b` keeps its own
-/// shape: only a literal constructor name counts there.
-fn delegator_may_replace_constructor(method: &str, args: &[Expr]) -> bool {
-    let constructor = |name: &str| matches!(name, "new" | "allocate" | "initialize");
-    let named = |expr: &Expr| literal_method_name(expr).map(constructor);
-    match method {
-        "delegate" | "instance_delegate" | "single_delegate" => {
-            let active_support = args.iter().any(|arg| {
-                matches!(&*arg.node, ExprNode::Hash { entries, .. } if entries.iter().any(|(key, _)| literal_method_name(key) == Some("to")))
-            });
-            if active_support {
-                return args.iter().any(|arg| named(arg) == Some(true));
-            }
-            // `delegate [:a, :b] => :@x, :c => :@y`: every key a literal, or an Array of them.
-            args.iter().any(|arg| {
-                let ExprNode::Hash { entries, .. } = &*arg.node else { return true };
-                entries.iter().any(|(key, _)| match &*key.node {
-                    ExprNode::Array { elements, .. } => elements.iter().any(|e| named(e) != Some(false)),
-                    _ => named(key) != Some(false),
-                })
-            })
-        }
-        // The accessor first, then the method names (and `def_delegator`'s alias).
-        _ => args.iter().skip(1).any(|arg| named(arg) != Some(false)),
+/// `single_delegate` family, ActiveSupport's `delegate`) may define `new`,
+/// `allocate` or `initialize`. Every argument has to be a literal Symbol or
+/// String, an Array of them, or a Hash whose keys and values are (a value
+/// may also be `true`, `false` or `nil`, as ActiveSupport's `allow_nil:`
+/// takes), and none may name one of the three, key or value alike (in
+/// `instance_delegate initialize: :@setup, to: :@other`, `to` is a
+/// forwarded name). Anything else (a constant, a splat or double splat, a
+/// call) may name one, so it counts. In a `class << self` that extends
+/// Forwardable, or a class body that extends SingleForwardable, `:new`
+/// defines the class's own `new`; in a class body that extends Forwardable,
+/// `:initialize` replaces the instance's (Ruby 4.0.7). Either way the
+/// constructor is no longer the one the source spells, so the lookup is
+/// unmodeled, whichever side the call stands on.
+fn delegator_may_replace_constructor(args: &[Expr]) -> bool {
+    fn name(expr: &Expr) -> bool {
+        literal_method_name(expr).is_some_and(|name| !matches!(name, "new" | "allocate" | "initialize"))
     }
+    fn names(expr: &Expr) -> bool {
+        match &*expr.node {
+            ExprNode::Array { elements, .. } => elements.iter().all(name),
+            _ => name(expr),
+        }
+    }
+    let settled = |arg: &Expr| match &*arg.node {
+        ExprNode::Hash { entries, .. } => entries.iter().all(|(key, value)| {
+            names(key)
+                && (names(value)
+                    || matches!(&*value.node, ExprNode::Lit { value: crate::expr::Literal::Bool { .. } | crate::expr::Literal::Nil }))
+        }),
+        _ => names(arg),
+    };
+    !args.iter().all(settled)
 }
 
 /// Whether `name` is a catalog mixin that leaves `question` unaffected.
@@ -1359,7 +1358,7 @@ fn mutates_constructor_lookup_method(
         }),
         "def_delegator" | "def_delegators" | "def_instance_delegator" | "def_instance_delegators"
         | "def_single_delegator" | "def_single_delegators" | "delegate" | "instance_delegate" | "single_delegate" => {
-            delegator_may_replace_constructor(method, args)
+            delegator_may_replace_constructor(args)
         }
         "define_method" | "define_singleton_method" => args.first().is_none_or(|arg| {
             literal_method_name(arg).is_none_or(|name| {
