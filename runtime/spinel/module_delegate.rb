@@ -29,18 +29,40 @@ class Module
   def delegate(*methods, to: nil, prefix: nil, allow_nil: nil, private: nil)
     raise ArgumentError, "Delegation needs a target. Supply a keyword argument 'to'" if to.nil?
 
+    # Rails' own check, verbatim: `prefix: true` needs a method name to
+    # prefix with, so an `:@ivar` raises ArgumentError and a constant
+    # `to:` raises TypeError (ActiveSupport 8.1.4.1 on Ruby 4.0.7).
+    if prefix == true && /^[^a-z_]/.match?(to)
+      raise ArgumentError, "Can only automatically set the delegation prefix when delegating to a method."
+    end
+
     location = case prefix
     when nil, false then ""
     when true then "#{to}_"
     else "#{prefix}_"
     end
 
+    # Rails evaluates `to:` as an expression in the delegating method:
+    # a value that is not a name (a constant, `to: Registry`) is the
+    # target itself, `:@ivar` reads the instance variable and `:@@cvar`
+    # the class variable as the delegating module's body sees it.
+    owner = self
+    variable = (to.is_a?(Symbol) || to.is_a?(String)) && to.start_with?("@")
+
     methods.each do |method|
       name = :"#{location}#{method}"
       define_method(name) do |*args, **kwargs, &block|
-        # `send`, not `public_send`: Rails delegates to private readers
-        # routinely, and platform_agent's `user_agent` IS private.
-        target = send(to)
+        target = if !to.is_a?(Symbol) && !to.is_a?(String)
+          to
+        elsif !variable
+          # `send`, not `public_send`: Rails delegates to private readers
+          # routinely, and platform_agent's `user_agent` IS private.
+          send(to)
+        elsif to.start_with?("@@")
+          owner.class_variable_get(to)
+        else
+          instance_variable_get(to)
+        end
         if target.nil? && allow_nil
           nil
         else
