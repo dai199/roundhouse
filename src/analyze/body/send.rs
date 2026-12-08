@@ -683,9 +683,28 @@ impl<'a> BodyTyper<'a> {
                 }
             }
         }
-        let Some(param_tys) = self.block_params_for(recv_ty, method, class_object_receiver) else {
+        let Some(mut param_tys) = self.block_params_for(recv_ty, method, class_object_receiver) else {
             return new_ctx;
         };
+        // A block that takes more than one parameter splats ONE yielded
+        // Array across them (`pairs.each { |field, key, value| … }` over
+        // `[[..., ..., ...], …]`): Ruby binds each parameter to an element,
+        // never the first to the whole Array. Binding it whole typed
+        // `field` as an Array, and a method that received it was signed
+        // `Array[...]` for what is a String at run time.
+        // A lambda passed as a block (`&->(row, unused = nil) { … }`,
+        // `&lambda { |row, unused = nil| … }`) keeps its arity and does
+        // not splat: `row` is the whole Array there (CRuby 4.0.7).
+        let strict_lambda = matches!(block.hint(), Some(crate::expr::IrHint::StrictLambdaBlock));
+        if !strict_lambda && param_tys.len() == 1 && (params.len() >= 2 || (params.len() == 1 && splats)) {
+            match &param_tys[0] {
+                Ty::Tuple { elems } => {
+                    param_tys = (0..params.len()).map(|i| elems.get(i).cloned().unwrap_or(Ty::Nil)).collect();
+                }
+                Ty::Array { elem } => param_tys = vec![(**elem).clone(); params.len()],
+                _ => {}
+            }
+        }
         for (name, ty) in params.iter().zip(param_tys.iter()) {
             new_ctx.local_bindings.insert(name.clone(), ty.clone());
         }
