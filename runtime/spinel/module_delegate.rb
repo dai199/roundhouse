@@ -25,6 +25,10 @@
 # Faithful on the four keywords Rails accepts, because a partial
 # implementation of a name this well-known is worse than none: a gem
 # using `prefix:` would silently get methods under the wrong names.
+# Kernel#public_send, bound to the target: a module method binds to any
+# object, BasicObject included, and ignores a `send` the target defines.
+RZ_DELEGATE_PUBLIC_SEND = Kernel.instance_method(:public_send)
+
 class Module
   def delegate(*methods, to: nil, prefix: nil, allow_nil: nil, private: nil)
     raise ArgumentError, "Delegation needs a target. Supply a keyword argument 'to'" if to.nil?
@@ -63,11 +67,14 @@ class Module
         else
           instance_variable_get(to)
         end
-        # Rails still calls a method nil itself answers (`to_s` is "").
-        if target.nil? && allow_nil && !nil.respond_to?(method)
+        # Rails still calls a method nil itself answers (`to_s` is ""). It
+        # asks `nil?` only under allow_nil, and calls the target's public
+        # method directly, so a BasicObject target, or one defining its
+        # own `send`, is called as it is in Rails.
+        if allow_nil && target.nil? && !nil.respond_to?(method)
           nil
         else
-          target.send(method, *args, **kwargs, &block)
+          RZ_DELEGATE_PUBLIC_SEND.bind_call(target, method, *args, **kwargs, &block)
         end
       end
       send(:private, name) if private

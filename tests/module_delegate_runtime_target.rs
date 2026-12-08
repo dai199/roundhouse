@@ -62,6 +62,21 @@ fn allow_nil_still_calls_a_method_nil_answers() {
 }
 
 #[test]
+fn an_ivar_target_is_called_as_rails_calls_it() {
+    // A BasicObject target (no `nil?`, no `send`), a target defining its
+    // own `send`, and a private method of the target (NoMethodError), as
+    // ActiveSupport 8.1.4.1 on Ruby 4.0.7 answers.
+    assert_answers(
+        "b = Class.new(BasicObject) { def hi = \"hi\" }\n\
+         s = Class.new { def send(*) = \"wrong\"\ndef hi = \"hi\"\nprivate def secret = 1 }\n\
+         k = Class.new { delegate :hi, to: :@b\ndelegate :hi, to: :@s, prefix: :s\ndelegate :secret, to: :@s }\n\
+         o = k.new\no.instance_variable_set(:@b, b.new)\no.instance_variable_set(:@s, s.new)\n\
+         [o.hi, o.s_hi, (o.secret rescue $!.class)]",
+        "[\"hi\", \"hi\", NoMethodError]",
+    );
+}
+
+#[test]
 fn a_cvar_target_reads_the_class_variable() {
     assert_answers(
         "shelf = Class.new { class_variable_set(:@@shelf, [4, 5, 6]) }\nshelf.delegate :first, to: :@@shelf\nshelf.new.first",
