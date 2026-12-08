@@ -168,6 +168,10 @@ fn ordinary_class_body_calls_run_natively() {
 }
 #[path = "support/select_pairs_required_app.rs"]
 mod select_pairs_required_app;
+#[path = "support/time_current_zone_app.rs"]
+mod time_current_zone_app;
+#[path = "spinel_toolchain/time_current_zone.rs"]
+mod time_current_zone;
 #[path = "spinel_toolchain/select_pairs_required.rs"]
 mod select_pairs_required;
 #[path = "support/dry_initializer.rs"]
