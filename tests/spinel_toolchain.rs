@@ -360,6 +360,10 @@ mod campfire_caches_contract;
 mod campfire_caches;
 #[path = "spinel_toolchain/ordinalize.rs"]
 mod ordinalize;
+#[path = "support/preload_scope_order_app.rs"]
+mod preload_scope_order_app;
+#[path = "spinel_toolchain/preload_scope_order.rs"]
+mod preload_scope_order;
 #[path = "spinel_toolchain/params_helper_no_permit.rs"]
 mod params_helper_no_permit;
 #[path = "spinel_toolchain/rails_parity.rs"]

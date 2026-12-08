@@ -16840,6 +16840,10 @@ end
 mod pagy;
 #[path = "emit_and_run/pagy9.rs"]
 mod pagy9;
+#[path = "support/preload_scope_order_app.rs"]
+mod preload_scope_order_app;
+#[path = "emit_and_run/preload_scope_order.rs"]
+mod preload_scope_order;
 #[path = "emit_and_run/yield_partial_render.rs"]
 mod yield_partial_render;
 #[path = "emit_and_run/string_bytes.rs"]
