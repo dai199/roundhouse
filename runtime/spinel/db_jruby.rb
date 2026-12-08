@@ -175,28 +175,53 @@ module Db
   # Mirrors db_cruby.rb: `Fiber[:k]` for the same reason `current_dbh`
   # above uses it.
   def self._txn_depth
+    own_txn_state
     d = Fiber[:ar_txn_depth]
     d.nil? ? 0 : d
   end
 
   def self._txn_depth=(value)
+    own_txn_state
     Fiber[:ar_txn_depth] = value
+  end
+
+  # The transaction state above and below belongs to the thread that
+  # wrote it, as a lease does (`lease_visible?`). Mirrors db_cruby.rb's
+  # `own_txn_state`: fiber storage is copied into a thread started from
+  # this one, and a thread started inside a transaction read its depth
+  # while leasing a connection of its own with nothing open on it; one
+  # started after it still shared the two lists. A thread started
+  # inside a pinned transaction works on that transaction's connection
+  # and keeps the state; the pin does not stand in for the owner,
+  # because the commit callbacks read these lists after the COMMIT ends
+  # it, so the thread that pins takes the state as its own first.
+  def self.own_txn_state
+    return nil if Fiber[:ar_txn_owner] == Thread.current || Fiber[:db_txn_pin] == true
+    Fiber[:ar_txn_owner] = Thread.current
+    Fiber[:ar_txn_depth] = nil
+    Fiber[:ar_txn_joinable_bits] = nil
+    Fiber[:ar_txn_records] = nil
+    Fiber[:ar_txn_callbacks] = nil
+    nil
   end
 
   # Bit `depth - 1` of this integer is whether that frame can be joined.
   # Same fiber slot as the depth. See runtime/ruby/db.rbs.
   def self._txn_joinable_bits
+    own_txn_state
     bits = Fiber[:ar_txn_joinable_bits]
     bits.nil? ? 0 : bits
   end
 
   def self._txn_joinable_bits=(value)
+    own_txn_state
     Fiber[:ar_txn_joinable_bits] = value
   end
 
   # The open transaction's enlisted writes (connection.rb), held in the
   # same per-thread storage as the depth.
   def self._txn_records
+    own_txn_state
     records = Fiber[:ar_txn_records]
     if records.nil?
       records = []
@@ -208,6 +233,7 @@ module Db
   # The work `current_transaction.after_commit` holds for the COMMIT
   # (ActiveRecord::Base._after_commit), beside the records above.
   def self._txn_callbacks
+    own_txn_state
     work = Fiber[:ar_txn_callbacks]
     if work.nil?
       work = []
@@ -478,6 +504,10 @@ module Db
       end
       conn = @free.pop
     end
+    # Before the pin, which `own_txn_state` trusts: the state a thread
+    # copied from the one that started it is not this transaction's,
+    # and this thread still owns its own once the COMMIT ends the pin.
+    own_txn_state
     Fiber[:db_handle] = conn
     Fiber[:db_owner] = Thread.current
     Fiber[:db_txn_pin] = true

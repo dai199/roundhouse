@@ -88,6 +88,85 @@ begin
   expect_text("a thread the request started reads the row as it is now", "new", started_inside.value)
   puts "jruby: a thread a request starts does not read the request's query cache"
 
+  # The same copy carries the transaction state. A thread started
+  # inside a request's transaction leases a connection of its own with
+  # nothing open on it: it is in no transaction, and what it enlists is
+  # not the request's.
+  go = Queue.new
+  go_below = Queue.new
+  request_writes = nil
+  request_work = nil
+  started_inside = nil
+  pins_its_own = nil
+  Db.with_connection do
+    Db.exec("BEGIN")
+    Db._txn_depth = 1
+    Db._txn_joinable_bits = 1
+    request_writes = Db._txn_records
+    request_work = Db._txn_callbacks
+    # Whichever of the six a thread started here calls first, it reads
+    # and writes a state of its own.
+    first_calls = {
+      "_txn_depth" => -> { Db._txn_depth == 0 },
+      "_txn_depth=" => -> { Db._txn_depth = 2; Db._txn_depth == 2 },
+      "_txn_joinable_bits" => -> { Db._txn_joinable_bits == 0 },
+      "_txn_joinable_bits=" => -> { Db._txn_joinable_bits = 2; Db._txn_joinable_bits == 2 },
+      "_txn_records" => -> { !Db._txn_records.equal?(request_writes) },
+      "_txn_callbacks" => -> { !Db._txn_callbacks.equal?(request_work) },
+    }
+    first_calls.each do |name, call|
+      raise "a thread whose first call is #{name} reads the request's transaction state" unless Thread.new(&call).value
+    end
+    started_inside = Thread.new do
+      started << true
+      go.pop
+      Db.with_connection { [Db._txn_depth, Db._txn_records, Db._txn_joinable_bits, Db._txn_callbacks] }
+    end
+    # Another, which opens a transaction below ActiveRecord before it
+    # reads the depth: that BEGIN pins a connection of its own.
+    pins_its_own = Thread.new do
+      started << true
+      go_below.pop
+      Db.exec("BEGIN")
+      depth = Db._txn_depth
+      Db.exec("ROLLBACK")
+      depth
+    end
+    # Both have started, so both copied the storage of the open transaction.
+    2.times { raise "a thread the transaction started did not start" if started.pop(timeout: 10).nil? }
+    Db._txn_depth = 0
+    Db._txn_joinable_bits = 0
+    Db.exec("COMMIT")
+  end
+  # One started once the transaction is over still copies the two lists.
+  after = Thread.new { [Db._txn_records.equal?(request_writes), Db._txn_callbacks.equal?(request_work)] }.value
+  raise "a thread started after the request's transaction shares its lists" if after[0] || after[1]
+  go << true
+  depth, writes, bits, work = started_inside.value
+  expect_int("transaction depth in a thread the request's transaction started", 0, depth)
+  expect_int("joinable bits in a thread the request's transaction started", 0, bits)
+  raise "a thread the request's transaction started enlists in the request's list" if writes.equal?(request_writes)
+  raise "a thread the request's transaction started holds its commit work in the request's list" if work.equal?(request_work)
+  go_below << true
+  expect_int("transaction depth in one that pins a connection of its own", 0, pins_its_own.value)
+
+  # A BEGIN outside a lease pins its connection (a transactional test's):
+  # the threads started inside it work on that connection, in that
+  # transaction. The COMMIT ends the pin, and the commit callbacks read
+  # what the transaction enlisted after it.
+  Db.exec("BEGIN")
+  Db._txn_depth = 1
+  writes = Db._txn_records
+  pinned = Thread.new { [Db._txn_depth, Db._txn_records.equal?(writes)] }.value
+  Db._txn_callbacks << :held_for_commit
+  Db._txn_depth = 0
+  Db.exec("COMMIT")
+  expect_int("transaction depth in a thread a pinned transaction started", 1, pinned[0])
+  raise "a thread a pinned transaction started has a list of its own" unless pinned[1]
+  raise "the work held for the commit is gone after the COMMIT" unless Db._txn_callbacks.include?(:held_for_commit)
+  Db._txn_callbacks.clear
+  puts "jruby: a thread a request's transaction starts is not inside it"
+
   Db.with_connection do
     Db.query_cache_begin
     begin

@@ -395,3 +395,83 @@ puts "ALL OK"
     );
     assert!(out.status.success(), "driver exited {:?}", out.status.code());
 }
+
+/// A job does not run inside the transaction its drain thread was started
+/// in (the CRuby shim, `runtime/spinel/db_cruby.rb`). The first enqueue of
+/// a process starts the drain thread. When that enqueue ran inside a
+/// transaction (an `after_create` callback's `perform_later`, for a job
+/// that does not ask to wait for the commit), the thread copied the
+/// transaction's depth with the rest of the fiber storage, and every job
+/// after it ran at depth 1 on a connection with no transaction open. With
+/// the real shim on a scratch SQLite file: the first job and a later one
+/// both run at depth 0.
+#[test]
+fn a_job_does_not_run_inside_the_transaction_that_started_the_drain() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = r##"
+module ActiveRecord
+  class ActiveRecordError < StandardError
+  end
+  class StatementInvalid < ActiveRecordError
+  end
+end
+require_relative "runtime/ruby/active_record/connection_pool"
+require_relative "runtime/spinel/db_cruby"
+require_relative "runtime/ruby/active_job"
+require_relative "runtime/spinel/thread_state"
+require_relative "runtime/spinel/scaffold/ruby_overlay/runtime/active_job_cruby"
+
+path = ARGV[0]
+Db.configure(path)
+Db.with_connection { Db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)") }
+
+ActiveJob.drain_in_background!
+seen = Queue.new
+
+# A request that enqueues its first job from inside its transaction, as
+# `ActiveRecord::Base.transaction` opens one (connection.rb): the enqueue
+# starts the drain thread there.
+Db.with_connection do
+  Db.exec("BEGIN")
+  Db._txn_depth = 1
+  Db.exec("INSERT INTO notes (id, body) VALUES (1, 'request')")
+  ActiveJob.enqueue(-> { seen << Db._txn_depth; nil })
+  Db._txn_depth = 0
+  Db.exec("COMMIT")
+end
+first = seen.pop(timeout: 10) || raise("the job enqueued inside the transaction answered nothing")
+
+ActiveJob.enqueue(-> { seen << Db._txn_depth; nil })
+later = seen.pop(timeout: 10) || raise("the later job answered nothing")
+puts "PROBE first_job_depth=#{first} later_job_depth=#{later}"
+raise "the first job ran at transaction depth #{first}, want 0" unless first == 0
+raise "a later job ran at transaction depth #{later}, want 0" unless later == 0
+puts "ALL OK"
+"##;
+    let base = option_env!("CARGO_TARGET_TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("roundhouse-job-txn-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("notes.sqlite3");
+    let _ = std::fs::remove_file(&db);
+    let out = Command::new("ruby")
+        .arg("-e")
+        .arg(script)
+        .arg(&db)
+        .current_dir(root)
+        .output()
+        .expect("ruby is on PATH");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("ALL OK"),
+        "transaction depth across threads\n=== stdout ===\n{stdout}\n=== stderr ===\n{stderr}"
+    );
+    assert!(
+        out.status.success(),
+        "driver exited {:?}",
+        out.status.code()
+    );
+}
