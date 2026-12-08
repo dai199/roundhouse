@@ -155,6 +155,10 @@ mod previewer_open_tempfile_app;
 mod previewer_open_tempfile;
 #[path = "emit_and_run/framework_surface_rest.rs"]
 mod framework_surface_rest;
+#[path = "support/time_current_zone_app.rs"]
+mod time_current_zone_app;
+#[path = "emit_and_run/time_current_zone.rs"]
+mod time_current_zone;
 #[path = "emit_and_run/date_calendar_duration.rs"]
 mod date_calendar_duration;
 #[path = "emit_and_run/interval_columns.rs"]
