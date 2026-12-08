@@ -7676,13 +7676,17 @@ impl Analyzer {
     /// the most recent typing pass, so call sites whose receivers
     /// resolve to a class flow their args back here; bare-name Sends
     /// against implicit-self use the enclosing class.
-    fn defines_source_method(&self, class_id: &ClassId, name: &Symbol) -> bool {
+    fn defines_source_method(&self, class_id: &ClassId, name: &Symbol, side: SiteRecv) -> bool {
         let mut next = Some(class_id);
         let mut seen = crate::det::HashSet::default();
         while let Some(id) = next {
             if !seen.insert(id) { break; }
             let Some(class) = self.classes.get(id) else { break };
-            if class.source_instance_methods.contains(name) || class.source_class_methods.contains(name) {
+            let own = match side {
+                SiteRecv::Instance => &class.source_instance_methods,
+                SiteRecv::Class | SiteRecv::DotClass => &class.source_class_methods,
+            };
+            if own.contains(name) {
                 return true;
             }
             next = class.parent.as_ref();
@@ -7874,7 +7878,7 @@ impl Analyzer {
                         _ => None,
                     };
                     for class_id in recv_classes {
-                        if let Some(sent) = sent.as_ref().filter(|_| !self.defines_source_method(&class_id, method)) {
+                        if let Some(sent) = sent.as_ref().filter(|_| !self.defines_source_method(&class_id, method, site_recv)) {
                             out.push((class_id.clone(), sent.clone(), arg_tys[1..].to_vec(), kw_tys.clone(), site_recv));
                         }
                         if record_initialize

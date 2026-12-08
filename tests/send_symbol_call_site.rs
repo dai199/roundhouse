@@ -103,3 +103,11 @@ fn a_class_s_own_send_is_not_a_dispatch() {
     );
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn a_class_side_send_leaves_the_instance_send_a_dispatch() {
+    let found = errors(
+        "class Thing < ApplicationRecord\n  def self.send(name, v)\n    v\n  end\n\n  def plain(left = 0)\n    left + 1\n  end\n\n  def go\n    send(:plain, \"a\")\n  end\nend\n",
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+}
