@@ -6905,12 +6905,17 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             if let Some((_, found)) = latest {
                 return found.ok_or("is defined there by a statement whose method can't be read");
             }
-            let Some((_, group)) = statements.iter().find(|(stmt_at, group)| *stmt_at == at && group.contains(module)) else {
-                return Err("has no `include` to run at");
-            };
             let mut above: Vec<Vec<crate::ident::ClassId>> =
                 statements.iter().filter(|(stmt_at, _)| *stmt_at < at && !is_prepend(&controller.body[*stmt_at])).map(|(_, group)| group.clone()).collect();
-            above.push(group.iter().skip_while(|m| *m != module).cloned().collect());
+            match statements.iter().find(|(stmt_at, group)| *stmt_at == at && group.contains(module)) {
+                Some((_, group)) => above.push(group.iter().skip_while(|m| *m != module).cloned().collect()),
+                // A concern the `include` reaches as another concern's dependency: that concern includes it, and runs
+                // its hook, before it is in the chain itself; the dependencies whose hooks ran first are.
+                None => {
+                    above.extend(hooks[..ran].iter().filter(|hook| include_at(hook) == Some(at)).map(|hook| vec![hook.clone()]));
+                    above.push(vec![module.clone()]);
+                }
+            }
             for m in ancestry.of_statements(&above, &inherited) {
                 // (a hook that ran on a module of the chain made its defs there, ahead of the module's own)
                 if carried.get(&m).into_iter().flatten().any(|c| hook_methods.get(*c).is_some_and(|defs| defs.iter().any(|d| d.name == *from))) {
@@ -6929,6 +6934,8 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
         }
         // Then the hooks that ran here, in the order they ran. An `alias_method` is the copy it makes then
         // (`hook_alias_source`), not a call for lowering to resolve against the controller's final `from`.
+        // (the controller's own `alias` or `alias_method` of a name a hook's copy replaces: Ruby's hook runs later)
+        let mut superseded: crate::det::HashSet<usize> = crate::det::HashSet::default();
         for (ran, module) in hooks.iter().enumerate() {
             for call in module_delegates.get(module).into_iter().flatten().filter(|call| alias_runs_here(module, call)) {
                 let Some((to, from)) = alias_symbols(call) else {
@@ -6979,6 +6986,12 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                     }
                 };
                 defined.insert(to.clone());
+                if let Some(at) = include_at(module) {
+                    superseded.extend(controller.body[..at].iter().enumerate().filter_map(|(index, item)| match item {
+                        ControllerBodyItem::Unknown { expr, .. } if alias_symbols(expr).is_some_and(|(name, _)| name == to) => Some(index),
+                        _ => None,
+                    }));
+                }
                 let into = if routable && routed.is_some_and(|names| names.contains(&to)) { &mut actions } else { &mut methods };
                 into.push(ControllerBodyItem::Action { action: source, leading_comments: Vec::new(), leading_blank_line: false });
             }
@@ -7203,6 +7216,9 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             }
             if matches!(item, ControllerBodyItem::PrivateMarker { .. }) {
                 body.extend(actions.take().into_iter().flatten());
+            }
+            if superseded.contains(&index) {
+                continue;
             }
             body.push(item);
         }
