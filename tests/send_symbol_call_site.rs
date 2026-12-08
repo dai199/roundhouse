@@ -87,3 +87,19 @@ fn a_times_fraction_of_a_second_is_a_rational() {
         assert!(found.len() == 1 && found[0].contains("upcase"), "{read}: {found:?}");
     }
 }
+
+#[test]
+fn a_class_s_own_allocate_answers_what_it_returns() {
+    let found = errors(
+        "class Thing < ApplicationRecord\n  def self.allocate\n    \"x\"\n  end\n\n  def self.make(v, s = 0)\n    r = allocate\n    r.__send__(:fill, v, s)\n    r\n  end\n\n  def fill(v, s = 0)\n    s + 1\n  end\n\n  def self.go\n    make(1, \"x\")\n  end\nend\n",
+    );
+    assert!(!found.iter().any(|e| e.contains("IncompatibleBinop")), "{found:?}");
+}
+
+#[test]
+fn a_class_s_own_send_is_not_a_dispatch() {
+    let found = errors(
+        "class Thing < ApplicationRecord\n  def send(name, v)\n    v\n  end\n\n  def plain(left)\n    left + 1\n  end\n\n  def go\n    send(:plain, \"a\")\n  end\nend\n",
+    );
+    assert!(found.is_empty(), "{found:?}");
+}

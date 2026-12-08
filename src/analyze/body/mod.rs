@@ -3227,7 +3227,7 @@ impl<'a> BodyTyper<'a> {
                 // (`allocate` skips the declared-constructor check: it never runs `initialize`)
                 if ctx.class_side
                     && ((method.as_str() == "new" && !self.has_declared_constructor(recv_ty.as_ref()))
-                        || (method.as_str() == "allocate" && args.is_empty()))
+                        || (method.as_str() == "allocate" && args.is_empty() && !self.defines_class_method(recv_ty.as_ref(), "allocate")))
                     && recv.as_ref().map_or(true, |r| matches!(&*r.node, ExprNode::SelfRef))
                     && matches!(recv_ty, Some(Ty::Class { .. }))
                 {
@@ -9050,6 +9050,21 @@ fn time_parse_ty(recv: &Expr, method: &Symbol, args: &[Expr]) -> Option<Ty> {
 impl BodyTyper<'_> {
     // A declared constructor can return another class. Only the default
     // Class#new operation promises an instance of the receiving class.
+    fn defines_class_method(&self, ty: Option<&Ty>, name: &str) -> bool {
+        let Some(Ty::Class { id, .. }) = ty else { return false };
+        let mut next = Some(id);
+        let mut seen = crate::det::HashSet::default();
+        while let Some(id) = next {
+            if !seen.insert(id) { break; }
+            let Some(class) = self.classes().get(id) else { break };
+            if class.source_class_methods.contains(&Symbol::from(name)) {
+                return true;
+            }
+            next = class.parent.as_ref();
+        }
+        false
+    }
+
     fn has_declared_constructor(&self, ty: Option<&Ty>) -> bool {
         let Some(Ty::Class { id, .. }) = ty else { return false };
         let mut next = Some(id);

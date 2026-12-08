@@ -7676,6 +7676,20 @@ impl Analyzer {
     /// the most recent typing pass, so call sites whose receivers
     /// resolve to a class flow their args back here; bare-name Sends
     /// against implicit-self use the enclosing class.
+    fn defines_source_method(&self, class_id: &ClassId, name: &Symbol) -> bool {
+        let mut next = Some(class_id);
+        let mut seen = crate::det::HashSet::default();
+        while let Some(id) = next {
+            if !seen.insert(id) { break; }
+            let Some(class) = self.classes.get(id) else { break };
+            if class.source_instance_methods.contains(name) || class.source_class_methods.contains(name) {
+                return true;
+            }
+            next = class.parent.as_ref();
+        }
+        false
+    }
+
     fn collect_send_sites(
         &self,
         expr: &Expr,
@@ -7860,7 +7874,7 @@ impl Analyzer {
                         _ => None,
                     };
                     for class_id in recv_classes {
-                        if let Some(sent) = &sent {
+                        if let Some(sent) = sent.as_ref().filter(|_| !self.defines_source_method(&class_id, method)) {
                             out.push((class_id.clone(), sent.clone(), arg_tys[1..].to_vec(), kw_tys.clone(), site_recv));
                         }
                         if record_initialize
