@@ -341,8 +341,9 @@ fn forwardable_extend(expr: &Expr, known_modules: &KnownModules) -> bool {
 
 /// Whether a delegator declaration (Forwardable's `def_delegator` family
 /// and `delegate`/`instance_delegate`, SingleForwardable's
-/// `single_delegate` family, ActiveSupport's `delegate`) may define `new`,
-/// `allocate` or `initialize`. Every argument has to be a literal Symbol or
+/// `single_delegate` family) may define `new`, `allocate` or `initialize`.
+/// ActiveSupport's `delegate :a, to: target` shape is read as its own
+/// (below). Otherwise every argument has to be a literal Symbol or
 /// String, an Array of them, or a Hash whose keys and values are (a value
 /// may also be `true`, `false` or `nil`, as ActiveSupport's `allow_nil:`
 /// takes), and none may name one of the three, key or value alike (in
@@ -354,7 +355,21 @@ fn forwardable_extend(expr: &Expr, known_modules: &KnownModules) -> bool {
 /// `:initialize` replaces the instance's (Ruby 4.0.7). Either way the
 /// constructor is no longer the one the source spells, so the lookup is
 /// unmodeled, whichever side the call stands on.
-fn delegator_may_replace_constructor(args: &[Expr]) -> bool {
+fn delegator_may_replace_constructor(method: &str, args: &[Expr]) -> bool {
+    // ActiveSupport's `delegate :a, :b, to: target, prefix: …`: names first, then options whose values are not
+    // names (`to: Registry`, `allow_nil: true`). Only a written constructor name counts; a prefixed name is
+    // `prefix_name`, which never spells one. A splatted list stays as main reads it: under Forwardable this
+    // shape raises ArgumentError (its `delegate` takes one Hash), so it defines nothing there.
+    if let [names @ .., ExprNode::Hash { entries, .. }] = args.iter().map(|a| &*a.node).collect::<Vec<_>>().as_slice()
+        && method == "delegate"
+        && !names.is_empty()
+        && !names.iter().any(|n| matches!(n, ExprNode::Hash { .. }))
+        && entries.iter().any(|(key, _)| literal_method_name(key) == Some("to"))
+    {
+        return args[..names.len()]
+            .iter()
+            .any(|arg| literal_method_name(arg).is_some_and(|name| matches!(name, "new" | "allocate" | "initialize")));
+    }
     fn name(expr: &Expr) -> bool {
         literal_method_name(expr).is_some_and(|name| !matches!(name, "new" | "allocate" | "initialize"))
     }
@@ -1358,7 +1373,7 @@ fn mutates_constructor_lookup_method(
         }),
         "def_delegator" | "def_delegators" | "def_instance_delegator" | "def_instance_delegators"
         | "def_single_delegator" | "def_single_delegators" | "delegate" | "instance_delegate" | "single_delegate" => {
-            delegator_may_replace_constructor(args)
+            delegator_may_replace_constructor(method, args)
         }
         "define_method" | "define_singleton_method" => args.first().is_none_or(|arg| {
             literal_method_name(arg).is_none_or(|name| {

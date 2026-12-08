@@ -71,6 +71,7 @@ fn a_delegator_naming_a_constructor_method_is_still_refused() {
         "extend Forwardable\n  instance_delegate initialize: :@setup, to: :@other",
         "ARGS = [:@setup, :run, :initialize]\n  extend Forwardable\n  def_delegator(*ARGS)",
         "OPTS = { initialize: :@setup }\n  extend Forwardable\n  instance_delegate(**OPTS)",
+        "extend Forwardable\n  delegate initialize: :@x, to: :@y",
         // Forwardable extended onto the singleton class itself.
         "class << self\n    extend Forwardable\n  end\n  extend Forwardable",
     ]
@@ -78,4 +79,33 @@ fn a_delegator_naming_a_constructor_method_is_still_refused() {
     .filter(|extend| !app(extend).emit(BuildTarget::Ruby).1.iter().any(|e| e.contains(REFUSAL)))
     .collect::<Vec<_>>();
     assert!(unrefused.is_empty(), "not refused: {unrefused:#?}");
+}
+
+/// ActiveSupport's `delegate :name, to: target` (no Forwardable) keeps
+/// main's behaviour: its options' values are not names (`to: Registry`,
+/// `allow_nil: true`), and a splatted name list (`delegate *NAMES, to:`)
+/// is accepted as main accepts it. Only a literal constructor name counts.
+const REGISTRY: &str = "module Registry\n  def self.to_s\n    \"reg\"\n  end\nend\n";
+const BOX: &str = "class WidgetBox\n  NAMES = [:size]\n  delegate :to_s, to: Registry, allow_nil: true\n  delegate *NAMES, to: :items\n\n  attr_reader :value\n\n  def initialize(value: 1)\n    @value = value\n  end\n\n  def items\n    [value]\n  end\nend\n";
+const BOX_CALLER: &str = "module WidgetBoxMaker\n  def self.seven\n    WidgetBox.new(value: 7)\n  end\nend\n";
+
+fn widget_box() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .write("app/models/registry.rb", REGISTRY)
+        .write("app/models/widget_box.rb", BOX)
+        .write("app/models/widget_box_maker.rb", BOX_CALLER)
+}
+
+#[test]
+fn an_active_support_delegate_keeps_keyword_constructor_calls() {
+    for target in [BuildTarget::Ruby, BuildTarget::Spinel] {
+        let (_emitted, errors) = widget_box().emit(target);
+        assert!(!errors.iter().any(|e| e.contains("constructor keyword arguments")), "{target:?}: {errors:#?}");
+    }
+    let run = widget_box().run_ruby(
+        // Not `box.to_s`: the emitted Ruby's `Module#delegate` runtime reads `to:` as a method name only.
+        "box = WidgetBoxMaker.seven\nraise [box.value, box.size].inspect unless [box.value, box.size] == [7, 1]\nputs \"active support delegate passed\"\n",
+    );
+    run.assert_passes();
+    assert!(run.stdout.contains("active support delegate passed"), "{}", run.stdout);
 }
