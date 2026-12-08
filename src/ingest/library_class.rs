@@ -2754,6 +2754,39 @@ impl<'pr> ruby_prism::Visit<'pr> for ConstantBindings<'_> {
     }
 }
 
+/// Whether `def`, an `initialize`, passes keywords to `super`: `super(k: v)`,
+/// `super(**opts)` or `super(...)`, or a bare `super` (which forwards every
+/// parameter) when the method takes keywords, `**` or `...`.
+fn initialize_passes_keywords_to_super(def: &ruby_prism::DefNode<'_>) -> bool {
+    if def.receiver().is_some() || constant_id_str(&def.name()) != "initialize" {
+        return false;
+    }
+    let takes_keywords = def.parameters().is_some_and(|p| p.keywords().iter().next().is_some() || p.keyword_rest().is_some());
+    struct Supers {
+        takes_keywords: bool,
+        found: bool,
+    }
+    impl<'pr> ruby_prism::Visit<'pr> for Supers {
+        fn visit_super_node(&mut self, node: &ruby_prism::SuperNode<'pr>) {
+            self.found |= node.arguments().is_some_and(|a| {
+                a.arguments().iter().any(|arg| arg.as_keyword_hash_node().is_some() || arg.as_forwarding_arguments_node().is_some())
+            });
+            ruby_prism::visit_super_node(self, node);
+        }
+        fn visit_forwarding_super_node(&mut self, node: &ruby_prism::ForwardingSuperNode<'pr>) {
+            self.found |= self.takes_keywords;
+            ruby_prism::visit_forwarding_super_node(self, node);
+        }
+        // A nested `def`'s `super` is that method's.
+        fn visit_def_node(&mut self, _node: &ruby_prism::DefNode<'pr>) {}
+    }
+    let mut supers = Supers { takes_keywords, found: false };
+    if let Some(body) = def.body() {
+        ruby_prism::Visit::visit(&mut supers, &body);
+    }
+    supers.found
+}
+
 /// Whether `body` reads or writes one of `names` as an instance variable (`@a`, `@a = …`, `@a ||= …`).
 fn reaches_ivar(body: &ruby_prism::Node<'_>, names: &[Symbol]) -> bool {
     struct Ivars<'a> {
@@ -2798,6 +2831,7 @@ fn struct_constant_spec<'pr>(value: &ruby_prism::Node<'pr>, enclosing: &[ruby_pr
         return None;
     }
     let mut written: Vec<String> = Vec::new();
+    let mut splatted = false;
     let mut keyword_init = false;
     let mut positional_written = false;
     for arg in call.arguments()?.arguments().iter() {
@@ -2818,6 +2852,7 @@ fn struct_constant_spec<'pr>(value: &ruby_prism::Node<'pr>, enclosing: &[ruby_pr
         if let Some(splat) = arg.as_splat_node() {
             let read = splat.expression()?.as_constant_read_node()?;
             written.extend(splatted_members(&constant_id_str(&read.name()), value.location().start_offset(), enclosing)?);
+            splatted = true;
             continue;
         }
         written.push(symbol_value(&arg)?);
@@ -2880,10 +2915,22 @@ fn struct_constant_spec<'pr>(value: &ruby_prism::Node<'pr>, enclosing: &[ruby_pr
                 });
                 // Not one whose block also reaches `@a` for a member `a`: a Struct
                 // member is no instance variable in Ruby, and the generated class
-                // holds it in one, so the two would share storage the block's
-                // `initialize` writes after `super` set the member.
+                // holds it in one, so the two would share storage. Checked for
+                // the shapes read here and nowhere before, a splatted member
+                // list and a block's own `initialize`.
                 let slots: Vec<Symbol> = members.iter().map(struct_slot).collect();
-                if own_initialize && body.as_ref().is_some_and(|b| reaches_ivar(b, &slots)) {
+                if (own_initialize || splatted) && body.as_ref().is_some_and(|b| reaches_ivar(b, &slots)) {
+                    return None;
+                }
+                // Nor one whose `initialize` passes keywords to `super` when
+                // `keyword_init:` is omitted: Ruby 3.2 binds them to members by
+                // name, where the base's positional constructor would take them
+                // as one Hash. Written `false`, Ruby passes that Hash too.
+                if own_initialize
+                    && !keyword_init
+                    && !positional_written
+                    && statements.body().iter().any(|stmt| stmt.as_def_node().is_some_and(|def| initialize_passes_keywords_to_super(&def)))
+                {
                     return None;
                 }
             } else if body.is_some() {

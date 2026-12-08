@@ -121,3 +121,28 @@ fn a_struct_block_s_member_reader_wins_over_an_included_module() {
     assert!(errors.is_empty(), "{errors:#?}");
     app().run_ruby("got = Gizmo::Pair.new(2).a\nraise got.inspect unless got == 2\n").assert_passes();
 }
+
+/// A splatted struct's block that reaches `@a` for a member `a`: in Ruby the
+/// member is no instance variable, so `bump` leaves `a` at 2.
+#[test]
+fn a_splatted_struct_block_that_reaches_a_member_s_ivar_is_refused() {
+    refused(
+        "app/models/gizmo.rb",
+        "class Gizmo\n  KEYS = %i[a].freeze\n\n  Pair = Struct.new(*KEYS) do\n    def bump\n      @a = 5\n    end\n  end\nend\n",
+    );
+}
+
+/// Since Ruby 3.2 a struct without `keyword_init:` binds keywords by member
+/// name, in `super` from its own `initialize` too (`[1, 2]` and `[1, 0]`
+/// here): the base's positional constructor would take them as one Hash.
+#[test]
+fn a_struct_block_s_initialize_passing_keywords_to_super_is_refused() {
+    refused(
+        "app/models/gizmo.rb",
+        "class Gizmo\n  Pair = Struct.new(:left, :right) do\n    def initialize(left, right)\n      super(right: right, left: left)\n    end\n  end\nend\n",
+    );
+    refused(
+        "app/models/gizmo.rb",
+        "class Gizmo\n  Pair = Struct.new(:left, :right) do\n    def initialize(left:, right: 0)\n      super\n    end\n  end\nend\n",
+    );
+}
