@@ -314,6 +314,14 @@ const MIXINS_WITHOUT_CONSTRUCTOR_HOOK: &[(&str, bool)] = &[
     ("Comparable", false),
 ];
 
+/// Core and standard-library modules verified not to replace `Klass.new`
+/// when a class extends them (Ruby 4.0.7): their instance methods, which
+/// `extend` adds to the class's singleton, are the `def_delegator` family,
+/// none is `new` or `allocate`, and `extended` is `Module`'s own, so the
+/// class's `new` is still `Class#new`. An `extend` adds nothing to the
+/// `initialize` the instance runs, so this answers both questions.
+const EXTENDS_WITHOUT_CONSTRUCTOR_HOOK: &[&str] = &["Forwardable", "SingleForwardable"];
+
 /// Whether `name` is a catalog mixin that leaves `question` unaffected.
 fn catalog_leaves(name: &str, question: Question) -> bool {
     MIXINS_WITHOUT_CONSTRUCTOR_HOOK.iter().any(|(entry, brings_initialize)| {
@@ -1256,6 +1264,9 @@ fn mutates_constructor_lookup_method(
             .iter()
             .filter(|arg| {
                 !super::constant_names_class(arg, &ClassId(Symbol::from("ActiveSupport::Concern")))
+                    // Not a module of the app's own by that name, which may define anything.
+                    && !(mixin_spelling(arg).is_some_and(|name| EXTENDS_WITHOUT_CONSTRUCTOR_HOOK.contains(&name.as_str()))
+                        && !known_modules.name(arg))
             })
             .any(|arg| {
                 (match hook_targets {
