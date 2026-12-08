@@ -1535,6 +1535,29 @@ fn an_included_hooks_alias_method_copies_its_def_under_a_same_statement_include(
     single_case(&[HOOK_ALIAS_LABELED, HOOK_ALIAS_OTHER], "  include HookAliasOther, HookAliasLabeled\n", "label", "real");
 }
 
+/// A concern whose hook aliases, reached as another concern's dependency:
+/// `include HookAliasOuter` includes `HookAliasInner` first, whose hook runs
+/// then, so `label` is `"inner"` (#2425).
+#[test]
+fn an_included_hooks_alias_method_copies_its_def_from_a_concern_dependency() {
+    let inner = ("hook_alias_inner", "module HookAliasInner\n  extend ActiveSupport::Concern\n\n  def value\n    \"inner\"\n  end\n\n  included do\n    alias_method :label, :value\n  end\nend\n");
+    let outer = ("hook_alias_outer", "module HookAliasOuter\n  extend ActiveSupport::Concern\n  include HookAliasInner\nend\n");
+    single_case(&[inner, outer], "  include HookAliasOuter\n", "label", "inner");
+}
+
+/// The controller's own `alias label other`, written before the `include`,
+/// is replaced by the hook's alias, which runs later: `label` is `"real"` (#2425).
+#[test]
+fn an_included_hooks_alias_method_replaces_the_includers_earlier_alias() {
+    single_case(&[HOOK_ALIAS_LABELED], "  def other\n    \"own\"\n  end\n\n  alias label other\n\n  include HookAliasLabeled\n", "label", "real");
+}
+
+/// The same with `alias_method :label, :other` (#2425).
+#[test]
+fn an_included_hooks_alias_method_replaces_the_includers_earlier_alias_method() {
+    single_case(&[HOOK_ALIAS_LABELED], "  def other\n    \"own\"\n  end\n\n  alias_method :label, :other\n\n  include HookAliasLabeled\n", "label", "real");
+}
+
 /// The controller `app` emits for Ruby, with the survey lines its ingest recorded.
 fn emitted_controller_with_survey(app: emit_and_run::Overlay) -> (String, Vec<String>) {
     roundhouse::ingest::survey::activate();
