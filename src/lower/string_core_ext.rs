@@ -342,6 +342,23 @@ struct Matched {
     stamp_string: bool,
 }
 
+/// The method of a call that lowers to a ruby-family-only runtime body because it passes a Regexp (`on_regexp`).
+pub(crate) fn regexp_call_on_ruby_family_only(expr: &Expr) -> Option<&'static str> {
+    let ExprNode::Send { recv: Some(receiver), method, args, block: None, .. } = &*expr.node else { return None };
+    // `diagnose` runs after this pass on an emit, where the call already names the runtime body.
+    if let ExprNode::Const { path } = &*receiver.node
+        && let Some(rule) = STRING_CORE_EXT.iter().find(|rule| {
+            rule.on_regexp.is_some_and(|(to, name)| name == method.as_str() && path.iter().map(Symbol::as_str).eq(to.iter().copied()))
+        })
+    {
+        return Some(rule.name);
+    }
+    let rule = STRING_CORE_EXT.iter().find(|rule| {
+        rule.name == method.as_str() && rule.on_regexp.is_some() && args.len() == rule.arity && rule.receiver.matches(receiver.ty.as_ref())
+    })?;
+    args.iter().any(|a| matches!(&a.ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "Regexp")).then_some(rule.name)
+}
+
 fn match_rule(expr: &Expr, site: Site) -> Option<Matched> {
     let ExprNode::Send {
         recv: Some(receiver),
