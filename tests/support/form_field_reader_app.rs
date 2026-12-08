@@ -1,5 +1,5 @@
 //! A form field named after a model's own reader (a `def` or a `delegate`), not a column, renders the reader's
-//! value: Rails' field reads `public_send(field)`. lobsters' mod note form writes `f.hidden_field :username`, which
+//! value: Rails' field reads `public_send(field)`, so a private one reads nothing. lobsters' mod note form writes `f.hidden_field :username`, which
 //! `ModNote` delegates to its user, and the field rendered no `value=`. Shared by `emit_and_run::form_field_reader`
 //! (ruby) and `spinel_toolchain::form_field_reader` (the Spinel lane).
 
@@ -9,14 +9,14 @@ pub const TEST: &str = "test/controllers/field_readers_controller_test.rb";
 
 const CONTROLLER: &str = "class FieldReadersController < ApplicationController\n  def show\n    @comment = Comment.find(params[:id])\n  end\nend\n";
 
-const VIEW: &str = "<%= form_with model: @comment, url: \"/field_readers\" do |f| %>\n<%= f.hidden_field :title %>\n<%= f.text_field :shout %>\n<%= f.text_field :commenter %>\n<%= f.text_field :nothing %>\n<% end %>\n";
+const VIEW: &str = "<%= form_with model: @comment, url: \"/field_readers\" do |f| %>\n<%= f.hidden_field :title %>\n<%= f.text_field :shout %>\n<%= f.text_field :commenter %>\n<%= f.text_field :nothing %>\n<%= f.text_field :whisper %>\n<% end %>\n";
 
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .edit(
             "app/models/comment.rb",
             "  belongs_to :article\n",
-            "  belongs_to :article\n  delegate :title, to: :article\n\n  def shout\n    commenter.upcase\n  end\n\n  def nothing\n    \"\"\n  end\n",
+            "  belongs_to :article\n  delegate :title, to: :article\n\n  def shout\n    commenter.upcase\n  end\n\n  def nothing\n    \"\"\n  end\n\n  private\n\n  def whisper\n    commenter.downcase\n  end\n",
         )
         .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/field_readers/:id\", to: \"field_readers#show\"\n")
         .write("app/controllers/field_readers_controller.rb", CONTROLLER)
@@ -35,6 +35,7 @@ class FieldReadersControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, %(type="text" value="BEA" name="comment[shout]" id="comment_shout")
     assert_includes response.body, %(type="text" value="bea" name="comment[commenter]" id="comment_commenter")
     assert_includes response.body, %(type="text" value="" name="comment[nothing]" id="comment_nothing")
+    assert_includes response.body, %(type="text" name="comment[whisper]" id="comment_whisper")
   end
 end
 "#,

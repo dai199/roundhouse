@@ -6522,11 +6522,13 @@ fn store_reader_names(
         for (name, _ty) in crate::lower::model_to_library::attribute_api_decls(&m.body) {
             set.insert(name.as_str().to_string());
         }
-        // Rails' field reads `public_send(field)`: a hand-written or delegated reader answers too.
+        // Rails' field reads `public_send(field)`: a public hand-written or delegated reader answers too.
         for item in &m.body {
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. }
-                    if method.receiver == crate::dialect::MethodReceiver::Instance && method.params.is_empty() =>
+                    if method.receiver == crate::dialect::MethodReceiver::Instance
+                        && method.params.is_empty()
+                        && method.visibility == crate::dialect::MethodVisibility::Public =>
                 {
                     set.insert(method.name.as_str().to_string());
                 }
@@ -6557,7 +6559,7 @@ fn delegated_reader_names(expr: &Expr) -> Vec<String> {
     }
     let Some(ExprNode::Hash { entries, .. }) = args.last().map(|a| &*a.node) else { return Vec::new() };
     let has = |key: &str| entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == key));
-    if !has("to") || has("prefix") {
+    if !has("to") || has("prefix") || has("private") {
         return Vec::new();
     }
     args.iter()
