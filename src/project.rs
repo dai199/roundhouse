@@ -3867,6 +3867,8 @@ pub fn futamura_whole_route(
         crate::emit::ruby::expr::with_futamura_box(|| target_files(&lowered, fixture, BuildTarget::Ruby))
     });
     diags.extend(emit_diags);
+    // What the Ruby runtime answers is no error of this tree, as `--target ruby` drops it.
+    crate::session::drop_runtime_answered(BuildTarget::Ruby, &mut diags);
     // Ingest gaps aren't diagnostics (survey mode substitutes a nil
     // placeholder and keeps going), so they never reach `diags` above;
     // carried separately for `routes::plan` to attribute to the routes
