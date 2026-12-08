@@ -7676,6 +7676,24 @@ impl Analyzer {
     /// the most recent typing pass, so call sites whose receivers
     /// resolve to a class flow their args back here; bare-name Sends
     /// against implicit-self use the enclosing class.
+    fn defines_source_method(&self, class_id: &ClassId, name: &Symbol, side: SiteRecv) -> bool {
+        let mut next = Some(class_id);
+        let mut seen = crate::det::HashSet::default();
+        while let Some(id) = next {
+            if !seen.insert(id) { break; }
+            let Some(class) = self.classes.get(id) else { break };
+            let own = match side {
+                SiteRecv::Instance => &class.source_instance_methods,
+                SiteRecv::Class | SiteRecv::DotClass => &class.source_class_methods,
+            };
+            if own.contains(name) {
+                return true;
+            }
+            next = class.parent.as_ref();
+        }
+        false
+    }
+
     fn collect_send_sites(
         &self,
         expr: &Expr,
@@ -7708,6 +7726,7 @@ impl Analyzer {
                     Some(r) if r.ty.as_ref().is_none_or(|t| t.is_unknown()) && !matches!(&*r.node, ExprNode::Const { .. }) => {
                         vec![unknown_receiver()]
                     }
+                    Some(r) if matches!(r.ty, Some(Ty::SelfInstance)) => self_class.cloned().into_iter().collect(),
                     Some(r) => r
                         .ty
                         .as_ref()
@@ -7850,7 +7869,23 @@ impl Analyzer {
                     // `new` is some other method entirely.
                     let record_initialize = method.as_str() == "new"
                         && recv.as_ref().is_some_and(|r| matches!(&*r.node, ExprNode::Const { .. }));
+                    let sent = match args.first().map(|a| &*a.node) {
+                        Some(ExprNode::Lit { value: Literal::Sym { value } })
+                            if matches!(method.as_str(), "send" | "__send__" | "public_send") =>
+                        {
+                            Some(value.clone())
+                        }
+                        _ => None,
+                    };
+                    // Not `recv_classes`: it reads an Array's or a Relation's elements, and their `send` is the container's.
+                    let sent_to_elements = recv
+                        .as_ref()
+                        .and_then(|r| r.ty.as_ref())
+                        .is_some_and(|t| !t.is_unknown() && !matches!(t, Ty::SelfInstance) && direct_class_ids(t).is_empty());
                     for class_id in recv_classes {
+                        if let Some(sent) = sent.as_ref().filter(|_| !sent_to_elements && !self.defines_source_method(&class_id, method, site_recv)) {
+                            out.push((class_id.clone(), sent.clone(), arg_tys[1..].to_vec(), kw_tys.clone(), site_recv));
+                        }
                         if record_initialize
                             && !self.data_factories_without_custom_initialize.contains(&class_id)
                         {
@@ -9979,6 +10014,15 @@ fn class_object_arg_ty(arg: &Expr, ty: Ty) -> Ty {
 /// Class ids a typed call receiver contributes to param unify and the
 /// reverse call graph. Mirrors the receivers dispatch actually chases:
 /// bare Class, Relation→model, Array elem, and Class arms of a Union.
+fn direct_class_ids(ty: &Ty) -> Vec<ClassId> {
+    match ty {
+        _ if let Some(of) = singleton_of(Some(ty)) => direct_class_ids(of),
+        Ty::Class { id, .. } => vec![id.clone()],
+        Ty::Union { variants } => variants.iter().flat_map(direct_class_ids).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn class_ids_for_call_receiver(ty: &Ty) -> Vec<ClassId> {
     match ty {
         _ if let Some(of) = singleton_of(Some(ty)) => class_ids_for_call_receiver(of),

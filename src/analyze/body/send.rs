@@ -3592,6 +3592,7 @@ fn time_class_method(method: &Symbol) -> Option<Ty> {
 /// through to the parent-chain walk.
 pub(super) fn time_method(method: &Symbol) -> Option<Ty> {
     let time = || Ty::Time;
+    let rational = || Ty::Class { id: ClassId(Symbol::from("Rational")), args: vec![].into() };
     let ty = match method.as_str() {
         // Coercions and Time-returning transforms.
         "utc" | "local" | "today"
@@ -3630,6 +3631,9 @@ pub(super) fn time_method(method: &Symbol) -> Option<Ty> {
         | "day" | "mday" | "hour" | "min" | "sec" | "usec" | "nsec"
         | "wday" | "yday" | "<=>" | "utc_offset" | "gmt_offset" | "gmtoff" => Ty::Int,
         "to_f" => Ty::Float,
+        "sec_fraction" => rational(),
+        // Time#subsec answers the Integer 0 on a whole second, a Rational otherwise.
+        "subsec" => Ty::Union { variants: vec![Ty::Int, rational()].into() },
         // Predicates / comparisons that read as method calls.
         // `==`/`!=` are handled by `universal_method` (checked before
         // this arm); the ordered comparisons aren't, so type them here:
