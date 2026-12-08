@@ -6375,6 +6375,27 @@ impl Ancestry<'_> {
     }
 }
 
+/// `alias_method :to, :from` of two literal symbols: `(to, from)`.
+fn alias_symbols(call: &crate::expr::Expr) -> Option<(Symbol, Symbol)> {
+    let crate::expr::ExprNode::Send { method, args, .. } = &*call.node else { return None };
+    let name = |arg: Option<&crate::expr::Expr>| match arg.map(|arg| &*arg.node) {
+        Some(crate::expr::ExprNode::Lit { value: crate::expr::Literal::Sym { value } }) => Some(value.clone()),
+        _ => None,
+    };
+    (method.as_str() == "alias_method" && args.len() == 2).then(|| Some((name(args.first())?, name(args.get(1))?))).flatten()
+}
+
+/// A required positional after `*rest`: `Action` keeps `*rest` in its own slot, between the optionals and the
+/// keywords, so such a parameter has no slot.
+fn rest_then_required(method: &crate::dialect::MethodDef) -> bool {
+    method
+        .params
+        .iter()
+        .skip_while(|p| !(p.rest && !p.keyword && !p.forwarding))
+        .skip(1)
+        .any(|p| !p.keyword && !p.rest && !p.forwarding && !p.from_kwrest && !p.from_keyword)
+}
+
 /// `alias_method …`, which the controller splice carries only from a hook that ran on the controller (#2349).
 fn is_alias_method(call: &crate::expr::Expr) -> bool {
     matches!(&*call.node, crate::expr::ExprNode::Send { recv: None, method, .. } if method.as_str() == "alias_method")
@@ -6760,19 +6781,13 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             }
             wrapped.extend(carried.get(module).into_iter().flatten().copied());
         }
-        // A hook's `alias_method :to, :from` copies `from` as Ruby finds it when the hook runs on the controller, and
-        // lowering copies the controller's final `from`. They differ where anything after the `include` that ran
-        // the hook defines `from`: a def of the controller's own, or a module a later `include` (or a `prepend`, or
-        // an argument of the same `include`, which Ruby includes first) brings. The alias is left out there, as
-        // before (#2349). So it is where something besides the alias defines `to`: the controller after the
-        // `include` (a def, or its own `alias`, `delegate`, reader or writer), or another hook's or this hook's other
-        // statements, whose order lowering doesn't keep. A hook statement is read only where its form is known
-        // (`hook_statement_definers`); any other may define `to`.
+        // A hook's `alias_method :to, :from` copies `from` as Ruby finds it when the hook runs on the controller
+        // (`hook_alias_source`, below). It is left out where something besides the alias defines `to`: the
+        // controller after the `include` (a def, or its own `alias`, `delegate`, reader or writer), or another hook's
+        // or this hook's other statements, whose order the splice doesn't keep (#2349). A hook statement is read
+        // only where its form is known (`hook_statement_definers`); any other may define `to`.
         // A hook that ran on a module the controller includes (`wrapped`) aliases there: none is carried.
         let first_include = included_statements.first().map(|(at, _)| *at);
-        let defines = |module: &crate::ident::ClassId, name: &Symbol| {
-            [&module_methods, &hook_methods].iter().any(|methods| methods.get(module).is_some_and(|defs| defs.iter().any(|m| m.name == *name)))
-        };
         let call_defines = |call: &crate::expr::Expr, name: &Symbol| {
             let crate::expr::ExprNode::Send { method, args, .. } = &*call.node else { return false };
             let sym = |arg: &crate::expr::Expr| match &*arg.node {
@@ -6805,21 +6820,13 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                 Some(crate::expr::ExprNode::Lit { value: crate::expr::Literal::Sym { value } }) => Some(value.clone()),
                 _ => None,
             };
-            let (Some(to), Some(from)) = (name(0), name(1)) else { return false };
+            let (Some(to), Some(_)) = (name(0), name(1)) else { return false };
             let Some(at) = filter_order.iter().find(|(_, m)| m == module).map(|(at, _)| *at).or(first_include) else { return false };
             // (a def, or a call that defines one: the keyword `alias` is ingested as `alias_method`)
             if controller.body[at..].iter().any(|item| match item {
-                ControllerBodyItem::Action { action, .. } => action.name == from || action.name == to,
-                ControllerBodyItem::Unknown { expr, .. } => call_defines(expr, &from) || call_defines(expr, &to),
+                ControllerBodyItem::Action { action, .. } => action.name == to,
+                ControllerBodyItem::Unknown { expr, .. } => call_defines(expr, &to),
                 _ => false,
-            }) {
-                return false;
-            }
-            let own_chain = ancestry.of_statements(&[vec![module.clone()]], &inherited);
-            let later = statements.iter().filter(|(stmt_at, _)| *stmt_at > at || is_prepend(&controller.body[*stmt_at]));
-            let same = statements.iter().filter(|(stmt_at, group)| *stmt_at == at && group.contains(module));
-            if later.chain(same).any(|(_, group)| {
-                ancestry.of_statements(&[group.clone()], &inherited).iter().any(|m| !own_chain.contains(m) && defines(m, &from))
             }) {
                 return false;
             }
@@ -6832,15 +6839,212 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                     })
             })
         };
+        // Where a hook's `alias_method` finds `from` when the hook runs, which is what it copies: later definitions
+        // of `from` leave the copy as it is. Ruby looks in a module a `prepend` above the hook's `include` put ahead
+        // of the controller (the last prepended first), then in the controller's own definitions so far (its defs
+        // above the `include`, the defs of the hooks that ran before, and this hook's statements ahead of the alias,
+        // the latest first), then in the module itself and the modules the `include`s above it brought (the last
+        // included first; `include A, B` includes `B` first). The superclass's chain is left out. A definition read
+        // only as a call (`delegate`, an accessor, a hook statement this can't read) is not copied.
+        enum HookAliasSource {
+            /// The controller's own `def`, at this body index.
+            Own(usize),
+            /// A module's `def`, or one a hook made.
+            Def(crate::ident::ClassId, crate::dialect::MethodDef),
+        }
+        let include_at = |module: &crate::ident::ClassId| filter_order.iter().find(|(_, m)| m == module).map(|(at, _)| *at).or(first_include);
+        let hook_alias_source = |module: &crate::ident::ClassId, ran: usize, call: &crate::expr::Expr, from: &Symbol| -> Result<HookAliasSource, &'static str> {
+            let Some(at) = include_at(module) else { return Err("has no `include` to run at") };
+            let own_def = |m: &crate::ident::ClassId| module_methods.get(m).into_iter().flatten().find(|d| d.name == *from).map(|d| HookAliasSource::Def(m.clone(), (*d).clone()));
+            let prepends: Vec<Vec<crate::ident::ClassId>> =
+                statements.iter().filter(|(stmt_at, _)| *stmt_at < at && is_prepend(&controller.body[*stmt_at])).map(|(_, group)| group.clone()).collect();
+            if let Some(found) = ancestry.of_statements(&prepends, &none).iter().find_map(|m| own_def(m)) {
+                return Ok(found);
+            }
+            // (the latest wins: a body index, then the order the hooks ran at one `include`; `None` is a call)
+            let mut latest: Option<((usize, usize), Option<HookAliasSource>)> = None;
+            let mut consider = |key: (usize, usize), found: Option<HookAliasSource>| {
+                if latest.as_ref().is_none_or(|(k, _)| key >= *k) {
+                    latest = Some((key, found));
+                }
+            };
+            for (index, item) in controller.body[..at].iter().enumerate() {
+                match item {
+                    ControllerBodyItem::Action { action, .. } if action.name == *from => consider((index, 0), Some(HookAliasSource::Own(index))),
+                    ControllerBodyItem::Unknown { expr, .. } if call_defines(expr, from) => consider((index, 0), None),
+                    _ => {}
+                }
+            }
+            for (order, hook) in hooks[..=ran].iter().enumerate() {
+                let Some(hook_at) = include_at(hook) else { continue };
+                let this = order == ran;
+                let ahead = |span: &crate::span::Span| !this || (span.file == call.span.file && span.end <= call.span.start);
+                let defs = hook_methods.get(hook).into_iter().flatten().filter(|d| d.name == *from);
+                let definers: Vec<&(Option<Symbol>, crate::span::Span)> = app
+                    .concern_hook_definers
+                    .get(hook)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(name, span)| ahead(span) && name.as_ref().is_none_or(|name| name == from))
+                    .collect();
+                let found = if let Some((_, span)) = definers.last() {
+                    let inside = |d: &&&crate::dialect::MethodDef| d.name_span.file == span.file && (span.start..span.end).contains(&d.name_span.start);
+                    Some(defs.clone().find(inside).map(|d| HookAliasSource::Def(hook.clone(), (*d).clone())))
+                } else if app.concern_hook_definers.get(hook).is_some_and(|all| !all.is_empty()) {
+                    None
+                } else if this {
+                    // (statements unread: their order against the alias is unknown)
+                    defs.clone().next().map(|_| None)
+                } else {
+                    defs.clone().next().map(|d| Some(HookAliasSource::Def(hook.clone(), (*d).clone())))
+                };
+                if let Some(found) = found {
+                    consider((hook_at, 1 + order), found);
+                }
+            }
+            if let Some((_, found)) = latest {
+                return found.ok_or("is defined there by a statement whose method can't be read");
+            }
+            let Some((_, group)) = statements.iter().find(|(stmt_at, group)| *stmt_at == at && group.contains(module)) else {
+                return Err("has no `include` to run at");
+            };
+            let mut above: Vec<Vec<crate::ident::ClassId>> =
+                statements.iter().filter(|(stmt_at, _)| *stmt_at < at && !is_prepend(&controller.body[*stmt_at])).map(|(_, group)| group.clone()).collect();
+            above.push(group.iter().skip_while(|m| *m != module).cloned().collect());
+            for m in ancestry.of_statements(&above, &inherited) {
+                // (a hook that ran on a module of the chain made its defs there, ahead of the module's own)
+                if carried.get(&m).into_iter().flatten().any(|c| hook_methods.get(*c).is_some_and(|defs| defs.iter().any(|d| d.name == *from))) {
+                    return Err("is defined by a hook that ran on a module the controller includes");
+                }
+                if let Some(found) = own_def(&m) {
+                    return Ok(found);
+                }
+            }
+            Err("is not defined when the hook runs (or only by the superclass)")
+        };
         for module in wrapped {
             for call in module_delegates.get(module).into_iter().flatten().filter(|call| !is_alias_method(call)) {
                 methods.push(ControllerBodyItem::Unknown { expr: call.clone(), leading_comments: Vec::new(), leading_blank_line: false });
             }
         }
-        // Then the hooks that ran here, in the order they ran.
-        for module in &hooks {
+        // Then the hooks that ran here, in the order they ran. An `alias_method` is the copy it makes then
+        // (`hook_alias_source`), not a call for lowering to resolve against the controller's final `from`.
+        for (ran, module) in hooks.iter().enumerate() {
             for call in module_delegates.get(module).into_iter().flatten().filter(|call| alias_runs_here(module, call)) {
-                methods.push(ControllerBodyItem::Unknown { expr: call.clone(), leading_comments: Vec::new(), leading_blank_line: false });
+                let Some((to, from)) = alias_symbols(call) else {
+                    methods.push(ControllerBodyItem::Unknown { expr: call.clone(), leading_comments: Vec::new(), leading_blank_line: false });
+                    continue;
+                };
+                let unsupported = |why: &str| {
+                    survey::record(&IngestError::Unsupported {
+                        file: controller.name.0.as_str().to_string(),
+                        message: format!(
+                            "included hook alias_method not copied: `:{}` of `:{}` {why} (alias not created)",
+                            to.as_str(),
+                            from.as_str()
+                        ),
+                    })
+                };
+                let (source, routable) = match hook_alias_source(module, ran, call, &from) {
+                    Err(why) => {
+                        unsupported(why);
+                        continue;
+                    }
+                    Ok(HookAliasSource::Own(at)) => {
+                        let ControllerBodyItem::Action { action, .. } = &controller.body[at] else { continue };
+                        if calls_super(&action.body) {
+                            unsupported("calls `super`, which the copy would resolve from the includer");
+                            continue;
+                        }
+                        let public = !controller.body[..at].iter().any(|item| matches!(item, ControllerBodyItem::PrivateMarker { .. }));
+                        (Action { name: to.clone(), name_span: crate::span::Span::synthetic(), ..action.clone() }, public)
+                    }
+                    Ok(HookAliasSource::Def(owner, def)) => {
+                        if calls_super(&def.body) {
+                            unsupported("calls `super`, which the copy would resolve from the includer");
+                            continue;
+                        }
+                        if rest_then_required(&def) {
+                            unsupported("takes a required positional after `*rest`");
+                            continue;
+                        }
+                        let mut body = def.body.clone();
+                        if let Some(consts) = module_constants.get(&owner) {
+                            qualify_lexical_consts(&mut body, &owner, consts);
+                        }
+                        method_origins.push((to.clone(), owner.clone()));
+                        let mut copy = super::library_class::copy_aliased_method(&def, to.as_str());
+                        copy.name_span = crate::span::Span::synthetic();
+                        (spliced_action(&copy, body), matches!(def.visibility, crate::dialect::MethodVisibility::Public))
+                    }
+                };
+                defined.insert(to.clone());
+                let into = if routable && routed.is_some_and(|names| names.contains(&to)) { &mut actions } else { &mut methods };
+                into.push(ControllerBodyItem::Action { action: source, leading_comments: Vec::new(), leading_blank_line: false });
+            }
+        }
+        /// `method` as an `Action` of the includer, with `body` (its body, qualified where it came from).
+        fn spliced_action(method: &crate::dialect::MethodDef, body: crate::expr::Expr) -> Action {
+            let mut params = Row::closed();
+            let mut opt_params = Vec::new();
+            let mut kw_params = Vec::new();
+            let mut kwrest_param = None;
+            let mut rest_param = None;
+            let mut anonymous_formal = None;
+            for p in &method.params {
+                if p.forwarding {
+                    anonymous_formal = Some(crate::dialect::AnonymousFormal::Forwarding);
+                    continue;
+                }
+                if p.keyword && p.rest && p.name.as_str().is_empty() {
+                    anonymous_formal = Some(crate::dialect::AnonymousFormal::KeywordRest);
+                    continue;
+                }
+                if p.rest && !p.keyword {
+                    rest_param = Some(p.name.clone());
+                    continue;
+                }
+                // A keyword stays a keyword: flattened to a
+                // positional it no longer parses when its name is
+                // reserved (`next: nil`) or when a required keyword
+                // sits beside it, and `**rest` flattened to a
+                // required positional breaks every call.
+                // `**rest` arrives either as a keyword-rest or, when the
+                // library ingest flattened it, as a positional marked
+                // `from_kwrest`. Either way it is the keyword-rest, after
+                // the keywords; as a positional it would land before them.
+                if (p.keyword && p.rest) || p.from_kwrest {
+                    kwrest_param = Some(p.name.clone());
+                    continue;
+                }
+                // An optional keyword the library ingest flattened to
+                // a positional (`from_keyword`, when no required
+                // keyword or rest kept the group) is a keyword in the
+                // source too: the includer's callers pass it by name.
+                if p.keyword || p.from_keyword {
+                    kw_params.push((p.name.clone(), p.default.clone()));
+                    continue;
+                }
+                match &p.default {
+                    Some(d) => opt_params.push((p.name.clone(), d.clone())),
+                    None => {
+                        params.fields.insert(p.name.clone(), Ty::Untyped);
+                    }
+                }
+            }
+            Action {
+                name_span: method.name_span,
+                name: method.name.clone(),
+                params,
+                opt_params,
+                kw_params,
+                kwrest_param,
+                block_param: method.block_param.as_ref().map(|p| p.name.clone()),
+                rest_param,
+                anonymous_formal,
+                body,
+                renders: RenderTarget::Inferred,
+                effects: crate::effect::EffectSet::pure(),
             }
         }
         // A def a hook made on a module in the chain is that module's: the
@@ -6951,82 +7155,16 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                 // AFTER it has no slot, and the loop below would move it
                 // in front. Ledger that on the module's own def instead
                 // (see the end), and splice no misbound copy.
-                if method
-                    .params
-                    .iter()
-                    .skip_while(|p| !(p.rest && !p.keyword && !p.forwarding))
-                    .skip(1)
-                    .any(|p| !p.keyword && !p.rest && !p.forwarding && !p.from_kwrest && !p.from_keyword)
-                {
+                if rest_then_required(method) {
                     posts_spliced.insert((module.clone(), method.name.clone()));
                     continue;
-                }
-                let mut params = Row::closed();
-                let mut opt_params = Vec::new();
-                let mut kw_params = Vec::new();
-                let mut kwrest_param = None;
-                let mut rest_param = None;
-                let mut anonymous_formal = None;
-                for p in &method.params {
-                    if p.forwarding {
-                        anonymous_formal = Some(crate::dialect::AnonymousFormal::Forwarding);
-                        continue;
-                    }
-                    if p.keyword && p.rest && p.name.as_str().is_empty() {
-                        anonymous_formal = Some(crate::dialect::AnonymousFormal::KeywordRest);
-                        continue;
-                    }
-                    if p.rest && !p.keyword {
-                        rest_param = Some(p.name.clone());
-                        continue;
-                    }
-                    // A keyword stays a keyword: flattened to a
-                    // positional it no longer parses when its name is
-                    // reserved (`next: nil`) or when a required keyword
-                    // sits beside it, and `**rest` flattened to a
-                    // required positional breaks every call.
-                    // `**rest` arrives either as a keyword-rest or, when the
-                    // library ingest flattened it, as a positional marked
-                    // `from_kwrest`. Either way it is the keyword-rest, after
-                    // the keywords; as a positional it would land before them.
-                    if (p.keyword && p.rest) || p.from_kwrest {
-                        kwrest_param = Some(p.name.clone());
-                        continue;
-                    }
-                    // An optional keyword the library ingest flattened to
-                    // a positional (`from_keyword`, when no required
-                    // keyword or rest kept the group) is a keyword in the
-                    // source too: the includer's callers pass it by name.
-                    if p.keyword || p.from_keyword {
-                        kw_params.push((p.name.clone(), p.default.clone()));
-                        continue;
-                    }
-                    match &p.default {
-                        Some(d) => opt_params.push((p.name.clone(), d.clone())),
-                        None => {
-                            params.fields.insert(p.name.clone(), Ty::Untyped);
-                        }
-                    }
                 }
                 method_origins.push((method.name.clone(), module.clone()));
                 let is_action = matches!(method.visibility, crate::dialect::MethodVisibility::Public)
                     && routed.is_some_and(|names| names.contains(&method.name));
                 let into = if is_action { &mut actions } else { &mut methods };
                 into.push(ControllerBodyItem::Action {
-                    action: Action {
-                        name_span: method.name_span,
-                        name: method.name.clone(),
-                        params,
-                        opt_params,
-                        kw_params,
-                        kwrest_param,
-                        block_param: method.block_param.as_ref().map(|p| p.name.clone()),
-                        rest_param,
-                        anonymous_formal,
-                        body,
-                        renders: RenderTarget::Inferred,
-                        effects: crate::effect::EffectSet::pure(),
-                    },
+                    action: spliced_action(method, body),
                     leading_comments: Vec::new(),
                     leading_blank_line: false,
                 });
