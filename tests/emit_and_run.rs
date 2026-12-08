@@ -6873,9 +6873,9 @@ raise Labels.short_prefix unless Labels.short_prefix == "S-short" && Labels.long
 
 /// Since Ruby 3.2 a positional Struct also takes keywords, by member name,
 /// which the emitted positional constructor would bind to its first
-/// member: refused. A block defining its own `initialize` is not read as
-/// the class at all: its `super` reaches the Struct parent in Ruby, which
-/// the synthesized class does not have.
+/// member: refused. A block defining its own `initialize` decides what
+/// `new` takes: its `super` reaches the Struct parent, which the struct's
+/// base class stands for (`struct_block_splat_initialize.rs`).
 #[test]
 fn a_positional_struct_constant_refuses_keyword_construction() {
     let errors = emit_and_run::real_blog()
@@ -6905,13 +6905,17 @@ fn a_positional_struct_constant_refuses_keyword_construction() {
         .check_errors();
     assert!(!errors.iter().any(|e| e.contains("Struct keyword construction")), "{errors:?}");
 
-    let errors = emit_and_run::real_blog()
-        .write(
+    let own = || {
+        emit_and_run::real_blog().write(
             "app/services/phone_check.rb",
             "class PhoneCheck\n  Normalized = Struct.new(:number, :valid) do\n    def initialize(number:, valid:)\n      super(number, valid)\n    end\n  end\n\n  def self.call(raw)\n    Normalized.new(number: raw, valid: true)\n  end\nend\n",
         )
-        .check_errors();
-    assert!(!errors.is_empty(), "a Struct block with its own initialize checked clean");
+    };
+    let errors = own().check_errors();
+    assert!(errors.is_empty(), "{errors:?}");
+    own()
+        .run_ruby("n = PhoneCheck.call(\"555\")\nraise [n.number, n.valid].inspect unless [n.number, n.valid] == [\"555\", true]")
+        .assert_passes();
 }
 
 /// The same loop in a concern's `included do class << self … end` is the
@@ -23336,6 +23340,8 @@ mod json_held_values;
 mod concern_included_cattr;
 #[path = "emit_and_run/struct_block_definers.rs"]
 mod struct_block_definers;
+#[path = "emit_and_run/struct_block_splat_initialize.rs"]
+mod struct_block_splat_initialize;
 #[path = "emit_and_run/concern_class_methods_body_calls.rs"]
 mod concern_class_methods_body_calls;
 #[path = "emit_and_run/base_with_connection.rs"]
