@@ -15,7 +15,7 @@ pub fn app() -> emit_and_run::Overlay {
         )
         .write(
             "app/models/tally.rb",
-            "class Tally\n  include Enumerable\n\n  delegate :count, to: :@items\n\n  def initialize(items)\n    @items = items\n  end\n\n  def each\n    @items.each { |i| yield i }\n  end\n\n  def twos\n    count(2)\n  end\nend\n",
+            "class Tally\n  include Enumerable\n\n  delegate :count, to: :@items\n\n  def initialize(items)\n    @items = items\n  end\n\n  def each\n    @items.each { |i| yield i * 10 }\n  end\n\n  def twos\n    count(2)\n  end\nend\n",
         )
         .write(
             TEST,
