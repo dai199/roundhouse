@@ -120,6 +120,11 @@ fn a_reopened_rationals_own_round_answers_what_it_returns() {
         &[("lib/rational_round.rb", "class Rational\n  def round(n)\n    \"x\"\n  end\nend\n")],
     );
     assert!(found.len() == 1 && found[0].contains("recv_ty: Str"), "{found:?}");
+    let found = errors_with(
+        "class Thing < ApplicationRecord\n  def go\n    Rational.round(2).foo\n  end\nend\n",
+        &[("lib/rational_round.rb", "class Rational\n  def self.round(n)\n    \"x\"\n  end\nend\n")],
+    );
+    assert!(found.len() == 1 && found[0].contains("recv_ty: Str"), "class side: {found:?}");
 }
 
 #[test]

@@ -2351,7 +2351,8 @@ impl<'a> BodyTyper<'a> {
                 if id.0.as_str() == "BigDecimal" {
                     return bigdecimal_method(method, call_args).unwrap_or_else(unknown);
                 }
-                if id.0.as_str() == "Rational"
+                if instance_receiver
+                    && id.0.as_str() == "Rational"
                     && matches!(method.as_str(), "round" | "floor" | "ceil" | "truncate")
                     && !self.classes().get(id).is_some_and(|c| c.source_instance_methods.contains(method))
                 {
