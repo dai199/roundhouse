@@ -278,7 +278,7 @@ pub struct LowerControllerOptions<'a> {
     /// Whether to synthesize the full format-dispatch breadth.
     pub format_breadth: FormatBreadth,
     /// Per route helper, which positional segments are id-shaped —
-    /// `crate::lower::routes::helper_id_segments`. Empty (the default)
+    /// `crate::lower::routes::ruby_family_helper_id_segments`. Empty (the default)
     /// means the record→`.id` projection stays purely shape-directed,
     /// which is what it was before the table existed.
     pub route_id_segments: Option<&'a crate::det::HashMap<String, Vec<bool>>>,
@@ -3816,9 +3816,9 @@ fn lower_action_body(
     };
 
     // `location: @ivar` in render/head →
-    // `RouteHelpers.<x>_path(@x.id)`, matching the documented Rails
+    // `RouteHelpers.<x>_path(@x.id)` (`@x` whole for a model with its own `to_param`), matching the documented Rails
     // polymorphic location form without runtime class dispatch.
-    let with_response_location = rewrite_response_location_kwarg(&with_render);
+    let with_response_location = rewrite_response_location_kwarg(&with_render, route_id_segments);
     let with_response_location = inertia::encode_inertia_values(&with_response_location);
     let with_nested_params = self::params::rewrite_nested_lookups(
         &with_response_location, params_privs, params_specs,

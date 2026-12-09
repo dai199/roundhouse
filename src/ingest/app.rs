@@ -3819,6 +3819,8 @@ end
     super::acts_as_votable::expand_acts_as_votable(&mut app)?;
     // After the splice: `include Discard::Model` can arrive through a concern.
     super::discard::expand_discard_models(&mut app)?;
+    // After the splice (a concern's `included do` can write it), before a concern's own `to_param` is copied in.
+    super::to_param_macro::expand_to_param_macros(&mut app);
     // After the splice for the same reason; reads the initializers for an
     // `ActsAsTenant.configure` it does not model.
     {
