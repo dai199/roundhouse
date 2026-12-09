@@ -1178,3 +1178,7 @@ mod as_json_only_list;
 mod rescue_from_env_guard_app;
 #[path = "spinel_toolchain/rescue_from_env_guard.rs"]
 mod rescue_from_env_guard;
+#[path = "support/url_options_hash_local_app.rs"]
+mod url_options_hash_local_app;
+#[path = "spinel_toolchain/url_options_hash_local.rs"]
+mod url_options_hash_local;

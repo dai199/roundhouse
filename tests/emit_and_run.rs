@@ -23816,3 +23816,7 @@ mod as_json_only_list;
 mod rescue_from_env_guard_app;
 #[path = "emit_and_run/rescue_from_env_guard.rs"]
 mod rescue_from_env_guard;
+#[path = "support/url_options_hash_local_app.rs"]
+mod url_options_hash_local_app;
+#[path = "emit_and_run/url_options_hash_local.rs"]
+mod url_options_hash_local;
