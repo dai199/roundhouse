@@ -1519,6 +1519,13 @@ fn a_name_an_included_hook_rebinds_after_the_includers_aliases_is_the_hooks() {
     single_case(&[HOOK_ALIAS_LABELED], "  def other\n    \"own\"\n  end\n\n  alias label other\n  alias saved label\n\n  include HookAliasLabeled\n", "label", "real");
 }
 
+/// The same aliases with `alias saved label` after the `include`: the hook has
+/// rebound `label` by then, so `saved` is the hook's, `"real"` (#2425).
+#[test]
+fn an_alias_after_the_include_whose_hook_rebinds_the_name_takes_the_hooks() {
+    single_case(&[HOOK_ALIAS_LABELED], "  def other\n    \"own\"\n  end\n\n  alias label other\n\n  include HookAliasLabeled\n\n  alias saved label\n", "saved", "real");
+}
+
 /// The includer's own `value`, written between an earlier `include` that
 /// defines `value` too and the concern's: the includer's is found first,
 /// so `label` is `"own"` (#2425).
