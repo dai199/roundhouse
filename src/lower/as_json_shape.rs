@@ -93,10 +93,12 @@ pub fn as_json_pairs(body: &Expr) -> Result<Vec<JsonPair>, ShapeError> {
 /// A repeat involving a CONDITIONAL pair is declined rather than
 /// merged: which value survives then depends on which guards fire, and
 /// that is not a question this analysis can answer.
-fn dedupe_keys(pairs: Vec<JsonPair>) -> Result<Vec<JsonPair>, ShapeError> {
+pub(crate) fn dedupe_keys(pairs: Vec<JsonPair>) -> Result<Vec<JsonPair>, ShapeError> {
     let mut out: Vec<JsonPair> = Vec::new();
     for p in pairs {
-        match out.iter_mut().find(|q| q.key == p.key) {
+        // Not folded into an `only:` entry the caller may yet drop (no attribute of that name): the write would go
+        // with it. The caller dedupes again once it has filtered.
+        match out.iter_mut().find(|q| q.key == p.key && q.only == p.only) {
             None => out.push(p),
             Some(prev) => {
                 if prev.cond.is_some() || p.cond.is_some() {
@@ -268,10 +270,16 @@ fn pairs_from_entry_list_idiom(stmts: &[&Expr]) -> Result<Vec<JsonPair>, ShapeEr
     // An unguarded top-level `list.push(k: v)` (what `as_json_pairs_for_keyword_call` leaves of a guard the call's keys
     // decide) is one more entry, read as the literal's are.
     let mut pushed: Vec<usize> = Vec::new();
+    // Not a push after the walk: the hash holds only the entries the list had when `each` ran.
+    let walk_at = stmts
+        .iter()
+        .position(|s| matches!(&*s.node, ExprNode::Send { recv: Some(r), method, block: Some(_), .. } if method.as_str() == "each" && is_named_local(r, &list_var)))
+        .unwrap_or(stmts.len());
     for (i, stmt) in stmts.iter().enumerate() {
         if let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*stmt.node
             && method.as_str() == "push"
             && is_named_local(recv, &list_var)
+            && i < walk_at
         {
             for el in args {
                 if let Some(sym) = lit_sym(el) {
@@ -585,6 +593,11 @@ pub fn as_json_pairs_for_keyword_call(
     as_json_pairs(&body)
 }
 
+/// The writer's parameter for option `k`: not `k` itself, which the writer's own locals (its `io`) could shadow.
+pub(crate) fn option_param(k: &Symbol) -> Symbol {
+    Symbol::from(format!("option_{}", k.as_str()))
+}
+
 fn option_key(e: &Expr, opts: &Symbol) -> Option<Symbol> {
     let ExprNode::Send { recv: Some(r), method, args, .. } = &*e.node else { return None };
     if method.as_str() != "[]" || !is_named_local(r, opts) {
@@ -628,7 +641,7 @@ fn bind_option_reads(e: &mut Expr, opts: &Symbol, given: &[(Symbol, crate::ty::T
         match given.iter().find(|(g, _)| g == &k) {
             Some((_, ty)) => {
                 let span = e.span;
-                *e = Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: k });
+                *e = Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: option_param(&k) });
                 e.ty = Some(ty.clone());
             }
             None => *stray = true,

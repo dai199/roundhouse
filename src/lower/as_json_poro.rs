@@ -205,8 +205,12 @@ pub fn apply_as_json_synthesis(app: &mut App, registry: &HashMap<ClassId, ClassI
         let table = app.schema.tables.get(&model.table.0);
         for given in given_sets {
             let name = keyword_writer_name(given);
+            // Not two writers of one name: the keys' calls passing other types each keep the runtime encoder.
+            if given_sets.iter().filter(|g| keyword_writer_name(g) == name).count() > 1 {
+                continue;
+            }
             if let Ok(writer) = keyword_as_json_writer(&model.name, &method, table, registry, given, &written, &name) {
-                call_variants.insert((model.name.clone(), name));
+                call_variants.insert((model.name.clone(), typed_variant_key(&name, given)));
                 model.body.push(ModelBodyItem::Method { method: writer, leading_comments: Vec::new(), leading_blank_line: true });
             }
         }
@@ -871,8 +875,15 @@ fn collection_text_named(value: &Expr, id: &ClassId, name: &str) -> Expr {
 
 /// `as_json_<keys>_str`, the writer for an `as_json` called with those keys.
 fn keyword_writer_name(given: &[(Symbol, Ty)]) -> String {
-    let keys: Vec<&str> = given.iter().map(|(k, _)| k.as_str()).collect();
-    format!("as_json_{}_str", keys.join("_"))
+    // Not the keys joined alone: `[a_b]` and `[a, b]` would share a name.
+    let keys: Vec<String> = given.iter().map(|(k, _)| format!("{}{}", k.as_str().len(), k.as_str())).collect();
+    format!("as_json_with_{}_str", keys.join("_"))
+}
+
+/// The call-variant identity: the writer's name and the value types it was written for, since a writer encodes each
+/// value by its type and a call passing another type must not reach it.
+fn typed_variant_key(name: &str, given: &[(Symbol, Ty)]) -> String {
+    format!("{name}:{:?}", given.iter().map(|(_, t)| t).collect::<Vec<_>>())
 }
 
 /// `<record>.as_json(k: v, …)` with Symbol keys and non-nil values: the record's class and each key with its value's type.
@@ -889,8 +900,9 @@ fn keyword_as_json_call(value: &Expr) -> Option<(ClassId, Vec<(Symbol, Ty)>, Vec
     for (k, v) in entries {
         let ExprNode::Lit { value: Literal::Sym { value: key } } = &*k.node else { return None };
         let ty = v.ty.clone()?;
-        // Not a value that may be nil: the guards the keys decide read it for truth.
-        if ty.is_unknown() || matches!(&ty, Ty::Nil) || matches!(&ty, Ty::Union { variants } if variants.iter().any(|t| matches!(t, Ty::Nil))) {
+        // Not a value that may be nil or false: the guards the keys decide read it for truth.
+        let falsy = |t: &Ty| matches!(t, Ty::Nil | Ty::Bool);
+        if ty.is_unknown() || falsy(&ty) || matches!(&ty, Ty::Union { variants } if variants.iter().any(falsy)) {
             return None;
         }
         given.push((key.clone(), ty));
@@ -902,7 +914,7 @@ fn keyword_as_json_call(value: &Expr) -> Option<(ClassId, Vec<(Symbol, Ty)>, Vec
 fn keyword_call_writer(value: &Expr, call_variants: &HashSet<(ClassId, String)>) -> Option<Expr> {
     let (id, given, values, recv) = keyword_as_json_call(value)?;
     let name = keyword_writer_name(&given);
-    if !call_variants.contains(&(id, name.clone())) {
+    if !call_variants.contains(&(id, typed_variant_key(&name, &given))) {
         return None;
     }
     let mut call = writer_call_named(recv, &name);
@@ -930,7 +942,7 @@ fn keyword_as_json_sites(app: &App) -> HashMap<ClassId, Vec<Vec<(Symbol, Ty)>>> 
                         }
                         if let Some((id, given, _, _)) = keyword_as_json_call(v) {
                             let sets = out.entry(id).or_default();
-                            if !sets.iter().any(|g| keyword_writer_name(g) == keyword_writer_name(&given)) {
+                            if !sets.iter().any(|g| g == &given) {
                                 sets.push(given);
                             }
                         }
@@ -955,6 +967,7 @@ fn keyword_as_json_writer(
 ) -> Result<MethodDef, ShapeError> {
     let pairs = super::as_json_shape::as_json_pairs_for_keyword_call(&method.params, &method.body, given)?;
     let info = registry.get(owner).ok_or("the model has no analyzed class info")?;
+    let pairs = attribute_only_pairs(pairs, table, info)?;
     let mut out_pairs = Vec::new();
     let mut encodings = Vec::new();
     for pair in pairs {
@@ -975,7 +988,7 @@ fn keyword_as_json_writer(
     let params = given
         .iter()
         .map(|(k, _)| Param {
-            name: k.clone(),
+            name: super::as_json_shape::option_param(k),
             default: None,
             keyword: false,
             rest: false,
@@ -985,6 +998,22 @@ fn keyword_as_json_writer(
         })
         .collect();
     super::as_json_writer::typed_writer_method_named(owner, name, params, &out_pairs, &encodings)
+}
+
+/// Rails' `serializable_hash(only:)` is `only & attribute_names`: a name no column or `attribute` has (lobsters' `Tag`
+/// lists `permit_by_new_user`) is not a key. Duplicates fold once that is settled, so a later write of such a name stands.
+fn attribute_only_pairs(
+    pairs: Vec<JsonPair>,
+    table: Option<&crate::schema::Table>,
+    info: &ClassInfo,
+) -> Result<Vec<JsonPair>, ShapeError> {
+    let is_column = |name: &Symbol| table.is_some_and(|t| t.columns.iter().any(|c| &c.name == name));
+    let kept: Vec<JsonPair> = pairs
+        .into_iter()
+        .filter(|p| !p.only || is_column(&p.key) || info.attributes.fields.contains_key(&p.key))
+        .map(|p| JsonPair { only: false, ..p })
+        .collect();
+    super::as_json_shape::dedupe_keys(kept)
 }
 
 /// How one pair of a model's own `as_json` is written, from the schema or the analyzed type.
@@ -1028,13 +1057,7 @@ fn declared_as_json_writer(
 ) -> Result<MethodDef, ShapeError> {
     let pairs = as_json_pairs_for_no_arg_call(&method.params, &method.body)?;
     let info = registry.get(owner).ok_or("the model has no analyzed class info")?;
-    // Rails' `serializable_hash(only:)` is `only & attribute_names`: a name no column or `attribute` has (lobsters'
-    // `Tag` lists `permit_by_new_user`) is not a key.
-    let is_column = |name: &Symbol| table.is_some_and(|t| t.columns.iter().any(|c| &c.name == name));
-    let pairs: Vec<JsonPair> = pairs
-        .into_iter()
-        .filter(|p| !p.only || is_column(&p.key) || info.attributes.fields.contains_key(&p.key))
-        .collect();
+    let pairs = attribute_only_pairs(pairs, table, info)?;
     let encodings = pairs
         .iter()
         .map(|pair| pair_encoding(pair, table, info))

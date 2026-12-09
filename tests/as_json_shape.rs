@@ -394,3 +394,66 @@ fn a_key_listed_twice_collapses_the_way_the_hash_would() {
     let pairs = as_json_pairs(&as_json_body(&app, "Story")).expect("recognized");
     assert_eq!(keys(&pairs), ["short_id", "score", "flags"]);
 }
+
+// ── specializing to the keys a call passes ─────────────────────────
+
+use roundhouse::lower::as_json_shape::as_json_pairs_for_keyword_call;
+
+#[test]
+fn a_keyword_call_takes_the_push_its_key_decides_and_reads_the_option_as_a_parameter() {
+    let app = story_app();
+    let (params, body) = as_json_method(&app, "Story");
+    let given = [(roundhouse::ident::Symbol::from("with_comments"), roundhouse::ty::Ty::Str)];
+    let pairs = as_json_pairs_for_keyword_call(&params, &body, &given).expect("specialized");
+    assert_eq!(keys(&pairs), ["short_id", "title", "comment_count", "comments"]);
+    match &find(&pairs, "comments").value {
+        PairValue::Computed(e) => assert!(
+            matches!(&*e.node, roundhouse::expr::ExprNode::Var { name, .. } if name.as_str() == "option_with_comments"),
+            "{e:?}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    // A call that passes no `with_comments` drops the push, as the bare call does.
+    let other = [(roundhouse::ident::Symbol::from("unrelated"), roundhouse::ty::Ty::Str)];
+    let pairs = as_json_pairs_for_keyword_call(&params, &body, &other).expect("specialized");
+    assert_eq!(keys(&pairs), ["short_id", "title", "comment_count"]);
+}
+
+#[test]
+fn a_push_after_the_walk_is_not_an_entry() {
+    let app = app_from(vec![(
+        "app/models/story.rb",
+        "class Story < ApplicationRecord\n\
+         \x20 def as_json(options = {})\n\
+         \x20   h = [ :short_id ]\n\
+         \x20   js = {}\n\
+         \x20   h.each do |k|\n\
+         \x20     js[k] = self.send(k)\n\
+         \x20   end\n\
+         \x20   h.push(:title)\n\
+         \x20   js\n\
+         \x20 end\n\
+         end\n",
+    )]);
+    let (params, body) = as_json_method(&app, "Story");
+    let given = [(roundhouse::ident::Symbol::from("x"), roundhouse::ty::Ty::Str)];
+    assert!(as_json_pairs_for_keyword_call(&params, &body, &given).is_err());
+}
+
+#[test]
+fn an_only_entry_and_a_later_write_of_its_name_stay_apart_until_the_attributes_are_known() {
+    let app = app_from(vec![(
+        "app/models/thing.rb",
+        "class Thing < ApplicationRecord\n\
+         \x20 def as_json\n\
+         \x20   attrs = [:title, :missing]\n\
+         \x20   h = super(only: attrs)\n\
+         \x20   h[:missing] = 1\n\
+         \x20   h\n\
+         \x20 end\n\
+         end\n",
+    )]);
+    let pairs = as_json_pairs(&as_json_body(&app, "Thing")).expect("pairs");
+    let missing: Vec<bool> = pairs.iter().filter(|p| p.key.as_str() == "missing").map(|p| p.only).collect();
+    assert_eq!(missing, [true, false]);
+}

@@ -6943,23 +6943,30 @@ fn url_for_options_of(stem: &str, mut args: Vec<Expr>, owner: Option<Expr>) -> E
         path_call.ty = Some(crate::ty::Ty::Str);
     }
     let mut options = synth(ExprNode::Send { recv: owner, method: Symbol::from("default_url_options"), args: vec![], block: None, parenthesized: false });
-    if !taken.is_empty() {
-        // Not a nil over the class's own: a value read off a Hash (`options[:host]`) is nil where it has none, and
-        // Rails' `url_for` then keeps `default_url_options`'.
-        let given = synth(ExprNode::Send {
-            recv: Some(synth(ExprNode::Hash { entries: taken, kwargs: false })),
+    // A value read off a Hash (`options[:host]`) is nil where the Hash has none, and Rails' `url_for` then keeps
+    // `default_url_options`'; a nil written at the call (`port: nil`) clears the default, so only the reads compact.
+    let read_off = |v: &Expr| matches!(&*v.node, ExprNode::Send { recv: Some(_), method, args, .. }
+        if method.as_str() == "[]" && matches!(args.as_slice(), [k] if matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } })));
+    let (read, written): (Vec<(Expr, Expr)>, Vec<(Expr, Expr)>) = taken.into_iter().partition(|(_, v)| read_off(v));
+    let merge = |options: Expr, given: Expr| synth(ExprNode::Send {
+        recv: Some(options),
+        method: Symbol::from("merge"),
+        args: vec![given],
+        block: None,
+        parenthesized: true,
+    });
+    if !written.is_empty() {
+        options = merge(options, synth(ExprNode::Hash { entries: written, kwargs: false }));
+    }
+    if !read.is_empty() {
+        let compacted = synth(ExprNode::Send {
+            recv: Some(synth(ExprNode::Hash { entries: read, kwargs: false })),
             method: Symbol::from("compact"),
             args: vec![],
             block: None,
             parenthesized: false,
         });
-        options = synth(ExprNode::Send {
-            recv: Some(options),
-            method: Symbol::from("merge"),
-            args: vec![given],
-            block: None,
-            parenthesized: true,
-        });
+        options = merge(options, compacted);
     }
     let mut call = synth(ExprNode::Send {
         recv: Some(synth(ExprNode::Const { path: vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")] })),
