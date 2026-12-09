@@ -2351,7 +2351,10 @@ impl<'a> BodyTyper<'a> {
                 if id.0.as_str() == "BigDecimal" {
                     return bigdecimal_method(method, call_args).unwrap_or_else(unknown);
                 }
-                if id.0.as_str() == "Rational" && matches!(method.as_str(), "round" | "floor" | "ceil" | "truncate") {
+                if id.0.as_str() == "Rational"
+                    && matches!(method.as_str(), "round" | "floor" | "ceil" | "truncate")
+                    && !self.classes().get(id).is_some_and(|c| c.source_instance_methods.contains(method))
+                {
                     return digits_rounding(call_args, Ty::Class { id: id.clone(), args: vec![].into() });
                 }
                 // OpenStruct answers any name it does not define through

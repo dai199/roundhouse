@@ -12,7 +12,11 @@
 use roundhouse::analyze::{diagnose, Analyzer, DiagnosticKind};
 
 fn errors(model: &str) -> Vec<String> {
-    let tree: std::collections::HashMap<std::path::PathBuf, Vec<u8>> = [
+    errors_with(model, &[])
+}
+
+fn errors_with(model: &str, extra: &[(&str, &str)]) -> Vec<String> {
+    let mut tree: std::collections::HashMap<std::path::PathBuf, Vec<u8>> = [
         (
             "app/models/application_record.rb",
             "class ApplicationRecord < ActiveRecord::Base\nend\n",
@@ -26,6 +30,7 @@ fn errors(model: &str) -> Vec<String> {
     .iter()
     .map(|(p, c)| (std::path::PathBuf::from(p), c.as_bytes().to_vec()))
     .collect();
+    tree.extend(extra.iter().map(|(p, c)| (std::path::PathBuf::from(p), c.as_bytes().to_vec())));
     let mut app = roundhouse::ingest::ingest_app_from_tree(tree).expect("ingest tree");
     Analyzer::new(&app).analyze(&mut app);
     diagnose(&app)
@@ -110,10 +115,11 @@ fn a_rationals_digit_count_picks_its_class_like_cruby() {
 
 #[test]
 fn a_reopened_rationals_own_round_answers_what_it_returns() {
-    let found = errors(
-        "class Rational\n  def round(n)\n    \"x\"\n  end\nend\n\nclass Thing < ApplicationRecord\n  def go\n    DateTime.parse(\"2026-01-01\").sec_fraction.round(2).upcase\n  end\nend\n",
+    let found = errors_with(
+        "class Thing < ApplicationRecord\n  def go\n    DateTime.parse(\"2026-01-01\").sec_fraction.round(2).foo\n  end\nend\n",
+        &[("lib/rational_round.rb", "class Rational\n  def round(n)\n    \"x\"\n  end\nend\n")],
     );
-    assert!(found.is_empty(), "{found:?}");
+    assert!(found.len() == 1 && found[0].contains("recv_ty: Str"), "{found:?}");
 }
 
 #[test]
