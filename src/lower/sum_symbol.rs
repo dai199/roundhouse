@@ -89,6 +89,7 @@ pub(crate) fn rewrite_node(expr: &mut Expr) {
         ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
             params: vec![record],
             block_param: None,
+            block_locals: Vec::new(),
             body: read,
             block_style: crate::expr::BlockStyle::Brace,
         },

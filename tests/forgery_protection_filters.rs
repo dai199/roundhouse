@@ -159,10 +159,8 @@ fn an_api_controller_is_not_protected() {
 }
 
 #[test]
-fn bare_protect_from_forgery_still_registers_the_check() {
-    // Rails' bare `protect_from_forgery` is `with: :null_session`. This
-    // runtime has one handler (422), so the callback still lands. Residual:
-    // the request is not run with an empty session.
+fn bare_protect_from_forgery_runs_the_action_on_a_null_session() {
+    // Rails' bare `protect_from_forgery` is `with: :null_session`: a request that fails the check still runs.
     let files = emit(vec![
         (
             "app/controllers/application_controller.rb",
@@ -175,7 +173,54 @@ fn bare_protect_from_forgery_still_registers_the_check() {
         ("config/routes.rb", "Rails.application.routes.draw do\n  resources :rooms, only: [:create]\nend\n"),
     ]);
     let rooms = get(&files, "rooms_controller.rb");
-    assert!(rooms.contains("verify_authenticity_token"), "{rooms}");
+    assert!(rooms.contains("verify_authenticity_token_or_null_session"), "{rooms}");
+    assert!(!rooms.contains("verify_authenticity_token\n"), "{rooms}");
+}
+
+#[test]
+fn the_last_declared_strategy_picks_the_handler() {
+    // `forgery_protection_strategy` is a class attribute: a child's `with:` replaces its parent's for the one callback.
+    let files = emit(vec![
+        (
+            "app/controllers/application_controller.rb",
+            "class ApplicationController < ActionController::Base\n  protect_from_forgery with: :exception\nend\n",
+        ),
+        (
+            "app/controllers/rooms_controller.rb",
+            "class RoomsController < ApplicationController\n  protect_from_forgery with: :reset_session\n\n  def create\n  end\nend\n",
+        ),
+        (
+            "app/controllers/notes_controller.rb",
+            "class NotesController < ApplicationController\n  def create\n  end\nend\n",
+        ),
+        (
+            "config/routes.rb",
+            "Rails.application.routes.draw do\n  resources :rooms, only: [:create]\n  resources :notes, only: [:create]\nend\n",
+        ),
+    ]);
+    let rooms = get(&files, "rooms_controller.rb");
+    assert!(rooms.contains("verify_authenticity_token_or_reset_session"), "{rooms}");
+    assert_eq!(rooms.matches("verify_authenticity_token").count(), 1, "{rooms}");
+    let notes = get(&files, "notes_controller.rb");
+    assert!(notes.contains("verify_authenticity_token") && !notes.contains("_or_"), "{notes}");
+}
+
+#[test]
+fn a_redeclared_forgery_check_leaves_an_apps_like_named_callback_alone() {
+    let files = emit(vec![
+        (
+            "app/controllers/application_controller.rb",
+            "class ApplicationController < ActionController::Base\n  prepend_before_action :verify_authenticity_token_for_api\n  protect_from_forgery with: :exception\n\n  private\n\n  def verify_authenticity_token_for_api\n  end\nend\n",
+        ),
+        (
+            "app/controllers/rooms_controller.rb",
+            "class RoomsController < ApplicationController\n  protect_from_forgery with: :reset_session\n\n  def create\n  end\nend\n",
+        ),
+        ("config/routes.rb", "Rails.application.routes.draw do\n  resources :rooms, only: [:create]\nend\n"),
+    ]);
+    let rooms = get(&files, "rooms_controller.rb");
+    assert!(rooms.contains("verify_authenticity_token_for_api"), "{rooms}");
+    assert_eq!(rooms.matches("verify_authenticity_token_or_reset_session").count(), 1, "{rooms}");
 }
 
 /// A forgery declaration the filter parse does not model — `prepend:

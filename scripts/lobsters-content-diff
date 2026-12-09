@@ -329,8 +329,12 @@ RULES = [
     why: "\"stop accepting comments in N minutes\" ticks between the two replays" },
   { name: "timestamp-value", kind: :mask,
     why: "title=/datetime= instants differ by the gap between replays — digits are masked, the FORMAT is not" },
+  { name: "csp-nonce", kind: :mask,
+    why: "the Content-Security-Policy nonce is drawn fresh for every response: each distinct value is numbered in page order, so a tag carrying another nonce than the page's still differs" },
   { name: "totp-secret", kind: :mask,
     why: "a 2FA enrolment draws a fresh random secret: the otpauth URI's secret= and the QR code drawn from it are masked, the page around them is not" },
+  { name: "profiler-ids", kind: :mask,
+    why: "the mini-profiler panel names each request's profile by a random id: data-current-id and data-ids are masked, the panel's other attributes are not" },
   { name: "mini-profiler", kind: :known,
     why: "the Spinel tree's rack-mini-profiler package injects its panel tag for a moderator; the CRuby tree loads the gem without its middleware" },
   { name: "asset-prefix", kind: :known,
@@ -403,6 +407,9 @@ end
 def normalize!(toks, counts, fold_known, fold_profiler = false)
   fold_totp_qr!(toks, counts)
   fold_mini_profiler!(toks, counts) if fold_known && fold_profiler
+  # Numbered per page, not one shared mask: a script whose nonce is not the page's must still read as a difference.
+  nonces = {}
+  nonce = ->(v) { "«nonce#{nonces[v] ||= nonces.size + 1}»" }
   toks.each do |t|
     case t.kind
     when :text
@@ -426,6 +433,14 @@ def normalize!(toks, counts, fold_known, fold_profiler = false)
         when "content"
           if name_attr == "csrf-token"
             pair[1] = "«csrf»"; counts["csrf-token"] += 1
+          elsif name_attr == "csp-nonce"
+            pair[1] = nonce.(v); counts["csp-nonce"] += 1
+          end
+        when "nonce"
+          pair[1] = nonce.(v); counts["csp-nonce"] += 1
+        when "data-current-id", "data-ids"
+          if t.name == "script" && t.attrs.assoc("id")&.last == "mini-profiler"
+            pair[1] = "«profile»"; counts["profiler-ids"] += 1
           end
         when "value"
           if name_attr == "authenticity_token"

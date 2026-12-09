@@ -2,8 +2,11 @@
 //! target's `Time` answers — `Time.current`, `httpdate`, and `to_fs`.
 //!
 //! Plain Ruby has no `Time.current` — the Rails-ism is as undefined on
-//! the CRuby tree as under spinel AOT, just lazily so — and the corpus
-//! apps run UTC, where the two are second-for-second equivalent.
+//! the CRuby tree as under spinel AOT, just lazily so. Rails answers it
+//! as `Time.zone.now`, so the Ruby family and Spinel, whose runtime
+//! carries the app's zone and the test clock, ground it to
+//! `ActiveSupport.now`; every other target to `Time.now.utc`, which is
+//! the same only for an app that runs UTC.
 //! Grounding it here keeps `Time` un-reopened (built-in reopening in
 //! the shared runtime is off-limits) and lands on vocabulary every
 //! emitter already speaks: all target families handle `Time.now` and a
@@ -76,7 +79,7 @@ pub(crate) type TimeFormats = BTreeMap<Symbol, crate::app::TimeFormat>;
 /// hook owns (models, library classes, controllers, seeds — not views).
 pub fn apply_time_current_lowering(app: &mut App) {
     let formats = std::mem::take(&mut app.time_formats);
-    super::for_each_hook_body(app, &mut |body| rewrite_time_current(body, &formats));
+    super::for_each_hook_body(app, &mut |body| rewrite_time_current(body, &formats, false));
     // TEST BODIES TOO, for the reason the `to_fs` note above gives: it
     // is a hole we opened ourselves, and a test body reaches it the
     // same way an app body does — campfire's
@@ -86,7 +89,7 @@ pub fn apply_time_current_lowering(app: &mut App) {
     // Both halves of this pass expand into vocabulary every target
     // already speaks (`Time.now.utc`, `strftime`), so nothing here
     // leans on a CRuby overlay the strict-target test lanes lack.
-    super::for_each_test_body(app, &mut |body| rewrite_time_current(body, &formats));
+    super::for_each_test_body(app, &mut |body| rewrite_time_current(body, &formats, false));
     app.time_formats = formats;
 }
 
@@ -95,14 +98,15 @@ pub fn apply_time_current_lowering(app: &mut App) {
 /// the synthesized `now` send takes the site's own type (`Time.now` and
 /// `Time.current` type identically), and the outer expr keeps its type.
 /// Also the implementation behind the ruby emitter's view-pipeline copy.
-pub(crate) fn rewrite_time_current(expr: &mut Expr, formats: &TimeFormats) {
+/// `zoned`: the target's runtime has `ActiveSupport.now` (the Ruby family and Spinel).
+pub(crate) fn rewrite_time_current(expr: &mut Expr, formats: &TimeFormats, zoned: bool) {
     expr.node
-        .for_each_child_mut(&mut |c| rewrite_time_current(c, formats));
-    rewrite_node(expr, formats);
+        .for_each_child_mut(&mut |c| rewrite_time_current(c, formats, zoned));
+    rewrite_node(expr, formats, zoned);
 }
 
-pub(crate) fn rewrite_node(expr: &mut Expr, formats: &TimeFormats) {
-    rewrite_node_inner(expr, formats);
+pub(crate) fn rewrite_node(expr: &mut Expr, formats: &TimeFormats, zoned: bool) {
+    rewrite_node_inner(expr, formats, zoned);
     // `Time.current` and `to_fs(:iso8601)` just became `Time.now.utc` and
     // zero-arg `iso8601`. Crystal's spelling is applied here so every
     // caller of this function (hooks, tests, route helpers, view classes)
@@ -110,7 +114,7 @@ pub(crate) fn rewrite_node(expr: &mut Expr, formats: &TimeFormats) {
     super::time_calendar::ground_crystal_time_bridge(expr);
 }
 
-fn rewrite_node_inner(expr: &mut Expr, formats: &TimeFormats) {
+fn rewrite_node_inner(expr: &mut Expr, formats: &TimeFormats, zoned: bool) {
     let is_target = matches!(
         &*expr.node,
         ExprNode::Send { recv: Some(r), method, args, block: None, .. }
@@ -119,6 +123,14 @@ fn rewrite_node_inner(expr: &mut Expr, formats: &TimeFormats) {
                 && matches!(&*r.node,
                     ExprNode::Const { path } if path.len() == 1 && path[0].as_str() == "Time")
     );
+    // Rails' `Time.current` is `Time.zone.now`: the app's `config.time_zone`, and the clock `travel_to` moves.
+    if is_target && zoned {
+        let mut recv = Expr::new(expr.span, ExprNode::Const { path: vec![Symbol::from("ActiveSupport")] });
+        recv.ty = Some(Ty::Class { id: crate::ident::ClassId(Symbol::from("ActiveSupport")), args: vec![].into() });
+        *expr.node = ExprNode::Send { recv: Some(recv), method: Symbol::from("now"), args: vec![], block: None, parenthesized: false };
+        expr.ty = Some(Ty::Time);
+        return;
+    }
     if is_target {
         let span = expr.span;
         let node = std::mem::replace(&mut *expr.node, ExprNode::Seq { exprs: vec![] });
@@ -150,11 +162,9 @@ fn rewrite_node_inner(expr: &mut Expr, formats: &TimeFormats) {
     // Shape-directed on the zero-arg name; `httpdate` is
     // Time-specific vocabulary.
     //
-    // `t.rfc822` / `t.rfc2822` the same way. On Rails' app times (a
-    // TimeWithZone) it is `to_fs(:rfc822)` —
-    // `"%a, %d %b %Y %H:%M:%S %z"` in the app's zone, which is UTC for
-    // the corpus (the premise `Time.current` above rests on), so
-    // `+0000`. lobsters stamps every RSS item's `pubDate` this way.
+    // `t.rfc822` / `t.rfc2822` the same way, without the `getutc`: on Rails' app times (a TimeWithZone) it is
+    // `to_fs(:rfc822)`, `"%a, %d %b %Y %H:%M:%S %z"` in the app's zone, and the runtime presents a record's time in
+    // that zone already. lobsters (Central Time) stamps every RSS item's `pubDate` this way.
     let format = match &*expr.node {
         ExprNode::Send { recv: Some(_), method, args, block: None, .. } if args.is_empty() => {
             match method.as_str() {
@@ -168,7 +178,11 @@ fn rewrite_node_inner(expr: &mut Expr, formats: &TimeFormats) {
     if let Some(format) = format {
         let span = expr.span;
         let node = std::mem::replace(&mut *expr.node, ExprNode::Seq { exprs: vec![] });
-        let ExprNode::Send { recv: Some(t), .. } = node else { unreachable!() };
+        let ExprNode::Send { recv: Some(t), method, .. } = node else { unreachable!() };
+        if method.as_str() != "httpdate" {
+            *expr.node = strftime_call(t, format, span);
+            return;
+        }
         // Built after analysis, so typed here: `getutc` answers a Time
         // for any time the receiver is, and stays gradual on an untyped
         // receiver (`1.hour.from_now`). Untyped, it read to the

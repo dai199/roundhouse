@@ -1098,7 +1098,7 @@ impl<'a> Eval<'a> {
                             lambda.span = Span { file: crate::span::FileId(0), start: u32::MAX - self.tick as u32, end: u32::MAX - self.tick as u32 + 1 };
                             let span = Span::synthetic();
                             let inner: Vec<Expr> = level.drain(start..).collect();
-                            let body = Expr::new(span, ExprNode::Lambda { params: Vec::new(), rest_param: None, extra_params: Vec::new(), block_param: None, body: Expr::new(span, ExprNode::Seq { exprs: inner }), block_style: crate::expr::BlockStyle::Do });
+                            let body = Expr::new(span, ExprNode::Lambda { params: Vec::new(), rest_param: None, extra_params: Vec::new(), block_param: None, block_locals: Vec::new(), body: Expr::new(span, ExprNode::Seq { exprs: inner }), block_style: crate::expr::BlockStyle::Do });
                             level.push(Expr::new(span, ExprNode::Send { recv: None, method: Symbol::from("constraints"), args: vec![lambda], block: Some(body), parenthesized: true }));
                         }
                         Ok(answer)
@@ -1906,6 +1906,7 @@ impl<'a> Eval<'a> {
                     rest_param: None,
                     extra_params: Vec::new(),
                     block_param: None,
+                    block_locals: Vec::new(),
                     body: Expr::new(span, ExprNode::Seq { exprs: inner }),
                     block_style: crate::expr::BlockStyle::Do,
                 }))
@@ -1958,6 +1959,7 @@ impl<'a> Eval<'a> {
                         rest_param: None,
                         extra_params: Vec::new(),
                         block_param: None,
+                        block_locals: Vec::new(),
                         body: Expr::new(span, ExprNode::Seq { exprs: vec![call] }),
                         block_style: crate::expr::BlockStyle::Do,
                     })),
@@ -1972,6 +1974,7 @@ impl<'a> Eval<'a> {
                         rest_param: None,
                         extra_params: Vec::new(),
                         block_param: None,
+                        block_locals: Vec::new(),
                         body: Expr::new(span, ExprNode::Seq { exprs: vec![call] }),
                         block_style: crate::expr::BlockStyle::Do,
                     })),
@@ -3110,6 +3113,7 @@ fn to_expr(v: &Val, span: Span) -> Res<Expr> {
                 rest_param: None,
                 extra_params: Vec::new(),
                 block_param: None,
+                block_locals: Vec::new(),
                 body,
                 block_style: Default::default(),
             })

@@ -17,6 +17,64 @@ fn a_gem_class_reopened_for_a_constant_and_an_include_answers_all_three() {
     contract::listed(contract::extras_app()).run_ruby(contract::EXTRAS_ASSERTIONS).assert_passes();
 }
 
+/// A reopen at the gem class's autoload path is a file Rails never loads:
+/// the class keeps the gem's methods and gains none of the file's.
+#[test]
+fn a_reopen_at_the_gem_classs_autoload_path_leaves_the_gems_class() {
+    contract::listed(contract::models_app()).run_ruby(contract::MODELS_ASSERTIONS).assert_passes();
+}
+
+/// A boot file that requires the reopen by path loads it, autoload path or not.
+#[test]
+fn a_reopen_at_the_gem_classs_autoload_path_an_initializer_requires_is_loaded() {
+    contract::listed(contract::required_models_app()).run_ruby(contract::REQUIRED_MODELS_ASSERTIONS).assert_passes();
+}
+
+/// `Rails.root.join("app", "models", "shelf", "box")` names the same file.
+#[test]
+fn a_reopen_at_the_gem_classs_autoload_path_required_by_joined_parts_is_loaded() {
+    contract::listed(contract::split_required_models_app()).run_ruby(contract::REQUIRED_MODELS_ASSERTIONS).assert_passes();
+}
+
+/// A file the boot loads through another file's `require_relative` is loaded too.
+#[test]
+fn a_reopen_at_the_gem_classs_autoload_path_required_through_a_lib_file_is_loaded() {
+    contract::listed(contract::chain_required_models_app()).run_ruby(contract::REQUIRED_MODELS_ASSERTIONS).assert_passes();
+}
+
+/// A require in a comment loads nothing.
+#[test]
+fn a_reopen_at_the_gem_classs_autoload_path_required_only_in_a_comment_leaves_the_gems_class() {
+    contract::listed(contract::commented_required_models_app()).run_ruby(contract::MODELS_ASSERTIONS).assert_passes();
+}
+
+/// A constant the gem assigns is defined as one it declares is.
+#[test]
+fn a_reopen_at_the_autoload_path_of_a_constant_the_gem_assigns_leaves_the_gems_class() {
+    contract::listed(contract::assigned_models_app()).run_ruby(contract::MODELS_ASSERTIONS).assert_passes();
+}
+
+/// The path is camelized with the app's acronyms, as Zeitwerk does.
+#[test]
+fn a_reopen_at_an_acronym_autoload_path_leaves_the_gems_class() {
+    contract::listed(contract::acronym_models_app()).run_ruby(contract::ACRONYM_MODELS_ASSERTIONS).assert_passes();
+}
+
+/// A gem file that nothing requires defines nothing, so Rails loads the
+/// app's file at that path. The gem's file isn't one roundhouse reads
+/// either: a source gem is the files its requires reach.
+#[test]
+fn a_reopen_at_the_autoload_path_of_a_gem_class_in_an_unrequired_file_is_loaded() {
+    contract::listed(contract::unrequired_gem_box_models_app()).run_ruby(contract::APP_FILE_MODELS_ASSERTIONS).assert_passes();
+}
+
+/// Nor does a gem file the gem autoloads by feature name: Zeitwerk sets
+/// its own autoload over that one, from the app's file.
+#[test]
+fn a_reopen_at_the_autoload_path_of_a_gem_class_autoloaded_by_feature_is_loaded() {
+    contract::listed(contract::feature_autoloaded_gem_box_models_app()).run_ruby(contract::AUTOLOADED_MODELS_ASSERTIONS).assert_passes();
+}
+
 /// The emitted `Shelf::Box`: one file holding each opening in load order.
 fn shelf_box(app: super::emit_and_run::Overlay) -> String {
     let (emitted, _errors) = app.emit(BuildTarget::Spinel);
@@ -100,6 +158,118 @@ fn the_spinel_emit_keeps_a_gem_class_class_evaled_in_an_initializer() {
     assert!(kind < local && gem_label < app_label, "{source}");
     let warned = unconsumed(contract::class_eval_app());
     assert!(!warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+}
+
+/// The messages of the `unconsumed_initializer` warnings `app`'s ingest reports.
+fn unconsumed_initializers(app: super::emit_and_run::Overlay) -> Vec<String> {
+    app.ingest_diagnostics()
+        .into_iter()
+        .filter(|d| matches!(d.kind, roundhouse::diagnostic::DiagnosticKind::UnconsumedInitializer { .. }))
+        .map(|d| d.message)
+        .collect()
+}
+
+/// The `class_eval` form inside `to_prepare` (#2498), run on the Ruby
+/// family with the gem listed.
+#[test]
+fn a_gem_class_class_evaled_in_to_prepare_answers_the_gems_methods_and_the_apps() {
+    contract::listed(contract::to_prepare_class_eval_app()).run_ruby(contract::LOCAL_ASSERTIONS).assert_passes();
+}
+
+/// On Spinel the block inside `to_prepare` is kept as the top-level one
+/// is: one more opening, after the gem's, and no longer reported.
+#[test]
+fn the_spinel_emit_keeps_a_gem_class_class_evaled_in_to_prepare() {
+    let source = shelf_box(contract::to_prepare_class_eval_app());
+    let at = |needle: &str| source.find(needle).unwrap_or_else(|| panic!("{needle:?} in\n{source}"));
+    let (kind, local) = (at("def self.kind"), at("def self.local_tag"));
+    assert!(kind < local && at("\"shelf box\"") < at("\"app box\""), "{source}");
+    let warned = unconsumed_initializers(contract::to_prepare_class_eval_app());
+    assert!(!warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+}
+
+/// Each `class_eval` in one `to_prepare` block is kept; a statement
+/// beside them that nothing reads is still reported.
+#[test]
+fn the_spinel_emit_keeps_every_class_eval_in_a_to_prepare_block() {
+    let source = shelf_box(contract::to_prepare_two_class_evals_app());
+    let at = |needle: &str| source.find(needle).unwrap_or_else(|| panic!("{needle:?} in\n{source}"));
+    assert!(at("def self.kind") < at("def self.local_tag") && at("\"shelf box\"") < at("\"app box\""), "{source}");
+    let warned = unconsumed_initializers(contract::to_prepare_two_class_evals_app());
+    assert!(!warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+    assert!(warned.iter().any(|m| m.contains("Shelf::Box.kind")), "{warned:#?}");
+    contract::listed(contract::to_prepare_two_class_evals_app()).run_ruby(contract::LOCAL_ASSERTIONS).assert_passes();
+}
+
+/// A `to_prepare` block runs after every initializer, so its `label`
+/// stands over a top-level reopen in an initializer that sorts after it.
+#[test]
+fn a_class_eval_in_to_prepare_stands_over_a_later_initializers_reopen() {
+    let source = shelf_box(contract::to_prepare_class_eval_before_later_reopen_app());
+    let at = |needle: &str| source.find(needle).unwrap_or_else(|| panic!("{needle:?} in\n{source}"));
+    assert!(at("\"later\"") < at("\"app box\""), "{source}");
+    contract::listed(contract::to_prepare_class_eval_before_later_reopen_app())
+        .run_ruby(contract::LOCAL_ASSERTIONS)
+        .assert_passes();
+}
+
+/// A `to_prepare` callback with an `if:` and a `to_run` block are not
+/// known to run, so their `class_eval` is not kept and stays reported.
+#[test]
+fn a_class_eval_in_a_conditional_to_prepare_or_a_to_run_is_left_reported() {
+    for app in [contract::conditional_to_prepare_class_eval_app, contract::to_run_class_eval_app] {
+        let source = shelf_box(app());
+        assert!(!source.contains("local_tag") && !source.contains("\"app box\""), "{source}");
+        let warned = unconsumed_initializers(app());
+        assert!(warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+    }
+}
+
+/// A `to_prepare` block with a statement that may leave it before its
+/// `class_eval` (`next`, a conditional `raise`) is left as a whole.
+#[test]
+fn a_class_eval_after_a_control_transfer_in_to_prepare_is_left_reported() {
+    for (source, warned) in contract::to_prepare_control_transfer_class_eval_apps()
+        .into_iter()
+        .zip(contract::to_prepare_control_transfer_class_eval_apps())
+        .map(|(a, b)| (shelf_box(a), unconsumed_initializers(b)))
+    {
+        assert!(!source.contains("local_tag") && !source.contains("\"app box\""), "{source}");
+        assert!(warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+    }
+}
+
+/// A `return` inside a lambda the block builds leaves only the lambda,
+/// so the block's `class_eval` is still kept.
+#[test]
+fn a_class_eval_beside_a_returning_lambda_in_to_prepare_is_kept() {
+    let source = shelf_box(contract::to_prepare_lambda_return_class_eval_app());
+    let at = |needle: &str| source.find(needle).unwrap_or_else(|| panic!("{needle:?} in\n{source}"));
+    assert!(at("def self.kind") < at("def self.local_tag") && at("\"shelf box\"") < at("\"app box\""), "{source}");
+    let warned = unconsumed_initializers(contract::to_prepare_lambda_return_class_eval_app());
+    assert!(!warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+}
+
+/// Only Rails' own `to_prepare` (the application's config or reloader)
+/// is known to run its block: another object's is left reported.
+#[test]
+fn a_class_eval_in_another_objects_to_prepare_is_left_reported() {
+    let source = shelf_box(contract::other_receiver_to_prepare_class_eval_app());
+    assert!(!source.contains("local_tag") && !source.contains("\"app box\""), "{source}");
+    let warned = unconsumed_initializers(contract::other_receiver_to_prepare_class_eval_app());
+    assert!(warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+}
+
+/// `config.to_prepare` blocks run after `reloader.to_prepare` ones,
+/// whichever initializer sorts first.
+#[test]
+fn a_config_to_prepare_stands_over_a_later_initializers_reloader_to_prepare() {
+    let source = shelf_box(contract::config_to_prepare_before_later_reloader_to_prepare_app());
+    let at = |needle: &str| source.find(needle).unwrap_or_else(|| panic!("{needle:?} in\n{source}"));
+    assert!(at("\"later\"") < at("\"app box\""), "{source}");
+    contract::listed(contract::config_to_prepare_before_later_reloader_to_prepare_app())
+        .run_ruby(contract::LOCAL_ASSERTIONS)
+        .assert_passes();
 }
 
 /// A block after the initializer's own reopen in the same file is the

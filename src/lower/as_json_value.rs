@@ -182,6 +182,7 @@ fn map_join(value: &Expr, params: Vec<Symbol>, body: Expr) -> Expr {
             rest_param: None,
             params,
             block_param: None,
+            block_locals: Vec::new(),
             body,
             block_style: BlockStyle::Brace,
         },

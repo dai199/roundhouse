@@ -199,7 +199,7 @@ fn calls_builder(expr: &Expr, aliases: &[Symbol]) -> bool {
         expr.node.for_each_child(&mut |c| found |= calls_builder(c, &outer));
         return found;
     }
-    if let ExprNode::Send { recv: Some(recv), method, .. } = &*expr.node
+    if let ExprNode::Send { recv: Some(recv), method, block: None, .. } = &*expr.node
         && crate::catalog::is_relation_builder_name(method.as_str())
         && chain_on(recv, aliases)
     {
@@ -291,6 +291,14 @@ mod tests {
         assert!(!captured.chains(&Symbol::from("f"), 0), "{captured:?}");
         let pattern = params_of("class S\n  def self.f(scope)\n    scope.where(a: 1)\n    [] => scope\n    scope\n  end\nend\n");
         assert!(!pattern.returns(&Symbol::from("f"), 0), "{pattern:?}");
+    }
+
+    #[test]
+    fn a_block_select_filters_loaded_records_and_a_column_select_is_a_query() {
+        let block = params_of("class S\n  def self.f(items)\n    items.select { |i| i.ok? }\n  end\nend\n");
+        assert!(!block.chains(&Symbol::from("f"), 0), "{block:?}");
+        let projection = params_of("class S\n  def self.f(items)\n    items.select(:id)\n  end\nend\n");
+        assert!(projection.chains(&Symbol::from("f"), 0) && projection.returns(&Symbol::from("f"), 0), "{projection:?}");
     }
 
     #[test]

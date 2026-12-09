@@ -562,6 +562,7 @@ fn implicit_record_send(e: &Expr) -> bool {
 fn try_string_builder(e: &Expr) -> Option<String> {
     match e.hint().as_ref()? {
         IrHint::MutableStringLiteral => None, // emitted as the plain literal
+        IrHint::StrictLambdaBlock => None,
         IrHint::StringBuilderInit => match &*e.node {
             ExprNode::Assign { target: LValue::Var { name, .. }, .. } => Some(format!("{name} = []")),
             _ => None,
@@ -2640,6 +2641,7 @@ mod tests {
         let lambda = Expr::new(crate::span::Span::synthetic(), ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
             params: params.iter().map(|p| Symbol::from(*p)).collect(),
             block_param: None,
+            block_locals: Vec::new(),
             body,
             block_style: Default::default(),
         });
@@ -2958,6 +2960,7 @@ mod tests {
                 parent_span: Default::default(),
                 includes: vec![],
                 include_spans: Vec::new(),
+                include_statements: Vec::new(),
                 methods: vec![],
                 nullable_columns: Vec::new(),
                 origin: None,
@@ -3086,6 +3089,7 @@ mod tests {
             parent_span: Default::default(),
             includes: vec![],
             include_spans: Vec::new(),
+            include_statements: Vec::new(),
             methods: vec![render, resolve],
             nullable_columns: Vec::new(),
             origin: None,
@@ -3326,6 +3330,7 @@ mod tests {
             parent_span: Default::default(),
             includes: vec![],
             include_spans: Vec::new(),
+            include_statements: Vec::new(),
             methods: vec![truncate],
             nullable_columns: Vec::new(),
             origin: None,

@@ -29,3 +29,17 @@ fn a_run_time_attribute_name_reads_the_locale_natively() {
     run.assert_passes();
     assert!(run.stdout.contains("dynamic human attribute name passed"), "{}", run.stdout);
 }
+
+/// The locale's name is written into the emitted method as a Ruby String: a NUL before a digit (YAML `"H\0007"`,
+/// the bytes Psych reads) keeps the digit, which Ruby would otherwise read into the NUL's escape.
+#[test]
+fn a_run_time_attribute_name_keeps_a_digit_after_a_nul() {
+    let run = emit_and_run::real_blog()
+        .write("config/locales/en.yml", "en:\n  activerecord:\n    attributes:\n      article:\n        title: \"H\\0007\"\n")
+        .run_ruby(
+            "got = [:title].map { |attr| Article.human_attribute_name(attr) }.first.bytes\n\
+             raise \"bytes #{got.inspect}\" unless got == [72, 0, 48, 48, 55]\nputs \"nul name passed\"\n",
+        );
+    run.assert_passes();
+    assert!(run.stdout.contains("nul name passed"), "{}", run.stdout);
+}

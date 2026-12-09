@@ -124,6 +124,7 @@ pub(crate) fn finite_floats(value: Expr) -> Expr {
                             rest_param: None,
                             params: vec![Symbol::from("item")],
                             block_param: None,
+                            block_locals: Vec::new(),
                             body: finite_float_call(item),
                             block_style: crate::expr::BlockStyle::Brace,
                         },

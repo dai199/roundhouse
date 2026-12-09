@@ -317,6 +317,14 @@ pub(crate) fn core_value_constant_type(name: &str) -> Option<Ty> {
     core_value_type(name)
 }
 
+/// The constants a platform may lack, read where a load-time branch has tested for them
+/// (`ingest::platform_guards`); not core values, since a read anywhere else may raise NameError.
+const PLATFORM_CONSTANTS: &[&str] = &["Socket::SOL_TCP", "Socket::TCP_KEEPIDLE", "Socket::TCP_KEEPALIVE"];
+
+pub(crate) fn platform_constant_type(name: &str) -> Option<Ty> {
+    PLATFORM_CONSTANTS.contains(&name.trim_start_matches("::")).then_some(Ty::Int)
+}
+
 /// The value contract contributed by a constant declared in `core_rbs()`.
 fn core_value_type(name: &str) -> Option<Ty> {
     if name.trim_start_matches("Object::") == "ENV" {
@@ -841,7 +849,7 @@ impl ConstResolver {
     /// App and runtime sources define this reference; RBI declarations do
     /// not enter this graph and cannot establish source ownership.
     /// [`FileAnswers::rooted`].
-    pub(super) fn rooted(&self, span: Span, path: &[Symbol]) -> bool {
+    pub(crate) fn rooted(&self, span: Span, path: &[Symbol]) -> bool {
         let Some(length) = path.last().and_then(|last| u32::try_from(last.as_str().len()).ok()) else { return false };
         span.end.checked_sub(length).is_some_and(|start| self.file(span.file).is_some_and(|file| file.rooted.contains(&start)))
     }
@@ -867,6 +875,15 @@ impl ConstResolver {
         match self.reference(span, path)?? {
             ResolvedConstant::Namespace { class, .. } => Some(class),
             ResolvedConstant::Value { .. } => None,
+        }
+    }
+
+    /// The fully qualified name a reference resolves to, a namespace's or
+    /// a value's; None when Rubydex found no source declaration for it.
+    pub(crate) fn resolved_name(&self, span: Span, path: &[Symbol]) -> Option<&str> {
+        match self.reference(span, path)?? {
+            ResolvedConstant::Namespace { class, .. } => Some(class.0.as_str()),
+            ResolvedConstant::Value { name, .. } => Some(name.0.as_str()),
         }
     }
 
@@ -1430,6 +1447,24 @@ fn answer_file(
                     ResolvedConstant::Value { declaration: id, name: Arc::new(ClassId(Symbol::from(hoisted_name(name).as_ref()))), runtime, runtime_decl, singleton: name.contains("::<") }
                 }
             });
+        // Workaround for Rubydex (Shopify/rubydex#1110): remove this check and `scoped_elsewhere`/`looked_up_top_level` once the
+        // pinned rubydex includes that fix and `a_scoped_reference_does_not_reach_a_top_level_constant` passes without it.
+        // Not a top-level declaration for `A::B`: Ruby 2.5+ looks `B` up in `A` and its ancestors short of Object, and
+        // raises NameError rather than answer `::B` (Rubydex v0.4.2 searches Object too, so `Net::HTTP::Post` became `::Post`).
+        // Not the written qualifier: `Root::Post` with `Root = Object` is Object's own lookup, so the scope Rubydex
+        // resolved the qualifier to decides, alias followed.
+        let scoped_elsewhere = graph.names().get(reference.name_id()).is_some_and(|name| match name.parent_scope() {
+            ParentScope::Some(scope) => graph.name_id_to_declaration_id(*scope)
+                .map(|id| graph.resolve_alias(id).unwrap_or(*id))
+                .and_then(|id| graph.declarations().get(&id))
+                .is_some_and(|scope| scope.name() != "Object"),
+            _ => false,
+        });
+        // Not the answer after alias normalization: `Comment::Mirror = Post` binds a scoped name to a top-level class.
+        let looked_up_top_level = graph.name_id_to_declaration_id(*reference.name_id())
+            .and_then(|id| graph.declarations().get(id))
+            .is_some_and(|declaration| !declaration.name().contains("::"));
+        let target = target.filter(|_| !(scoped_elsewhere && looked_up_top_level));
         match answers.references.entry(key) {
             Entry::Vacant(slot) => {
                 if !exact {
@@ -1596,6 +1631,56 @@ fn answer_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pins the Rubydex workaround in `answer_file` (Shopify/rubydex#1110); keep it after the workaround is removed.
+    /// `A::B` names `A`'s own `B` (or an ancestor's short of Object), as Ruby 2.5+ looks it up: a top-level `B` alone
+    /// answers NameError there. `::B`, `Object::B`, a bare `B` and a scoped alias of it (`A::M = B`) still name it.
+    #[test]
+    fn a_scoped_reference_does_not_reach_a_top_level_constant() {
+        let sources = vec![
+            SourceFile {
+                path: "app/models/probe.rb".into(),
+                text: "\
+class Post; end
+class Post2; end
+class Comment
+  class Note; end
+end
+class Reply < Comment; end
+module Café; end
+Root = Object
+class Probe
+  def run
+    [Comment::Post, ::Post, Object::Post, Post, Comment::Note, Reply::Note, Café::Post, Comment::Mirror, Root::Post, Comment:: Post2]
+  end
+end
+".into(),
+            },
+            SourceFile { path: "app/models/mirror.rb".into(), text: "Comment::Mirror = Post\n".into() },
+        ];
+        let resolver = ConstResolver::from_app_sources(&sources);
+        let text = &sources[0].text;
+        // The reference sits where its final name starts, inside a needle that occurs once.
+        let at = |needle: &str, name: &str| {
+            let start = (text.find(needle).unwrap() + needle.rfind(name).unwrap()) as u32;
+            let span = Span { file: FileId(1), start, end: start + name.len() as u32 };
+            match resolver.reference(span, &[Symbol::from(name)]) {
+                Some(Some(ResolvedConstant::Namespace { class, .. })) => Some(class.0.to_string()),
+                _ => None,
+            }
+        };
+        let post = Some("Post".to_string());
+        assert_eq!(at("[Comment::Post", "Post"), None);
+        assert_eq!(at(", ::Post", "Post"), post);
+        assert_eq!(at(", Object::Post", "Post"), post);
+        assert_eq!(at(", Post,", "Post"), post);
+        assert_eq!(at("Comment::Note", "Note"), Some("Comment::Note".to_string()));
+        assert_eq!(at("Reply::Note", "Note"), Some("Comment::Note".to_string()));
+        assert_eq!(at("Café::Post", "Post"), None);
+        assert_eq!(at("Comment::Mirror", "Mirror"), post);
+        assert_eq!(at("Root::Post", "Post"), post);
+        assert_eq!(at("Comment:: Post2", "Post2"), None);
+    }
 
     #[test]
     fn singleton_namespace_answers_use_hoisted_names() {

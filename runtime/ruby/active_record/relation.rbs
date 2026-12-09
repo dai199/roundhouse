@@ -80,6 +80,7 @@ module ActiveRecord
         Array[String] havings,
         Array[String] ctes,
         Array[Symbol | Hash[Symbol, Symbol | EagerFilter]] includes,
+        Array[String] references,
         Hash[Symbol, untyped] attrs
       ) -> Relation
     def copy_string_list: (Array[String] xs) -> Array[String]
@@ -244,6 +245,9 @@ module ActiveRecord
     def skip_preloading!: () -> Relation
     def preload_associations: (Array[Base] records) -> Array[Base]
     def references: (*Symbol names) -> Relation
+    def reference_names!: (Array[Symbol] names) -> Relation
+    def reference_names: () -> Array[String]
+    def merge_reference_names!: (Relation other) -> nil
     def merge: (Relation other) -> Relation
     def merge!: (Relation other) -> Relation
     def merge_orders!: (Relation other) -> nil
@@ -306,6 +310,7 @@ module ActiveRecord
     def to_ary: () -> Array[Base]
     def ==: (untyped other) -> bool
     def filter: () { (Base) -> bool } -> Array[Base]
+    def reject: () { (Base) -> bool } -> Array[Base]
     def map: () { (Base) -> untyped } -> untyped
     def filter_map: () { (Base) -> untyped } -> untyped
     def flat_map: () { (Base) -> untyped } -> untyped
@@ -330,9 +335,12 @@ module ActiveRecord
     def include?: (Base? record) -> bool
     def each: () { (Base) -> void } -> Relation
     def index_by: () { (Base) -> untyped } -> Hash[untyped, Base]
-    def find_each: () ?{ (Base) -> void } -> Relation
+    def find_each: (?order: Symbol) ?{ (Base) -> void } -> Relation
     def each_with_index: () ?{ (Base, Integer) -> void } -> (Relation | Enumerator[[Base, Integer], Array[Base]])
-    def find_in_batches: () { (Array[Base]) -> void } -> Relation
+    def find_in_batches: (?batch_size: Integer, ?order: Symbol) { (Array[Base]) -> void } -> Relation
+    def ensure_batch_order!: (Symbol) -> void
+    def batch_records: (Symbol) -> Array[Base]
+    def batch_query: (String) -> Array[Base]
     def in_batches: (?of: Integer, ?order: Symbol?) ?{ (Relation) -> void } -> Relation
     # `map`/`collect` return `untyped`, NOT `Array[untyped]`: the result's
     # element type is whatever the BLOCK returns, which this RBS has no
@@ -464,6 +472,7 @@ module ActiveRecord
     def sql_comment: (String comment) -> String
     def append_window: (String sql) -> String
     def append_join_where: (String sql) -> String
+    def rendered_joins: () -> Array[String]
     def append_group_having: (String sql) -> String
     def count_sql: () -> String
     def bound_count_sql: () -> String
@@ -481,17 +490,25 @@ module ActiveRecord
     def integer_query_null?: (String | Integer | Float | bool val) -> bool
     def integer_query_cast: (String | Integer | Float | bool val, Integer limit) -> ::ActiveRecord::IntegerKeyCast
     def integer_list_predicate: (String qcol, Array[untyped] vals, Integer limit) -> String
+    def uuid_query_column?: (String col) -> bool
+    def uuid_value_predicate: (String qcol, String | Integer | Float | bool val) -> String
+    def uuid_record_key: (Base record) -> Integer?
+    def uuid_list_predicate: (String qcol, Array[untyped] vals) -> String
     def substitute_binds: (String sql, Array[untyped] args) -> String
+    def bound_list: (Array[untyped] vals) -> String
     def substitute_named_binds: (String sql, Hash[Symbol, untyped] binds) -> String
     def bound_text: (untyped value) -> String
     def column_bound_value: (String col, untyped val) -> untyped
     def integer_column?: (String col) -> bool
+    def coded_column?: (String col) -> bool
+    def coded_predicate: (String col, String qcol, untyped val) -> String
+    def own_column_name: (String col) -> String
     def enum_column?: (String col) -> bool
     def list_predicate: (String col, String qcol, Array[untyped] val) -> String
     def enum_list_predicate: (String col, String qcol, Array[Integer | Float | bool | Symbol | String | Base | Range[untyped] | nil] val) -> String
     def named_bind_start?: (String ch) -> bool
     def named_bind_char?: (String ch) -> bool
-    def escape_list: (Array[untyped] vals) -> String
+    def escape_list: (Array[untyped] vals, ?String separator) -> String
     def bind_literal: (untyped val) -> String
     def self.inline_sql: (String sql) -> String
     def self.lift_binds: (String sql) -> Array[String]

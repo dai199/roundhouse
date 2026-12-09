@@ -148,6 +148,43 @@ module ActiveRecord
     end
   end
 
+  # PostgreSQL's uuid type as Rails casts a value bound to it
+  # (OID::Uuid#cast_value): the value's text when it matches
+  # ACCEPTABLE_UUID, `\A(\{)?([a-fA-F0-9]{4}-?){8}(?(1)\}|)\z`, in
+  # canonical form (lowercase 8-4-4-4-12), and nil otherwise, which
+  # Rails binds as NULL. Sent as written, PostgreSQL rejects a blank or
+  # malformed literal (`invalid input syntax for type uuid`). The answer
+  # is "" for no uuid, so it stays a String: a real one is never blank.
+  class UuidCast
+    def self.cast_text(value)
+      text = value.to_s
+      i = 0
+      stop = text.length
+      if text[0, 1].to_s == "{"
+        return "" unless stop >= 2 && text[stop - 1, 1].to_s == "}"
+        i = 1
+        stop -= 1
+      end
+      hex = +""
+      groups = 0
+      while groups < 8
+        return "" if i + 4 > stop
+        k = 0
+        while k < 4
+          char = text[i + k, 1].to_s.downcase
+          return "" unless "0123456789abcdef".include?(char)
+          hex << char
+          k += 1
+        end
+        i += 4
+        i += 1 if i < stop && text[i, 1].to_s == "-"
+        groups += 1
+      end
+      return "" unless i == stop
+      "#{hex[0, 8]}-#{hex[8, 4]}-#{hex[12, 4]}-#{hex[16, 4]}-#{hex[20, 12]}"
+    end
+  end
+
   # The edges of `Model.transaction`, for work that has to wait for the
   # COMMIT. No-ops here, so this file stays self-contained; the
   # Ruby-family job registry (runtime/job_registry.rb) redefines them to
@@ -328,6 +365,156 @@ module ActiveRecord
         # SQLite may already have ended the transaction itself.
       end
       nil
+    end
+
+    # The pg gem's `exec_params(sql, params)`: SQL with `$1`, `$2`…
+    # placeholders, each param bound as text (nil binds NULL), answering
+    # the rows as Hashes of column name to text, or nil for NULL, as
+    # PG::Result yields them without a type map. Callers write it on
+    # `connection.raw_connection` to drop below the query layer
+    # (`SELECT pgp_sym_decrypt($1, $2)`). Like the pg gem's, the call
+    # reaches the database every time: the request's replay cache is
+    # keyed on SQL text, not on binds, so it is off for the call, as
+    # `Base.uncached` turns it off, and it starts empty again after, so
+    # no read cached before a write here is answered after it. On
+    # SQLite, `$1` is a named parameter, bound in the order the names
+    # first appear.
+    def exec_params(sql, params = [])
+      was = Db.query_cache_enabled?
+      Db.query_cache_end if was
+      rows = []
+      begin
+        rows = _exec_params(sql, params)
+      ensure
+        Db.query_cache_begin if was
+      end
+      rows
+    end
+
+    # `exec_params`'s statement, with the replay cache off: prepared
+    # past the statement cache, since its SQL is the caller's, and
+    # finalized in an `ensure`.
+    def _exec_params(sql, params)
+      # PostgreSQL refuses a call that leaves a `$n` without a value;
+      # SQLite would bind it NULL, so the count is checked here first.
+      if Db.adapter_name != "postgresql"
+        wanted = RawConnection._placeholder_count(sql)
+        if wanted != params.length
+          raise ArgumentError, "bind message supplies #{params.length} parameters, but prepared statement requires #{wanted}"
+        end
+      end
+      stmt = Db.prepare_uncached(sql)
+      rows = []
+      begin
+        i = 0
+        while i < params.length
+          v = params[i]
+          Db.bind_text_opt(stmt, i + 1, v.nil? ? nil : v.to_s)
+          i += 1
+        end
+        ncols = Db.column_count(stmt)
+        names = []
+        j = 0
+        while j < ncols
+          names.push(Db.column_name(stmt, j))
+          j += 1
+        end
+        while Db.step?(stmt)
+          row = {}
+          j = 0
+          while j < ncols
+            row[names[j]] = Db.column_text_opt(stmt, j)
+            j += 1
+          end
+          rows << row
+        end
+      ensure
+        Db.finalize(stmt)
+      end
+      rows
+    end
+
+    # The highest `$n` in `sql`, the number of values PostgreSQL wants
+    # for it (0 when it has none). The check runs off PostgreSQL, where
+    # SQLite reads the SQL: a `$n` inside a string literal, a quoted
+    # identifier ("x", `x` or [x]) or a comment is text, not a parameter, and so is one
+    # that continues an identifier (`a$1`) (#2443). SQLite has no
+    # dollar-quoted bodies and does not nest block comments.
+    def self._placeholder_count(sql)
+      max = 0
+      i = 0
+      n = sql.length
+      while i < n
+        c = sql[i].to_s
+        if c == "'" || c == "\"" || c == "`"
+          i = RawConnection._quoted_end(sql, i, c)
+        elsif c == "["
+          # SQLite's bracket identifier ends at the first `]`.
+          i += 1
+          i += 1 while i < n && sql[i].to_s != "]"
+          i += 1
+        elsif c == "-" && i + 1 < n && sql[i + 1].to_s == "-"
+          i += 2
+          i += 1 while i < n && sql[i].to_s != "\n"
+        elsif c == "/" && i + 1 < n && sql[i + 1].to_s == "*"
+          i = RawConnection._block_comment_end(sql, i)
+        elsif c == "$"
+          prev = i > 0 ? sql[i - 1].to_s : ""
+          if prev != "" && RawConnection._ident_char?(prev)
+            i += 1
+          elsif i + 1 < n && RawConnection._digit?(sql[i + 1].to_s)
+            j = i + 1
+            v = 0
+            while j < n && RawConnection._digit?(sql[j].to_s)
+              v = v * 10 + sql[j].to_s.to_i
+              j += 1
+            end
+            max = v if v > max
+            i = j
+          else
+            i += 1
+          end
+        else
+          i += 1
+        end
+      end
+      max
+    end
+
+    def self._digit?(c)
+      c != "" && "0123456789".include?(c)
+    end
+
+    def self._ident_char?(c)
+      c != "" && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789".include?(c)
+    end
+
+    # Just past the quote that closes the literal or identifier opened by
+    # `quote` at `start`; a doubled quote stays inside it.
+    def self._quoted_end(sql, start, quote)
+      n = sql.length
+      j = start + 1
+      while j < n
+        if sql[j].to_s == quote
+          return j + 1 if j + 1 >= n || sql[j + 1].to_s != quote
+          j += 2
+        else
+          j += 1
+        end
+      end
+      n
+    end
+
+    # Just past the `*/` that closes the comment at `start` (SQLite does
+    # not nest them).
+    def self._block_comment_end(sql, start)
+      n = sql.length
+      j = start + 2
+      while j < n
+        return j + 2 if sql[j].to_s == "*" && j + 1 < n && sql[j + 1].to_s == "/"
+        j += 1
+      end
+      n
     end
 
     def transaction(mode = :deferred)
@@ -687,6 +874,13 @@ module ActiveRecord
       {}
     end
 
+    # The PostgreSQL uuid columns whose query values cast as Rails' uuid
+    # type does (Relation#uuid_query_column?). Schema-generated models on
+    # PostgreSQL list theirs.
+    def self.schema_uuid_query_columns
+      []
+    end
+
     def self.schema_json_coder_columns
       []
     end
@@ -796,11 +990,18 @@ module ActiveRecord
       connection
     end
 
+    # Rails' `connection_handler`, for the call a request's end makes of it (message_bus's `close_db_connection!`).
+    def self.connection_handler
+      ActiveRecord::ConnectionAdapters::ConnectionHandler.shared
+    end
+
     # Rails' `with_connection` holds one connection for its block: the
     # handle's slot, leased once, so each statement through it is on that
     # connection (a raw BEGIN carries to the next one). The block's value
     # is bound before the slot is left, so the Spinel binary keeps it.
-    def self.with_connection
+    # `prevent_permanent_checkout:` is taken and not read: it keeps a connection a block leases from staying the
+    # thread's after it, and this runtime's handle holds one slot only for the block.
+    def self.with_connection(prevent_permanent_checkout: false)
       handle = connection
       handle._hold_slot
       result = nil
@@ -1892,22 +2093,12 @@ module ActiveRecord
       all.excluding(*records)
     end
 
-    def self.find_each
-      relation = all
-      records = relation.loaded_records
-      i = 0
-      n = records.length
-      while i < n
-        yield records[i]
-        i += 1
-      end
-      relation
+    def self.find_each(order: :asc)
+      all.find_each(order: order) { |record| yield record }
     end
 
-    def self.find_in_batches
-      relation = all
-      yield relation.loaded_records
-      relation
+    def self.find_in_batches(batch_size: 1000, order: :asc)
+      all.find_in_batches(batch_size: batch_size, order: order) { |batch| yield batch }
     end
 
     def self.first_or_initialize
@@ -2274,6 +2465,7 @@ module ActiveRecord
           return false
         end
         fill_timestamps(true) if stamps_timestamps?
+        _settle_held_columns
         @__id_before_insert = @id
         inserted_key = _adapter_insert
         self.id = inserted_key unless self.class.primary_key.nil?
@@ -2414,6 +2606,7 @@ module ActiveRecord
           @__last_saved_attributes = _attributes_snapshot
           @__touched_updated_at = nil
           @__unloaded_writes = nil
+          @__forced_changes = nil
         end
         after_touch
         _save_committed(false)
@@ -2423,7 +2616,11 @@ module ActiveRecord
 
     # The timestamp a touch wrote is saved, not pending: Rails clears
     # the touched attribute's change, so `changed?` stays false after a
-    # rich text touches its record. Other pending changes stay pending.
+    # rich text touches its record. Other pending changes stay pending,
+    # but every `<col>_will_change!` mark ends: Rails' touch runs
+    # `changes_applied` and writes back only the values that differ. A
+    # model without `updated_at` writes nothing and keeps its marks, as
+    # Rails' touch returns early with no timestamp to write.
     # Kept beside the snapshot rather than written into it: the snapshot
     # IS the Hash `attributes` built, and a write into it widens every
     # model's `attributes` literal to one value type (Spinel then types
@@ -2431,6 +2628,8 @@ module ActiveRecord
     def _note_touched
       current = attributes
       @__touched_updated_at = current["updated_at"]
+      cols = self.class.schema_columns
+      @__forced_changes = nil if cols.include?(:updated_at)
       nil
     end
 
@@ -2612,6 +2811,7 @@ module ActiveRecord
         @__last_saved_attributes = @__rollback_baseline
         # A partial row's assigned left-out columns are pending again too.
         @__unloaded_writes = @__rollback_unloaded_writes
+        @__forced_changes = nil
         _forget_rollback_state
       end
       nil
@@ -2630,14 +2830,16 @@ module ActiveRecord
     def __track_saved_changes(was_new)
       previous = @__last_saved_attributes
       current = attributes
+      forced = @__forced_changes
       changes = {}
       current.each do |key, value|
         prev = previous.nil? ? nil : previous[key]
-        changes[key] = [prev, value] if prev != value
+        changes[key] = [prev, value] if prev != value || (!forced.nil? && forced.include?(key))
       end
       @__last_saved_attributes = _attributes_snapshot
       @__touched_updated_at = nil
       @__unloaded_writes = nil
+      @__forced_changes = nil
       @saved_changes = changes
       @id_previously_changed = was_new
       nil
@@ -2677,8 +2879,20 @@ module ActiveRecord
       snap
     end
 
+    # A model with a typed_store column defines its own: the text each such column held as loaded.
+    def _typed_store_stored
+      {}
+    end
+
+    # A model with a JSON column defines its own; an update reaches it through `attributes`, which Dirty reads.
+    def _settle_held_columns
+      nil
+    end
+
     def _note_hydrated
-      @__last_saved_attributes = _attributes_snapshot
+      # (the text a typed_store column was loaded with, which the snapshot's settled value is not)
+      stored = _typed_store_stored
+      @__last_saved_attributes = _attributes_snapshot.merge(stored)
       @__touched_updated_at = nil
       @__unloaded_writes = nil
       nil
@@ -2762,13 +2976,31 @@ module ActiveRecord
     def changes_to_save
       previous = @__last_saved_attributes
       touched = @__touched_updated_at
+      forced = @__forced_changes
       changes = {}
       attributes.each do |key, value|
         prev = previous.nil? ? nil : previous[key]
         prev = touched if key == "updated_at" && !touched.nil?
-        changes[key] = [prev, value] if prev != value
+        changes[key] = [prev, value] if prev != value || (!forced.nil? && forced.include?(key))
       end
       changes
+    end
+
+    # Rails' `<col>_will_change!` (ActiveModel::Dirty#attribute_will_change!):
+    # the column is pending even though its value equals the baseline, so
+    # `changes_to_save` answers `[value, value]` for it and the next save
+    # writes it. The mark lasts until a save, a touch, `clear_<col>_change`,
+    # `restore_<col>!` or a rollback drops it, as Rails' forced change lasts
+    # until its mutation tracker is replaced or forgets the attribute.
+    def attribute_will_change!(name)
+      key = name.to_s
+      forced = @__forced_changes
+      if forced.nil?
+        @__forced_changes = [key]
+      else
+        forced.push(key) unless forced.include?(key)
+      end
+      nil
     end
 
     # Rails' `merge_target_lists`: the rows an association query answered,
@@ -2845,6 +3077,14 @@ module ActiveRecord
       @__touched_updated_at = nil if name == "updated_at"
       wrote = @__unloaded_writes
       wrote.delete(name) unless wrote.nil?
+      forced = @__forced_changes
+      forced.delete(name) unless forced.nil?
+      nil
+    end
+
+    # ActiveModel's `clear_attribute_changes`: each named column's pending change forgotten, as `clear_<col>_change` forgets one.
+    def clear_attribute_changes(names)
+      names.each { |name| clear_attribute_change(name.to_s) }
       nil
     end
 
@@ -3000,6 +3240,28 @@ module ActiveRecord
     def cache_key_with_version
       version = cache_version
       version.nil? ? cache_key : "#{cache_key}-#{version}"
+    end
+  end
+end
+
+module ActiveRecord
+  module ConnectionAdapters
+    # Rails' connection handler, with the one call a request's end makes of it. This runtime leases a connection only
+    # for a request or a `with_connection` block and gives it back itself, so there is none to return here; the query
+    # cache goes off for the rest of the request, as each pool's `disable_query_cache!` turns it off in Rails.
+    class ConnectionHandler
+      def self.shared
+        @shared ||= ConnectionHandler.new
+      end
+
+      # nil, not the pools Rails' `each` hands back: this runtime has no pool objects to answer with.
+      def clear_active_connections!(role = nil)
+        # Not before the databases open (`connection_slot` -2): the Spinel Db keeps its replay cache on a connection,
+        # which it has none of yet; the CRuby one keeps it on the fiber, which this turns off with or without a lease.
+        return nil if Db.connection_slot(true) == -2
+        Db.query_cache_end if Db.query_cache_enabled?
+        nil
+      end
     end
   end
 end

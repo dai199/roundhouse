@@ -475,6 +475,14 @@ jobs:
           cp -R spinel-src/lib                  spinel-dist/lib
           cp -R spinel-src/packages             spinel-dist/packages
           cp -R spinel-src/builtins             spinel-dist/builtins
+          # The C extension layer: spin builds a package's `ext/` through `spinel-cext-build` (its PATH sibling),
+          # which compiles against `include/` and runs the `tools/cext*` recorder, as `make install` lays them out.
+          cp    spinel-src/bin/spinel-cext-build spinel-dist/
+          cp -R spinel-src/include               spinel-dist/include
+          mkdir -p spinel-dist/tools/cext spinel-dist/tools/spin
+          cp spinel-src/tools/cext/recorder.c spinel-src/tools/cext/recorder.h spinel-dist/tools/cext/
+          cp spinel-src/tools/cext-record.rb spinel-src/tools/cext-build.rb spinel-src/tools/cext-extconf.rb spinel-dist/tools/
+          cp spinel-src/tools/spin/toml.rb spinel-dist/tools/spin/
           git -C spinel-src rev-parse HEAD > spinel-dist/revision.txt
       - name: Upload spinel toolchain
         id: toolchain
@@ -593,13 +601,20 @@ jobs:
           packages: libvips42
       - name: Install gems used by emitted Ruby and Campfire harness tests
         run: |
-          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack ruby-vips markly faraday faraday-multipart faraday-retry retryable jwt rest-client elastic-apm
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack ruby-vips markly faraday faraday-multipart faraday-retry retryable jwt rest-client elastic-apm webauthn
+          # mocha: an emitted RSpec suite's rspec-mocks chains run through it (tests/emit_and_run/rspec_specs.rs).
+          gem install --no-document mocha
           # The Rails the fixture locks (see generate-fixture), whole: the native Rails controls need
           # actionpack, actionview, actioncable and railties too, and skip without them.
           gem install --no-document rails -v 8.1.4
+          # jbuilder for the Jbuilder oracle (tests/jbuilder_dynamic_partial_forms.rs), at the release it
+          # renders with; its actionview and activesupport are the Rails above.
+          gem install --no-document jbuilder -v 2.15.1
           gem install --no-document sequel -v 5.99.0
           # solid_queue's record models, at the fixture's locked version (tests/support/solid_queue_worker.rs).
           gem install --no-document --ignore-dependencies solid_queue -v "$(sed -n 's/^    solid_queue (\(.*\))$/\1/p' fixtures/real-blog/Gemfile.lock)"
+          # sitemap_generator, which the compiled config/sitemap.rb drives on this lane (tests/emit_and_run/sitemap_generator.rs).
+          gem install --no-document sitemap_generator -v 6.3.0
           # rack-attack, compiled from its source (tests/emit_and_run/rack_attack.rs).
           gem install --no-document --ignore-dependencies rack-attack -v 6.7.0
           # addressable and its public_suffix, compiled from source (tests/emit_and_run/addressable.rs).
@@ -612,6 +627,8 @@ jobs:
           gem install --no-document --ignore-dependencies responders -v 3.1.1
           # doorkeeper, compiled from source (tests/emit_and_run/doorkeeper.rs).
           gem install --no-document --ignore-dependencies doorkeeper -v 5.8.2
+          # message_bus, compiled from source (tests/emit_and_run/message_bus.rs).
+          gem install --no-document --ignore-dependencies message_bus -v 5.0.0
           # view_component, compiled from source (tests/emit_and_run/view_component.rs).
           gem install --no-document --ignore-dependencies view_component -v 3.23.2
           gem install --no-document --ignore-dependencies method_source -v 1.1.0
@@ -1065,7 +1082,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       # Full runs select all native suites; targeted runs select their owners.
       # Continue after a failing suite without losing its failure status.
@@ -1146,7 +1163,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       # One thread: both tests flush and fill the same scratch database.
       - name: Run the live Sidekiq gates
@@ -1320,7 +1337,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - name: System libvips + libsqlite3-dev + libjemalloc-dev
         # libvips-dev pulls ~150 packages; slow Azure apt has burned 8m
@@ -1586,7 +1603,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - name: System libvips + libsqlite3-dev + libjemalloc-dev
         timeout-minutes: 20
@@ -1911,7 +1928,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       # Not -O2, as in spinel-framework: these tests judge behavior. `spin build` finds the spinel beside it and keeps -O2.
       - name: Compile with spinel at -O0
@@ -2121,7 +2138,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       # Every run_spinel contract and HTTP server overlay is collected (each test stops at it), and
       # the cases one build can share are planned as units; a case left out compiles in its test.
@@ -3031,10 +3048,8 @@ jobs:
         run: scripts/compare jruby
 
   # spinel-compare: DOM-diff against a live AOT-compiled binary served
-  # over Tep::Server (FFI HTTP/1.1). The spinel-transpile Makefile
-  # target vendors the Tep transport (precompiles sphttp.o + sed-
-  # substitutes @TEP_SPHTTP_O@ in net.rb) before AOT-compile; the
-  # scaffold's `make build` then drives `spinel main.rb -o build/blog`.
+  # over Tep::Server. The emitted tree's `make build` runs `spin build`
+  # on bin/blog.rb, which requires main.rb and calls Main.start.
   # 7/7 paths match against Rails as of matz/spinel#1017 (PR #1018)
   # + #1020 (commit 23d9a18). `continue-on-error` is still on because
   # spinel master can churn faster than this job rebuilds against it;
@@ -3065,7 +3080,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - uses: actions/download-artifact@v8
         with:
@@ -3355,7 +3370,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - name: Install libsqlite3-dev + libjemalloc-dev
         timeout-minutes: 8
@@ -3452,7 +3467,7 @@ jobs:
       - name: Stage spinel binaries (if built)
         run: |
           if [ -x spinel-dist/spinel ] || [ -f spinel-dist/spinel ]; then
-            chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+            chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
             echo "$PWD/spinel-dist" >> $GITHUB_PATH
           else
             echo "::warning::no spinel toolchain this run; campfire/docker.tgz will be skipped"
@@ -3688,7 +3703,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - name: Install libsqlite3-dev + libjemalloc-dev + libvips-dev
         timeout-minutes: 20

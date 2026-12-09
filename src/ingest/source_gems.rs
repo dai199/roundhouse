@@ -18,9 +18,34 @@ pub(super) struct SourceGem {
     pub mount: PathBuf,
     installed: PathBuf,
     files: BTreeSet<PathBuf>,
+    /// Of `files`, those reached only through an `autoload` to a feature
+    /// name (`autoload :Box, "shelf/box"`), or through a file only such an
+    /// autoload reaches: Ruby reads them the first time their constant is
+    /// read, not while the gem boots.
+    autoload_only: BTreeSet<PathBuf>,
+    /// Compiled into the Spinel tree alone (`auto_source_gems`): the ruby family loads the real gem, so its
+    /// load-time probes answer as Spinel does.
+    pub spinel_only: bool,
 }
 
 impl SourceGem {
+    /// The text of each file the gem compiles, its load-time branches settled as the mount reads them.
+    pub(super) fn texts<V: Vfs + ?Sized>(&self, vfs: &V) -> Vec<String> {
+        self.files
+            .iter()
+            .filter_map(|rel| vfs.read_to_string(&self.installed.join(rel)).ok())
+            .map(|text| super::ruby_conditions::settled_for(&text, self.spinel_only).unwrap_or(text))
+            .collect()
+    }
+
+    /// Does the gem define what `path`, one of its files under the mount,
+    /// declares before the app's autoloaders are set up? Not for a file only
+    /// a feature-name autoload reaches: Zeitwerk sets its own autoload over
+    /// one of those, so an app file at that constant's path still loads.
+    pub(super) fn loaded_at_boot(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.mount).is_ok_and(|rel| self.files.contains(rel) && !self.autoload_only.contains(rel))
+    }
+
     /// The installed gem's `lib/` and `app/`, read in place.
     pub(super) fn source_dirs(&self) -> Vec<PathBuf> {
         vec![self.installed.join("lib"), self.installed.join("app")]
@@ -58,7 +83,7 @@ pub(super) fn resolve<V: Vfs + ?Sized>(
         let installed = vfs.canonical(&installed).unwrap_or_else(|| normalize(&installed));
         let native_features = native_features(vfs, &roots, lock, name);
         let native = |feature: &str| native_features.contains(feature);
-        let mut files = required_files(vfs, &installed, name, lock.gemfile_requires.get(name), &native)?;
+        let (mut files, mut autoload_only) = required_files(vfs, &installed, name, lock.gemfile_requires.get(name), &native)?;
         // Not only what the gem requires: the app's own `require "devise/orm/active_record"` loads that file of the gem too.
         let lib = installed.join("lib");
         let mut extra: Vec<String> = app_features.iter().filter(|f| vfs.exists(&lib.join(format!("{f}.rb")))).cloned().collect();
@@ -69,9 +94,14 @@ pub(super) fn resolve<V: Vfs + ?Sized>(
             extra.extend(patches.loaded_features(&dir).iter().filter(|f| vfs.exists(&lib.join(format!("{f}.rb")))).cloned());
         }
         if !extra.is_empty() {
-            files.extend(required_files(vfs, &installed, name, Some(&extra), &native)?);
+            let (more, more_autoload_only) = required_files(vfs, &installed, name, Some(&extra), &native)?;
+            // A file either walk reaches at boot is loaded at boot.
+            let at_boot: BTreeSet<PathBuf> =
+                files.difference(&autoload_only).chain(more.difference(&more_autoload_only)).cloned().collect();
+            files.extend(more);
+            autoload_only = files.difference(&at_boot).cloned().collect();
         }
-        gems.push(SourceGem { mount: dir.join(MOUNT).join(format!("{name}-{version}")), installed, files });
+        gems.push(SourceGem { mount: dir.join(MOUNT).join(format!("{name}-{version}")), installed, files, autoload_only, spinel_only: false });
     }
     Ok(gems)
 }
@@ -101,16 +131,27 @@ pub(super) fn framework_models<V: Vfs + ?Sized>(vfs: &V, dir: &Path, lock: Optio
             }
         }
     }
-    (!files.is_empty()).then(|| SourceGem { mount: dir.join(MOUNT).join(format!("{name}-{version}")), installed, files })
+    (!files.is_empty()).then(|| SourceGem {
+        mount: dir.join(MOUNT).join(format!("{name}-{version}")),
+        installed,
+        files,
+        autoload_only: BTreeSet::new(),
+        spinel_only: false,
+    })
 }
 
 /// The features locked gems build as C extensions the Spinel tree cannot build, and whose namespace
 /// no runtime port stands in for (idn-ruby's `idn`): Ruby on that tree raises LoadError where one is
 /// required. A feature is a gem's when its `ext/**/extconf.rb` makes it (`create_makefile('idn')`).
+/// Not a standard-library gem the Gemfile pins (`gem "openssl"`): the Spinel side supplies it as it
+/// does when the gem is left implicit, so pinning it must not drop the files that require it.
 fn native_features<V: Vfs + ?Sized>(vfs: &V, roots: &[PathBuf], lock: &Lockfile, from: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for (gem, version) in &lock.specs {
-        if gem == from || crate::gems::namespace_candidates(gem).iter().any(|ns| crate::gems::ported_runtime_constants().contains(ns)) {
+        if gem == from
+            || matches!(crate::gems::fate_of(gem), crate::gems::GemFate::Stdlib)
+            || crate::gems::namespace_candidates(gem).iter().any(|ns| crate::gems::ported_runtime_constants().contains(ns))
+        {
             continue;
         }
         let Some(dir) = crate::i18n::gems::installed_gem(vfs, roots, gem, version) else { continue };
@@ -185,7 +226,7 @@ fn app_required_features<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> BTreeSet<Strin
                 && let Ok(text) = vfs.read_to_string(&entry)
                 && text.contains("require")
             {
-                out.extend(requires(&text).into_iter().filter(|(relative, _)| !relative).map(|(_, f)| f.trim_end_matches(".rb").to_string()));
+                out.extend(requires(&text).into_iter().filter(|(relative, _, _)| !relative).map(|(_, f, _)| f.trim_end_matches(".rb").to_string()));
             }
         }
     }
@@ -198,7 +239,7 @@ fn required_files<V: Vfs + ?Sized>(
     name: &str,
     gemfile_requires: Option<&Vec<String>>,
     native: &dyn Fn(&str) -> bool,
-) -> Result<BTreeSet<PathBuf>, String> {
+) -> Result<(BTreeSet<PathBuf>, BTreeSet<PathBuf>), String> {
     let lib = gem.join("lib");
     // Not the gem's name when the app's Gemfile says what Bundler requires (svg-graph has no `svg-graph.rb`).
     let entries: Vec<PathBuf> = match gemfile_requires.filter(|features| !features.is_empty()) {
@@ -224,15 +265,24 @@ fn required_files<V: Vfs + ?Sized>(
         return Err(format!("source gem {name:?} has no lib/{name}.rb to require"));
     }
     let mut seen = BTreeSet::new();
-    let mut pending = entries;
-    while let Some(file) = pending.pop() {
-        if !seen.insert(file.strip_prefix(gem).unwrap().to_path_buf()) {
+    // What the gem loads while it boots: not a file only a feature-name autoload reaches.
+    let mut at_boot = BTreeSet::new();
+    let mut pending: Vec<(PathBuf, bool)> = entries.into_iter().map(|entry| (entry, true)).collect();
+    while let Some((file, boot)) = pending.pop() {
+        let rel = file.strip_prefix(gem).unwrap().to_path_buf();
+        let first = seen.insert(rel.clone());
+        // Walked again when a file first reached through an autoload is reached at boot: what it loads is loaded at boot too.
+        if !first && !(boot && !at_boot.contains(&rel)) {
             continue;
+        }
+        if boot {
+            at_boot.insert(rel.clone());
         }
         let text = vfs.read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         // Not carried: on the Spinel tree its require raises LoadError, and a `rescue LoadError` takes the other file (addressable's IDNA picks pure.rb).
         if requires_native(&text, native) {
-            seen.remove(file.strip_prefix(gem).unwrap());
+            seen.remove(&rel);
+            at_boot.remove(&rel);
             continue;
         }
         // Not only what is required: a Zeitwerk loader autoloads every file under its root dirs by its constant name.
@@ -247,7 +297,8 @@ fn required_files<V: Vfs + ?Sized>(
                     if vfs.is_dir(&entry) {
                         dirs.push(entry);
                     } else if entry.extension().is_some_and(|e| e == "rb") {
-                        pending.push(entry);
+                        // Zeitwerk's autoloads name `.rb` paths, which an app file at that constant's path defers to.
+                        pending.push((entry, boot));
                     }
                 }
             }
@@ -257,8 +308,17 @@ fn required_files<V: Vfs + ?Sized>(
             let Ok(entries) = vfs.read_dir(&lib.join(&prefix)) else { continue };
             for entry in entries {
                 if entry.extension().is_some_and(|e| e == "rb") && !vfs.is_dir(&entry) {
-                    pending.push(normalize(&entry));
+                    pending.push((normalize(&entry), false));
                 }
+            }
+        }
+        // A feature handed to another library's loader (devise_invitable's `Devise.add_module :invitable, model:
+        // "devise_invitable/models"`, which Devise autoloads under `Devise::Models`): that file of this gem,
+        // loaded the first time its constant is read.
+        for feature in handed_features(&text) {
+            let path = normalize(&lib.join(if feature.ends_with(".rb") { feature } else { format!("{feature}.rb") }));
+            if path.starts_with(&lib) && vfs.exists(&path) && !vfs.is_dir(&path) {
+                pending.push((path, false));
             }
         }
         // ActiveSupport::Autoload's `autoload :Name` with no path (simple_form's `eager_autoload do autoload :FormBuilder
@@ -266,18 +326,19 @@ fn required_files<V: Vfs + ?Sized>(
         for feature in active_support_autoloads(&text) {
             let path = normalize(&lib.join(format!("{feature}.rb")));
             if vfs.exists(&path) {
-                pending.push(path);
+                pending.push((path, false));
             }
         }
-        for (relative, feature) in requires(&text) {
+        for (relative, feature, autoloaded) in requires(&text) {
             let base = if relative { file.parent().unwrap().to_path_buf() } else { lib.clone() };
             let path = base.join(if feature.ends_with(".rb") { feature } else { format!("{feature}.rb") });
             let path = normalize(&path);
             if path.starts_with(&lib) && vfs.exists(&path) {
-                pending.push(path);
+                pending.push((path, boot && !autoloaded));
             }
         }
     }
+    let autoload_only: BTreeSet<PathBuf> = seen.difference(&at_boot).cloned().collect();
     // An engine's app/ is no require target: Rails puts it on the host's load paths, so it is the gem's code too
     if super::app::declares_rails_engine(vfs, &lib) {
         // Its route set too, which the host's `mount` draws.
@@ -303,7 +364,7 @@ fn required_files<V: Vfs + ?Sized>(
             }
         }
     }
-    Ok(seen)
+    Ok((seen, autoload_only))
 }
 
 /// The paths the Zeitwerk loaders of the gem at `lib` ignore: Ruby loads
@@ -320,7 +381,7 @@ pub(super) fn zeitwerk_ignored<V: Vfs + ?Sized>(vfs: &V, lib: &Path) -> Vec<Path
 }
 
 // `None` for a root or an ignore this cannot read as a path, or a root outside lib/: mounting what it leaves out would ingest code the gem never loads.
-fn zeitwerk_dirs(text: &str, dir: &Path, lib: &Path) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+pub(crate) fn zeitwerk_dirs(text: &str, dir: &Path, lib: &Path) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
     let for_gem = text.contains("Zeitwerk::Loader.for_gem");
     if !(for_gem || text.contains("Zeitwerk::Loader.new")) || !text.contains(".setup") {
         return None;
@@ -363,6 +424,29 @@ fn zeitwerk_dirs(text: &str, dir: &Path, lib: &Path) -> Option<(Vec<PathBuf>, Ve
     Some((roots, ignores))
 }
 
+/// The paths a loader's `do_not_eager_load` names, or `None` for one this cannot read as a path.
+pub(crate) fn zeitwerk_eager_exclusions(text: &str, dir: &Path) -> Option<Vec<PathBuf>> {
+    struct Calls<'a> {
+        dir: &'a Path,
+        paths: Vec<Option<PathBuf>>,
+    }
+    impl<'pr> ruby_prism::Visit<'pr> for Calls<'_> {
+        fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
+            if node.name().as_slice() == b"do_not_eager_load" && node.receiver().is_some() {
+                match node.arguments() {
+                    Some(args) => self.paths.extend(args.arguments().iter().map(|a| path_of(&a, self.dir).map(|p| normalize(&p)))),
+                    None => self.paths.push(None),
+                }
+            }
+            ruby_prism::visit_call_node(self, node);
+        }
+    }
+    let parsed = super::prism::parse_silent(text.as_bytes());
+    let mut calls = Calls { dir, paths: Vec::new() };
+    ruby_prism::Visit::visit(&mut calls, &parsed.node());
+    calls.paths.into_iter().collect()
+}
+
 pub(super) fn path_of(node: &ruby_prism::Node<'_>, dir: &Path) -> Option<PathBuf> {
     let text = |n: &ruby_prism::Node<'_>| n.as_string_node().map(|s| String::from_utf8_lossy(s.unescaped()).into_owned());
     if let Some(call) = node.as_call_node() {
@@ -395,9 +479,14 @@ pub(super) fn path_of(node: &ruby_prism::Node<'_>, dir: &Path) -> Option<PathBuf
     Some(path_of(base, dir)?.join(rest))
 }
 
-fn requires(text: &str) -> Vec<(bool, String)> {
-    /// `.4`: the blocks entered, each with its own locals and the outer ones it writes.
-    struct Finder(Vec<(bool, String)>, usize, Vec<Vec<u8>>, usize, Vec<(Vec<Vec<u8>>, Vec<Vec<u8>>)>);
+/// Each `require`, `require_relative` and top-level `autoload` a file makes:
+/// whether its feature is relative, the feature, and whether it is an
+/// `autoload` to a feature name (one ending in `.rb` is a path Zeitwerk
+/// defers to, as to a defined constant).
+fn requires(text: &str) -> Vec<(bool, String, bool)> {
+    /// `.4`: the blocks entered, each with its own locals and the outer ones it writes. `.5`: the file's helpers that
+    /// register an autoload of their two arguments (`autoload_helpers`), whose literal calls count as `autoload`s.
+    struct Finder(Vec<(bool, String, bool)>, usize, Vec<Vec<u8>>, usize, Vec<(Vec<Vec<u8>>, Vec<Vec<u8>>)>, Vec<Vec<u8>>);
     /// `File.dirname(__FILE__)` or `__dir__`: the directory of the file being loaded.
     fn file_dir(node: &ruby_prism::Node<'_>) -> bool {
         if let Some(call) = node.as_call_node() {
@@ -409,6 +498,22 @@ fn requires(text: &str) -> Vec<(bool, String)> {
             return file && call.name().as_slice() == b"dirname" && matches!(args.as_slice(), [a] if a.as_source_file_node().is_some());
         }
         false
+    }
+    /// `File.expand_path("json", __dir__)` or `File.join(__dir__, "json")` (message_bus's codecs): a path relative to
+    /// the file, as `require_relative` takes it.
+    fn dir_relative(node: &ruby_prism::Node<'_>) -> Option<String> {
+        let call = node.as_call_node()?;
+        if !call.receiver().and_then(|r| r.as_constant_read_node()).is_some_and(|c| c.name().as_slice() == b"File") {
+            return None;
+        }
+        let args: Vec<_> = call.arguments()?.arguments().iter().collect();
+        let literal = |n: &ruby_prism::Node<'_>| n.as_string_node().map(|s| String::from_utf8_lossy(s.unescaped()).into_owned());
+        let rest = match (call.name().as_slice(), args.as_slice()) {
+            (b"expand_path", [rest, dir]) if file_dir(dir) => literal(rest)?,
+            (b"join", [dir, rest]) if file_dir(dir) => literal(rest)?,
+            _ => return None,
+        };
+        (!rest.starts_with('/') && !rest.is_empty()).then_some(rest)
     }
     impl Finder {
         /// `"#{direc}/method_source/version"` over `direc = File.dirname(__FILE__)` (method_source): a path relative to
@@ -505,27 +610,123 @@ fn requires(text: &str) -> Vec<(bool, String)> {
             let args: Vec<_> = node.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
             let feature = match (relative, args.as_slice()) {
                 (Some(_), [arg]) => arg.as_string_node(),
-                (None, [name, arg]) if method.as_slice() == b"autoload" && self.1 == 0 && name.as_symbol_node().is_some() => {
+                (None, [name, arg])
+                    if (method.as_slice() == b"autoload" || self.5.iter().any(|h| h.as_slice() == method.as_slice()))
+                        && self.1 == 0
+                        && name.as_symbol_node().is_some() =>
+                {
                     arg.as_string_node()
                 }
                 _ => None,
             };
             if let (Some(feature), None) = (feature, node.receiver()) {
-                self.0.push((relative == Some(true), String::from_utf8_lossy(feature.unescaped()).into_owned()));
+                let feature = String::from_utf8_lossy(feature.unescaped()).into_owned();
+                let autoloaded = relative.is_none() && !feature.ends_with(".rb");
+                self.0.push((relative == Some(true), feature, autoloaded));
             } else if relative == Some(false)
                 && node.receiver().is_none()
                 && let [arg] = args.as_slice()
-                && let Some(path) = self.built_relative(arg)
+                && let Some(path) = self.built_relative(arg).or_else(|| dir_relative(arg))
             {
-                self.0.push((true, path));
+                self.0.push((true, path, false));
+            } else if relative.is_none()
+                && method.as_slice() == b"autoload"
+                && self.1 == 0
+                && node.receiver().is_none()
+                && let [name, arg] = args.as_slice()
+                && name.as_symbol_node().is_some()
+                && let Some(path) = dir_relative(arg)
+            {
+                // A path, as one ending in `.rb` is: Zeitwerk defers to it as to a defined constant.
+                self.0.push((true, path, false));
             }
             ruby_prism::visit_call_node(self, node);
         }
     }
     let parsed = super::prism::parse_silent(text.as_bytes());
-    let mut finder = Finder(Vec::new(), 0, Vec::new(), 0, Vec::new());
+    let mut finder = Finder(Vec::new(), 0, Vec::new(), 0, Vec::new(), autoload_helpers(&parsed.node()));
     ruby_prism::Visit::visit(&mut finder, &parsed.node());
     finder.0
+}
+
+/// The names of a file's `def self.x(name, path)` whose body registers an autoload of its two parameters as one of
+/// its statements, as the mail gem's `register_autoload` does: a literal call of one is the gem's `autoload`.
+pub(super) fn autoload_helpers(root: &ruby_prism::Node<'_>) -> Vec<Vec<u8>> {
+    struct Defs(Vec<Vec<u8>>);
+    impl<'pr> ruby_prism::Visit<'pr> for Defs {
+        fn visit_def_node(&mut self, node: &ruby_prism::DefNode<'pr>) {
+            let on_self = node.receiver().is_some_and(|r| r.as_self_node().is_some());
+            let params = node.parameters();
+            let names: Vec<Vec<u8>> = params
+                .as_ref()
+                .filter(|p| p.optionals().is_empty() && p.rest().is_none() && p.posts().is_empty() && p.keywords().is_empty() && p.keyword_rest().is_none() && p.block().is_none())
+                .map(|p| p.requireds().iter().filter_map(|r| r.as_required_parameter_node().map(|n| n.name().as_slice().to_vec())).collect())
+                .unwrap_or_default();
+            let registers = |s: &ruby_prism::Node<'_>| {
+                let Some(call) = s.as_call_node() else { return false };
+                let args: Vec<_> = call.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+                call.name().as_slice() == b"autoload"
+                    && call.block().is_none()
+                    && call.receiver().is_none_or(|r| r.as_self_node().is_some())
+                    && matches!(args.as_slice(), [a, b]
+                        if a.as_local_variable_read_node().is_some_and(|v| v.name().as_slice() == names[0].as_slice())
+                            && b.as_local_variable_read_node().is_some_and(|v| v.name().as_slice() == names[1].as_slice()))
+            };
+            if on_self
+                && names.len() == 2
+                && node.body().and_then(|b| b.as_statements_node()).is_some_and(|b| b.body().iter().filter(|s| registers(s)).count() == 1)
+                && !node.body().is_some_and(|b| changes_a_param(&b, &names))
+            {
+                self.0.push(node.name().as_slice().to_vec());
+            }
+            ruby_prism::visit_def_node(self, node);
+        }
+    }
+    let mut defs = Defs(Vec::new());
+    ruby_prism::Visit::visit(&mut defs, root);
+    defs.0
+}
+
+/// Whether a helper's body may make a parameter differ from the caller's argument by the time it registers:
+/// a write of the parameter (`path = "x/" + path`), or a call on it (`path << "x"`, `path.sub!(…)`). A table write
+/// such as `@autoloads[name] = path` reads both and changes neither.
+fn changes_a_param(body: &ruby_prism::Node<'_>, names: &[Vec<u8>]) -> bool {
+    struct Changes<'a>(&'a [Vec<u8>], bool);
+    impl Changes<'_> {
+        fn param(&mut self, name: &[u8]) {
+            self.1 |= self.0.iter().any(|n| n.as_slice() == name);
+        }
+    }
+    impl<'pr> ruby_prism::Visit<'pr> for Changes<'_> {
+        fn visit_local_variable_write_node(&mut self, node: &ruby_prism::LocalVariableWriteNode<'pr>) {
+            self.param(node.name().as_slice());
+            ruby_prism::visit_local_variable_write_node(self, node);
+        }
+        fn visit_local_variable_operator_write_node(&mut self, node: &ruby_prism::LocalVariableOperatorWriteNode<'pr>) {
+            self.param(node.name().as_slice());
+            ruby_prism::visit_local_variable_operator_write_node(self, node);
+        }
+        fn visit_local_variable_or_write_node(&mut self, node: &ruby_prism::LocalVariableOrWriteNode<'pr>) {
+            self.param(node.name().as_slice());
+            ruby_prism::visit_local_variable_or_write_node(self, node);
+        }
+        fn visit_local_variable_and_write_node(&mut self, node: &ruby_prism::LocalVariableAndWriteNode<'pr>) {
+            self.param(node.name().as_slice());
+            ruby_prism::visit_local_variable_and_write_node(self, node);
+        }
+        fn visit_local_variable_target_node(&mut self, node: &ruby_prism::LocalVariableTargetNode<'pr>) {
+            self.param(node.name().as_slice());
+        }
+        fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
+            if let Some(v) = node.receiver().and_then(|r| r.as_local_variable_read_node()) {
+                self.param(v.name().as_slice());
+            }
+            ruby_prism::visit_call_node(self, node);
+        }
+    }
+    let mut changes = Changes(names, false);
+    ruby_prism::Visit::visit(&mut changes, body);
+    changes.1
 }
 
 /// The directories a method that calls `autoload` (or `send(:autoload, …)`) builds a path under:
@@ -576,6 +777,46 @@ fn built_autoload_dirs(text: &str) -> Vec<String> {
     defs.0.sort();
     defs.0.dedup();
     defs.0
+}
+
+/// The String literals a call on a constant passes, positionally or as a keyword's value (`Devise.add_module :invitable,
+/// model: "devise_invitable/models"`): features the receiver's library may load. Only relative, `..`-free paths.
+fn handed_features(text: &str) -> Vec<String> {
+    struct Calls(Vec<String>);
+    impl<'pr> ruby_prism::Visit<'pr> for Calls {
+        fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
+            let on_constant = node.receiver().is_some_and(|r| r.as_constant_read_node().is_some() || r.as_constant_path_node().is_some());
+            let loads = matches!(node.name().as_slice(), b"require" | b"require_relative" | b"load" | b"autoload");
+            if on_constant && !loads && let Some(args) = node.arguments() {
+                let mut take = |n: &ruby_prism::Node<'_>| {
+                    if let Some(s) = n.as_string_node() {
+                        let text = String::from_utf8_lossy(s.unescaped()).into_owned();
+                        if text.contains('/') && !text.starts_with('/') && !text.contains("..") && !text.contains(char::is_whitespace) {
+                            self.0.push(text);
+                        }
+                    }
+                };
+                for arg in args.arguments().iter() {
+                    if let Some(hash) = arg.as_keyword_hash_node() {
+                        for element in hash.elements().iter() {
+                            if let Some(pair) = element.as_assoc_node() {
+                                take(&pair.value());
+                            }
+                        }
+                    } else {
+                        take(&arg);
+                    }
+                }
+            }
+            ruby_prism::visit_call_node(self, node);
+        }
+    }
+    let parsed = super::prism::parse_silent(text.as_bytes());
+    let mut calls = Calls(Vec::new());
+    ruby_prism::Visit::visit(&mut calls, &parsed.node());
+    calls.0.sort();
+    calls.0.dedup();
+    calls.0
 }
 
 /// `.` and `..` folded lexically; a `..` with nothing left to pop stays.
@@ -709,8 +950,8 @@ impl<V: Vfs + ?Sized> MountVfs<'_, V> {
         self.gems.iter().find_map(|gem| path.strip_prefix(&gem.mount).ok().map(|rel| (gem, rel.to_path_buf())))
     }
 
-    fn as_loaded(&self, text: String) -> String {
-        let text = super::ruby_conditions::settled(&text).unwrap_or(text);
+    fn as_loaded(&self, text: String, spinel_only: bool) -> String {
+        let text = super::ruby_conditions::settled_for(&text, spinel_only).unwrap_or(text);
         if !text.contains("LoadError") {
             return text;
         }
@@ -743,17 +984,15 @@ impl<V: Vfs + ?Sized> Vfs for MountVfs<'_, V> {
             return Ok(bytes);
         }
         match String::from_utf8(bytes) {
-            Ok(text) => Ok(self.as_loaded(text).into_bytes()),
+            Ok(text) => Ok(self.as_loaded(text, self.mounted(path).is_some_and(|(gem, _)| gem.spinel_only)).into_bytes()),
             Err(err) => Ok(err.into_bytes()),
         }
     }
 
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
         let text = self.inner.read_to_string(&self.file(path)?)?;
-        if self.mounted(path).is_none() {
-            return Ok(text);
-        }
-        Ok(self.as_loaded(text))
+        let Some((gem, _)) = self.mounted(path) else { return Ok(text) };
+        Ok(self.as_loaded(text, gem.spinel_only))
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -827,7 +1066,7 @@ mod tests {
     #[test]
     fn a_require_built_on_the_files_directory_is_relative() {
         let found = super::requires("direc = File.dirname(__FILE__)\nrequire \"#{direc}/method_source/version\"\nrequire \"#{__dir__}/other\"\nrequire \"#{name}/no\"\n");
-        assert_eq!(found, vec![(true, "method_source/version".to_string()), (true, "other".to_string())]);
+        assert_eq!(found, vec![(true, "method_source/version".to_string(), false), (true, "other".to_string(), false)]);
     }
 
     #[test]
@@ -842,21 +1081,21 @@ dir = ENV[\"X\"]
 require \"#{dir}/gone\"
 ",
         );
-        assert_eq!(found, vec![(true, "kept".to_string())]);
+        assert_eq!(found, vec![(true, "kept".to_string(), false)]);
         let found = super::requires(
             "dir = __dir__\nmodule Other\n  dir = ENV[\"X\"]\nend\nif false\n  dir = ENV[\"X\"]\nend\nrequire \"#{dir}/a\"\ndir = require \"#{dir}/b\"\nrequire \"#{dir}/c\"\n",
         );
-        assert_eq!(found, vec![(true, "a".to_string()), (true, "b".to_string())]);
+        assert_eq!(found, vec![(true, "a".to_string(), false), (true, "b".to_string(), false)]);
         let found = super::requires("dir = __dir__\n[1].each { |x; dir| dir = ENV[\"X\"] }\nrequire \"#{dir}/kept\"\n");
-        assert_eq!(found, vec![(true, "kept".to_string())]);
+        assert_eq!(found, vec![(true, "kept".to_string(), false)]);
         let found = super::requires("[1].each do\n  inner = __dir__\n  require \"#{inner}/inside\"\nend\nrequire \"#{inner}/after\"\ndir = __dir__\n[1].each { dir = ENV[\"X\"] }\nrequire \"#{dir}/gone\"\n");
-        assert_eq!(found, vec![(true, "inside".to_string())]);
+        assert_eq!(found, vec![(true, "inside".to_string(), false)]);
         let found = super::requires("[1].each do\n  dir = __dir__\n  [ENV[\"X\"]].each { |dir| require \"#{dir}/wrong\" }\n  require \"#{dir}/right\"\nend\n");
-        assert_eq!(found, vec![(true, "right".to_string())]);
+        assert_eq!(found, vec![(true, "right".to_string(), false)]);
         let found = super::requires("dir = __dir__\n[1].each do |; dir|\n  dir = __dir__\n  [1].each { dir = ENV[\"X\"] }\nend\nrequire \"#{dir}/kept\"\n");
-        assert_eq!(found, vec![(true, "kept".to_string())]);
+        assert_eq!(found, vec![(true, "kept".to_string(), false)]);
         let found = super::requires("dir = __dir__\n[1].each do\n  module Other\n    dir = ENV[\"X\"]\n  end\nend\nrequire \"#{dir}/kept\"\n");
-        assert_eq!(found, vec![(true, "kept".to_string())]);
+        assert_eq!(found, vec![(true, "kept".to_string(), false)]);
     }
 
     #[test]
@@ -909,6 +1148,76 @@ require \"#{dir}/gone\"
         let gems = resolve(&crate::vfs::FsVfs::new(), &root.join("app"), Some(&lock), &["widgets".to_string()]).unwrap();
         let files: Vec<_> = gems[0].files.iter().map(|p| p.display().to_string()).collect();
         assert_eq!(files, vec!["lib/widgets/base.rb", "lib/widgets.rb"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// message_bus's `autoload :Json, File.expand_path("json", __dir__)` and a `require File.join(__dir__, …)`: a
+    /// path the file's own directory spells is that file's sibling, as `require_relative` names it.
+    #[test]
+    fn a_path_built_from_the_file_s_directory_is_followed() {
+        let root = std::env::temp_dir().join(format!("rh-source-gems-expand-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        };
+        write("app/.bundle/config", "---\nBUNDLE_PATH: \"vendor/bundle\"\n");
+        let gem = "app/vendor/bundle/ruby/3.4.0/gems/widgets-1.0";
+        write(&format!("{gem}/lib/widgets.rb"), "require_relative \"widgets/codec/base\"\nrequire File.join(__dir__, \"widgets/helper\")\n");
+        write(
+            &format!("{gem}/lib/widgets/codec/base.rb"),
+            "module Widgets\n  module Codec\n    autoload :Json, File.expand_path(\"json\", __dir__)\n    autoload :Oj, File.expand_path(\"oj\", File.dirname(__FILE__))\n  end\nend\n",
+        );
+        write(&format!("{gem}/lib/widgets/codec/json.rb"), "module Widgets; module Codec; class Json; end; end; end\n");
+        write(&format!("{gem}/lib/widgets/codec/oj.rb"), "module Widgets; module Codec; class Oj; end; end; end\n");
+        write(&format!("{gem}/lib/widgets/helper.rb"), "module Widgets; class Helper; end; end\n");
+        let lock = Lockfile::parse("GEM\n  remote: https://rubygems.org/\n  specs:\n    widgets (1.0)\n\nDEPENDENCIES\n  widgets\n");
+        let gems = resolve(&crate::vfs::FsVfs::new(), &root.join("app"), Some(&lock), &["widgets".to_string()]).unwrap();
+        let mut files: Vec<_> = gems[0].files.iter().map(|p| p.display().to_string()).collect();
+        files.sort();
+        assert_eq!(files, vec!["lib/widgets.rb", "lib/widgets/codec/base.rb", "lib/widgets/codec/json.rb", "lib/widgets/codec/oj.rb", "lib/widgets/helper.rb"]);
+        assert!(gems[0].autoload_only.is_empty(), "{:?}", gems[0].autoload_only);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_only_a_feature_autoload_reaches_is_not_loaded_at_boot() {
+        let root = std::env::temp_dir().join(format!("rh-source-gems-autoload-boot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        };
+        write("app/.bundle/config", "---\nBUNDLE_PATH: \"vendor/bundle\"\n");
+        let gem = "app/vendor/bundle/ruby/3.4.0/gems/widgets-1.0";
+        write(
+            &format!("{gem}/lib/widgets.rb"),
+            concat!(
+                "module Widgets\n",
+                "  autoload :Lazy, \"widgets/lazy\"\n",
+                "  autoload :Pathed, \"widgets/pathed.rb\"\n",
+                "  autoload :Both, \"widgets/both\"\n",
+                "end\n",
+                "require \"widgets/core\"\n",
+            ),
+        );
+        write(&format!("{gem}/lib/widgets/lazy.rb"), "require \"widgets/helper\"\nmodule Widgets; class Lazy; end; end\n");
+        write(&format!("{gem}/lib/widgets/helper.rb"), "module Widgets; class Helper; end; end\n");
+        write(&format!("{gem}/lib/widgets/pathed.rb"), "module Widgets; class Pathed; end; end\n");
+        write(&format!("{gem}/lib/widgets/both.rb"), "module Widgets; class Both; end; end\n");
+        write(&format!("{gem}/lib/widgets/core.rb"), "require \"widgets/both\"\n");
+        let lock = Lockfile::parse("GEM\n  remote: https://rubygems.org/\n  specs:\n    widgets (1.0)\n\nDEPENDENCIES\n  widgets\n");
+        let gems = resolve(&crate::vfs::FsVfs::new(), &root.join("app"), Some(&lock), &["widgets".to_string()]).unwrap();
+        let at_boot = |rel: &str| gems[0].loaded_at_boot(&gems[0].mount.join(rel));
+        // Compiled with the gem, all of them.
+        assert_eq!(gems[0].files.len(), 6);
+        assert!(at_boot("lib/widgets.rb") && at_boot("lib/widgets/core.rb"));
+        // An autoload to a `.rb` path, and a file a boot file requires as well as autoloads, count.
+        assert!(at_boot("lib/widgets/pathed.rb") && at_boot("lib/widgets/both.rb"));
+        // A feature-name autoload's file doesn't, nor what only it requires.
+        assert!(!at_boot("lib/widgets/lazy.rb") && !at_boot("lib/widgets/helper.rb"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

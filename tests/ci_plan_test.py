@@ -77,6 +77,17 @@ class UntypedKeyConversionCoverage(unittest.TestCase):
                 self.assertIn("spinel-framework", plan["jobs"])
                 self.assertIn("untyped_key_conversion", plan["spinel_tests"])
 
+    def test_deep_transform_lowering_and_helpers_run_the_native_suite(self):
+        for path in [
+            "src/lower/symbolize_keys.rs",
+            "runtime/ruby/active_support_ext.rb",
+            "tests/hash_deep_transform.rs",
+        ]:
+            with self.subTest(path=path):
+                plan = ci.select([path])
+                self.assertIn("spinel-framework", plan["jobs"])
+                self.assertIn("hash_deep_transform", plan["spinel_tests"])
+
 
 class EncryptsRefusalCoverage(unittest.TestCase):
     def test_model_encryption_refusal_runs_in_the_unit_floor(self):
@@ -202,6 +213,7 @@ class Routing(unittest.TestCase):
             "runtime/spinel/tep/parser.rb", "runtime/spinel/tep/net.rb", "runtime/spinel/tep/tep.rb",
             "runtime/spinel/tep/server.rb", "runtime/spinel/tep/server_threaded.rb",
             "runtime/spinel/tep/server_scheduled.rb", "tests/tep_server_harness.rb",
+            "runtime/spinel/tep/tep_core.rb", "tests/spinel_body_pause.rs", "tests/spinel_body_pause.rb",
             "tests/spinel_chunked_body.rs", "tests/spinel_chunked_body.rb",
             "tests/spinel_chunked_body_native.rb", "tests/spinel_chunked_body_native_check.rb",
             "tests/spinel_chunked_body_app_check.rb",
@@ -952,6 +964,17 @@ class Routing(unittest.TestCase):
         # This is a toolchain test, not a framework-suite binary.
         self.assertNotIn("data_record_siblings", ci.SPINEL_TESTS)
 
+    def test_forwarding_native_paths_select_spinel_toolchain(self):
+        for path in [
+            "src/analyze/forwarding.rs",
+            "tests/support/forwarding_spinel_native.rs",
+            "tests/spinel_toolchain/forwarding_spinel_native.rs",
+        ]:
+            with self.subTest(path=path):
+                plan = ci.select([path])
+                self.assertIn("unit", plan["jobs"])
+                self.assertIn("spinel-toolchain", plan["jobs"])
+
     def test_role_and_shard_routes_select_the_native_toolchain_lane(self):
         for path in [
             "src/database.rs",
@@ -962,6 +985,18 @@ class Routing(unittest.TestCase):
             "tests/database_routes.rs",
             "tests/support/database_routes.rs",
             "tests/spinel_toolchain/database_routes.rs",
+        ]:
+            with self.subTest(path=path):
+                plan = ci.select([path])
+                self.assertIn("unit", plan["jobs"])
+                self.assertIn("spinel-toolchain", plan["jobs"])
+
+    def test_files_of_constants_alone_select_the_native_toolchain_lane(self):
+        for path in [
+            "src/project.rs",
+            "tests/constant_only_files_run.rs",
+            "tests/support/constant_only_files.rs",
+            "tests/spinel_toolchain/constant_only_files.rs",
         ]:
             with self.subTest(path=path):
                 plan = ci.select([path])
@@ -1323,7 +1358,7 @@ class Routing(unittest.TestCase):
     def test_runtime_owners_choose_asymmetric_focused_binaries(self):
         cases = {
             "runtime/spinel/web_push_crypto.rb": "spinel_web_push_crypto",
-            "runtime/spinel/signed_cookies.rbs": "rails_compat_vectors_spinel",
+            "runtime/spinel/tep/url.rb": "rails_compat_vectors_spinel",
             "runtime/spinel/active_record_equality_spinel.rb": "framework_tests_spinel",
             "runtime/spinel/param_builder.rb": "spinel_param_builder",
             "runtime/spinel/multipart.rb": "spinel_param_builder",
@@ -1432,6 +1467,7 @@ class Routing(unittest.TestCase):
             "tests/spinel_db_lease.rb": ["spinel_db_lease"],
             "tests/spinel_stmt_cache_lru.rb": ["spinel_stmt_cache_lru"],
             "tests/support/db_concurrency_spinel.rb": ["db_sqlite_concurrency"],
+            "tests/support/serialize_coder_where.rs": ["serialize_coder_where_spinel"],
             "runtime/spinel/db.rb": [
                 "spinel_db_lease", *ci.PARAM_BIND_TESTS, "spinel_stmt_cache_lru", "stmt_stats",
                 "db_sqlite_concurrency", "spinel_db_contract",

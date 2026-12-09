@@ -26,3 +26,15 @@ fn spinel_reports_an_unknown_gem_s_constants() {
     let (_emitted, errors) = app().emit(roundhouse::project::BuildTarget::Ruby);
     assert!(!errors.iter().any(|e| e.contains("unknown gem")), "{errors:#?}");
 }
+
+/// `TypeID` is the typeid gem's, which the census leaves unknown, but the Spinel tree carries the shared port
+/// (`runtime/ruby/typeid.rb`): lobsters' Token concern was refused though its token minted.
+#[test]
+fn a_constant_a_shared_port_defines_is_not_an_unknown_gem_s() {
+    let app = emit_and_run::real_blog()
+        .edit("Gemfile.lock", "  specs:\n", "  specs:\n    typeid (0.2.2)\n")
+        .edit("Gemfile.lock", "DEPENDENCIES\n", "DEPENDENCIES\n  typeid\n")
+        .write("app/models/minter.rb", "class Minter\n  def self.call\n    TypeID.new(\"user\")\n  end\nend\n");
+    let (_emitted, errors) = app.emit(roundhouse::project::BuildTarget::Spinel);
+    assert!(!errors.iter().any(|e| e.contains("TypeID")), "{errors:#?}");
+}

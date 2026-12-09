@@ -147,9 +147,22 @@ module ActionView
 
     BUILDER_TEXT_PATTERN = /[&<>]/.freeze
 
-    def self.builder_text(s)
+    def self.builder_text(raw)
+      s = builder_xml_chars(raw)
       return s + "" unless s.include?("&") || s.include?("<") || s.include?(">")
       s.gsub(BUILDER_TEXT_PATTERN, BUILDER_TEXT_ESCAPES)
+    end
+
+    # Builder 3.3's `XChar.encode` ahead of either escape: a control
+    # character XML cannot carry (all but tab, newline and carriage return)
+    # is U+FFFD. No `match?` probe first (no portable match? emit, as in
+    # html_escape). Not the noncharacters U+FFFE and U+FFFF, which XChar
+    # replaces too: a `\u` class is no regex in every target's engine, and
+    # a String `gsub` does not transpile.
+    BUILDER_CONTROL_PATTERN = /[\x00-\x08\x0B\x0C\x0E-\x1F]/.freeze
+
+    def self.builder_xml_chars(s)
+      s.gsub(BUILDER_CONTROL_PATTERN, "\uFFFD")
     end
 
     # Builder's attribute escape (`_escape_attribute`): the text escape
@@ -165,7 +178,8 @@ module ActionView
 
     BUILDER_ATTR_PATTERN = /[&<>"\n\r]/.freeze
 
-    def self.builder_attr(s)
+    def self.builder_attr(raw)
+      s = builder_xml_chars(raw)
       return s + "" unless s.include?("&") || s.include?("<") || s.include?(">") || s.include?("\"") || s.include?("\n") || s.include?("\r")
       s.gsub(BUILDER_ATTR_PATTERN, BUILDER_ATTR_ESCAPES)
     end
@@ -956,10 +970,13 @@ module ActionView
 
     # `link_to raw("Page 2 &gt;&gt;"), url` — the html_safe-text form.
     # There's no safe-buffer type in the transpiled runtime, so the
-    # Ruby emit path rewrites `link_to(raw(x), ...)` to this variant,
-    # which skips the label escape Rails would skip for a safe buffer.
+    # Ruby emit path rewrites `link_to(raw(x), ...)` (and a tag helper's or
+    # an app helper's element) to this variant, which skips the label escape
+    # Rails would skip for a safe buffer. Attributes as `link_to` writes them.
     def self.link_to_raw(text, href, opts = EMPTY_HTML_OPTS)
-      attrs = render_attrs({ href: href }.merge(opts.to_h))
+      given = opts.to_h
+      attrs = render_attrs(given)
+      attrs = attrs + " href=\"" + html_escape(href) + "\"" unless given.key?(:href)
       "<a#{attrs}>#{text}</a>"
     end
 
@@ -1007,8 +1024,9 @@ module ActionView
       # `||` short-circuits before `.to_s` runs on a real String value.
       form_attrs[:class] = (form_class || "button_to").to_s
       button_attrs = render_attrs({ type: "submit" }.merge(inner_opts))
-      method_input = if !method.nil? && method.to_s != "post"
-                       %(<input type="hidden" name="_method" value="#{method}"#{hidden_autocomplete_attr}>)
+      method_text = method.nil? ? "post" : method.to_s
+      method_input = if method_text != "post"
+                       %(<input type="hidden" name="_method" value="#{method_text}"#{hidden_autocomplete_attr}>)
                      else
                        ""
                      end
@@ -1018,7 +1036,7 @@ module ActionView
       # position Rails puts it.
       # Through the one choke point, so the broadcast-render omission
       # above covers button_to forms too.
-      auth_token_input = csrf_token_hidden_input
+      auth_token_input = csrf_token_hidden_input_for(href.to_s, method_text)
       %(<form#{render_attrs(form_attrs)}>#{method_input}<button#{button_attrs}>#{html_escape(text)}</button>#{auth_token_input}</form>)
     end
   
@@ -1048,6 +1066,17 @@ module ActionView
     def self.form_authenticity_token
       ActionController.masked_authenticity_token
     end
+
+    # Rails' `form_authenticity_token(form_options: { action:, method: })`: the token of the form that posts to
+    # `action` with `method`, which passes only there (per-form CSRF tokens, on since `load_defaults` 5.0). A form
+    # with no action carries the page's token, as Rails gives one.
+    def self.form_authenticity_token_for(action, method)
+      return form_authenticity_token if action.empty?
+      # A `method: :get` form here still posts (its markup is method="post" with no override), so its token is POST's.
+      # Not the conditional as the argument: the strict targets pass an `if` expression's String where the call takes a borrow.
+      token_method = method.downcase == "get" ? "post" : method
+      ActionController.masked_authenticity_token_for(action, token_method)
+    end
   
     # Empty when no policy is configured. The ruby family reopens this
     # in `view_helpers_ext.rb` and emits the meta tag Rails'
@@ -1057,6 +1086,12 @@ module ActionView
     # `url_for_path`.
     def self.csp_meta_tag
       ""
+    end
+
+    # Not `Rails.application`'s nonce here: a strict target has no `Rails` in a view helper, so its tags carry none;
+    # the ruby family reopens this in `view_helpers_ext.rb`, as `csp_meta_tag`.
+    def self.content_security_policy_nonce
+      nil
     end
   
     def self.stylesheet_link_tag(name, opts = EMPTY_HTML_OPTS)
@@ -1297,6 +1332,17 @@ module ActionView
     # content default is nil, NOT "" — `content` is untyped, which
     # lands as C# `object`, and C# rejects any non-null default on a
     # reference-typed parameter (CS1763); `to_s` maps nil → "".
+    # Rails' legacy `tag(name, options, open, escape)` (TagHelper#tag given a name): one empty element, left open when
+    # `open` is true. What an app helper's `def tag(…) = super` reaches. Not `escape: false`: attribute values are always
+    # escaped here, which only a caller passing raw markup in an attribute would notice.
+    def self.tag(name, opts = EMPTY_HTML_OPTS, open = false, escape = true)
+      n = content_tag_name(name.to_s)
+      close = open ? ">" : " />"
+      # Not `opts.to_h` alone: Swift and Kotlin have no `to_h` on a Hash that may be nil.
+      return "<#{n}#{close}" if opts.nil?
+      "<#{n}#{render_attrs(opts.to_h)}#{close}"
+    end
+
     def self.content_tag(name, content = nil, opts = EMPTY_HTML_OPTS)
       n = content_tag_name(name.to_s)
       "<#{n}#{render_attrs(opts.to_h)}>#{content_tag_pre(n)}#{html_escape(content.to_s)}</#{n}>"
@@ -1322,7 +1368,7 @@ module ActionView
       attrs.delete(:form_class)
       # Rails' GET form carries neither a method override nor the token.
       form_method = method == "get" ? "get" : "post"
-      token = method == "get" ? "" : csrf_token_hidden_input
+      token = method == "get" ? "" : csrf_token_hidden_input_for(url.to_s, method)
       "<form action=\"#{html_escape(url.to_s)}\" method=\"#{form_method}\" class=\"#{html_escape(form_class)}\">#{method_override_input(method)}<button type=\"submit\"#{render_attrs(attrs)}>#{html}</button>#{token}</form>"
     end
 
@@ -1390,12 +1436,15 @@ module ActionView
       end
       import_lines = pins.map { |p| "    \"#{p[:name]}\": \"#{p[:path]}\"" }.join(",\n")
       json = "{\n  \"imports\": {\n" + import_lines + "\n  }\n}"
+      # importmap-rails passes `nonce: request&.content_security_policy_nonce` to each tag; the tag helper drops a nil one.
+      nonce = content_security_policy_nonce
+      attr = nonce.nil? ? "" : %( nonce="#{nonce}")
       parts = []
-      parts << %(<script type="importmap" data-turbo-track="reload">) + json + %(</script>)
+      parts << %(<script type="importmap" data-turbo-track="reload") + attr + ">" + json + %(</script>)
       pins.each do |p|
-        parts << %(<link rel="modulepreload" href="#{p[:path]}">)
+        parts << %(<link rel="modulepreload" href="#{p[:path]}") + attr + ">"
       end
-      parts << %(<script type="module">import "#{entry}"</script>)
+      parts << %(<script type="module") + attr + %(>import "#{entry}"</script>)
       parts.join("\n")
     end
   
@@ -1470,6 +1519,15 @@ module ActionView
       return "" if ActionController.forgery_switched_off
       return "" if token_fields_omitted?
       %(<input type="hidden" name="authenticity_token" value="#{html_escape(form_authenticity_token)}"#{hidden_autocomplete_attr}>)
+    end
+
+    # The token input of a form that posts to `action` with `method` (its override, `delete` for a `method: :delete`
+    # button): that form's own token, as Rails' `token_tag(nil, form_options:)` writes it.
+    def self.csrf_token_hidden_input_for(action, method)
+      return "" if @broadcast_rendering == true
+      return "" if ActionController.forgery_switched_off
+      return "" if token_fields_omitted?
+      %(<input type="hidden" name="authenticity_token" value="#{html_escape(form_authenticity_token_for(action, method))}"#{hidden_autocomplete_attr}>)
     end
 
     # Rails' `autocomplete="off"` on a hidden input, which `load_defaults` 8.1 drops: a view of an app before it turns it
@@ -1606,14 +1664,17 @@ module ActionView
       attrs.delete(:format)
       attrs.delete(:builder)
       url = opts.fetch(:url, nil)
-      action = url.nil? ? "" : %( action="#{html_escape(url.to_s)}")
+      has_url = !url.nil?
+      # Not `url.to_s`: the strict targets keep the nilable read an Option, which has no to_s.
+      url_text = opts.fetch(:url, "").to_s
+      action = has_url ? %( action="#{html_escape(url_text)}") : ""
       # Stringify at this boundary: `opts.fetch` is Hash[Symbol, untyped]
       # and a gradual Value must not cross into `method_override_input`'s
       # `String | Symbol` param (rust `&str`). Same shape as `mail_to`.
-      method = opts.fetch(:method, :post)
+      method_text = opts.fetch(:method, :post).to_s
       %(<form#{render_attrs(attrs)}#{action} accept-charset="UTF-8" method="post">) +
-        method_override_input(method.to_s) +
-        csrf_token_hidden_input +
+        method_override_input(method_text) +
+        csrf_token_hidden_input_for(url_text, method_text) +
         "</form>"
     end
 
@@ -1623,6 +1684,15 @@ module ActionView
     # Wraps the nil-or-empty check + html_escape so the macro-inline
     # form.text_field expansion calls one typed helper instead of
     # reconstructing the conditional at each call site.
+    # Rails' `tag` skips a nil value and writes any other, `""` included.
+    def self.value_attr(value)
+      if value.nil?
+        ""
+      else
+        %( value="#{html_escape(value.to_s)}")
+      end
+    end
+
     def self.optional_value_attr(value)
       if value.nil? || value.to_s.empty?
         ""
@@ -1895,18 +1965,32 @@ module ActionView
         # later words as attributes. Rails writes a blank Symbol key that
         # way; this is stricter on purpose.
         unless v.nil? || name == ""
+          # Not `v.is_a?(Hash) && name == "class"`: the typed targets narrow `v` to a Hash only under a test of its own.
           if v.is_a?(Hash)
-            v.each do |inner_k, inner_v|
-              # Rails escapes the whole `data-<inner>` name, prefix
-              # included, after the dasherize.
-              inner_name = xml_name_escape(k.to_s + "-" + inner_k.to_s.tr("_", "-"))
-              unless inner_v.nil? || inner_name == ""
-                # Coerce untyped Hash values to String before
-                # html_escape; html_escape's contract is
-                # `(String) -> String` and the untyped values flowing
-                # through Hash[String, untyped] need explicit
-                # stringification.
-                out = out + " #{inner_name}=\"#{html_escape(inner_v.to_s)}\""
+            if name == "class"
+              # Rails' `build_tag_values`: a `class:` Hash is the classes whose condition holds, not `class-<key>` attributes.
+              # Not `class_v &&`: C# has no `object && bool`; `to_s == "false"` is the boolean attribute's test below.
+              # Not a list built in the block: Elixir carries out of it only `out = out + …`, as the data- loop below writes.
+              out = out + " class=\""
+              v.each do |class_k, class_v|
+                unless class_v.nil? || class_v.to_s == "false" || class_k.to_s == ""
+                  out = out + (out.end_with?(" class=\"") ? "" : " ") + html_escape(class_k.to_s)
+                end
+              end
+              out = out + "\""
+            else
+              v.each do |inner_k, inner_v|
+                # Rails escapes the whole `data-<inner>` name, prefix
+                # included, after the dasherize.
+                inner_name = xml_name_escape(k.to_s + "-" + inner_k.to_s.tr("_", "-"))
+                unless inner_v.nil? || inner_name == ""
+                  # Coerce untyped Hash values to String before
+                  # html_escape; html_escape's contract is
+                  # `(String) -> String` and the untyped values flowing
+                  # through Hash[String, untyped] need explicit
+                  # stringification.
+                  out = out + " #{inner_name}=\"#{html_escape(inner_v.to_s)}\""
+                end
               end
             end
           elsif boolean_attr?(name)

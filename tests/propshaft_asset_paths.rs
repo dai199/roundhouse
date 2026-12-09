@@ -224,3 +224,44 @@ fn apps_without_propshaft_keep_the_existing_asset_paths() {
             .any(|method| method.name.as_str() == "propshaft_asset_path")
     }));
 }
+
+/// importmap-rails adds `app/javascript` and `vendor/javascript` to Propshaft's paths and resolves each pin through
+/// `path_to_asset`: a pin is served at its digested path, and one whose asset no path holds (lobsters'
+/// `to: "./vendor/assets/stylesheets/tom-select.css"`) is skipped. A gem's own asset (`turbo.min.js`) keeps its path.
+#[test]
+fn importmap_pins_resolve_to_digested_paths() {
+    let lock = "GEM\n  remote: https://rubygems.org/\n  specs:\n    importmap-rails (2.1.0)\n    propshaft (1.3.2)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  importmap-rails\n  propshaft (= 1.3.2)\n";
+    emit_and_run::empty_app()
+        .write("Gemfile.lock", lock)
+        .write(
+            "config/application.rb",
+            "module AssetProbe\n  class Application < Rails::Application\n    config.load_defaults 8.1\n  end\nend\n",
+        )
+        .write("config/initializers/assets.rb", "Rails.application.config.assets.version = \"1.0\"\n")
+        .write("app/javascript/application.js", "console.log('app');\n")
+        .write("vendor/javascript/autosize.js", "console.log('autosize');\n")
+        .write("vendor/assets/stylesheets/tom-select.css", "a{}\n")
+        .write(
+            "config/importmap.rb",
+            "pin \"application\"\npin \"autosize\", to: \"autosize.js\"\npin \"versioned\", to: \"autosize.js?v=1\"\npin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"\npin \"tom-select\", to: \"./vendor/assets/stylesheets/tom-select.css\"\n",
+        )
+        .run_ruby(
+            r##"
+require "digest"
+digest = ->(body) { Digest::SHA1.hexdigest(body + "1.0")[0, 8] }
+expected = [
+  { name: "application", path: "/assets/application-#{digest.("console.log('app');\n")}.js" },
+  { name: "autosize", path: "/assets/autosize-#{digest.("console.log('autosize');\n")}.js" },
+  { name: "versioned", path: "/assets/autosize-#{digest.("console.log('autosize');\n")}.js?v=1" },
+  { name: "@hotwired/turbo-rails", path: "/assets/turbo.min.js" },
+]
+raise Importmap.pins.inspect unless Importmap.pins == expected
+json = Rails.application.importmap_json
+expected.each { |pin| raise json unless json.include?(%("#{pin[:name]}": "#{pin[:path]}")) }
+raise json if json.include?("tom-select")
+raise "not served" unless File.exist?("static" + expected[0][:path])
+puts "importmap pins resolve through Propshaft"
+"##,
+        )
+        .assert_passes();
+}

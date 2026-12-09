@@ -187,6 +187,9 @@ fn build_and_run(test_file: &Path, tag: &str) {
         "base64.rb",
         "json_impl.rb",
         "message_digest.rb",
+        "active_support_instrumentation.rb",
+        "db.rb",
+        "sqlite_adapter.rb",
     ] {
         let src = runtime_spinel.join(entry);
         assert!(src.exists(), "{} is named in this copy list but does not exist \
@@ -216,8 +219,16 @@ require_relative "../runtime/action_controller/base"
 require_relative "../runtime/message_digest"
 require_relative "../runtime/rails"
 require_relative "../runtime/action_controller/message_verifier"
+require_relative "../runtime/action_controller/application_message_verifier"
+require_relative "../runtime/action_controller/message_encryptor"
 require_relative "../runtime/action_controller/cookies"
 require_relative "../runtime/action_controller/rate_limiter"
+require_relative "../runtime/active_support_instrumentation"
+require_relative "../runtime/db"
+require_relative "../runtime/sqlite_adapter"
+
+# Every tree's main.rb sets the adapter the runtime's relation reads.
+ActiveRecord.adapter = SqliteAdapter
 
 class TestBase
   def initialize
@@ -439,6 +450,18 @@ fn ac_message_verifier_test_passes_under_spinel() {
     );
 }
 
+/// `Rails.application.message_verifier(name)` and the
+/// `ActiveSupport::MessageVerifier` it answers, against tokens Rails
+/// minted. Ruby-family lanes only, like the cookie jar's verifier.
+#[test]
+#[ignore]
+fn as_message_verifier_test_passes_under_spinel() {
+    build_and_run(
+        Path::new("runtime/ruby/test/active_support/message_verifier_test.rb"),
+        "as_message_verifier",
+    );
+}
+
 /// `rate_limit`'s counter (`ActionController::RateLimiter` over
 /// `Rails::Cache#increment`). Ruby-family lanes only: the store is
 /// the shared runtime's, which the strict-target runtimes do not stage.
@@ -524,5 +547,14 @@ fn active_support_number_helper_test_passes_under_spinel() {
     build_and_run(
         Path::new("runtime/ruby/test/active_support/number_helper_test.rb"),
         "active_support_number_helper",
+    );
+}
+
+#[test]
+#[ignore]
+fn active_support_json_escape_test_passes_under_spinel() {
+    build_and_run(
+        Path::new("runtime/ruby/test/active_support/json_escape_test.rb"),
+        "active_support_json_escape",
     );
 }

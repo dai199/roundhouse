@@ -40,8 +40,9 @@ module ActionView
     # backend compiler (V8, YJIT, ZJIT, Spinel, rustc) can specialize
     # against.
     def self.html_escape: (String s) -> String
-    def self.builder_text: (String s) -> String
-    def self.builder_attr: (String s) -> String
+    def self.builder_text: (String raw) -> String
+    def self.builder_attr: (String raw) -> String
+    def self.builder_xml_chars: (String s) -> String
   def self.h: (untyped value) -> String
   def self.tag_attr: (String key, untyped value) -> String
     # Percent-encoding for a query-string value; ASCII-only (see the .rb).
@@ -190,6 +191,7 @@ module ActionView
     def self.form_authenticity_token: () -> String
     def self.token_fields_omitted?: () -> bool
     def self.csp_meta_tag: () -> String
+    def self.content_security_policy_nonce: () -> String?
   
     # `name` is the asset stem (e.g., "application" → /assets/application.css).
     def self.stylesheet_link_tag: (String name, ?Hash[Symbol, untyped] opts) -> String
@@ -213,6 +215,7 @@ module ActionView
     def self.path_to_javascript: (String source, ?skip_pipeline: bool) -> String
     def self.javascript_path: (String source, ?skip_pipeline: bool) -> String
 
+    def self.tag: (Symbol name, ?Hash[Symbol, untyped]? opts, ?bool open, ?bool escape) -> String
     def self.content_tag: (Symbol name, ?(String | Integer | nil) content, ?Hash[Symbol, untyped] opts) -> String
     def self.content_tag_html: (Symbol name, String html, ?Hash[Symbol, untyped] opts) -> String
     def self.button_to_html: (String url, String html, ?Hash[Symbol, untyped] opts) -> String
@@ -240,6 +243,8 @@ module ActionView
     # expansions. See view_helpers.rb for the runtime/macro split
     # rationale.
     def self.csrf_token_hidden_input: () -> String
+    def self.csrf_token_hidden_input_for: (String action, String method) -> String
+    def self.form_authenticity_token_for: (String action, String method) -> String
     def self.hidden_autocomplete_attr: () -> String
     def self.keep_hidden_autocomplete: () -> String
     def self.cache_scope: () -> String
@@ -254,6 +259,7 @@ module ActionView
     # See the .rb for what it deliberately does not do.
     def self.form_with: (?Hash[Symbol, untyped] opts) -> String
     # Schema column union (plus nil). Bodies nil-check and stringify.
+    def self.value_attr: (String | Integer | Float | bool | nil value) -> String
     def self.optional_value_attr: (String | Integer | Float | bool | nil value) -> String
     def self.color_value_attr: (String | Integer | Float | bool | nil value) -> String
     def self.color_field_value_attr: (String | Integer | Float | bool | nil option, String | Integer | Float | bool | nil value) -> String

@@ -59,6 +59,8 @@ pub struct UniqueKey {
     pub predicate: Option<String>,
 }
 
+const CHECK_BATCH_REFUSAL: &str = "a CHECK constraint requires an atomic batch";
+
 /// Read the unique keys off the schema, keyed by model.
 pub fn build_unique_keys(app: &crate::App) -> UniqueKeys {
     let mut out: UniqueKeys = HashMap::default();
@@ -67,7 +69,7 @@ pub fn build_unique_keys(app: &crate::App) -> UniqueKeys {
         let refusal = if table.indexes.iter().any(|i| i.unique && i.expression.is_some()) {
             Some("a unique expression index requires atomic conflict handling")
         } else if !table.check_constraints.is_empty() {
-            Some("a CHECK constraint requires an atomic batch")
+            Some(CHECK_BATCH_REFUSAL)
         } else {
             None
         };
@@ -3121,6 +3123,7 @@ fn extract_associated(span: crate::span::Span, rel: Expr, args: Vec<Expr>, aname
             rest_param: None,
             params: vec![owner],
             block_param: None,
+            block_locals: Vec::new(),
             body: read,
             block_style: BlockStyle::Brace,
         },
@@ -4425,6 +4428,7 @@ fn lower_relation_args(
                             ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                                 params: vec![x],
                                 block_param: None,
+                                block_locals: Vec::new(),
                                 body: id_read,
                                 block_style: BlockStyle::Brace,
                             },
@@ -4744,6 +4748,7 @@ fn memoize_finder_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Opti
     let result = rewrite(&mut body, ctx, &mut Locals::default());
     let mut lambda = syn(span, ExprNode::Lambda {
         params, rest_param: None, extra_params: vec![], block_param: None,
+        block_locals: Vec::new(),
         body, block_style: BlockStyle::Brace,
     });
     lambda.ty = None;
@@ -4944,10 +4949,17 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
     // locals.
     let arg_ctx = ctx.at_callsite();
     for (i, a) in args.iter_mut().enumerate() {
+        // A `**` argument `lower::forwarding` made positional is marked on
+        // the node in argument position, and the Ruby emitter writes the
+        // `**` back from that mark. Rewriting the argument rebuilds it
+        // (`k: v, **opts` is the send `{ k: v }.merge(opts)`), so whatever
+        // takes the position takes the mark.
+        let splat = a.decisions & crate::expr::ERASED_KEYWORD_SPLAT;
         if ctx.relation_params.is_some_and(|p| p.chains(&method, i)) {
             relation_argument(a, ctx, locals);
         }
         rewrite(a, &arg_ctx, locals);
+        a.decisions |= splat;
     }
     if let Some(b) = &mut block {
         rewrite(b, &arg_ctx, locals);
@@ -5109,6 +5121,15 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                     let refusal = ctx.unique_keys.get(&m).and_then(|keys| {
                         if method.as_str() == "insert_all" { keys.insert_all_refusal } else { keys.insert_all_bang_refusal }
                     });
+                    // CHECK-only tables keep `insert_all!` for the runtime's single INSERT
+                    // on Ruby, JRuby, and Spinel; Futamura's inner Ruby lowering keeps main's refusal.
+                    if method.as_str() == "insert_all!"
+                        && refusal == Some(CHECK_BATCH_REFUSAL)
+                        && !crate::emit::ruby::expr::in_futamura_box()
+                    {
+                        *expr = put(span, Some(r), method, args, block, parenthesized);
+                        return None;
+                    }
                     if let Some(reason) = refusal {
                         crate::emit::diagnostics::push(crate::diagnostic::Diagnostic::unsupported(
                             span, None, method.as_str(),
@@ -5157,6 +5178,7 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                                 ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                                     params: vec![attrs],
                                     block_param: None,
+                                    block_locals: Vec::new(),
                                     body: save,
                                     block_style: BlockStyle::Brace,
                                 },
@@ -5249,6 +5271,7 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                                     ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                                         params: vec![attrs],
                                         block_param: None,
+                                        block_locals: Vec::new(),
                                         body: syn(span, ExprNode::Seq { exprs: vec![bind, insert, row] }),
                                         block_style: BlockStyle::Brace,
                                     },

@@ -11,13 +11,10 @@ require_relative "../action_view_number_helper"
 
 module ActionView
   module ViewHelpers
-    # `content_security_policy_nonce` — the per-request CSP script
-    # nonce Rails interpolates into `<script nonce=…>`. No app in the
-    # corpus sets a nonce generator (campfire's policy is hash-based,
-    # so the page stays cacheable), and a stable token keeps a layout
-    # that does interpolate one rendering without a randomness primitive.
+    # `content_security_policy_nonce`: the request's nonce, nil without a generator (lobsters' layout writes it into
+    # `<script nonce=…>`, and the header carries the same value).
     def self.content_security_policy_nonce
-      "roundhouse-nonce"
+      Rails.application.content_security_policy_nonce_current
     end
 
     # Rails' `csp_meta_tag`: a `<meta name="csp-nonce">` when a policy
@@ -43,12 +40,14 @@ module ActionView
     def self.csp_meta_tag
       return "<meta name=\"csp-nonce\" />" if @csp_policy_for_test
       return "" if Rails.application.content_security_policy.nil?
-      "<meta name=\"csp-nonce\" />"
+      nonce = Rails.application.content_security_policy_nonce_current
+      return "<meta name=\"csp-nonce\" />" if nonce.nil?
+      "<meta name=\"csp-nonce\" content=\"" + nonce + "\" />"
     end
 
     # The ruby family's `url_for_path` (see the universal body in
     # view_helpers.rb): absolute, on the request's scheme and host —
-    # `Rails.application.protocol` / `.domain`, the grounding an ERB
+    # `Rails.application.request_url_protocol` / `.request_url_host`, the grounding an ERB
     # view's `_url` gets — as Rails' view `url_for` answers it.
     #
     # Under the test harness the origin is the integration session's
@@ -70,9 +69,9 @@ module ActionView
       # Through the controller's `_url` builder, so the scheme's
       # standard port drops out (`Host: blog.test:80` names
       # `http://blog.test/…`, as Rails and `url_from_path` do).
-      hostport = Rails.application.domain
+      hostport = Rails.application.request_url_host
       ActionController.build_host_url(
-        Rails.application.protocol, hostport, ActionController.url_port_of(hostport), path
+        Rails.application.request_url_protocol, hostport, ActionController.url_port_of(hostport), path
       )
     end
 
@@ -90,12 +89,13 @@ module ActionView
       host = options[:host]
       return url_for_path(path) if host.nil?
       hostport = host.to_s
-      port = options[:port]
-      hostport = hostport + ":" + port.to_s unless port.nil?
+      port = ActionController.url_port_of(hostport)
+      if options.key?(:port)
+        given = options[:port]
+        port = given.nil? ? "" : given.to_s
+      end
       protocol = options[:protocol]
-      ActionController.build_host_url(
-        protocol.nil? ? "http://" : protocol.to_s, hostport, ActionController.url_port_of(hostport), path
-      )
+      ActionController.build_host_url(protocol.nil? ? "http://" : protocol.to_s, hostport, port, path)
     end
 
     # The ruby family's `asset_url` and `image_url` (see the universal

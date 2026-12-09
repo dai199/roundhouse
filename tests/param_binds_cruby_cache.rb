@@ -62,6 +62,30 @@ raise "rollback failure returned its connection" if Db.instance_variable_get(:@p
 raise "rollback failure lost quarantine" unless Db.instance_variable_get(:@quarantined).include?(conn)
 puts "runtime: rollback failure drains readers and quarantines the connection passed"
 
+# A child thread inherits the fiber's storage as a shallow copy. The
+# parent's partial replays stay the parent's: the child sees no list of
+# its own, and its writes neither complete nor drop them (#2475).
+Db.exec("CREATE TABLE qc_thread_rows (id INTEGER)")
+Db.exec("INSERT INTO qc_thread_rows VALUES (1), (2), (3)")
+Db.with_connection do
+  Db.query_cache_begin
+  sql = "SELECT id FROM qc_thread_rows ORDER BY id"
+  seed = Db.prepare(sql)
+  raise "thread seed" unless Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(sql)
+  raise "thread replay prefix" unless Db.step?(h)
+  inherited = Thread.new { Db.own_partials(false) }.value
+  raise "a child thread sees the parent's partial replays" unless inherited.nil?
+  raise "the parent lost its partial replay" unless Db.own_partials(false)&.include?(h)
+  Db.exec("DELETE FROM qc_thread_rows WHERE id = 2")
+  raise "thread replay second" unless Db.step?(h) && Db.column_int(h, 0) == 2
+  Db.finalize(h)
+  Db.query_cache_end
+end
+Db.exec("DROP TABLE qc_thread_rows")
+puts "runtime: partial replays stay with the fiber that made them passed"
+
 # Gem-level lifecycle observations complement the cross-runtime row checks.
 Db.with_connection do
   outer = Db.prepare("SELECT ? AS transient_ownership")
@@ -220,7 +244,8 @@ begin
     seed = Db.prepare("SELECT 11 AS eviction_ownership_seed")
     Db.finalize(seed)
     cache = eviction_conn.instance_variable_get(:@rh_stmt_cache)
-    evicted = cache.values.first
+    # The least recently used statement, the one the eviction below closes.
+    evicted = eviction_conn.instance_variable_get(:@rh_stmt_recent).keys.first
     real_evicted_close = evicted.method(:close)
     evicted.define_singleton_method(:close) { raise eviction_error }
     real_prepare = eviction_conn.method(:prepare)

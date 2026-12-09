@@ -770,18 +770,32 @@ fn native_partial_column_bulk_paths_keep_main_behavior() {
 
 #[test]
 fn scope_bulk_refusals_cover_only_introduced_constraints() {
-    for (declaration, reason) in [("t.check_constraint 'age >= 18'", "CHECK constraint"), ("t.index 'lower(email)', unique: true", "unique expression index")] {
-        for method in ["insert_all", "insert_all!"] {
-            let source = format!("class Member < ActiveRecord::Base\n scope :imported, -> {{ Member.{method}([{{email: 'One', age: 18}}, {{email: 'one', age: 17}}]); all }}\nend\n");
-            for target in [roundhouse::project::BuildTarget::Ruby, roundhouse::project::BuildTarget::Spinel] {
-                let (_, analyzed, errors) = app().write("db/schema.rb", &bulk_schema(declaration)).write("app/models/member.rb", &source).emit_with_app(target);
-                let refusal = errors.iter().find(|d| d.message.contains(reason) && d.message.contains(method)).expect("introduced constraints must be refused in scope bodies");
-                let file = &analyzed.sources[(refusal.span.file.0 - 1) as usize];
-                assert!(file.path.ends_with("app/models/member.rb"));
-                assert!(file.text[refusal.span.start as usize..refusal.span.end as usize].contains(method));
-            }
+    for (declaration, method, reason) in [
+        ("t.check_constraint 'age >= 18'", "insert_all", "CHECK constraint"),
+        ("t.index 'lower(email)', unique: true", "insert_all", "unique expression index"),
+        ("t.index 'lower(email)', unique: true", "insert_all!", "unique expression index"),
+        ("t.check_constraint 'age >= 18'\n t.index 'lower(email)', unique: true", "insert_all!", "unique expression index"),
+    ] {
+        let source = format!("class Member < ActiveRecord::Base\n scope :imported, -> {{ Member.{method}([{{email: 'One', age: 18}}, {{email: 'one', age: 17}}]); all }}\nend\n");
+        for target in [roundhouse::project::BuildTarget::Ruby, roundhouse::project::BuildTarget::Spinel] {
+            let (_, analyzed, errors) = app().write("db/schema.rb", &bulk_schema(declaration)).write("app/models/member.rb", &source).emit_with_app(target);
+            let refusal = errors.iter().find(|d| d.message.contains(reason) && d.message.contains(method)).expect("introduced constraints must be refused in scope bodies");
+            let file = &analyzed.sources[(refusal.span.file.0 - 1) as usize];
+            assert!(file.path.ends_with("app/models/member.rb"));
+            assert!(file.text[refusal.span.start as usize..refusal.span.end as usize].contains(method));
         }
     }
+    // A CHECK-only table keeps `insert_all!` unlowered in a scope body too,
+    // reaching the runtime's single atomic INSERT (no successful prefix).
+    let check_bang_scope = "class Member < ActiveRecord::Base\n scope :imported, -> { Member.insert_all!([{email: 'one', age: 18}, {email: 'two', age: 17}]); all }\nend\n";
+    for target in [roundhouse::project::BuildTarget::Ruby, roundhouse::project::BuildTarget::Spinel] {
+        let (_, errors) = app().write("db/schema.rb", &bulk_schema("t.check_constraint 'age >= 18'")).write("app/models/member.rb", check_bang_scope).emit(target);
+        assert!(errors.is_empty(), "{target:?}: {errors:#?}");
+    }
+    app().write("db/schema.rb", &bulk_schema("t.check_constraint 'age >= 18'"))
+        .write("app/models/member.rb", check_bang_scope)
+        .run_ruby("failed = false\nbegin\n  Member.imported\nrescue ActiveRecord::CheckViolation\n  failed = true\nend\nraise 'scope check insert_all! left a prefix' unless failed && Member.count == 0\n")
+        .assert_passes();
 }
 
 #[test]
@@ -791,7 +805,62 @@ fn check_insert_all_batch_cannot_leave_a_successful_prefix() {
 
 #[test]
 fn check_insert_all_bang_batch_cannot_leave_a_successful_prefix() {
-    assert_bulk_refusal("t.check_constraint 'age >= 18'", "Member.insert_all!([{email: 'one', age: 18}, {email: 'two', age: 17}])", 0, "CHECK constraint");
+    use roundhouse::project::BuildTarget;
+    let call = "Member.insert_all!([{email: 'one', age: 18}, {email: 'two', age: 17}])";
+    let schema = bulk_schema("t.check_constraint 'age >= 18'");
+    for target in [BuildTarget::Ruby, BuildTarget::Jruby, BuildTarget::Spinel] {
+        let (dir, errors) = expression_bulk_app(call).write("db/schema.rb", &schema).emit(target);
+        assert!(errors.is_empty(), "{target:?}: {errors:#?}");
+        let emitted = std::fs::read_to_string(dir.join("app/models/member_importer.rb")).unwrap();
+        assert!(emitted.contains("Member.insert_all!("), "{target:?} must keep runtime call:\n{emitted}");
+        assert!(!emitted.contains("_insert_row"), "{target:?} must not inline row-wise:\n{emitted}");
+    }
+    expression_bulk_app(call)
+        .write("db/schema.rb", &schema)
+        .run_ruby("failed = false\nbegin\n  Member.import_members\nrescue ActiveRecord::CheckViolation\n  failed = true\nend\nraise 'CHECK insert_all! left a prefix' unless failed && Member.count == 0\n")
+        .assert_passes();
+}
+
+#[test]
+fn check_insert_all_bang_keeps_non_check_inlining_and_other_refusals() {
+    use roundhouse::project::BuildTarget;
+    let call = "Member.insert_all!([{email: 'one', age: 18}])";
+    let check_schema = bulk_schema("t.check_constraint 'age >= 18'");
+
+    // Table with no CHECK still lowers row-wise as before.
+    let (plain_dir, plain_errors) = expression_bulk_app(call).write("db/schema.rb", &bulk_schema("")).emit(BuildTarget::Spinel);
+    assert!(plain_errors.is_empty(), "{plain_errors:#?}");
+    let plain_emitted = std::fs::read_to_string(plain_dir.join("app/models/member_importer.rb")).unwrap();
+    assert!(plain_emitted.contains("_insert_row"), "plain table must stay row-wise:\n{plain_emitted}");
+
+    // Table with both a CHECK and a unique expression index keeps the expression refusal.
+    assert_bulk_refusal(
+        "t.check_constraint 'age >= 18'\n t.index 'lower(email)', unique: true",
+        call,
+        0,
+        "unique expression index",
+    );
+
+    // Variable receiver keeps main's path (not rewritten, no refusal).
+    let (var_dir, var_errors) = expression_bulk_app("klass = Member\n klass.insert_all!([{email: 'one', age: 18}])")
+        .write("db/schema.rb", &check_schema)
+        .emit(BuildTarget::Spinel);
+    assert!(var_errors.is_empty(), "{var_errors:#?}");
+    let var_emitted = std::fs::read_to_string(var_dir.join("app/models/member_importer.rb")).unwrap();
+    assert!(var_emitted.contains("klass.insert_all!("), "{var_emitted}");
+
+    // App-defined class-side `insert_all!` keeps main's dispatch (returns 42, 0 rows).
+    let own_override = "class Member < ActiveRecord::Base\n  scope :adult, -> { where(age: 18) }\n  def self.insert_all!(rows); 42; end\n  def self.import_members; MemberImporter.run; end\nend\n";
+    let (_, own_errors) = expression_bulk_app(call).write("db/schema.rb", &check_schema).write("app/models/member.rb", own_override).emit(BuildTarget::Spinel);
+    assert!(own_errors.is_empty(), "{own_errors:#?}");
+    expression_bulk_app(call).write("db/schema.rb", &check_schema).write("app/models/member.rb", own_override)
+        .run_ruby("raise 'override lost' unless Member.import_members == 42 && Member.count == 0")
+        .assert_passes();
+
+    // Instance-side `def insert_all!` does not block class-side admission.
+    let inst_method = "class Member < ActiveRecord::Base\n  scope :adult, -> { where(age: 18) }\n  def insert_all!(rows); 42; end\n  def self.import_members; MemberImporter.run; end\nend\n";
+    let (_, inst_errors) = expression_bulk_app(call).write("db/schema.rb", &check_schema).write("app/models/member.rb", inst_method).emit(BuildTarget::Spinel);
+    assert!(inst_errors.is_empty(), "{inst_errors:#?}");
 }
 
 #[test]

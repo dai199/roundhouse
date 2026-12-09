@@ -534,6 +534,7 @@ fn ground_method_values(body: &mut Expr, enclosing: &Symbol, methods: &[MethodDe
         rest_param: None,
         extra_params: Vec::new(),
         block_param: None,
+        block_locals: Vec::new(),
         body: case,
         block_style: Default::default(),
     };

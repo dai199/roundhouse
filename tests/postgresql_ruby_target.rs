@@ -41,7 +41,10 @@ fn a_postgresql_primary_ships_the_pg_tree() {
     let gemfile = read(&emitted, "Gemfile");
     assert!(gemfile.contains("gem \"pg\"") && !gemfile.contains("gem \"sqlite3\""), "{gemfile}");
     assert!(!emitted.join("Gemfile.lock").exists(), "the committed lock is SQLite's");
-    assert!(read(&emitted, "main.rb").contains("ENV.fetch(\"DATABASE_URL\", \"\")"));
+    let main = read(&emitted, "main.rb");
+    assert!(main.contains("ENV.fetch(\"DATABASE_URL\", \"\")"), "{main}");
+    // Through Db.configure: SqliteAdapter.configure would make a directory named after the URL (#867's SQLite step).
+    assert!(main.contains("    Db.configure(path)\n") && !main.contains("SqliteAdapter.configure(path)"), "{main}");
     assert!(read(&emitted, "test/test_helper.rb").contains("search_path"));
 
     // SQL lowered for PostgreSQL: its DDL, and a truncate that resets
@@ -105,6 +108,52 @@ class NonpositiveIdTest < ActiveSupport::TestCase
 end
 "#;
 
+/// The server opens the database `DATABASE_URL` names and makes no
+/// directory for it, as Rails' PostgreSQL adapter makes none: only
+/// SQLite's configure creates its file's directory (#867). Booted from a
+/// working directory the process cannot write, as in a container, and
+/// from one it can, which stays empty. Neither a server nor the pg gem
+/// is under test, so neither is needed: `Db.configure` records the URL
+/// instead of connecting, and a stand-in `pg` lets the tree load where
+/// the gem is not installed (the unit lanes).
+#[test]
+fn the_server_boot_makes_no_directory_for_a_database_url() {
+    let (emitted, errors) = postgresql_blog().emit(BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let stub = std::env::temp_dir().join(format!("roundhouse-pg-boot-stub-{}", std::process::id()));
+    std::fs::create_dir_all(&stub).unwrap();
+    std::fs::write(stub.join("pg.rb"), "# The driver db_pg.rb requires; the boot under test never connects.\nmodule PG\nend\n").unwrap();
+    let url = "postgres://app:secret@db:5432/app_production";
+    let script = format!(
+        "require {:?}\nmodule Db\n  def self.configure(path, **options)\n    puts \"configure \" + path\n  end\nend\n\
+         Main.connect_default_adapter!\nputs Dir.children(\".\").sort.inspect\n",
+        emitted.join("main.rb")
+    );
+    for (label, mode) in [("read-only", 0o555), ("writable", 0o755)] {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("roundhouse-pg-boot-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        // A deployment sets SECRET_KEY_BASE; without it LocalSecret writes a key under storage/, a directory of its own.
+        let output = std::process::Command::new("ruby")
+            .arg("-I")
+            .arg(&stub)
+            .args(["-e", &script])
+            .current_dir(&dir)
+            .env("DATABASE_URL", url)
+            .env("SECRET_KEY_BASE", "a".repeat(128))
+            .env("RAILS_ENV", "production")
+            .output()
+            .expect("run ruby");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("configure {url}\n[]\n"), "{label}");
+    }
+    let _ = std::fs::remove_dir_all(&stub);
+}
+
 #[test]
 fn a_sqlite_primary_keeps_the_sqlite_tree() {
     let (emitted, errors) = emit_and_run::real_blog().emit(BuildTarget::Ruby);
@@ -166,6 +215,130 @@ print "round trip"
     on_server(format!("DROP SCHEMA {} CASCADE", db.schema));
     run.assert_passes();
     assert_eq!(run.stdout, "round trip");
+}
+
+/// The pg gem's `raw_connection.exec_params(sql, params)`: `$n`
+/// placeholders bound as text, nil as NULL, rows as Hashes of column
+/// name to text, as PG::Result answers them (#2168). With the request's
+/// replay cache on, each call still reaches the database: a repeated
+/// parameter-free INSERT runs twice, and a read after it sees both rows.
+/// The cache is on again after.
+#[test]
+fn raw_connection_exec_params_binds_dollar_placeholders_on_postgresql() {
+    let Some(db) = pg_test_url::pg_test_db("postgresql_ruby_target_exec_params") else { return };
+    let on_server = |sql: String| {
+        let output = std::process::Command::new("ruby")
+            .args(["-rpg", "-e", "PG.connect(ARGV[0]).exec(ARGV[1])", &db.url, &sql])
+            .output()
+            .expect("ruby with the pg gem");
+        assert!(output.status.success(), "{sql}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    on_server(format!("CREATE SCHEMA {}", db.schema));
+    let options = format!("-c search_path={}", db.schema);
+    let run = postgresql_blog()
+        .edit(
+            "app/models/article.rb",
+            "class Article < ApplicationRecord\n",
+            "class Article < ApplicationRecord\n  def self.raw(sql, params)\n    ActiveRecord::Base.connection.raw_connection.exec_params(sql, params).to_a\n  end\n\n",
+        )
+        .run_ruby_env(
+            r#"Article.create!(title: "On PostgreSQL", body: "A body long enough.")
+puts Article.raw("SELECT upper($1) AS shout, $2::text AS missing", ["gadget", nil]).inspect
+puts Article.raw("SELECT $1::int + 1 AS n", [41]).inspect
+puts Article.raw("SELECT title FROM articles WHERE title = $1", ["On PostgreSQL"]).inspect
+puts Article.raw("SELECT title FROM articles WHERE title = $1", ["nothing"]).inspect
+Db.query_cache_begin
+count = "SELECT count(*) AS c FROM articles WHERE title = 'Twice'"
+insert = "INSERT INTO articles (title, body, created_at, updated_at) VALUES ('Twice', 'A body long enough.', now(), now())"
+puts Article.raw(count, []).inspect
+Article.raw(insert, [])
+Article.raw(insert, [])
+puts Article.raw(count, []).inspect
+puts Db.query_cache_enabled?
+"#,
+            &[("DATABASE_URL", db.url.as_str()), ("PGOPTIONS", options.as_str())],
+        );
+    on_server(format!("DROP SCHEMA {} CASCADE", db.schema));
+    run.assert_passes();
+    assert_eq!(
+        run.stdout.lines().collect::<Vec<_>>(),
+        [
+            r#"[{"shout" => "GADGET", "missing" => nil}]"#,
+            r#"[{"n" => "42"}]"#,
+            r#"[{"title" => "On PostgreSQL"}]"#,
+            "[]",
+            r#"[{"c" => "0"}]"#,
+            r#"[{"c" => "2"}]"#,
+            "true",
+        ]
+    );
+}
+
+/// On SQLite, `$n` is a named parameter that SQLite would bind NULL
+/// when no value is given for it. `exec_params` refuses a call whose
+/// params don't match its placeholders, as PostgreSQL does (#2168).
+#[test]
+fn raw_connection_exec_params_on_sqlite_refuses_a_missing_param() {
+    let run = emit_and_run::real_blog()
+        .edit(
+            "app/models/article.rb",
+            "class Article < ApplicationRecord\n",
+            "class Article < ApplicationRecord\n  def self.raw(sql, params)\n    ActiveRecord::Base.connection.raw_connection.exec_params(sql, params).to_a\n  rescue ArgumentError => e\n    e.message\n  end\n\n",
+        )
+        .run_ruby(
+            r#"puts Article.raw("SELECT upper($1) AS shout", ["gadget"]).inspect
+puts Article.raw("SELECT $1 AS a, $2 AS b", ["x"]).inspect
+puts Article.raw("SELECT 1 AS one", []).inspect
+"#,
+        );
+    run.assert_passes();
+    assert_eq!(
+        run.stdout.lines().collect::<Vec<_>>(),
+        [
+            r#"[{"shout" => "GADGET"}]"#,
+            r#""bind message supplies 1 parameters, but prepared statement requires 2""#,
+            r#"[{"one" => "1"}]"#,
+        ]
+    );
+}
+
+/// Off PostgreSQL, where SQLite runs the SQL, only a `$n` its parser
+/// reads as a parameter counts: one inside a string literal, a quoted
+/// identifier or a comment is text, and a real missing `$2` beside them
+/// is still refused (#2443).
+#[test]
+fn raw_connection_exec_params_counts_only_real_placeholders() {
+    let run = emit_and_run::real_blog()
+        .edit(
+            "app/models/article.rb",
+            "class Article < ApplicationRecord\n",
+            "class Article < ApplicationRecord\n  def self.raw(sql, params)\n    ActiveRecord::Base.connection.raw_connection.exec_params(sql, params).to_a\n  rescue ArgumentError => e\n    e.message\n  end\n\n  def self.count_of(sql)\n    ActiveRecord::RawConnection._placeholder_count(sql)\n  end\n\n",
+        )
+        .run_ruby(
+            r#"puts Article.raw("SELECT '$5' AS x", []).inspect
+puts Article.raw("SELECT 'it''s $3' AS x, $1 AS y", ["v"]).inspect
+puts Article.raw("SELECT 1 AS \"$1\" -- $2\n", []).inspect
+puts Article.raw("SELECT /* $3 */ $1 AS y /* $4", ["w"]).inspect
+puts Article.raw("SELECT '$9' AS x, $2 AS y", ["v"]).inspect
+puts Article.raw("SELECT $1 AS `x'y $3`, $2 AS y", ["a", "b"]).inspect
+puts Article.raw("SELECT $1 AS [x'y $3], $2 AS y", ["a", "b"]).inspect
+puts Article.count_of("SELECT a$3 FROM t WHERE b = $2")
+"#,
+        );
+    run.assert_passes();
+    assert_eq!(
+        run.stdout.lines().collect::<Vec<_>>(),
+        [
+            r#"[{"x" => "$5"}]"#,
+            r#"[{"x" => "it's $3", "y" => "v"}]"#,
+            r#"[{"$1" => "1"}]"#,
+            r#"[{"y" => "w"}]"#,
+            r#""bind message supplies 1 parameters, but prepared statement requires 2""#,
+            r#"[{"x'y $3" => "a", "y" => "b"}]"#,
+            r#"[{"x'y $3" => "a", "y" => "b"}]"#,
+            "2",
+        ]
+    );
 }
 
 #[test]

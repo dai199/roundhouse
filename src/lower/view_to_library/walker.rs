@@ -378,7 +378,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                 Some(key) => key,
                 None => match cache_key_parts(args, ctx) {
                     Some(parts) => FragmentKey::Text(parts),
-                    None => return walk_body(body, ctx),
+                    None => return walk_body(body, &ctx.inlined()),
                 },
             };
             emit_cached_fragment(&key, cache_ttl(args), body, ctx, stmt.span)
@@ -401,7 +401,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                 return vec![todo_io_append("content_for block shape", stmt.span)];
             };
             let cap = format!("cf_{slot}");
-            let cap_ctx = ViewCtx { accumulator: cap.clone(), ..ctx.clone() };
+            let cap_ctx = ViewCtx { accumulator: cap.clone(), ..ctx.inlined() };
             let mut out = vec![assign_accumulator_string_new(&cap)];
             out.extend(walk_body(body, &cap_ctx));
             // The capture is an ACCUMULATOR, and on a strict target
@@ -498,6 +498,9 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                 ExprNode::Case { scrutinee: scrutinee.clone(), arms: new_arms },
             )]
         }
+        // `<% next if … %>` inside an iteration's markup: control flow the block keeps, not output to append.
+        // Not in an inlined block body: there it would leave whatever block or loop encloses the view's code instead.
+        ExprNode::Next { .. } | ExprNode::Break { .. } if ctx.in_kept_block => vec![stmt.clone()],
         // `<% while cond %>…<% end %>` at the template level —
         // lobsters' users/tree.html.erb walks the invitation tree with
         // an explicit stack (`while subtree`, `ancestors << subtree`,
@@ -533,10 +536,14 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
             args,
             block: Some(block),
             ..
-        } if method.as_str() == "each" && args.is_empty() => {
-            let ExprNode::Lambda { params, rest_param, extra_params, body, block_style, .. } = &*block.node else {
+        } if is_template_iteration(method.as_str(), args) => {
+            let ExprNode::Lambda { params, rest_param, extra_params, block_locals, body, block_style, .. } = &*block.node else {
                 return vec![todo_io_append("each block shape", stmt.span)];
             };
+            // Not walked when it writes no markup: the walk has no arm for `next`, and a statement block keeps its own.
+            if method.as_str() != "each" && !block_body_is_template(body) {
+                return vec![stmt.clone()];
+            }
             let var_name = params
                 .first()
                 .map(|p| p.as_str().to_string())
@@ -545,12 +552,15 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
             // objects. Real Rails templates iterate via `e.full_message`;
             // rewrite that bareword projection back to the local so it
             // type-checks against spinel's runtime.
-            let body = if is_errors_each(recv) {
+            let body = if method.as_str() == "each" && is_errors_each(recv) {
                 rewrite_errors_each_body(body, &var_name)
             } else {
                 body.clone()
             };
-            let inner_ctx = ctx.with_locals([var_name.clone()]);
+            let inner_ctx = ViewCtx {
+                in_kept_block: true,
+                ..ctx.with_locals(params.iter().chain(extra_params.iter().map(|p| &p.name)).map(|p| p.as_str().to_string()))
+            };
             let inner_stmts = walk_body(&body, &inner_ctx);
             let inner_body = if inner_stmts.len() == 1 {
                 inner_stmts.into_iter().next().unwrap()
@@ -562,6 +572,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                 ExprNode::Lambda { rest_param: rest_param.clone(), extra_params: extra_params.clone(),
                     params: params.clone(),
                     block_param: None,
+                    block_locals: block_locals.clone(),
                     body: inner_body,
                     block_style: *block_style,
                 },
@@ -571,9 +582,9 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                 ExprNode::Send {
                     recv: Some(recv.clone()),
                     method: method.clone(),
-                    args: Vec::new(),
+                    args: args.iter().map(|a| rewrite_helpers_in_expr(a, ctx)).collect(),
                     block: Some(block_lambda),
-                    parenthesized: false,
+                    parenthesized: !args.is_empty(),
                 },
             )]
         }
@@ -588,7 +599,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
         // or `<% card.with_item do %> markup <% end %>`). Kept as written; a template body is captured into a string
         // the block returns, as an output helper's is, not left as buffer writes the block does not own.
         ExprNode::Send { recv: Some(recv), method, args, block: Some(block), parenthesized } => {
-            let ExprNode::Lambda { rest_param, extra_params, params, block_param, body, block_style } = &*block.node else {
+            let ExprNode::Lambda { rest_param, extra_params, params, block_param, block_locals, body, block_style } = &*block.node else {
                 return vec![stmt.clone()];
             };
             if !block_body_is_template(body) {
@@ -597,6 +608,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
             let cap = next_capture_name(&ctx.accumulator);
             let cap_ctx = ViewCtx {
                 accumulator: cap.clone(),
+                in_kept_block: true,
                 ..ctx.with_locals(params.iter().chain(extra_params.iter().map(|p| &p.name)).map(|p| p.as_str().to_string()))
             };
             let mut cap_stmts = vec![assign_accumulator_string_new(&cap)];
@@ -615,6 +627,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                     extra_params: extra_params.clone(),
                     params: params.clone(),
                     block_param: block_param.clone(),
+                    block_locals: block_locals.clone(),
                     body: seq(cap_stmts),
                     block_style: *block_style,
                 },
@@ -1475,7 +1488,7 @@ fn emit_io_append(arg: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
         parenthesized,
     } = &*inner.node
     {
-        if let ExprNode::Lambda { rest_param, extra_params, params, block_param, body, block_style } = &*block.node {
+        if let ExprNode::Lambda { rest_param, extra_params, params, block_param, block_locals, body, block_style } = &*block.node {
             if block_body_is_template(body) {
                 // NESTED CAPTURES NEED DISTINCT NAMES. A block-with-block
                 // helper (campfire's rooms/show wraps `messages_tag` inside
@@ -1573,6 +1586,7 @@ fn emit_io_append(arg: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                     ExprNode::Lambda { rest_param: rest_param.clone(), extra_params: extra_params.clone(),
                         params: params.clone(),
                         block_param: block_param.clone(),
+                        block_locals: block_locals.clone(),
                         body: seq(cap_stmts),
                         block_style: *block_style,
                     },
@@ -1736,6 +1750,7 @@ fn turbo_stream_collection_fragment(
                 rest_param: None,
                 params: vec![var],
                 block_param: None,
+                block_locals: Vec::new(),
                 body: accumulator_append_call(html, &cap_ctx),
                 block_style: BlockStyle::Brace,
             },
@@ -2230,6 +2245,17 @@ pub(super) fn record_segment_method(a: &Expr, ctx: &ViewCtx) -> Option<&'static 
 /// enclosing name rather than counted in the context because the walk
 /// reaches nested blocks through several recursion paths and a counter
 /// threaded through all of them is a second source of truth.
+/// A `<% coll.<m> do … %>` whose block runs over a collection or a count: ERB's buffer writes inside it land in the
+/// page, as `each`'s do. Not the slot capture below, which keeps only what the block returns, and that a `<% %>`
+/// iteration drops (lobsters' hat requests, `each_with_index`, rendered nothing).
+fn is_template_iteration(method: &str, args: &[Expr]) -> bool {
+    match method {
+        "each" | "each_with_index" | "reverse_each" | "each_pair" | "each_key" | "each_value" | "times" => args.is_empty(),
+        "each_slice" | "each_cons" | "each_with_object" | "upto" | "downto" | "step" => args.len() == 1,
+        _ => false,
+    }
+}
+
 fn next_capture_name(outer: &str) -> String {
     let Some(rest) = outer.strip_prefix("_cap") else {
         return "_cap".to_string();
@@ -2504,6 +2530,7 @@ mod tests {
     }
     fn test_ctx() -> ViewCtx {
         ViewCtx {
+            in_kept_block: false,
             locals: Vec::new(),
             ivar_params: Vec::new(),
             assigned_locals: Vec::new(),
@@ -2519,8 +2546,13 @@ mod tests {
             nilable_scalar_reads: Default::default(),
             html_safe_methods: Default::default(),
             model_singulars: Default::default(),
+            model_lineage: Default::default(),
             slug_models: Default::default(),
+            sti_route_stems: Default::default(),
             bool_readers: Default::default(),
+            int_readers: Default::default(),
+            scalar_columns: Default::default(),
+            kept_empty_columns: Default::default(),
             time_columns: Default::default(),
             store_readers: Default::default(),
             route_helper_names: Default::default(),
@@ -2594,6 +2626,7 @@ mod tests {
                         rest_param: None,
                         params: Vec::new(),
                         block_param: None,
+                        block_locals: Vec::new(),
                         body: inner,
                         block_style: crate::expr::BlockStyle::Do,
                     },
@@ -2813,6 +2846,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn next_stays_control_flow_only_in_a_block_the_view_keeps() {
+        let next = Expr::new(Span::default(), ExprNode::Next { value: None });
+        let kept = ViewCtx { in_kept_block: true, ..test_ctx() };
+        let is_next = |stmts: Vec<Expr>| matches!(stmts.as_slice(), [e] if matches!(&*e.node, ExprNode::Next { .. }));
+        assert!(is_next(walk_stmt(&next, &kept)));
+        assert!(!is_next(walk_stmt(&next, &test_ctx())));
+        assert!(!is_next(walk_stmt(&next, &kept.with_locals(["n".to_string()]))));
+        assert!(!is_next(walk_stmt(&next, &kept.inlined())));
+    }
+
     fn block_helper_call(method: &str) -> Expr {
         block_helper_call_with(method, vec![var("x")])
     }
@@ -2859,6 +2903,7 @@ mod tests {
             ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                 params: Vec::new(),
                 block_param: None,
+                block_locals: Vec::new(),
                 body: buf_append(str_lit("inner")),
                 block_style: BlockStyle::Do,
             },
@@ -3692,7 +3737,7 @@ fn emit_cached_fragment(
     // `write_str` answers — it returns the value it stored, so the
     // fragment reaches the page and the store in one statement.
     let mut miss = vec![assign_accumulator_string_new(&cap)];
-    miss.extend(walk_body(body, &ViewCtx { accumulator: cap.clone(), ..ctx.clone() }));
+    miss.extend(walk_body(body, &ViewCtx { accumulator: cap.clone(), ..ctx.inlined() }));
     miss.push(accumulator_append_call(
         send(
             Some(store()),

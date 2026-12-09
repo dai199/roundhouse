@@ -49,6 +49,7 @@ pub mod routes_to_library;
 pub mod segment_pattern;
 pub mod scope_chain;
 pub mod schema_to_library;
+pub mod migrations_to_library;
 pub mod seeds_to_library;
 pub mod test_module_to_library;
 pub mod create_block;
@@ -86,13 +87,14 @@ pub mod unported_rails_subclasses;
 pub mod pathname_ctor;
 pub mod assoc_pluck;
 pub mod try_guard;
-mod core_method_names;
+pub(crate) mod core_method_names;
 pub mod class_body_new;
 pub mod mocha;
 pub mod stub_const;
 pub mod webmock;
 pub mod global_id_locate;
 pub mod record_snapshot;
+pub mod record_clone;
 pub mod array_ordinal;
 pub mod each_with_index;
 pub mod sti_is_a;
@@ -110,6 +112,7 @@ pub mod job_class_side;
 pub mod transaction_after_commit;
 pub mod module_mattr_storage;
 pub mod job_payload;
+pub mod sidekiq_native;
 pub mod broadcast_job;
 pub mod mailer_class_side;
 pub mod mailer_templates;
@@ -137,6 +140,7 @@ pub mod route_param_recall;
 pub mod expect_string_key;
 pub mod defined_ivar_memo;
 pub mod defined_const_fold;
+mod diverging_args;
 pub mod controller_class_render;
 pub mod dirty_predicate_kwargs;
 pub mod job_test_only;
@@ -351,6 +355,8 @@ const POST_ANALYZE_PASS_ORDER: &[(&str, &[&str])] = &[
     // pruned. First, so every later pass (and the spinel refusal of a
     // runtime `defined?`) sees only the code that can run.
     ("defined_const_fold", &[]),
+    // A call whose argument is Ruby's NameError raises there: after the fold, which may leave such a read live.
+    ("diverging_args", &["defined_const_fold"]),
     // Deletes every class extending a Rails base the runtime does not
     // port (`ApplicationMailbox < ActionMailbox::Base`) before any pass
     // ledgers residue for a body that is not going to emit.
@@ -879,6 +885,8 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     crate::timings::lap_start();
     defined_const_fold::apply_defined_const_fold(app);
     ran!("defined_const_fold");
+    diverging_args::apply(app);
+    ran!("diverging_args");
     let mut diags = unported_rails_subclasses::apply_unported_rails_subclass_drop(app);
     ran!("unported_rails_subclasses");
     spliced_concern_bodies::apply_spliced_concern_body_prune(app);
@@ -963,7 +971,7 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     stub_const::apply_stub_const_lowering(app);
     ran!("stub_const");
     crate::timings::phase("post-analyze: fused context rewrites", || {
-        fused::apply_fused_context_rewrites(app);
+        fused::apply_fused_context_rewrites(app, matches!(target, crate::build_target::BuildTarget::Ruby | crate::build_target::BuildTarget::Jruby | crate::build_target::BuildTarget::Spinel));
     });
     ran!("time_current");
     ran!("webmock");
@@ -971,9 +979,10 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("assoc_pluck");
     ran!("try_guard");
     record_snapshot::apply_record_snapshot_lowering(app);
+    record_clone::mark_cloned_models(app);
     ran!("record_snapshot");
     method_missing_calls::apply_method_missing_calls(app, registry, target);
-    dynamic_try::apply_dynamic_try(app, target);
+    dynamic_try::apply_dynamic_try(app, registry, target);
     diags.extend(where_range_split::apply_where_range_split(app, target));
     ran!("where_range_split");
     for_each_hook_body(app, &mut |body| {
@@ -1075,6 +1084,7 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("partial_qualify");
     diags.extend(first_or_create::apply_first_or_create_lowering(app));
     ran!("first_or_create");
+    diags.extend(view_to_library::conflicting_partial_form_bindings(app));
     case_class_narrow::apply_case_class_narrowing(app);
     ran!("case_class_narrow");
     reset_counters::apply_reset_counters_lowering(app);
@@ -1177,6 +1187,7 @@ pub(crate) fn apply_post_analyze_lowerings_for(
             .collect::<Vec<_>>(),
         "apply_post_analyze_lowerings call sequence drifted from POST_ANALYZE_PASS_ORDER",
     );
+    crate::analyze::dedup_keyword_refusals(&mut diags);
     diags
 }
 
@@ -1841,6 +1852,7 @@ pub use routes_to_library::{
     lower_routes_to_library_functions_without_hash_query, url_options_helper_name,
 };
 pub use schema_to_library::{lower_schema_module_functions, lower_schema_to_library_functions};
+pub use migrations_to_library::lower_migrations_module_functions;
 pub use seeds_to_library::lower_seeds_to_library_functions;
 pub use test_module_to_library::{
     lower_test_module_to_library_class, lower_test_modules_to_library_classes,
@@ -1931,6 +1943,7 @@ pub fn module_funcs_to_library_class(
         parent_span: Default::default(),
         includes: Vec::new(),
         include_spans: Vec::new(),
+        include_statements: Vec::new(),
         methods,
         nullable_columns: Vec::new(),
         origin: None,
@@ -2062,5 +2075,28 @@ pub(crate) fn rebinds_local(expr: &crate::expr::Expr, name: &str) -> bool {
     }
     let mut found = false;
     expr.node.for_each_child(&mut |c| found |= rebinds_local(c, name));
+    found
+}
+
+/// Does `expr` use `name` in any way a new binding of it would change: a
+/// read, a receiverless call, an assignment, a parameter, a pattern or
+/// rescue binding, also inside a `defined?` operand?
+pub(crate) fn uses_name(expr: &crate::expr::Expr, name: &str) -> bool {
+    use crate::expr::ExprNode;
+    let here = match &*expr.node {
+        ExprNode::Var { name: n, .. } | ExprNode::Send { recv: None, method: n, .. } => n.as_str() == name,
+        ExprNode::Defined { operand } => uses_name(operand, name),
+        _ => false,
+    };
+    if here {
+        return true;
+    }
+    let mut bound = Vec::new();
+    crate::analyze::rebound_names(expr, &mut bound);
+    if bound.iter().any(|n| n.as_str() == name) {
+        return true;
+    }
+    let mut found = false;
+    expr.node.for_each_child(&mut |c| found |= uses_name(c, name));
     found
 }

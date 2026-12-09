@@ -811,6 +811,7 @@ fn try_rewrite_compact_blank(
         ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
             params,
             block_param: None,
+            block_locals: Vec::new(),
             body: cond_body,
             block_style: Default::default(),
         },

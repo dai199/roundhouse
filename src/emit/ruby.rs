@@ -491,6 +491,14 @@ pub fn emit_lowered_schema_pair(app: &App) -> Vec<EmittedFile> {
     library::emit_module_file_pair(&funcs, app, PathBuf::from("config/schema.rb"))
 }
 
+/// `config/migrations.rb` (+ `.rbs`): the `Migrations` module whose `all`
+/// lists each migration's version and statements, for the runtime's
+/// `ActiveRecord::Migrator` (`db:migrate`, `db:prepare`).
+pub fn emit_lowered_migrations_pair(app: &App) -> Vec<EmittedFile> {
+    let funcs = crate::lower::lower_migrations_module_functions(app);
+    library::emit_module_file_pair(&funcs, app, PathBuf::from("config/migrations.rb"))
+}
+
 /// Emit `config/routes.rb` in spinel-blog shape — a `RouteTable` module
 /// `RouteTable` module exposing the dispatch data via class methods:
 /// `RouteTable.table` returns the array of `{method:, pattern:,
@@ -1052,6 +1060,7 @@ pub(crate) fn emit_spinel_with_param_binds(app: &App, param_binds: bool) -> Vec<
     let _indexes = library::install_lookup_indexes(app);
     let mut files = Vec::new();
     files.extend(emit_lowered_schema_pair(app));
+    files.extend(emit_lowered_migrations_pair(app));
     // routes.rb gets a require-relative header prepended (see
     // emit_lowered_routes); emit the .rb via that path, then derive
     // the .rbs sidecar from the same funcs without the header.
@@ -1951,12 +1960,13 @@ fn render_test_helper(fixture_lcs: &[LibraryClass], truncate_lines: &[String]) -
     // — a require gap that reads exactly like a modeling gap.
     //
     // Defers to `boot.rb`, which is the app's whole chain in its
-    // curated order and NOTHING that starts anything. Deliberately not
-    // `main.rb`: the spinel-AOT main.rb boots the server
-    // unconditionally (the `__FILE__ == $PROGRAM_NAME` guard cannot
-    // work under AOT — see its own comment), so a test that required it
-    // opened the dev database and died at `sqlite3_open(…) failed (14)`
-    // before running an assertion. boot.rb is the half both can share.
+    // curated order and NOTHING that starts anything. Not `main.rb`:
+    // when this was written the spinel-AOT main.rb booted the server at
+    // its top level (the `__FILE__ == $PROGRAM_NAME` guard cannot work
+    // under AOT), so a test that required it opened the dev database
+    // and died at `sqlite3_open(…) failed (14)` before running an
+    // assertion. main.rb now boots only in `Main.start`, which the
+    // compile root calls; boot.rb stays the half both share.
     const REQUIRE_BLOCK: &str = "require_relative \"../runtime/base64\"";
     const REQUIRE_BLOCK_END: &str = "require_relative \"../app/models\"";
 

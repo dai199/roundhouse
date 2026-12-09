@@ -70,7 +70,9 @@ module Tep
             i -= 1
           end
         end
-        head.pack("C*") + @payload
+        # Not `+ @payload`: a header byte past 0x7f is BINARY, and joining a UTF-8 payload with any non-ASCII
+        # character to it raises Encoding::CompatibilityError (a chat message with an accent or an emoji).
+        head.pack("C*") + @payload.b
       end
 
       # Convert a single byte value (0..255) to a 1-char String.

@@ -54,14 +54,14 @@ module ActionView
       html[:action] = options[:url].is_a?(String) ? options[:url] : polymorphic_path(options[:url])
       html[:"accept-charset"] = "UTF-8"
       html[:method] = method == "get" ? "get" : "post"
-      extra = method == "get" ? "" : ActionView::ViewHelpers.method_override_input(method) + token_tag(options.key?(:authenticity_token) ? options[:authenticity_token] : html.delete(:authenticity_token))
+      extra = method == "get" ? "" : ActionView::ViewHelpers.method_override_input(method) + token_tag(options.key?(:authenticity_token) ? options[:authenticity_token] : html.delete(:authenticity_token), html[:action].to_s, method)
       "<form#{ActionView::ViewHelpers.render_attrs(Helpers::FormBuilder.tag_options(html))}>#{extra}#{body}</form>".html_safe
     end
 
     # Rails' `token_tag`: none for `authenticity_token: false`, the given token, else the session's.
-    def token_tag(token)
+    def token_tag(token, action = "", method = "post")
       return "" if token == false
-      default = ActionView::ViewHelpers.csrf_token_hidden_input
+      default = ActionView::ViewHelpers.csrf_token_hidden_input_for(action, method)
       return default if token.nil? || token == true || default.empty?
       tag(:input, { "type" => "hidden", "name" => "authenticity_token", "value" => token }.merge(ActionView::Base.hidden_autocomplete))
     end
