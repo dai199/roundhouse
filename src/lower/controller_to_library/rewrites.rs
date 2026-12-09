@@ -3281,14 +3281,17 @@ pub fn route_helper_query_splat_value(arg: &Expr) -> &Expr {
 /// `params: h` as the only entry of a keyword hash (beside an `anchor:`) → `h`.
 fn params_option_value(arg: &Expr) -> Option<&Expr> {
     let ExprNode::Hash { entries, kwargs: true } = &*arg.node else { return None };
-    let key = |k: &Expr| match &*k.node {
-        ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str()),
-        _ => None,
-    };
-    if entries.iter().any(|(k, _)| !matches!(key(k), Some("params" | "anchor"))) {
+    if entries.iter().any(|(k, _)| !matches!(option_key_name(k), Some("params" | "anchor"))) {
         return None;
     }
-    entries.iter().find(|(k, _)| key(k) == Some("params")).map(|(_, v)| v)
+    entries.iter().find(|(k, _)| option_key_name(k) == Some("params")).map(|(_, v)| v)
+}
+
+fn option_key_name(k: &Expr) -> Option<&str> {
+    match &*k.node {
+        ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str()),
+        _ => None,
+    }
 }
 
 /// The `anchor:` beside a `params:` splat (`route_helper_query_splat_index`), which renders after the query.
