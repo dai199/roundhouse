@@ -107,6 +107,15 @@ impl ConstTable {
         ConstTable { barrier: true, ..Default::default() }
     }
 
+    /// The Symbols a literal Array constant of this body holds (`KEYS = %i[a b].freeze`), for a `Struct.new(*KEYS)`
+    /// beside it: `None` for a Hash, a String element, or a constant the table does not hold.
+    pub(super) fn symbols(&self, name: &str) -> Option<Vec<String>> {
+        match self.map.get(name)? {
+            Entries::Array(keys) => keys.iter().map(|k| matches!(k, Key::Sym(_)).then(|| k.text().to_string())).collect(),
+            Entries::Hash(_) => None,
+        }
+    }
+
     /// Only the visibility markers of a body whose constants another table already holds (an `included do` block).
     pub(super) fn named_only(statements: &[Node<'_>]) -> Self {
         ConstTable { named: named_visibility(statements), ..Default::default() }
@@ -722,6 +731,16 @@ impl<'pr> ruby_prism::Visit<'pr> for BodyCheck<'_> {
         ruby_prism::visit_lambda_node(self, node);
         self.depth -= 1;
     }
+}
+
+/// Whether a block `body` one scope inside a loop's block keeps its
+/// meaning as a body of its own: the loop's `params` are only read, no
+/// other outer local is reached, and nothing in it leaves the block.
+/// The test-class loop (`ingest::test`) holds its `test` blocks to this.
+pub(super) fn closure_reads_only(body: &Node<'_>, params: &[&str]) -> bool {
+    let mut check = BodyCheck { depth: 0, loops: 0, loop_params: params, ok: true };
+    ruby_prism::Visit::visit(&mut check, body);
+    check.ok
 }
 
 /// Whether `stmt` is a loop this unrolls, with the enclosing bodies' tables

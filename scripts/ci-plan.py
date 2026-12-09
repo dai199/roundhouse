@@ -45,8 +45,10 @@ EXTRA_COMPARE_TARGETS = [
 ]
 COMPARE_TARGETS = ["rust", "typescript"]
 FLOOR_SMOKE_TARGETS = ["rust", "typescript", "ruby", "jruby"]
-# PR floor: the Ruby shape plus Campfire. Extra languages, Rust/TS
-# compare, WASM, and Spinel are not in this list.
+# PR floor: the Ruby shape plus the two pinned apps. Extra languages,
+# Rust/TS compare, WASM, and Spinel are not in this list. Both app lanes
+# are blocking: they are the only place a PR that keeps `check` quiet
+# while dropping a construct is visible.
 BASE = [
     "generate-fixture",
     "unit-build",
@@ -56,6 +58,7 @@ BASE = [
     "compare-ruby",
     "compare-ruby-next",
     "campfire-conformance",
+    "writebook-conformance",
     "campfire-compare",
 ]
 # Compact publication additionally waits on Rust/TS when those jobs were
@@ -80,6 +83,7 @@ JRUBY_BIND_INPUTS = {
 }
 PARAM_BIND_TESTS = ["param_binds", "param_binds_values", "param_binds_planner", "param_binds_cleanup"]
 SPINEL_TESTS = [
+    "constructor_extend_forwardable_spinel",
     "route_request_defaults",
     "data_record_composition",
     "spinel_chunked_body",
@@ -95,6 +99,7 @@ SPINEL_TESTS = [
     "framework_tests_spinel",
     "object_blank",
     "untyped_key_conversion",
+    "hash_deep_transform",
     "spinel_web_push_crypto",
     "openssl_random",
     "openssl_registrations",
@@ -148,6 +153,7 @@ SPINEL_TESTS = [
     "url_helpers_absolute_spinel",
     "jbuilder_extract_attributes_spinel",
     "jbuilder_merge_attributes_override_spinel",
+    "jbuilder_merge_untyped_spinel",
     "jbuilder_dynamic_partial_spinel",
     "hash_to_query_symbol_keys_spinel",
     "storage_proxy_path_spinel",
@@ -463,6 +469,7 @@ GEM_SPINEL_TESTS = {
     "jbuilder_dynamic_partial_spinel",
     "jbuilder_extract_attributes_spinel",
     "jbuilder_merge_attributes_override_spinel",
+    "jbuilder_merge_untyped_spinel",
     "jbuilder_array_value_spinel",
 }
 GEM_TOOLCHAIN_PREFIXES = (
@@ -683,6 +690,7 @@ def native_coverage(path):
         suites.add("object_blank")
     if path in {"runtime/ruby/active_support_ext.rb", "src/lower/symbolize_keys.rs", "src/lower/config_reader.rs", "src/lower/mod.rs"}:
         suites.add("untyped_key_conversion")
+        suites.add("hash_deep_transform")
     # `Model.transaction` (rollback, nesting, savepoints) lives here; its
     # gate compiles it with the real_blog fixture.
     if path in {

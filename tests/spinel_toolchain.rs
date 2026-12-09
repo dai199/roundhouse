@@ -108,6 +108,10 @@ mod command_argument_parens_app;
 mod command_argument_parens;
 #[path = "support/helper_returned_tags_app.rs"]
 mod helper_returned_tags_app;
+#[path = "support/format_variant_to_param_app.rs"]
+mod format_variant_to_param_app;
+#[path = "spinel_toolchain/format_variant_to_param.rs"]
+mod format_variant_to_param;
 #[path = "spinel_toolchain/helper_returned_tags.rs"]
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
@@ -168,6 +172,10 @@ fn ordinary_class_body_calls_run_natively() {
 }
 #[path = "support/select_pairs_required_app.rs"]
 mod select_pairs_required_app;
+#[path = "support/time_current_zone_app.rs"]
+mod time_current_zone_app;
+#[path = "spinel_toolchain/time_current_zone.rs"]
+mod time_current_zone;
 #[path = "spinel_toolchain/select_pairs_required.rs"]
 mod select_pairs_required;
 #[path = "support/dry_initializer.rs"]
@@ -328,6 +336,10 @@ mod backticks;
 mod string_setbyte_contract;
 #[path = "spinel_toolchain/string_setbyte.rs"]
 mod string_setbyte;
+#[path = "support/string_remove.rs"]
+mod string_remove;
+#[path = "spinel_toolchain/string_remove.rs"]
+mod string_remove_native;
 #[path = "support/class_side_default.rs"]
 mod class_side_default_contract;
 #[path = "spinel_toolchain/class_side_default.rs"]
@@ -352,6 +364,10 @@ mod campfire_caches_contract;
 mod campfire_caches;
 #[path = "spinel_toolchain/ordinalize.rs"]
 mod ordinalize;
+#[path = "support/preload_scope_order_app.rs"]
+mod preload_scope_order_app;
+#[path = "spinel_toolchain/preload_scope_order.rs"]
+mod preload_scope_order;
 #[path = "spinel_toolchain/params_helper_no_permit.rs"]
 mod params_helper_no_permit;
 #[path = "spinel_toolchain/rails_parity.rs"]
@@ -1110,6 +1126,10 @@ mod qualified_loop_constant;
 mod typeid_port;
 #[path = "spinel_toolchain/form_field_empty_value.rs"]
 mod form_field_empty_value;
+#[path = "support/form_field_reader_app.rs"]
+mod form_field_reader_app;
+#[path = "spinel_toolchain/form_field_reader.rs"]
+mod form_field_reader;
 #[path = "support/template_iteration_app.rs"]
 mod template_iteration_app;
 #[path = "spinel_toolchain/template_iteration.rs"]
@@ -1130,3 +1150,7 @@ mod required_ignored_lib_file;
 mod relation_block_select_contract;
 #[path = "spinel_toolchain/relation_block_select.rs"]
 mod relation_block_select;
+#[path = "support/const_class_eval_defs.rs"]
+mod const_class_eval_defs_contract;
+#[path = "spinel_toolchain/const_class_eval_defs.rs"]
+mod const_class_eval_defs;

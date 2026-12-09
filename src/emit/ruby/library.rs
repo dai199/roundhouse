@@ -961,7 +961,22 @@ fn nested_dependencies(kid: &LibraryClass, kids: &[&LibraryClass]) -> BTreeSet<S
     }
     let names: BTreeSet<String> = kids.iter().map(|class| class.name.0.as_str().to_string())
         .collect();
-    nested_names_in_paths(kid, &paths, &names)
+    let mut requires = nested_names_in_paths(kid, &paths, &names);
+    // A kid nested in another kid is written inside a reopen of it whose
+    // header names that class's superclass (`outer_header`), so the
+    // block waits for the superclass: `class AlphaVerifier < ZetaBase`
+    // around `class FetchError` needs `ZetaBase`. Not for the enclosing
+    // kid itself: the reopen makes the order irrelevant, and a namespace
+    // whose constant reads this kid (`VALUE = Provider.value`) must come
+    // after it, which waiting for the namespace would make a cycle.
+    for outer in kids.iter().filter(|outer| kid.name.0.as_str().starts_with(&format!("{}::", outer.name.0.as_str()))) {
+        let header: BTreeSet<Vec<String>> = outer.parent.iter()
+            .map(|class| class.0.as_str().split("::").map(str::to_string).collect())
+            .collect();
+        requires.extend(nested_names_in_paths(outer, &header, &names).into_iter()
+            .filter(|name| name.as_str() != kid.name.0.as_str()));
+    }
+    requires
 }
 
 fn nested_names_in_paths(owner: &LibraryClass, paths: &BTreeSet<Vec<String>>, names: &BTreeSet<String>) -> BTreeSet<String> {
@@ -974,16 +989,23 @@ fn nested_names_in_paths(owner: &LibraryClass, paths: &BTreeSet<Vec<String>>, na
         let rooted = path.first().is_some_and(String::is_empty);
         let path = path.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("::");
         let mut scope = Some(owner.name.0.as_str());
+        // Each candidate with the length of the scope it was looked up in:
+        // Ruby finds the path's FIRST segment in that scope, so a name
+        // that covers no more than the scope (an enclosing namespace of
+        // the owner itself) is not what the path names. Counted, a
+        // nested class's `< Outer::Base` named `Outer` and the base it
+        // waits on was never written ahead of it.
         let mut candidates = Vec::new();
         if !rooted {
             while let Some(prefix) = scope {
-                candidates.push(format!("{prefix}::{path}"));
+                candidates.push((format!("{prefix}::{path}"), prefix.len()));
                 scope = prefix.rsplit_once("::").map(|(outer, _)| outer);
             }
         }
-        candidates.push(path);
-        if let Some(name) = candidates.iter().find_map(|candidate| {
+        candidates.push((path, 0));
+        if let Some(name) = candidates.iter().find_map(|(candidate, scope_len)| {
             names.iter().filter(|name| name.as_str() != owner.name.0.as_str()
+                && name.len() > *scope_len
                 && (candidate == *name || candidate.starts_with(&format!("{name}::"))))
                 .max_by_key(|name| name.len()).cloned()
         }) {
@@ -7173,7 +7195,7 @@ fn is_url_helpers_chain(e: &Expr) -> bool {
 pub(crate) fn apply_time_current_lowering(lcs: &mut [LibraryClass], app: &App) {
     for lc in lcs.iter_mut() {
         for m in &mut lc.methods {
-            crate::lower::time_current::rewrite_time_current(&mut m.body, &app.time_formats);
+            crate::lower::time_current::rewrite_time_current(&mut m.body, &app.time_formats, true);
         }
     }
 }
@@ -7912,6 +7934,16 @@ fn rewrite_route_params(expr: &mut Expr, sig: &RecordSignals<'_>) {
             declared.as_ref().and_then(|tys| tys.get(idx)),
             Some(crate::ty::Ty::Str)
         );
+        // The controller rewrite's own `.id` (spanned as the record it reads, which a written `x.id` is not) knows no
+        // `to_param`: a slug model's record goes back in whole for the projection below.
+        if let ExprNode::Send { recv: Some(r), method, args: id_args, block: None, .. } = &*arg.node
+            && method.as_str() == "id"
+            && id_args.is_empty()
+            && r.span == arg.span
+            && arg_record_model(r, sig).is_some_and(|m| sig.slug_models.contains(m.as_str()))
+        {
+            *arg = r.clone();
+        }
         let Some(model) = arg_record_model(arg, sig) else {
             // A record no signal here names (`@record`, which a helper method
             // the action or test calls assigns) at a segment its model fills
