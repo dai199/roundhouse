@@ -173,7 +173,7 @@ fn an_undeclared_handlers_class_is_read_only_where_it_is_declared() {
 end
 "#,
     );
-    let clause = out.lines().find(|l| l.contains("rescue StandardError")).expect("one search clause");
+    let clause = out.lines().find(|l| l.contains("rescue Exception")).expect("one search clause");
     assert!(!clause.contains("RangeError"), "{clause}");
     assert!(out.contains("Rails.env.development? && __rescued.is_a?(RangeError)"), "{out}");
 }

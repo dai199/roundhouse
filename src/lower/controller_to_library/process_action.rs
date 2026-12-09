@@ -542,7 +542,7 @@ fn cause_fallback_clause(rescues: &[RescueHandler], exc: &Symbol) -> Option<Resc
 /// exception, then each `cause`, until one an active handler names (the last declared first), and that handler with it:
 ///
 /// ```ruby
-/// rescue StandardError, A => __unhandled
+/// rescue Exception => __unhandled
 ///   __rescued = __unhandled
 ///   until __rescued.nil? || (<B active> && __rescued.is_a?(B)) || __rescued.is_a?(A)
 ///     __rescued = __rescued.cause
@@ -582,10 +582,10 @@ fn handler_search_clause(rescues: &[RescueHandler], exc: &Symbol) -> RescueClaus
     });
     let reraise = syn(ExprNode::Send { recv: None, method: Symbol::from("raise"), args: vec![var_ref(unhandled)], block: None, parenthesized: false });
     let dispatch = rescues.iter().fold(reraise, |else_branch, h| syn(ExprNode::If { cond: names(h), then_branch: h.body.clone(), else_branch }));
-    let mut classes = vec![syn(ExprNode::Const { path: vec![Symbol::from("StandardError")] })];
-    classes.extend(rescues.iter().filter(|h| h.active.is_none()).flat_map(|h| h.classes.iter().cloned()));
+    // Not the handlers' classes: a conditional one is not read where it is undeclared, so the clause takes what Rails'
+    // `process_action` takes, every `Exception`, and re-raises what no active handler names.
     RescueClause {
-        classes,
+        classes: vec![syn(ExprNode::Const { path: vec![Symbol::from("Exception")] })],
         binding: Some(Symbol::from(unhandled)),
         body: syn(ExprNode::Seq { exprs: vec![assign_rescued(var_ref(unhandled)), walk, dispatch] }),
     }

@@ -9,14 +9,14 @@ use super::emit_and_run;
 
 pub const TEST: &str = "test/controllers/format_probes_controller_test.rb";
 
-const CONTROLLER: &str = "class FormatProbesController < ApplicationController\n  rescue_from ArgumentError do\n    render plain: \"any env\", status: :unprocessable_entity\n  end\n\n  if Rails.env.development?\n    rescue_from ArgumentError do\n      render plain: \"dev arg\", status: :gone\n    end\n  end\n\n  unless Rails.env.review?\n    rescue_from KeyError do\n      render plain: \"not review\", status: :conflict\n    end\n  end\n\n  if Rails.env.local?\n    rescue_from FloatDomainError do\n      render plain: \"local\", status: :conflict\n    end\n  end\n\n  if Rails.env.development?\n    rescue_from RangeError do\n      render plain: \"dev range\", status: :gone\n    end\n  end\n\n  if Rails.env.review?\n    rescue_from IndexError do\n      render plain: \"review\", status: :gone\n    end\n  end\n\n  unless Rails.env.development?\n    rescue_from ActionController::UnknownFormat do\n      render plain: \"not here\", status: :not_found\n    end\n  end\n\n  if Rails.env.development?\n    rescue_from ActiveRecord::RecordNotFound do\n      render plain: \"dev only\", status: :gone\n    end\n  end\n\n  def show\n    respond_to do |format|\n      format.html { render plain: \"html\" }\n    end\n  end\n\n  def floaty\n    raise FloatDomainError, \"nan\"\n  end\n\n  def wrapped\n    begin\n      raise ArgumentError, \"inner\"\n    rescue ArgumentError\n      raise RangeError, \"outer\"\n    end\n  end\n\n  def keyed\n    raise KeyError, \"x\"\n  end\n\n  def bad\n    raise ArgumentError, \"no\"\n  end\n\n  def missing\n    Article.find(0)\n    render plain: \"found\"\n  end\nend\n";
+const CONTROLLER: &str = "class FormatProbesController < ApplicationController\n  rescue_from ArgumentError do\n    render plain: \"any env\", status: :unprocessable_entity\n  end\n\n  if Rails.env.development?\n    rescue_from ArgumentError do\n      render plain: \"dev arg\", status: :gone\n    end\n  end\n\n  unless Rails.env.review?\n    rescue_from KeyError do\n      render plain: \"not review\", status: :conflict\n    end\n  end\n\n  if Rails.env.test?\n    rescue_from NotImplementedError do\n      render plain: \"not implemented\", status: :not_implemented\n    end\n  end\n\n  if Rails.env.local?\n    rescue_from FloatDomainError do\n      render plain: \"local\", status: :conflict\n    end\n  end\n\n  if Rails.env.development?\n    rescue_from RangeError do\n      render plain: \"dev range\", status: :gone\n    end\n  end\n\n  if Rails.env.review?\n    rescue_from IndexError do\n      render plain: \"review\", status: :gone\n    end\n  end\n\n  unless Rails.env.development?\n    rescue_from ActionController::UnknownFormat do\n      render plain: \"not here\", status: :not_found\n    end\n  end\n\n  if Rails.env.development?\n    rescue_from ActiveRecord::RecordNotFound do\n      render plain: \"dev only\", status: :gone\n    end\n  end\n\n  def show\n    respond_to do |format|\n      format.html { render plain: \"html\" }\n    end\n  end\n\n  def unbuilt\n    raise NotImplementedError, \"later\"\n  end\n\n  def floaty\n    raise FloatDomainError, \"nan\"\n  end\n\n  def wrapped\n    begin\n      raise ArgumentError, \"inner\"\n    rescue ArgumentError\n      raise RangeError, \"outer\"\n    end\n  end\n\n  def keyed\n    raise KeyError, \"x\"\n  end\n\n  def bad\n    raise ArgumentError, \"no\"\n  end\n\n  def missing\n    Article.find(0)\n    render plain: \"found\"\n  end\nend\n";
 
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .edit(
             "config/routes.rb",
             "  root \"articles#index\"\n",
-            "  root \"articles#index\"\n  get \"/format_probes/show\", to: \"format_probes#show\"\n  get \"/format_probes/missing\", to: \"format_probes#missing\"\n  get \"/format_probes/bad\", to: \"format_probes#bad\"\n  get \"/format_probes/keyed\", to: \"format_probes#keyed\"\n  get \"/format_probes/wrapped\", to: \"format_probes#wrapped\"\n  get \"/format_probes/floaty\", to: \"format_probes#floaty\"\n",
+            "  root \"articles#index\"\n  get \"/format_probes/show\", to: \"format_probes#show\"\n  get \"/format_probes/missing\", to: \"format_probes#missing\"\n  get \"/format_probes/bad\", to: \"format_probes#bad\"\n  get \"/format_probes/keyed\", to: \"format_probes#keyed\"\n  get \"/format_probes/wrapped\", to: \"format_probes#wrapped\"\n  get \"/format_probes/floaty\", to: \"format_probes#floaty\"\n  get \"/format_probes/unbuilt\", to: \"format_probes#unbuilt\"\n",
         )
         .write("app/controllers/format_probes_controller.rb", CONTROLLER)
         .write(
@@ -47,6 +47,9 @@ class FormatProbesControllerTest < ActionDispatch::IntegrationTest
     get "/format_probes/floaty"
     assert_response :conflict
     assert_equal "local", response.body
+    get "/format_probes/unbuilt"
+    assert_response :not_implemented
+    assert_equal "not implemented", response.body
   end
 end
 "#,
