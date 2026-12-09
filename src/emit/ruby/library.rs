@@ -961,7 +961,22 @@ fn nested_dependencies(kid: &LibraryClass, kids: &[&LibraryClass]) -> BTreeSet<S
     }
     let names: BTreeSet<String> = kids.iter().map(|class| class.name.0.as_str().to_string())
         .collect();
-    nested_names_in_paths(kid, &paths, &names)
+    let mut requires = nested_names_in_paths(kid, &paths, &names);
+    // A kid nested in another kid is written inside a reopen of it whose
+    // header names that class's superclass (`outer_header`), so the
+    // block waits for the superclass: `class AlphaVerifier < ZetaBase`
+    // around `class FetchError` needs `ZetaBase`. Not for the enclosing
+    // kid itself: the reopen makes the order irrelevant, and a namespace
+    // whose constant reads this kid (`VALUE = Provider.value`) must come
+    // after it, which waiting for the namespace would make a cycle.
+    for outer in kids.iter().filter(|outer| kid.name.0.as_str().starts_with(&format!("{}::", outer.name.0.as_str()))) {
+        let header: BTreeSet<Vec<String>> = outer.parent.iter()
+            .map(|class| class.0.as_str().split("::").map(str::to_string).collect())
+            .collect();
+        requires.extend(nested_names_in_paths(outer, &header, &names).into_iter()
+            .filter(|name| name.as_str() != kid.name.0.as_str()));
+    }
+    requires
 }
 
 fn nested_names_in_paths(owner: &LibraryClass, paths: &BTreeSet<Vec<String>>, names: &BTreeSet<String>) -> BTreeSet<String> {
@@ -974,16 +989,23 @@ fn nested_names_in_paths(owner: &LibraryClass, paths: &BTreeSet<Vec<String>>, na
         let rooted = path.first().is_some_and(String::is_empty);
         let path = path.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("::");
         let mut scope = Some(owner.name.0.as_str());
+        // Each candidate with the length of the scope it was looked up in:
+        // Ruby finds the path's FIRST segment in that scope, so a name
+        // that covers no more than the scope (an enclosing namespace of
+        // the owner itself) is not what the path names. Counted, a
+        // nested class's `< Outer::Base` named `Outer` and the base it
+        // waits on was never written ahead of it.
         let mut candidates = Vec::new();
         if !rooted {
             while let Some(prefix) = scope {
-                candidates.push(format!("{prefix}::{path}"));
+                candidates.push((format!("{prefix}::{path}"), prefix.len()));
                 scope = prefix.rsplit_once("::").map(|(outer, _)| outer);
             }
         }
-        candidates.push(path);
-        if let Some(name) = candidates.iter().find_map(|candidate| {
+        candidates.push((path, 0));
+        if let Some(name) = candidates.iter().find_map(|(candidate, scope_len)| {
             names.iter().filter(|name| name.as_str() != owner.name.0.as_str()
+                && name.len() > *scope_len
                 && (candidate == *name || candidate.starts_with(&format!("{name}::"))))
                 .max_by_key(|name| name.len()).cloned()
         }) {
@@ -7173,7 +7195,7 @@ fn is_url_helpers_chain(e: &Expr) -> bool {
 pub(crate) fn apply_time_current_lowering(lcs: &mut [LibraryClass], app: &App) {
     for lc in lcs.iter_mut() {
         for m in &mut lc.methods {
-            crate::lower::time_current::rewrite_time_current(&mut m.body, &app.time_formats);
+            crate::lower::time_current::rewrite_time_current(&mut m.body, &app.time_formats, true);
         }
     }
 }
@@ -7359,9 +7381,20 @@ pub(crate) fn apply_duration_lowering(lcs: &mut [LibraryClass], app: &App) {
 /// looks scalar" would have to enumerate those instead, and would wrap
 /// the next unfamiliar shape by default.
 pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
+    route_param_lowering(lcs, app, false);
+}
+
+/// `apply_route_param_lowering` over the classes a test file lowers to. A
+/// test's route helper fills a segment as its controller's does, so every
+/// class here reads the controller's own-`to_param` segment table.
+pub(crate) fn apply_test_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
+    route_param_lowering(lcs, app, true);
+}
+
+fn route_param_lowering(lcs: &mut [LibraryClass], app: &App, tests: bool) {
     let all_models: crate::det::HashSet<String> =
         app.models.iter().map(|m| m.name.0.as_str().to_string()).collect();
-    let slug_models = models_overriding_to_param(app);
+    let slug_models = crate::lower::routes::own_to_param_models(&app.models);
     let assoc_targets = singular_association_targets(app);
     let owned_assocs = owned_singular_associations(app);
     let collection_targets = collection_association_targets(app);
@@ -7405,6 +7438,7 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
         helper_param_tys,
         helper_keyword_tys,
         integer_columns: &integer_columns,
+        own_to_param_segments: None,
         controller_names: app
             .controllers
             .iter()
@@ -7497,6 +7531,8 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
         .collect();
     for (lc, scope) in lcs.iter_mut().zip(scopes) {
         sig.own_methods = scope;
+        sig.own_to_param_segments =
+            (tests || controller_classes.contains(lc.name.0.as_str())).then_some(&route_helpers.own_to_param_segments);
         sig.self_model = Some(lc.name.0.as_str().to_string())
             .filter(|n| all_models.contains(n));
         for m in &mut lc.methods {
@@ -7637,18 +7673,6 @@ fn record_answering_class_methods(app: &App) -> crate::det::HashMap<String, Stri
     out
 }
 
-/// Model names (`Tag`, `User`) whose class defines its own `to_param`.
-fn models_overriding_to_param(app: &App) -> crate::det::HashSet<String> {
-    app.models
-        .iter()
-        .filter(|m| {
-            m.body.iter().any(|item| matches!(item, crate::dialect::ModelBodyItem::Method { method, .. }
-                if method.name.as_str() == "to_param"))
-        })
-        .map(|m| m.name.0.as_str().to_string())
-        .collect()
-}
-
 /// `(model, column)` for each integer column of a model's table: what
 /// `comment.article_id` reads, where a view body still carries `Ty::Var`.
 fn integer_columns(app: &App) -> crate::det::HashSet<(String, String)> {
@@ -7773,7 +7797,7 @@ type RouteHelperTypes = (crate::det::HashMap<String, Vec<crate::ty::Ty>>, Helper
 /// and of each query keyword by name.
 ///
 /// Read off the SAME builder the emit ships
-/// (`lower_routes_to_library_functions`), not re-derived from the route
+/// (`lower_ruby_family_route_helpers`), not re-derived from the route
 /// table: `param_ty`'s slug rule reads call-site evidence, and a second
 /// copy of that reasoning here would drift the first time either moved.
 /// The route helpers are `LibraryFunction`s and never appear in the
@@ -7801,12 +7825,13 @@ struct RouteHelpers {
     names: crate::det::HashSet<Symbol>,
     /// The `RouteHelpers` helpers' parameter types.
     types: RouteHelperTypes,
+    own_to_param_segments: crate::det::HashMap<String, Vec<bool>>,
 }
 
 fn build_route_helpers(app: &App) -> RouteHelpers {
     #[cfg(test)]
     lookup_tests::ROUTE_HELPER_BUILDS.with(|n| n.set(n.get() + 1));
-    let functions = crate::lower::routes_to_library::lower_routes_to_library_functions(app);
+    let functions = crate::lower::routes_to_library::lower_ruby_family_route_helpers(app);
     let names = functions.iter().map(|f| f.name.clone()).collect();
     let mut out = crate::det::HashMap::default();
     let mut keywords: HelperKeywordTys = crate::det::HashMap::default();
@@ -7831,7 +7856,11 @@ fn build_route_helpers(app: &App) -> RouteHelpers {
                 .collect(),
         );
     }
-    RouteHelpers { names, types: (out, keywords) }
+    RouteHelpers {
+        names,
+        types: (out, keywords),
+        own_to_param_segments: crate::lower::routes::own_to_param_segments(app),
+    }
 }
 
 pub(crate) struct RecordSignals<'a> {
@@ -7852,6 +7881,10 @@ pub(crate) struct RecordSignals<'a> {
     helper_keyword_tys: &'a HelperKeywordTys,
     /// `(model, column)` for each integer column (`integer_columns`).
     integer_columns: &'a crate::det::HashSet<(String, String)>,
+    /// In a controller or a test, the id segments the controller lowering
+    /// leaves a record whole at (`routes::own_to_param_segments`); `None`
+    /// elsewhere.
+    own_to_param_segments: Option<&'a crate::det::HashMap<String, Vec<bool>>>,
     /// Controller class names (last path segment), so a class-side
     /// respelling (`ApplicationController.last_room_visited`) is
     /// recognized as the controller-method read it is.
@@ -7901,7 +7934,31 @@ fn rewrite_route_params(expr: &mut Expr, sig: &RecordSignals<'_>) {
             declared.as_ref().and_then(|tys| tys.get(idx)),
             Some(crate::ty::Ty::Str)
         );
+        // The controller rewrite's own `.id` (spanned as the record it reads, which a written `x.id` is not) knows no
+        // `to_param`: a slug model's record goes back in whole for the projection below.
+        if let ExprNode::Send { recv: Some(r), method, args: id_args, block: None, .. } = &*arg.node
+            && method.as_str() == "id"
+            && id_args.is_empty()
+            && r.span == arg.span
+            && arg_record_model(r, sig).is_some_and(|m| sig.slug_models.contains(m.as_str()))
+        {
+            *arg = r.clone();
+        }
         let Some(model) = arg_record_model(arg, sig) else {
+            // A record no signal here names (`@record`, which a helper method
+            // the action or test calls assigns) at a segment its model fills
+            // with its own `to_param`. The controller lowering projects such an
+            // argument to `.id` at an id segment and leaves it whole at this
+            // one, so it takes `to_param`, which every record answers.
+            use crate::lower::controller_to_library::rewrites::{passes_a_record, read_of};
+            let own_to_param_segment = sig
+                .own_to_param_segments
+                .and_then(|t| t.get(helper.as_str()))
+                .is_some_and(|segs| segs.get(idx) == Some(&true));
+            if own_to_param_segment && passes_a_record(arg) {
+                *arg = crate::lower::typing::with_ty(read_of(arg, "to_param"), Ty::Str);
+                continue;
+            }
             // The record may ALREADY be projected: the view lowerer's
             // `rewrite_path_arg` turns a local record into `<local>.id`
             // long before this pass runs, so by here the argument is a

@@ -970,6 +970,341 @@ module ActiveSupport
     end
   end
 
+  # AS `Hash#deep_symbolize_keys` over a Hash whose values may nest
+  # (`lower::symbolize_keys`): every String key interned, through nested
+  # Hashes and Arrays. Rails asks `key.to_sym rescue key`; a String or a
+  # Symbol is what answers `to_sym`, and any other key stays.
+  # Its own walk, as `deep_stringify_keys`'s, not `deep_transform_keys`
+  # with a block: a block forwarded down a recursive walk costs Spinel's
+  # analysis far more than the walk itself.
+  def self.deep_symbolize_keys(hash)
+    out = {}
+    hash.each do |key, value|
+      converted = if key.is_a?(String)
+                    key.to_sym
+                  else
+                    key
+                  end
+      out[converted] = ActiveSupport.deep_symbolize_keys_value(value)
+    end
+    out
+  end
+
+  def self.deep_symbolize_keys_value(value)
+    if value.is_a?(Hash)
+      ActiveSupport.deep_symbolize_keys(value)
+    elsif value.is_a?(Array)
+      value.map { |item| ActiveSupport.deep_symbolize_keys_value(item) }
+    else
+      value
+    end
+  end
+
+  # AS `Hash#deep_transform_values` and `deep_transform_values!`
+  # (core_ext/hash/deep_transform_values.rb), and `deep_transform_keys`
+  # and `deep_transform_keys!` (core_ext/hash/keys.rb), Rails 8.1. They
+  # are Hash reopens no compiled runtime can host, so
+  # `lower::symbolize_keys` passes the receiver as the first argument
+  # and keeps the block.
+  #
+  # The values walk yields every value that is neither a Hash nor an
+  # Array, through Arrays as well as Hashes; the keys walk yields each
+  # Hash key before the keys nested under it. The non-bang forms build
+  # new containers and leave the receiver as it was; the bang forms
+  # change each Hash and Array in place and answer the receiver itself.
+  #
+  # Not Rails' recursive walk with `&block` forwarded at every level:
+  # a block forwarded down a recursive walk costs Spinel's analysis far
+  # more than the walk. Each form walks with its own stack in one loop
+  # that calls the block, and reaches each Hash and Array when Rails
+  # does, so it sees what the block has changed by then as Rails does:
+  #
+  # - `transform_values` copies each Hash when it reaches it, so the
+  #   block's later changes to that Hash are not seen;
+  # - `transform_values!` and the non-bang keys form's `each` go over the
+  #   Hash itself: an entry the block deletes before it is reached is
+  #   skipped, and one it replaces is read as replaced;
+  # - `deep_transform_keys!` takes the Hash's keys when it reaches it, so
+  #   a key the block deletes is still taken out (nil) and stored back;
+  # - `map` and `map!` read each Array's length and items as they are.
+  #
+  # Not matched: a key the block adds to a Hash Rails is iterating raises
+  # "can't add a new key into hash during iteration" there; these walks
+  # do not iterate the Hash, so the key is added and not walked.
+  def self.deep_transform_values(hash, &block)
+    out = ActiveSupport.deep_walk_shell(hash)
+    originals = [hash]
+    sources = [ActiveSupport.deep_walk_source(hash)]
+    pending = [ActiveSupport.deep_walk_children(sources[0])]
+    next_at = [0]
+    results = [out]
+    places = [hash]
+    while originals.length > 0
+      top = originals.length - 1
+      children = pending[top]
+      j = next_at[top]
+      if j < children.length
+        next_at[top] = j + 1
+        source = sources[top]
+        place = source.is_a?(Hash) ? children[j] : j
+        item = source[place]
+        result = results[top]
+        if item.is_a?(Hash) || item.is_a?(Array)
+          ActiveSupport.deep_walk_cycle(originals, item, false)
+          copy = ActiveSupport.deep_walk_source(item)
+          originals << item
+          sources << copy
+          pending << ActiveSupport.deep_walk_children(copy)
+          next_at << 0
+          results << ActiveSupport.deep_walk_shell(item)
+          places << place
+        else
+          result[place] = block.call(item)
+        end
+      else
+        if top > 0
+          owner = results[top - 1]
+          owner[places[top]] = results[top]
+        end
+        originals.pop
+        sources.pop
+        pending.pop
+        next_at.pop
+        results.pop
+        places.pop
+      end
+    end
+    out
+  end
+
+  # Rails' bang form, `transform_values!` on each Hash and `map!` on
+  # each Array, so a value is read when the walk reaches it: a Hash
+  # reached through two parents has its values transformed again, the
+  # second time from the first time's answers, which may themselves be
+  # Arrays or Hashes to walk. Each Hash and Array is stored back where it
+  # was reached once the walk under it is done, as `transform_values!`
+  # and `map!` store what they yield; a Hash entry the block has deleted
+  # meanwhile is neither read nor stored.
+  def self.deep_transform_values!(hash, &block)
+    walking = [hash]
+    pending = [ActiveSupport.deep_value_children(hash)]
+    next_at = [0]
+    places = [hash]
+    while walking.length > 0
+      top = walking.length - 1
+      children = pending[top]
+      j = next_at[top]
+      if j < children.length
+        next_at[top] = j + 1
+        container = walking[top]
+        in_hash = container.is_a?(Hash)
+        place = in_hash ? children[j] : j
+        if !in_hash || container.key?(place)
+          item = container[place]
+          if item.is_a?(Hash) || item.is_a?(Array)
+            ActiveSupport.deep_walk_cycle(walking, item, false)
+            walking << item
+            pending << ActiveSupport.deep_value_children(item)
+            next_at << 0
+              places << place
+          else
+            answer = block.call(item)
+            container[place] = answer if !in_hash || container.key?(place)
+          end
+        end
+      else
+        if top > 0
+          owner = walking[top - 1]
+          place = places[top]
+          owner[place] = walking[top] if owner.is_a?(Array) || owner.key?(place)
+        end
+        walking.pop
+        pending.pop
+        next_at.pop
+        places.pop
+      end
+    end
+    hash
+  end
+
+  # Rails' non-bang form, `each_with_object` over each Hash into a new
+  # one, `result[yield(key)] = ...`, and `map` over each Array: an entry
+  # goes into the new Hash under the block's answer for its key, a later
+  # entry overwriting an earlier one whose key becomes the same.
+  def self.deep_transform_keys(hash, &block)
+    out = ActiveSupport.deep_walk_shell(hash)
+    walking = [hash]
+    pending = [ActiveSupport.deep_walk_children(hash)]
+    next_at = [0]
+    results = [out]
+    places = [hash]
+    while walking.length > 0
+      top = walking.length - 1
+      children = pending[top]
+      j = next_at[top]
+      if j < children.length
+        next_at[top] = j + 1
+        container = walking[top]
+        in_hash = container.is_a?(Hash)
+        if !in_hash || container.key?(children[j])
+          result = results[top]
+          if in_hash
+            item = container[children[j]]
+            place = block.call(children[j])
+          else
+            item = container[j]
+            place = j
+          end
+          if item.is_a?(Hash) || item.is_a?(Array)
+            ActiveSupport.deep_walk_cycle(walking, item, false)
+            walking << item
+            pending << ActiveSupport.deep_walk_children(item)
+            next_at << 0
+            results << ActiveSupport.deep_walk_shell(item)
+              places << place
+          else
+            result[place] = item
+          end
+        end
+      else
+        if top > 0
+          owner = results[top - 1]
+          owner[places[top]] = results[top]
+        end
+        walking.pop
+        pending.pop
+        next_at.pop
+        results.pop
+        places.pop
+      end
+    end
+    out
+  end
+
+  # Rails' bang form, `object[yield(key)] = object.delete(key)` for each
+  # key a Hash has when the walk reaches it, the renamed key stored once
+  # the walk under it is done. Which Hashes the walk then reaches
+  # depends on the block's answers: a renamed key can overwrite another
+  # key's value, and a Hash reached through two parents has other keys
+  # the second time. So no list is made ahead of the loop; the loop
+  # keeps its own stack of the Hashes and Arrays it is inside, each with
+  # the keys it had when reached and the key or index to store it under
+  # in the container below it, as `map!` stores what it yields.
+  def self.deep_transform_keys!(hash, &block)
+    walking = [hash]
+    pending = [ActiveSupport.deep_key_children(hash)]
+    next_at = [0]
+    owner_keys = [hash]
+    while walking.length > 0
+      top = walking.length - 1
+      children = pending[top]
+      j = next_at[top]
+      if j < children.length
+        next_at[top] = j + 1
+        container = walking[top]
+        if container.is_a?(Hash)
+          item = container.delete(children[j])
+          key = block.call(children[j])
+          container[key] = item unless item.is_a?(Hash) || item.is_a?(Array)
+        else
+          item = container[j]
+          key = j
+        end
+        if item.is_a?(Hash) || item.is_a?(Array)
+          ActiveSupport.deep_walk_cycle(walking, item, true)
+          walking << item
+          pending << ActiveSupport.deep_key_children(item)
+          next_at << 0
+          owner_keys << key
+        end
+      else
+        if top > 0
+          owner = walking[top - 1]
+          owner[owner_keys[top]] = walking[top]
+        end
+        walking.pop
+        pending.pop
+        next_at.pop
+        owner_keys.pop
+      end
+    end
+    hash
+  end
+
+  # An empty Hash or Array for a non-bang walk to fill.
+  def self.deep_walk_shell(value)
+    value.is_a?(Hash) ? {} : []
+  end
+
+  # What a non-bang walk reads a container from: a copy of a Hash taken
+  # when it is reached, as `transform_values` takes one, or the Array
+  # itself, which `map` reads as it is at each step.
+  def self.deep_walk_source(value)
+    value.is_a?(Hash) ? value.dup : value
+  end
+
+  # What a walk steps through: a Hash's keys as they are now, or the
+  # Array itself, read as it is at each step.
+  def self.deep_walk_children(value)
+    if value.is_a?(Hash)
+      value.keys
+    elsif value.is_a?(Array)
+      value
+    else
+      []
+    end
+  end
+
+  # Rails' bang walks recurse, so a walk that reaches the same container
+  # again without end raises SystemStackError there; this one raises it
+  # before growing its stack without bound. The value walk repeats
+  # whenever it reaches a container it is already inside. The key walk
+  # takes each key out of its Hash before walking under it, so it repeats
+  # only when the way back to that container passes through Arrays alone.
+  def self.deep_walk_cycle(walking, item, through_arrays_only)
+    i = walking.length - 1
+    while i >= 0
+      frame = walking[i]
+      if through_arrays_only && !frame.is_a?(Array)
+        i = -1
+      else
+        raise SystemStackError, "stack level too deep" if frame.equal?(item)
+        i -= 1
+      end
+    end
+    nil
+  end
+
+  # What the bang key walk steps through: a Hash's keys as they are now,
+  # or the Array itself, read as it is at each step. Entering a frozen
+  # Array raises FrozenError, even an empty one, as Rails' `map!` does; a
+  # frozen Hash raises only when a key is taken out of it, as `delete` does.
+  def self.deep_key_children(value)
+    if value.is_a?(Hash)
+      value.keys
+    elsif value.is_a?(Array)
+      value.concat([]) if value.frozen?
+      value
+    else
+      []
+    end
+  end
+
+  # What the bang value walk steps through: a Hash's keys, or the Array
+  # itself. Entering a frozen Hash or Array raises FrozenError, even an
+  # empty one, as Rails' `transform_values!` and `map!` do.
+  def self.deep_value_children(value)
+    if value.is_a?(Hash)
+      value.merge!({}) if value.frozen?
+      value.keys
+    elsif value.is_a?(Array)
+      value.concat([]) if value.frozen?
+      value
+    else
+      []
+    end
+  end
+
   # Not `stringify_keys`: Rails' indifferent hash converts only a Symbol key, and its Hash and Array values all the way down.
   def self.indifferent(hash)
     out = {}

@@ -213,6 +213,9 @@ pub fn drop_runtime_answered(target: crate::build_target::BuildTarget, diags: &m
     if target == BuildTarget::Spinel {
         diags.retain(|diagnostic| !matches!(&diagnostic.kind, crate::diagnostic::DiagnosticKind::Unsupported { construct, .. } if construct.as_str() == "database_routes"));
     }
+    if matches!(target, BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel) {
+        diags.retain(|diagnostic| !matches!(&diagnostic.kind, crate::diagnostic::DiagnosticKind::Unsupported { target: Some(only), .. } if only.as_str() == "strict targets"));
+    }
     if !matches!(target, BuildTarget::Ruby | BuildTarget::Jruby) {
         return;
     }
