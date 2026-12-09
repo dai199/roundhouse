@@ -2939,13 +2939,16 @@ fn expr_splats_into_a_route_helper(
         {
             return true;
         }
-        // A `params:` beside the host options a class's own `default_url_options` takes (`url_for_options_of`), which
-        // the emit splits off later.
-        if matches!(args.last().map(|a| &*a.node), Some(ExprNode::Hash { entries, kwargs: true })
+    }
+    // A `params:` beside the host options a class's own `default_url_options` takes (`url_for_options_of`), which the
+    // emit splits off later; on that class too (`ArticleLinks.article_url(…, params: …)`), which keeps its receiver.
+    if let ExprNode::Send { recv, method, args, .. } = &*e.node
+        && recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::Const { .. }))
+        && (method.as_str().ends_with("_url") || method.as_str().ends_with("_path") || recv.is_none())
+        && matches!(args.last().map(|a| &*a.node), Some(ExprNode::Hash { entries, kwargs: true })
             if entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "params")))
-        {
-            return true;
-        }
+    {
+        return true;
     }
     let mut found = false;
     e.node.for_each_child(&mut |c| {
