@@ -1347,8 +1347,16 @@ fn is_simple_render_sym(body: &Expr) -> bool {
 /// no longer reaches the runtime encoder the narrow breadths exclude and
 /// travels like any other plain render.
 fn is_encoded_render(body: &Expr) -> bool {
+    // Not the one statement alone: lobsters' `format.json { @comments = @comments.includes(…); render json: … }` sets
+    // a value up first, and a statement that responds on its own is the case to decline.
     let body = match &*body.node {
-        ExprNode::Seq { exprs } if exprs.len() == 1 => &exprs[0],
+        ExprNode::Seq { exprs } if !exprs.is_empty() => {
+            let (last, before) = exprs.split_last().expect("not empty");
+            if before.iter().any(|e| contains_terminal(e)) {
+                return false;
+            }
+            last
+        }
         _ => body,
     };
     let ExprNode::Send { recv: None, method, args, .. } = &*body.node else { return false };

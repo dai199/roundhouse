@@ -1,6 +1,7 @@
 //! `render json: record.as_json(with_comments: list)` on a model whose own `as_json(options = {})` adds the key the
 //! option names: the response is that object, the list written through each record's own `as_json`. lobsters'
-//! `/s/:id.json` renders `@story.as_json(with_comments: @comments)` and served the HTML page.
+//! `/s/:id.json` renders `@story.as_json(with_comments: @comments)` (after setting `@comments` up in the same arm)
+//! and served the HTML page.
 //! Shared by `emit_and_run::as_json_keyword_call` (ruby) and the Spinel lane.
 
 use super::emit_and_run;
@@ -9,7 +10,7 @@ pub const TEST: &str = "test/controllers/article_threads_controller_test.rb";
 
 const ARTICLE_AS_JSON: &str = "  def as_json(options = {})\n    keys = [:id, :title, {shout: title.upcase}]\n    if options && options[:with_comments]\n      keys.push(comments: options[:with_comments])\n    end\n\n    json = {}\n    keys.each do |k|\n      if k.is_a?(Symbol)\n        json[k] = send(k)\n      elsif k.is_a?(Hash)\n        json[k.keys.first] = if k.values.first.is_a?(Symbol)\n          send(k.values.first)\n        else\n          k.values.first\n        end\n      end\n    end\n\n    json[:n] = 1\n    json\n  end\n";
 
-const CONTROLLER: &str = "class ArticleThreadsController < ApplicationController\n  def show\n    @article = Article.find(params[:id])\n    @comments = Comment.where(article_id: @article.id).order(:id)\n    respond_to do |format|\n      format.html { render plain: \"html\" }\n      format.json { render json: @article.as_json(with_comments: @comments) }\n    end\n  end\n\n  def plain\n    render json: Article.order(:id).to_a\n  end\n\n  def comments\n    render json: Comment.order(:id).to_a\n  end\nend\n";
+const CONTROLLER: &str = "class ArticleThreadsController < ApplicationController\n  def show\n    @article = Article.find(params[:id])\n    @comments = Comment.where(article_id: @article.id)\n    respond_to do |format|\n      format.html { render plain: \"html\" }\n      format.json {\n        @comments = @comments.order(:id)\n        render json: @article.as_json(with_comments: @comments)\n      }\n    end\n  end\n\n  def plain\n    render json: Article.order(:id).to_a\n  end\n\n  def comments\n    render json: Comment.order(:id).to_a\n  end\nend\n";
 
 pub fn app() -> emit_and_run::Overlay {
     base(COMMENT_AS_JSON)
