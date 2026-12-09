@@ -859,6 +859,13 @@ fn declared_as_json_writer(
 ) -> Result<MethodDef, ShapeError> {
     let pairs = as_json_pairs_for_no_arg_call(&method.params, &method.body)?;
     let info = registry.get(owner).ok_or("the model has no analyzed class info")?;
+    // Rails' `serializable_hash(only:)` is `only & attribute_names`: a name no column or `attribute` has (lobsters'
+    // `Tag` lists `permit_by_new_user`) is not a key.
+    let is_column = |name: &Symbol| table.is_some_and(|t| t.columns.iter().any(|c| &c.name == name));
+    let pairs: Vec<JsonPair> = pairs
+        .into_iter()
+        .filter(|p| !p.only || is_column(&p.key) || info.attributes.fields.contains_key(&p.key))
+        .collect();
     let encodings = pairs
         .iter()
         .map(|pair| match &pair.value {
@@ -925,7 +932,7 @@ fn replace_in(expr: &mut Expr, f: &mut impl FnMut(&Expr) -> Option<Expr>) {
 fn as_json_str_method(owner: &ClassId, readers: &[Symbol]) -> MethodDef {
     let pairs: Vec<JsonPair> = readers
         .iter()
-        .map(|name| JsonPair { key: name.clone(), value: PairValue::Reader(name.clone()), cond: None })
+        .map(|name| JsonPair { key: name.clone(), value: PairValue::Reader(name.clone()), cond: None, only: false })
         .collect();
     writer_method(owner, &pairs, None, &[]).expect("unconditional reader pairs always encode")
 }

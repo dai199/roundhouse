@@ -69,6 +69,8 @@ pub struct JsonPair {
     /// Runtime guard on this pair's PRESENCE (not its value). `None`
     /// for the common unconditional pair.
     pub cond: Option<Expr>,
+    /// Named in `super(only: …)`: Rails keeps it only when it is an attribute.
+    pub only: bool,
 }
 
 /// Why an `as_json` body was declined. Carried into the caller's
@@ -128,9 +130,23 @@ fn as_json_pairs_raw(body: &Expr) -> Result<Vec<JsonPair>, ShapeError> {
 
 fn pairs_from_attrs_idiom(stmts: &[&Expr]) -> Result<Vec<JsonPair>, ShapeError> {
     let only_at = find_only_call(stmts).ok_or("no `super(only:)` call")?;
-    let attrs_var = only_arg_local(stmts[only_at]).ok_or("`only:` argument is not a local")?;
-
     let mut pairs: Vec<JsonPair> = Vec::new();
+    // `super(only: [:a, :b])`, the list written in place: no statement before the call builds it.
+    if let Some(list) = only_arg_list(stmts[only_at]) {
+        if only_at != 0 {
+            return Err("statements before `super(only: [...])`");
+        }
+        for el in list {
+            let sym = lit_sym(el).ok_or("attrs entry is not a symbol literal")?;
+            pairs.push(JsonPair { key: sym.clone(), value: PairValue::Reader(sym), cond: None, only: true });
+        }
+    }
+    let attrs_var = if pairs.is_empty() {
+        only_arg_local(stmts[only_at]).ok_or("`only:` argument is not a local")?
+    } else {
+        Symbol::from("")
+    };
+
     // Statements BEFORE the super() build the attribute list; every
     // one of them must be recognized, or the key set we derive is not
     // the key set Rails would produce.
@@ -146,7 +162,7 @@ fn pairs_from_attrs_idiom(stmts: &[&Expr]) -> Result<Vec<JsonPair>, ShapeError> 
                 }
                 for el in array_elements(value).ok_or("attrs list is not an array literal")? {
                     let sym = lit_sym(el).ok_or("attrs entry is not a symbol literal")?;
-                    pairs.push(JsonPair { key: sym.clone(), value: PairValue::Reader(sym), cond: None });
+                    pairs.push(JsonPair { key: sym.clone(), value: PairValue::Reader(sym), cond: None, only: true });
                 }
             }
             // `attrs.push :x` / `attrs.push :x, :y`, optionally guarded.
@@ -159,6 +175,7 @@ fn pairs_from_attrs_idiom(stmts: &[&Expr]) -> Result<Vec<JsonPair>, ShapeError> 
                         key: sym.clone(),
                         value: PairValue::Reader(sym),
                         cond: cond.cloned(),
+                        only: true,
                     });
                 }
             }
@@ -189,6 +206,7 @@ fn pairs_from_attrs_idiom(stmts: &[&Expr]) -> Result<Vec<JsonPair>, ShapeError> 
                     key,
                     value: PairValue::Computed(args[1].clone()),
                     cond: cond.cloned(),
+                    only: false,
                 });
             }
             _ => return Err("unrecognized statement after `super(only:)`"),
@@ -219,7 +237,7 @@ fn pairs_from_entry_list_idiom(stmts: &[&Expr]) -> Result<Vec<JsonPair>, ShapeEr
     for el in &els {
         // Bare `:sym` — key and reader are the same name.
         if let Some(sym) = lit_sym(el) {
-            pairs.push(JsonPair { key: sym.clone(), value: PairValue::Reader(sym), cond: None });
+            pairs.push(JsonPair { key: sym.clone(), value: PairValue::Reader(sym), cond: None, only: false });
             continue;
         }
         // `{ key: <value> }` — exactly one entry per Rails' idiom.
@@ -233,7 +251,7 @@ fn pairs_from_entry_list_idiom(stmts: &[&Expr]) -> Result<Vec<JsonPair>, ShapeEr
             Some(reader) => PairValue::Reader(reader),
             None => PairValue::Computed(v.clone()),
         };
-        pairs.push(JsonPair { key, value, cond: None });
+        pairs.push(JsonPair { key, value, cond: None, only: false });
     }
 
     // A `push` onto the entry list after the literal would add pairs
@@ -287,6 +305,7 @@ fn pairs_from_entry_list_idiom(stmts: &[&Expr]) -> Result<Vec<JsonPair>, ShapeEr
                     key,
                     value: PairValue::Computed(args[1].clone()),
                     cond: cond.cloned(),
+                    only: false,
                 });
             }
             _ if i == stmts.len() - 1
@@ -412,6 +431,23 @@ fn only_arg_local(stmt: &Expr) -> Option<Symbol> {
             Some(method.clone())
         }
         _ => None,
+    }
+}
+
+/// The array literal a `super(only: [...])` (or its `_as_json_only([...])` rewrite) names in place.
+fn only_arg_list(stmt: &Expr) -> Option<&[Expr]> {
+    let ExprNode::Assign { value, .. } = &*stmt.node else { return None };
+    let arg = match &*value.node {
+        ExprNode::Send { args, .. } if args.len() == 1 => &args[0],
+        ExprNode::Super { args: Some(args) } if args.len() == 1 => &args[0],
+        _ => return None,
+    };
+    match &*arg.node {
+        ExprNode::Hash { entries, .. } => match entries.as_slice() {
+            [(k, v)] if lit_sym(k).is_some_and(|s| s.as_str() == "only") => array_elements(v),
+            _ => None,
+        },
+        _ => array_elements(arg),
     }
 }
 

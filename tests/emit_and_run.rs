@@ -23808,3 +23808,7 @@ mod count_column;
 mod delegate_block_app;
 #[path = "emit_and_run/delegate_block.rs"]
 mod delegate_block;
+#[path = "support/as_json_only_list_app.rs"]
+mod as_json_only_list_app;
+#[path = "emit_and_run/as_json_only_list.rs"]
+mod as_json_only_list;
