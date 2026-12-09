@@ -112,7 +112,7 @@ pub fn writer_body(
     table: Option<&Table>,
     assoc_names: &[Symbol],
 ) -> Result<Vec<Expr>, ShapeError> {
-    writer_body_with(pairs, |pair| {
+    writer_body_with(pairs, false, |pair| {
         // A pair reading an association is a nested record. Declining is
         // what keeps the writer honest: `encode_value` would fall back
         // to `to_s` and quote it, which is valid JSON and wrong data.
@@ -153,7 +153,7 @@ pub fn typed_writer_method(
     pairs: &[JsonPair],
     encodings: &[PairEncoding],
 ) -> Result<MethodDef, ShapeError> {
-    typed_writer_method_named(owner, WRITER_METHOD, Vec::new(), pairs, encodings)
+    typed_writer_method_named(owner, WRITER_METHOD, Vec::new(), pairs, encodings, false)
 }
 
 /// [`typed_writer_method`] under another name, taking `params` (an `as_json` specialized to the keys a call passes).
@@ -163,9 +163,10 @@ pub fn typed_writer_method_named(
     params: Vec<crate::dialect::Param>,
     pairs: &[JsonPair],
     encodings: &[PairEncoding],
+    dynamic_separator: bool,
 ) -> Result<MethodDef, ShapeError> {
     assert_eq!(pairs.len(), encodings.len());
-    let stmts = writer_body_with(pairs, |pair| {
+    let stmts = writer_body_with(pairs, dynamic_separator, |pair| {
         let i = pairs.iter().position(|p| std::ptr::eq(p, pair)).expect("pair from this list");
         Ok(typed_value(pair, &encodings[i]))
     })?;
@@ -223,6 +224,7 @@ fn typed_value(pair: &JsonPair, enc: &PairEncoding) -> Expr {
 
 fn writer_body_with(
     pairs: &[JsonPair],
+    dynamic_separator: bool,
     encode: impl Fn(&JsonPair) -> Result<Expr, ShapeError>,
 ) -> Result<Vec<Expr>, ShapeError> {
     if pairs.is_empty() {
@@ -237,6 +239,10 @@ fn writer_body_with(
 
     let separated = |i: usize| pairs[..i].iter().any(|p| p.cond.is_none());
     let dynamic = (1..pairs.len()).any(|i| !separated(i));
+    // Not on every target: a branch that writes the separator flag and the accumulator both loses one on Elixir.
+    if dynamic && !dynamic_separator {
+        return Err("a conditional key precedes every unconditional one");
+    }
     if dynamic {
         out.push(assign_bool(SEP, false));
     }

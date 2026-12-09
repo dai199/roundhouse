@@ -828,7 +828,7 @@ pub(super) fn collection_text(value: &Expr, id: &ClassId) -> Expr {
     collection_text_named(value, id, WRITER_METHOD)
 }
 
-/// `"[" + <v>.map { |item| ActionController::JsonRender.encode(item.as_json, <escape>) }.join(",") + "]"`.
+/// `"[" + <v>.map { |item| ActionController::JsonRender.encode(item.as_json, JsonRender.response_escape) }.join(",") + "]"`.
 fn runtime_collection_text(value: &Expr, id: &ClassId) -> Expr {
     collection_text_with(value, id, |item| {
         let span = item.span;
@@ -836,33 +836,16 @@ fn runtime_collection_text(value: &Expr, id: &ClassId) -> Expr {
             Expr::new(span, ExprNode::Send { recv: Some(item), method: Symbol::from("as_json"), args: vec![], block: None, parenthesized: true }),
             Ty::Untyped,
         );
+        let json_render = || Expr::new(span, ExprNode::Const { path: vec![Symbol::from("ActionController"), Symbol::from("JsonRender")] });
         let escape = with_ty(
-            Expr::new(
-                span,
-                ExprNode::Send {
-                    recv: Some(Expr::new(
-                        span,
-                        ExprNode::Send {
-                            recv: Some(Expr::new(span, ExprNode::Const { path: vec![Symbol::from("Rails")] })),
-                            method: Symbol::from("application"),
-                            args: vec![],
-                            block: None,
-                            parenthesized: false,
-                        },
-                    )),
-                    method: Symbol::from("action_controller_escape_json_responses"),
-                    args: vec![],
-                    block: None,
-                    parenthesized: false,
-                },
-            ),
+            Expr::new(span, ExprNode::Send { recv: Some(json_render()), method: Symbol::from("response_escape"), args: vec![], block: None, parenthesized: true }),
             Ty::Bool,
         );
         with_ty(
             Expr::new(
                 span,
                 ExprNode::Send {
-                    recv: Some(Expr::new(span, ExprNode::Const { path: vec![Symbol::from("ActionController"), Symbol::from("JsonRender")] })),
+                    recv: Some(json_render()),
                     method: Symbol::from("encode"),
                     args: vec![as_json, escape],
                     block: None,
@@ -1050,7 +1033,7 @@ fn keyword_as_json_writer(
             from_kwrest: false,
         })
         .collect();
-    let mut writer = super::as_json_writer::typed_writer_method_named(owner, name, params, &out_pairs, &encodings)?;
+    let mut writer = super::as_json_writer::typed_writer_method_named(owner, name, params, &out_pairs, &encodings, partial_rows)?;
     // Not left untyped: a strict target types each option parameter from its signature, which the call site settles.
     writer.signature = Some(super::model_to_library::fn_sig(
         given.iter().map(|(k, ty)| (super::as_json_shape::option_param(k), ty.clone())).collect(),
@@ -1155,7 +1138,7 @@ fn declared_as_json_writer(
         .iter()
         .map(|pair| pair_encoding(pair, table, info, declared))
         .collect::<Result<Vec<_>, _>>()?;
-    typed_writer_method(owner, &pairs, &encodings)
+    super::as_json_writer::typed_writer_method_named(owner, super::as_json_writer::WRITER_METHOD, Vec::new(), &pairs, &encodings, partial_rows)
 }
 
 /// The encoder a value of type `ty` takes, when there is one.

@@ -195,12 +195,14 @@ pub(super) fn rewrite_render_to_views(
     let expr = if is_action {
         named = map_expr(expr, &|e| match &*e.node {
             ExprNode::Send { recv: None, method, args, block: None, .. }
-                if method.as_str() == "render" && args.is_empty() =>
+                if method.as_str() == "render" && (args.is_empty() || only_format_marker(args)) =>
             {
+                let mut named = vec![Expr::new(e.span, ExprNode::Lit { value: Literal::Sym { value: Symbol::from(current_action.as_str()) } })];
+                named.extend(args.iter().cloned());
                 Some(Expr::new(e.span, ExprNode::Send {
                     recv: None,
                     method: method.clone(),
-                    args: vec![Expr::new(e.span, ExprNode::Lit { value: Literal::Sym { value: Symbol::from(current_action.as_str()) } })],
+                    args: named,
                     block: None,
                     parenthesized: false,
                 }))
@@ -3312,6 +3314,12 @@ fn params_option_value(arg: &Expr) -> Option<&Expr> {
         return None;
     }
     entries.iter().find(|(k, _)| option_key_name(k) == Some("params")).map(|(_, v)| v)
+}
+
+/// `render(format: :turbo_stream)`: a bare `render` its `respond_to` arm marked (`mark_render_format`).
+fn only_format_marker(args: &[Expr]) -> bool {
+    matches!(args, [arg] if matches!(&*arg.node, ExprNode::Hash { entries, kwargs: true }
+        if matches!(entries.as_slice(), [(k, _)] if option_key_name(k) == Some("format"))))
 }
 
 fn rereadable(e: &Expr) -> bool {

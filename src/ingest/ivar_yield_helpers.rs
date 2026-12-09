@@ -87,16 +87,16 @@ fn rewrite(e: &mut Expr, helpers: &HashMap<Symbol, IvarYieldHelper>) {
     if !params.is_empty() || args.len() != h.params.len() {
         return;
     }
-    let read_twice = |p: &Symbol| {
-        h.before.iter().chain(&h.after).filter(|s| matches!(
-            &*s.node,
-            ExprNode::Assign { value, .. } if matches!(&*value.node, ExprNode::Var { name, .. } if name == p)
-        )).count() > 1
-    };
-    // An argument read twice is evaluated twice once spliced, so only one that cannot change between reads.
-    if h.params.iter().zip(args).any(|(p, a)| {
-        read_twice(p) && !matches!(&*a.node, ExprNode::Lit { .. } | ExprNode::Var { .. })
+    // Not any argument: Ruby evaluates it once at the call, where the splice reads it at each write, after the block too.
+    if !args.iter().all(|a| match &*a.node {
+        ExprNode::Lit { .. } => true,
+        ExprNode::Var { name, .. } => !assigns(body, name),
+        _ => false,
     }) {
+        return;
+    }
+    // Not a block that leaves early: its `next` would leave the template once spliced, not just the block.
+    if leaves_early(body) {
         return;
     }
     let bind = |s: &Expr| -> Expr {
@@ -115,4 +115,22 @@ fn rewrite(e: &mut Expr, helpers: &HashMap<Symbol, IvarYieldHelper>) {
     exprs.push(body.clone());
     exprs.extend(h.after.iter().map(&bind));
     *e = Expr::new(e.span, ExprNode::Seq { exprs });
+}
+
+fn assigns(e: &Expr, local: &Symbol) -> bool {
+    let mut found = matches!(&*e.node, ExprNode::Assign { target: LValue::Var { name, .. }, .. } | ExprNode::OpAssign { target: LValue::Var { name, .. }, .. } if name == local);
+    e.node.for_each_child(&mut |c| found = found || assigns(c, local));
+    found
+}
+
+fn leaves_early(e: &Expr) -> bool {
+    match &*e.node {
+        ExprNode::Next { .. } | ExprNode::Break { .. } | ExprNode::Return { .. } => true,
+        ExprNode::Lambda { .. } => false,
+        _ => {
+            let mut found = false;
+            e.node.for_each_child(&mut |c| found = found || leaves_early(c));
+            found
+        }
+    }
 }

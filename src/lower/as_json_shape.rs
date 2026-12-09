@@ -585,6 +585,17 @@ pub fn as_json_pairs_for_keyword_call(
             Some(Truth::Unknown) => return Err("a guard on the options is not decided by the call's keys"),
         }
     }
+    // Not read as one list: a second top-level assignment replaces it (`attrs = [:title]` under a kept guard), which
+    // the idioms would read as more entries.
+    let mut assigned: Vec<&Symbol> = Vec::new();
+    for stmt in &kept {
+        if let ExprNode::Assign { target: crate::expr::LValue::Var { name, .. }, .. } = &*stmt.node {
+            if assigned.contains(&name) {
+                return Err("a local the body reads is assigned again");
+            }
+            assigned.push(name);
+        }
+    }
     let mut body = Expr::new(body.span, ExprNode::Seq { exprs: kept });
     let mut stray = false;
     bind_option_reads(&mut body, opts, given, &mut stray);

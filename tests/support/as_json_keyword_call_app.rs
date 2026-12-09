@@ -38,6 +38,34 @@ end
     )
 }
 
+/// The same, with the rendering controller escaping its JSON responses itself (`self.escape_json_responses = true`)
+/// where the application does not: the nested records' text follows the controller.
+pub fn app_runtime_comments_escaped() -> emit_and_run::Overlay {
+    base(COMMENT_AS_JSON_BUILT)
+        .edit(
+            "app/controllers/article_threads_controller.rb",
+            "class ArticleThreadsController < ApplicationController\n",
+            "class ArticleThreadsController < ApplicationController\n  self.escape_json_responses = true\n\n",
+        )
+        .write(
+            TEST,
+            r#"require "test_helper"
+
+class ArticleThreadsControllerTest < ActionDispatch::IntegrationTest
+  test "nested records follow the controller's own escaping" do
+    Comment.delete_all
+    Article.delete_all
+    a = Article.create!(title: "Feeds", body: "Body long enough.")
+    a.comments.create!(commenter: "bea", body: "<b>one</b>")
+    get "/article_threads/#{a.id}.json"
+    assert_response :success
+    assert_equal %({"id":#{a.id},"title":"Feeds","shout":"FEEDS","comments":[{"commenter":"bea","body":"\\u003cb\\u003eone\\u003c/b\\u003e"}],"n":1}), response.body
+  end
+end
+"#,
+        )
+}
+
 const COMMENT_AS_JSON: &str = "  def as_json(_options = {})\n    h = super(only: [:commenter, :body])\n    h\n  end\n";
 
 const COMMENT_AS_JSON_BUILT: &str = "  def as_json(_options = {})\n    h = {}\n    h[:commenter] = commenter\n    h[:body] = body\n    h\n  end\n";

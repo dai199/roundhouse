@@ -506,3 +506,45 @@ fn a_guard_whose_left_operand_is_unknown_is_not_decided_by_the_right() {
     let given = [(roundhouse::ident::Symbol::from("other"), roundhouse::ty::Ty::Str)];
     assert!(as_json_pairs_for_keyword_call(&params, &body, &given).is_err());
 }
+
+#[test]
+fn a_list_replaced_under_a_kept_guard_is_not_specialized() {
+    let app = app_from(vec![(
+        "app/models/story.rb",
+        "class Story < ApplicationRecord\n\
+         \x20 def as_json(options = {})\n\
+         \x20   attrs = [:id]\n\
+         \x20   if options[:extra]\n\
+         \x20     attrs = [:title]\n\
+         \x20   end\n\
+         \x20   h = super(only: attrs)\n\
+         \x20   h\n\
+         \x20 end\n\
+         end\n",
+    )]);
+    let (params, body) = as_json_method(&app, "Story");
+    let given = [(roundhouse::ident::Symbol::from("extra"), roundhouse::ty::Ty::Str)];
+    assert!(as_json_pairs_for_keyword_call(&params, &body, &given).is_err());
+}
+
+#[test]
+fn a_conditional_first_key_writes_a_dynamic_separator_only_where_asked() {
+    use roundhouse::lower::as_json_writer::{PairEncoding, typed_writer_method_named};
+    use roundhouse::lower::as_json_shape::JsonPair;
+    let flag = roundhouse::expr::Expr::new(
+        roundhouse::span::Span::synthetic(),
+        roundhouse::expr::ExprNode::Lit { value: roundhouse::expr::Literal::Bool { value: true } },
+    );
+    let pair = |key: &str, cond: Option<roundhouse::expr::Expr>| JsonPair {
+        key: roundhouse::ident::Symbol::from(key),
+        value: PairValue::Reader(roundhouse::ident::Symbol::from(key)),
+        cond,
+        only: false,
+    };
+    let pairs = vec![pair("title", Some(flag)), pair("id", None)];
+    let encodings = vec![PairEncoding::Scalar(roundhouse::ty::Ty::Str), PairEncoding::Scalar(roundhouse::ty::Ty::Int)];
+    let owner = roundhouse::ident::ClassId(roundhouse::ident::Symbol::from("Story"));
+    // Not on every target: Elixir keeps one local of a branch that writes two.
+    assert!(typed_writer_method_named(&owner, "as_json_str", Vec::new(), &pairs, &encodings, false).is_err());
+    assert!(typed_writer_method_named(&owner, "as_json_str", Vec::new(), &pairs, &encodings, true).is_ok());
+}

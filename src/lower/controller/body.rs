@@ -1478,6 +1478,22 @@ fn mark_render_format(body: &Expr, fmt: &str) -> Expr {
             args,
             block,
             parenthesized,
+        } if method.as_str() == "render" && args.is_empty() && block.is_none() => {
+            // Not left unmarked: the action's own template is named later (`rewrite_render_to_views`), in this arm's format.
+            ExprNode::Send {
+                recv: None,
+                method: method.clone(),
+                args: add_format_kwarg(args, fmt, body.span),
+                block: None,
+                parenthesized: *parenthesized,
+            }
+        }
+        ExprNode::Send {
+            recv: None,
+            method,
+            args,
+            block,
+            parenthesized,
         } if matches!(method.as_str(), "render" | "render_to_string")
             && !args.is_empty() =>
         {
