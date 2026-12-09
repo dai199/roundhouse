@@ -45,6 +45,7 @@ class CountColumnTest < ActiveSupport::TestCase
     assert_equal Comment.order(:id).last.id, Comment.last_two_id
     assert_equal 3, Comment.named_by(:commenter)
     assert_equal 3, Comment.named_held
+    assert_raises(NotImplementedError) { Comment.group(:body).count(:all) }
   end
 end
 "#,

@@ -2810,10 +2810,10 @@ module ActiveRecord
     # argument: a call is resolved by its arity on Spinel. A word is a column of this table; anything else is SQL, as
     # Rails' `aggregate_column` reads a name no attribute has.
     def count_of(column)
+      raise NotImplementedError, "count(#{column.inspect}) on a grouped relation" unless @groups.empty?
       name = column.to_s
       # Rails' `:all` is `*`, the rows themselves.
       return count if name == "all"
-      raise NotImplementedError, "count(#{column.inspect}) on a grouped relation" unless @groups.empty?
       return 0 if @null
       raw = name.match?(/[^A-Za-z0-9_]/)
       term = raw ? name : aggregate_column(name)
