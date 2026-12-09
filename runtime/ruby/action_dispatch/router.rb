@@ -386,7 +386,7 @@ module ActionDispatch
         return nil unless format_ok
       end
       params = {}
-      params["format"] = format unless format.empty?
+      params["format"] = format unless format.empty? || format_suffix_taken(pattern_parts, format)
       i = 0
       while i < pattern_parts.length
         pp = pattern_parts[i]
@@ -407,6 +407,16 @@ module ActionDispatch
           # it wrongly at a non-nilable call arg; routing the segment
           # through `to_s` first hands `digits_only` a definite String.
           seg = ap.to_s
+          # Not part of the name: Rails' segment never holds a dot, so `:id.json` is `id` and a `.json` the path ends in, or the extension the router peeled.
+          ext = param_suffix(name)
+          unless ext.empty?
+            name = name[0, name.length - ext.length - 1].to_s
+            if seg.end_with?("." + ext) && seg.length > ext.length + 1
+              seg = seg[0, seg.length - ext.length - 1].to_s
+            elsif format != ext
+              return nil
+            end
+          end
           if int_constrained(int_params, name) && !digits_only(seg)
             return nil
           end
@@ -417,7 +427,11 @@ module ActionDispatch
           if !pattern_for_name.empty? && !segment_pattern_match(pattern_for_name, seg)
             return nil
           end
-          params[name] = ap
+          if ext.empty?
+            params[name] = ap
+          else
+            params[name] = ap.to_s[0, seg.length].to_s
+          end
         elsif pp != ap
           # A literal PREFIX before the `:name` in the same segment —
           # lobsters' `/~:username` and `/@:username`. Rails binds the
@@ -740,6 +754,27 @@ module ActionDispatch
     # Where the `:` of a prefixed param segment (`~:username`) sits —
     # the prefix's length; -1 when the segment has none. Its own method
     # for the same one-`while`-per-method reason as `glob_rest`.
+    # The literal after a param's name (`json` of `:id.json`); "" when it has none.
+    def self.param_suffix(name)
+      i = 0
+      while i < name.length
+        return name[i + 1, name.length].to_s if name[i, 1].to_s == "."
+        i += 1
+      end
+      +""
+    end
+
+    # Does a `:name.ext` segment take the peeled extension as its own literal, so it is no `format`?
+    def self.format_suffix_taken(pattern_parts, format)
+      i = 0
+      while i < pattern_parts.length
+        part = pattern_parts[i].to_s
+        return true if part.start_with?(":") && param_suffix(part) == format
+        i += 1
+      end
+      false
+    end
+
     def self.param_prefix_length(segment)
       i = 0
       while i < segment.length

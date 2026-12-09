@@ -1154,3 +1154,7 @@ mod relation_block_select;
 mod const_class_eval_defs_contract;
 #[path = "spinel_toolchain/const_class_eval_defs.rs"]
 mod const_class_eval_defs;
+#[path = "support/route_param_suffix_app.rs"]
+mod route_param_suffix_app;
+#[path = "spinel_toolchain/route_param_suffix.rs"]
+mod route_param_suffix;

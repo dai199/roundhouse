@@ -2526,6 +2526,8 @@ module RequestDispatch
   # `dispatch_request` comes here after the router matched the path;
   # ActionController::TestCase#process with the controller it holds.
   def run_controller(controller, action, path_params, req_format, method, wire_method, path, query, params, headers, as, defaults = -1)
+    # A route's own format is `params[:format]` too when the path carried none, as both dispatchers write it (main.rb).
+    path_params["format"] = req_format.to_s if path_params.fetch("format", "").empty? && !req_format.nil?
     # Test fixtures pass Symbol-keyed nested hashes (`{article: {title:
     # ...}}`); the wire-level request body is String-keyed at runtime.
     # Stringify recursively so the harness shape matches what the

@@ -23788,3 +23788,7 @@ mod required_ignored_lib_file;
 mod const_class_eval_defs_contract;
 #[path = "emit_and_run/const_class_eval_defs.rs"]
 mod const_class_eval_defs;
+#[path = "support/route_param_suffix_app.rs"]
+mod route_param_suffix_app;
+#[path = "emit_and_run/route_param_suffix.rs"]
+mod route_param_suffix;

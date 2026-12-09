@@ -883,6 +883,18 @@ pub fn lower_url_option_helpers(app: &App) -> Vec<LibraryFunction> {
 /// the route as written (an optional segment it could not place is
 /// dropped, not moved to the query). Generated only for an app whose
 /// views build such a URL.
+/// A path segment's dynamic part: the literal before it (`~` of `~:username`), its name, and the literal after it (`.png` of
+/// `:short_id.png`), which Rails' `[^/.?]+` segment never holds.
+fn dynamic_segment(seg: &str) -> Option<(&str, &str, &str)> {
+    if let Some(glob) = seg.strip_prefix('*') {
+        return Some(("", glob, ""));
+    }
+    let colon = seg.find(':')?;
+    let (prefix, rest) = (&seg[..colon], &seg[colon + 1..]);
+    let end = rest.find('.').unwrap_or(rest.len());
+    Some((prefix, &rest[..end], &rest[end..]))
+}
+
 fn lower_dynamic_url_helper(app: &App, module_path: &[Symbol], flat: &[FlatRoute]) -> Option<LibraryFunction> {
     if !app.views.iter().any(|v| crate::lower::view_to_library::view_uses_dynamic_url_hash(&v.body)) {
         return None;
@@ -905,12 +917,7 @@ fn lower_dynamic_url_helper(app: &App, module_path: &[Symbol], flat: &[FlatRoute
             let _ = std::fmt::Write::write_fmt(&mut arms, format_args!("  if key == \"{controller}#{action}\"\n"));
             for r in flat.iter().filter(|r| r.method == HttpMethod::Get && controller_symbol(r.controller.0.as_str()) == *controller && &r.action == action) {
                 // This variant's own segments (an expanded optional group carries its siblings' names too).
-                let names: Vec<String> = r
-                    .path
-                    .split('/')
-                    .filter_map(|seg| seg.strip_prefix(':').or_else(|| seg.strip_prefix('*')))
-                    .map(str::to_string)
-                    .collect();
+                let names: Vec<String> = r.path.split('/').filter_map(dynamic_segment).map(|(_, name, _)| name.to_string()).collect();
                 let present: Vec<String> = names.iter().map(|p| format!("(given.key?(\"{p}\") || recall.key?(\"{p}\"))")).collect();
                 let cond = if present.is_empty() { "true".to_string() } else { present.join(" && ") };
                 let score: Vec<String> = names.iter().map(|p| format!("(given.key?(\"{p}\") ? 1 : 0)")).collect();
@@ -918,17 +925,19 @@ fn lower_dynamic_url_helper(app: &App, module_path: &[Symbol], flat: &[FlatRoute
                 let path = r
                     .path
                     .split('/')
-                    .map(|seg| match seg.strip_prefix(':').or_else(|| seg.strip_prefix('*')) {
-                        Some(p) => format!("#{{given.key?(\"{p}\") ? given.fetch(\"{p}\", \"\").to_s : recall.fetch(\"{p}\", \"\")}}"),
+                    .map(|seg| match dynamic_segment(seg) {
+                        Some((prefix, p, suffix)) => format!(
+                            "{prefix}#{{given.key?(\"{p}\") ? given.fetch(\"{p}\", \"\").to_s : recall.fetch(\"{p}\", \"\")}}{suffix}"
+                        ),
                         None => seg.to_string(),
                     })
                     .collect::<Vec<_>>()
                     .join("/");
                 let written: Vec<String> = r
                     .source_path
-                    .split(|c: char| c == '/' || c == '(' || c == ')' || c == '.')
-                    .filter_map(|seg| seg.strip_prefix(':').or_else(|| seg.strip_prefix('*')))
-                    .map(|p| format!("\"{p}\""))
+                    .split(|c: char| c == '/' || c == '(' || c == ')')
+                    .filter_map(dynamic_segment)
+                    .map(|(_, p, _)| format!("\"{p}\""))
                     .collect();
                 let _ = std::fmt::Write::write_fmt(
                     &mut arms,
