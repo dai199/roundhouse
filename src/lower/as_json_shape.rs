@@ -621,13 +621,14 @@ fn eval_under_keys(e: &Expr, opts: &Symbol, given: &[(Symbol, crate::ty::Ty)]) -
         ExprNode::BoolOp { op, left, right, .. } => {
             let (l, r) = (eval_under_keys(left, opts, given), eval_under_keys(right, opts, given));
             match op {
+                // Not decided by the right operand alone: an unknown left one still runs first (`fail! && options[:k]`).
                 crate::expr::BoolOpKind::And => match (l, r) {
-                    (Truth::False, _) | (_, Truth::False) => Truth::False,
+                    (Truth::False, _) | (Truth::True, Truth::False) => Truth::False,
                     (Truth::True, Truth::True) => Truth::True,
                     _ => Truth::Unknown,
                 },
                 crate::expr::BoolOpKind::Or => match (l, r) {
-                    (Truth::True, _) | (_, Truth::True) => Truth::True,
+                    (Truth::True, _) | (Truth::False, Truth::True) => Truth::True,
                     (Truth::False, Truth::False) => Truth::False,
                     _ => Truth::Unknown,
                 },

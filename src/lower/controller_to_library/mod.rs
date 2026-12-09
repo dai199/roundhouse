@@ -3286,7 +3286,21 @@ fn collect_rescue_handlers(
                             parenthesized: false,
                         },
                     );
-                    let (then_branch, else_branch) = if holds { (body, reraise) } else { (reraise, body) };
+                    // Not a bare re-raise: a `rescue` clause does not fall through, so an earlier declared handler must answer here.
+                    let fallback = out.iter().fold(reraise, |rest, h: &RescueHandler| {
+                        let caught = h.classes.iter().map(|c| Expr::new(span, ExprNode::Send {
+                            recv: Some(Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: exc.clone() })),
+                            method: Symbol::from("is_a?"),
+                            args: vec![c.clone()],
+                            block: None,
+                            parenthesized: true,
+                        })).reduce(|l, r| Expr::new(span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: crate::expr::BoolOpSurface::Symbol, left: l, right: r }));
+                        match caught {
+                            Some(cond) => Expr::new(span, ExprNode::If { cond, then_branch: h.body.clone(), else_branch: rest }),
+                            None => rest,
+                        }
+                    });
+                    let (then_branch, else_branch) = if holds { (body, fallback) } else { (fallback, body) };
                     Expr::new(span, ExprNode::If { cond: cond.clone(), then_branch, else_branch })
                 }
             };
@@ -3303,7 +3317,8 @@ fn is_rails_env_predicate(cond: &Expr) -> bool {
         _ => cond,
     };
     let ExprNode::Send { recv: Some(env), method, args, block: None, .. } = &*cond.node else { return false };
-    if !method.as_str().ends_with('?') || !args.is_empty() {
+    // Not any `?`: Rails' inquirer answers every name, the runtime's `Rails::Env` only these.
+    if !matches!(method.as_str(), "development?" | "production?" | "test?" | "staging?") || !args.is_empty() {
         return false;
     }
     matches!(&*env.node, ExprNode::Send { recv: Some(rails), method: m, args, .. }

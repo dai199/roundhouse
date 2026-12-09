@@ -482,3 +482,27 @@ fn a_keyword_call_reads_a_push_inside_an_if_block() {
     let pairs = as_json_pairs_for_keyword_call(&params, &body, &given).expect("specialized");
     assert_eq!(keys(&pairs), ["short_id", "comments"]);
 }
+
+#[test]
+fn a_guard_whose_left_operand_is_unknown_is_not_decided_by_the_right() {
+    let app = app_from(vec![(
+        "app/models/story.rb",
+        "class Story < ApplicationRecord\n\
+         \x20 def as_json(options = {})\n\
+         \x20   h = [ :short_id ]\n\
+         \x20   h.push(:title) if fail_serialization! && options[:missing]\n\
+         \x20   js = {}\n\
+         \x20   h.each do |k|\n\
+         \x20     js[k] = self.send(k)\n\
+         \x20   end\n\
+         \x20   js\n\
+         \x20 end\n\
+         \x20 def fail_serialization!\n\
+         \x20   raise \"no\"\n\
+         \x20 end\n\
+         end\n",
+    )]);
+    let (params, body) = as_json_method(&app, "Story");
+    let given = [(roundhouse::ident::Symbol::from("other"), roundhouse::ty::Ty::Str)];
+    assert!(as_json_pairs_for_keyword_call(&params, &body, &given).is_err());
+}

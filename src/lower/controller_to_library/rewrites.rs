@@ -3305,7 +3305,23 @@ fn params_option_value(arg: &Expr) -> Option<&Expr> {
     if entries.iter().any(|(k, _)| !matches!(option_key_name(k), Some("params" | "anchor"))) {
         return None;
     }
+    // Not any anchor: the rewrite reads it twice (its `nil?` and its text), so only one a second read cannot change.
+    if entries.iter().any(|(k, v)| {
+        option_key_name(k) == Some("anchor") && !rereadable(v)
+    }) {
+        return None;
+    }
     entries.iter().find(|(k, _)| option_key_name(k) == Some("params")).map(|(_, v)| v)
+}
+
+fn rereadable(e: &Expr) -> bool {
+    match &*e.node {
+        ExprNode::Lit { .. } | ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Const { .. } => true,
+        ExprNode::Send { recv: Some(r), method, args, block: None, .. } if method.as_str() == "[]" => {
+            matches!(args.as_slice(), [k] if matches!(&*k.node, ExprNode::Lit { .. })) && rereadable(r)
+        }
+        _ => false,
+    }
 }
 
 fn option_key_name(k: &Expr) -> Option<&str> {

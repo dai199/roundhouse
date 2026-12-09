@@ -235,17 +235,24 @@ fn writer_body_with(
         io_append_lit("{"),
     ];
 
+    let separated = |i: usize| pairs[..i].iter().any(|p| p.cond.is_none());
+    let dynamic = (1..pairs.len()).any(|i| !separated(i));
+    if dynamic {
+        out.push(assign_bool(SEP, false));
+    }
     for (i, pair) in pairs.iter().enumerate() {
-        let needs_comma = match pairs[..i].iter().any(|p| p.cond.is_none()) {
-            true => true,
-            // Nothing before it always emits. Only safe when P is the
-            // very first pair; otherwise the comma is dynamic.
-            false if i == 0 => false,
-            false => return Err("a conditional key precedes every unconditional one"),
-        };
-
+        let needs_comma = separated(i);
         let key_lit = format!("{}\"{}\":", if needs_comma { "," } else { "" }, pair.key.as_str());
-        let stmts = vec![io_append_lit(&key_lit), io_append_call(encode(pair)?)];
+        let mut stmts = Vec::new();
+        // Not a literal comma: every key before this one is conditional, so whether one was written is known only then.
+        if !needs_comma && i > 0 {
+            stmts.push(if_then(with_ty(var_ref(SEP), Ty::Bool), vec![io_append_lit(",")]));
+        }
+        stmts.push(io_append_lit(&key_lit));
+        stmts.push(io_append_call(encode(pair)?));
+        if dynamic && !needs_comma {
+            stmts.push(assign_bool(SEP, true));
+        }
 
         match &pair.cond {
             None => out.extend(stmts),
@@ -386,6 +393,19 @@ fn assign_local(name: &str, value: Expr) -> Expr {
     );
     e.set_hint(Some(IrHint::StringBuilderInit));
     e
+}
+
+const SEP: &str = "__rh_sep";
+
+fn assign_bool(name: &str, value: bool) -> Expr {
+    let lit = with_ty(Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value } }), Ty::Bool);
+    with_ty(
+        Expr::new(
+            Span::synthetic(),
+            ExprNode::Assign { target: crate::expr::LValue::Var { id: VarId(0), name: Symbol::from(name) }, value: lit },
+        ),
+        Ty::Bool,
+    )
 }
 
 fn send(recv: Option<Expr>, method: &str, args: Vec<Expr>, parenthesized: bool) -> Expr {

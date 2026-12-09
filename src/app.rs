@@ -114,6 +114,9 @@ pub struct App {
     /// preservation requires a source library declaration.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_library_keywords: bool,
+    /// A row a `select` narrowed notes the columns it left out (`_note_unloaded`); the strict targets load every column.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_rows: bool,
     /// `Data.define` subclass `initialize` `super(..., **rest)` rejects unknown
     /// keywords at runtime (Ruby/JRuby). False on Spinel until Spinel enforces
     /// unknown keywords through `super` into `Data#initialize`.
@@ -1490,6 +1493,7 @@ impl App {
             library_classes: Vec::new(),
             pins_unresolved_params: false,
             native_library_keywords: false,
+            partial_rows: false,
             native_data_super_keywords: false,
             file_programs: Vec::new(),
             boot_gem_entries: Vec::new(),

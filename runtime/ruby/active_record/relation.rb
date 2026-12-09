@@ -2818,8 +2818,9 @@ module ActiveRecord
       raw = name.match?(/[^A-Za-z0-9_]/)
       term = raw ? name : aggregate_column(name)
       # Not twice: an expression that says DISTINCT itself takes the relation's off, as Rails does.
-      dist = @distinct && !name.match?(/\bdistinct\b/i) ? "DISTINCT " : ""
-      count_rows(append_join_where("#{cte_prefix}SELECT COUNT(#{dist}#{term}) AS n FROM #{from_source}"))
+      # Quoted text left out: `'distinct'` as a value is not the keyword.
+      dist = @distinct && !name.gsub(/'[^']*'/, "").match?(/\bdistinct\b/i) ? "DISTINCT " : ""
+      count_rows(append_group_having(append_join_where("#{cte_prefix}SELECT COUNT(#{dist}#{term}) AS n FROM #{from_source}")))
     end
 
     # `sum(:col)` / `sum("<sql expr>")` — SQL SUM over the relation.
@@ -4006,7 +4007,7 @@ module ActiveRecord
         )
         return "SELECT COUNT(*) AS n FROM (#{inner}) AS __rh_count"
       end
-      append_join_where("#{cte_prefix}SELECT COUNT(*) AS n FROM #{from_source}")
+      append_group_having(append_join_where("#{cte_prefix}SELECT COUNT(*) AS n FROM #{from_source}"))
     end
 
     # Projection COUNT(DISTINCT …) / `SELECT DISTINCT` use for a

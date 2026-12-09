@@ -1,20 +1,21 @@
 //! A `rescue_from` declared under a class-body `unless Rails.env.development?` handles its exception outside
 //! development, and one under `if Rails.env.development?` does not. lobsters answers an unknown format with its 404
-//! page this way; the declaration was dropped with the conditional, and `/comments.json` answered 406.
+//! page this way; the declaration was dropped with the conditional, and `/comments.json` answered 406. A handler the
+//! condition leaves undeclared leaves an earlier one for the same exception in charge.
 //! Shared by `emit_and_run::rescue_from_env_guard` (ruby) and `spinel_toolchain::rescue_from_env_guard`.
 
 use super::emit_and_run;
 
 pub const TEST: &str = "test/controllers/format_probes_controller_test.rb";
 
-const CONTROLLER: &str = "class FormatProbesController < ApplicationController\n  unless Rails.env.development?\n    rescue_from ActionController::UnknownFormat do\n      render plain: \"not here\", status: :not_found\n    end\n  end\n\n  if Rails.env.development?\n    rescue_from ActiveRecord::RecordNotFound do\n      render plain: \"dev only\", status: :gone\n    end\n  end\n\n  def show\n    respond_to do |format|\n      format.html { render plain: \"html\" }\n    end\n  end\n\n  def missing\n    Article.find(0)\n    render plain: \"found\"\n  end\nend\n";
+const CONTROLLER: &str = "class FormatProbesController < ApplicationController\n  rescue_from ArgumentError do\n    render plain: \"any env\", status: :unprocessable_entity\n  end\n\n  if Rails.env.development?\n    rescue_from ArgumentError do\n      render plain: \"dev arg\", status: :gone\n    end\n  end\n\n  unless Rails.env.development?\n    rescue_from ActionController::UnknownFormat do\n      render plain: \"not here\", status: :not_found\n    end\n  end\n\n  if Rails.env.development?\n    rescue_from ActiveRecord::RecordNotFound do\n      render plain: \"dev only\", status: :gone\n    end\n  end\n\n  def show\n    respond_to do |format|\n      format.html { render plain: \"html\" }\n    end\n  end\n\n  def bad\n    raise ArgumentError, \"no\"\n  end\n\n  def missing\n    Article.find(0)\n    render plain: \"found\"\n  end\nend\n";
 
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .edit(
             "config/routes.rb",
             "  root \"articles#index\"\n",
-            "  root \"articles#index\"\n  get \"/format_probes/show\", to: \"format_probes#show\"\n  get \"/format_probes/missing\", to: \"format_probes#missing\"\n",
+            "  root \"articles#index\"\n  get \"/format_probes/show\", to: \"format_probes#show\"\n  get \"/format_probes/missing\", to: \"format_probes#missing\"\n  get \"/format_probes/bad\", to: \"format_probes#bad\"\n",
         )
         .write("app/controllers/format_probes_controller.rb", CONTROLLER)
         .write(
@@ -33,6 +34,9 @@ class FormatProbesControllerTest < ActionDispatch::IntegrationTest
       404
     end
     assert_equal 404, status
+    get "/format_probes/bad"
+    assert_response :unprocessable_entity
+    assert_equal "any env", response.body
   end
 end
 "#,

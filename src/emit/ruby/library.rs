@@ -6911,11 +6911,10 @@ fn url_for_options_of(stem: &str, mut args: Vec<Expr>, owner: Option<Expr>) -> E
     if let Some(last) = args.last_mut()
         && let ExprNode::Hash { entries, kwargs: true } = &mut *last.node
     {
-        for key in ["host", "protocol", "port"] {
-            if let Some(i) = entries.iter().position(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == key)) {
-                taken.push(entries.remove(i));
-            }
-        }
+        let is_url_key = |k: &Expr| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if matches!(value.as_str(), "host" | "protocol" | "port"));
+        let (url, rest): (Vec<(Expr, Expr)>, Vec<(Expr, Expr)>) = std::mem::take(entries).into_iter().partition(|(k, _)| is_url_key(k));
+        taken = url;
+        *entries = rest;
         if entries.is_empty() {
             args.pop();
         }
@@ -6947,7 +6946,6 @@ fn url_for_options_of(stem: &str, mut args: Vec<Expr>, owner: Option<Expr>) -> E
     // `default_url_options`'; a nil written at the call (`port: nil`) clears the default, so only the reads compact.
     let read_off = |v: &Expr| matches!(&*v.node, ExprNode::Send { recv: Some(_), method, args, .. }
         if method.as_str() == "[]" && matches!(args.as_slice(), [k] if matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } })));
-    let (read, written): (Vec<(Expr, Expr)>, Vec<(Expr, Expr)>) = taken.into_iter().partition(|(_, v)| read_off(v));
     let merge = |options: Expr, given: Expr| synth(ExprNode::Send {
         recv: Some(options),
         method: Symbol::from("merge"),
@@ -6955,18 +6953,14 @@ fn url_for_options_of(stem: &str, mut args: Vec<Expr>, owner: Option<Expr>) -> E
         block: None,
         parenthesized: true,
     });
-    if !written.is_empty() {
-        options = merge(options, synth(ExprNode::Hash { entries: written, kwargs: false }));
-    }
-    if !read.is_empty() {
-        let compacted = synth(ExprNode::Send {
-            recv: Some(synth(ExprNode::Hash { entries: read, kwargs: false })),
-            method: Symbol::from("compact"),
-            args: vec![],
-            block: None,
-            parenthesized: false,
-        });
-        options = merge(options, compacted);
+    // Not grouped into one written and one read Hash: each value is evaluated where the call wrote it.
+    for entry in taken {
+        let read = read_off(&entry.1);
+        let mut given = synth(ExprNode::Hash { entries: vec![entry], kwargs: false });
+        if read {
+            given = synth(ExprNode::Send { recv: Some(given), method: Symbol::from("compact"), args: vec![], block: None, parenthesized: false });
+        }
+        options = merge(options, given);
     }
     let mut call = synth(ExprNode::Send {
         recv: Some(synth(ExprNode::Const { path: vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")] })),

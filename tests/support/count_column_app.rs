@@ -17,7 +17,7 @@ pub fn app() -> emit_and_run::Overlay {
         .edit(
             "app/models/comment.rb",
             "  belongs_to :article\n",
-            "  belongs_to :article\n\n  def self.named_twos\n    where(body: \"two\").count(:commenter)\n  end\n\n  def self.last_two_id\n    where(body: \"two\").maximum(:id)\n  end\n\n  def self.named_by(column)\n    where(body: \"two\").count(column)\n  end\n\n  def self.named_held\n    q = where(body: \"two\")\n    q.count(:commenter)\n  end\n",
+            "  belongs_to :article\n\n  def self.named_twos\n    where(body: \"two\").count(:commenter)\n  end\n\n  def self.last_two_id\n    where(body: \"two\").maximum(:id)\n  end\n\n  def self.named_by(column)\n    where(body: \"two\").count(column)\n  end\n\n  def self.named_held\n    q = where(body: \"two\")\n    q.count(:commenter)\n  end\n\n  def self.counts_in_array(n)\n    [Comment.count].count(n)\n  end\n\n  def self.literal_in_array\n    [Comment.count].count(2)\n  end\n",
         )
         .write(
             TEST,
@@ -45,6 +45,13 @@ class CountColumnTest < ActiveSupport::TestCase
     assert_equal Comment.order(:id).last.id, Comment.last_two_id
     assert_equal 3, Comment.named_by(:commenter)
     assert_equal 3, Comment.named_held
+    assert_equal 1, Comment.counts_in_array(4)
+    assert_equal 0, Comment.counts_in_array(2)
+    assert_equal 0, Comment.literal_in_array
+    assert_equal 3, Comment.distinct.count("COALESCE(commenter, 'distinct')")
+    assert_equal 0, Comment.having("COUNT(*) > 10").count(:commenter)
+    assert_equal 4, Comment.having("COUNT(*) > 1").count(:commenter)
+    assert_equal 0, Comment.having("COUNT(*) > 10").count
     assert_raises(NotImplementedError) { Comment.group(:body).count(:all) }
   end
 end
