@@ -23792,3 +23792,11 @@ mod const_class_eval_defs;
 mod route_param_suffix_app;
 #[path = "emit_and_run/route_param_suffix.rs"]
 mod route_param_suffix;
+#[path = "support/route_param_suffix_app.rs"]
+mod route_param_suffix_app;
+#[path = "emit_and_run/route_param_suffix.rs"]
+mod route_param_suffix;
+#[path = "support/button_to_get_app.rs"]
+mod button_to_get_app;
+#[path = "emit_and_run/button_to_get.rs"]
+mod button_to_get;
