@@ -2797,7 +2797,12 @@ module ActiveRecord
         return n
       end
       return 0 if @null
-      rows = ActiveRecord.adapter.select_rows(bound_count_sql)
+      count_rows(bound_count_sql)
+    end
+
+    # The `n` a `SELECT COUNT(…) AS n` answers.
+    def count_rows(sql)
+      rows = ActiveRecord.adapter.select_rows(sql)
       rows.length == 0 ? 0 : rows[0]["n"].to_i
     end
 
@@ -2814,8 +2819,7 @@ module ActiveRecord
       term = raw ? name : aggregate_column(name)
       # Not twice: an expression that says DISTINCT itself takes the relation's off, as Rails does.
       dist = @distinct && !name.match?(/\bdistinct\b/i) ? "DISTINCT " : ""
-      rows = ActiveRecord.adapter.select_rows(append_join_where("#{cte_prefix}SELECT COUNT(#{dist}#{term}) AS n FROM #{from_source}"))
-      rows.length == 0 ? 0 : rows[0]["n"].to_i
+      count_rows(append_join_where("#{cte_prefix}SELECT COUNT(#{dist}#{term}) AS n FROM #{from_source}"))
     end
 
     # `sum(:col)` / `sum("<sql expr>")` — SQL SUM over the relation.
