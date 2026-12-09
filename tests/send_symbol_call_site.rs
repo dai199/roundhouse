@@ -114,6 +114,16 @@ fn a_rationals_digit_count_picks_its_class_like_cruby() {
 }
 
 #[test]
+fn forwarded_keywords_are_not_a_digit_count() {
+    let found = errors(
+        "class Thing < ApplicationRecord\n  def go(**)\n    DateTime.parse(\"2026-01-01\").sec_fraction.round(2, **).foo\n  end\nend\n",
+    );
+    assert_eq!(found, [r#"SendDispatchFailed { method: Symbol("foo"), recv_ty: Class { id: ClassId(Symbol("Rational")), args: Shared([]) } }"#], "Rational");
+    let found = errors("class Thing < ApplicationRecord\n  def go(**)\n    1.5.round(2, **).foo\n  end\nend\n");
+    assert_eq!(found, [r#"SendDispatchFailed { method: Symbol("foo"), recv_ty: Float }"#], "Float");
+}
+
+#[test]
 fn a_reopened_rationals_own_round_answers_what_it_returns() {
     let found = errors_with(
         "class Thing < ApplicationRecord\n  def go\n    DateTime.parse(\"2026-01-01\").sec_fraction.round(2).foo\n  end\nend\n",
