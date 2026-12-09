@@ -194,7 +194,24 @@ rescue StandardError => e
   [:EXC, "#{e.class}: #{e.message}", nil, 0]
 end
 
-def token_of(body)
+# The token a browser sends to `path`: that form's own (Rails' per-form tokens pass only for the path and method they
+# were minted for), else the page's csrf-token meta, which lobsters' scripts send. Not the page's first form's: a
+# logout form's token posted elsewhere fails verification, and the reference's null_session drops what the step wrote.
+def token_of(body, path = nil)
+  if path
+    want = path.sub(/[?#].*/, "").chomp("/")
+    body.scan(%r{<form\b[^>]*>.*?</form>}m).each do |f|
+      action = f[/\baction="([^"]*)"/, 1].to_s.gsub("&amp;", "&").sub(%r{\Ahttps?://[^/]+}, "").sub(/[?#].*/, "").chomp("/")
+      next unless action == want
+      # (a `_method` override's form has the token of that verb, not POST's)
+      override = f[/name="_method"[^>]*value="([^"]+)"/, 1] || f[/value="([^"]+)"[^>]*name="_method"/, 1]
+      next if override && override.downcase != "post"
+      t = f[/name="authenticity_token"[^>]*value="([^"]+)"/, 1] || f[/value="([^"]+)"[^>]*name="authenticity_token"/, 1]
+      return t if t
+    end
+    meta = body[/<meta name="csrf-token" content="([^"]+)"/, 1] || body[/<meta content="([^"]+)" name="csrf-token"/, 1]
+    return meta if meta
+  end
   body[/name="authenticity_token"[^>]*value="([^"]+)"/, 1] ||
     body[/value="([^"]+)"[^>]*name="authenticity_token"/, 1] ||
     body[/<meta name="csrf-token" content="([^"]+)"/, 1]
@@ -213,7 +230,7 @@ end
 if opts[:login]
   st, body, = request("GET", "/login")
   abort "lobsters-http-replay: GET /login -> #{st}" unless st == 200
-  token = token_of(body) or abort "lobsters-http-replay: no authenticity_token on /login"
+  token = token_of(body, "/login") or abort "lobsters-http-replay: no authenticity_token on /login"
   form = "email=#{enc(opts[:email])}&password=#{enc(opts[:password])}&authenticity_token=#{enc(token)}"
   st, _body, location, = request("POST", "/login", form: form)
   abort "lobsters-http-replay: POST /login -> #{st} (expected 302; wrong credentials?)" unless st == 302
@@ -277,7 +294,7 @@ steps.each do |step|
   path = expand.(step.path)
   form = step.form && expand.(step.form, form: true)
   if step.method == "POST"
-    token = token_of($last_body)
+    token = token_of($last_body, path)
     form = [form, ("authenticity_token=#{enc(token)}" if token)].compact.join("&")
   end
   st, body, location, ms = request(step.method, path, form: form)

@@ -662,7 +662,7 @@ fn lower_route_helpers(app: &App, hash_query: bool) -> Vec<LibraryFunction> {
     // by us, rather than written by the app, is the one place it never
     // gets lowered.
     for f in &mut funcs {
-        crate::lower::time_current::rewrite_time_current(&mut f.body, &app.time_formats);
+        crate::lower::time_current::rewrite_time_current(&mut f.body, &app.time_formats, false);
     }
     funcs
 }
@@ -2390,6 +2390,7 @@ fn append_query_string(path: Expr, keys: &[QueryKey]) -> Expr {
                         ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                             params: vec![elem],
                             block_param: None,
+                            block_locals: Vec::new(),
                             body,
                             block_style: crate::expr::BlockStyle::Brace,
                         },
@@ -2438,6 +2439,7 @@ fn append_query_string(path: Expr, keys: &[QueryKey]) -> Expr {
                         ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                             params: vec![sub],
                             block_param: None,
+                            block_locals: Vec::new(),
                             body,
                             block_style: crate::expr::BlockStyle::Brace,
                         },

@@ -70,6 +70,11 @@ env:
   # and tag the emitted spin.toml pins (src/project.rs); bump both together.
   SPINEL_REDIS_REPO: roundhouse-rb/spinel-redis
   SPINEL_REDIS_REF: v0.3.3
+  # The cache key of the recorded Spinel test seconds the plan balances and budgets shards on. Full validation keeps
+  # its own: it compiles each contract inside the whole blog's boot (ROUNDHOUSE_SPINEL_SLIM=0), so its seconds are not
+  # a push run's. Full validation falls back to spinel-timings- until it has saved its own. Neither key is a prefix of
+  # the other, so a push or PR run, which restores only spinel-timings-, never starts from Full validation's seconds.
+  SPINEL_TIMINGS_KEY: ${{ inputs.full && 'spinel-full-timings' || 'spinel-timings' }}
 
 jobs:
   plan:
@@ -90,6 +95,7 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       spinel-revision: ${{ steps.plan.outputs.spinel-revision }}
       spinel-tests: ${{ steps.plan.outputs.spinel-tests }}
+      spinel-gems: ${{ steps.plan.outputs.spinel-gems }}
       spinel-framework-shards: ${{ steps.plan.outputs.spinel-framework-shards }}
       spinel-timings: ${{ steps.plan.outputs.spinel-timings }}
     steps:
@@ -100,13 +106,16 @@ jobs:
           # fetched by the planner, not by cloning full history.
           fetch-depth: 2
       # The latest seconds spinel-timings saved; without them the plan falls back to ci-plan.py's tables.
+      # Full validation starts from the push runs' seconds until it has saved its own.
       - name: Restore recorded Spinel test seconds
         continue-on-error: true
         uses: actions/cache/restore@v6
         with:
           path: .ci-timings/spinel-timings.json
-          key: spinel-timings-${{ github.run_id }}
-          restore-keys: spinel-timings-
+          key: ${{ env.SPINEL_TIMINGS_KEY }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ env.SPINEL_TIMINGS_KEY }}-
+            spinel-timings-
       - name: Select required coverage from the event's actual tree
         id: plan
         env:
@@ -470,6 +479,14 @@ jobs:
           cp -R spinel-src/lib                  spinel-dist/lib
           cp -R spinel-src/packages             spinel-dist/packages
           cp -R spinel-src/builtins             spinel-dist/builtins
+          # The C extension layer: spin builds a package's `ext/` through `spinel-cext-build` (its PATH sibling),
+          # which compiles against `include/` and runs the `tools/cext*` recorder, as `make install` lays them out.
+          cp    spinel-src/bin/spinel-cext-build spinel-dist/
+          cp -R spinel-src/include               spinel-dist/include
+          mkdir -p spinel-dist/tools/cext spinel-dist/tools/spin
+          cp spinel-src/tools/cext/recorder.c spinel-src/tools/cext/recorder.h spinel-dist/tools/cext/
+          cp spinel-src/tools/cext-record.rb spinel-src/tools/cext-build.rb spinel-src/tools/cext-extconf.rb spinel-dist/tools/
+          cp spinel-src/tools/spin/toml.rb spinel-dist/tools/spin/
           git -C spinel-src rev-parse HEAD > spinel-dist/revision.txt
       - name: Upload spinel toolchain
         id: toolchain
@@ -588,13 +605,20 @@ jobs:
           packages: libvips42
       - name: Install gems used by emitted Ruby and Campfire harness tests
         run: |
-          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack ruby-vips markly faraday faraday-multipart faraday-retry retryable jwt rest-client elastic-apm
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack ruby-vips markly faraday faraday-multipart faraday-retry retryable jwt rest-client elastic-apm webauthn
+          # mocha: an emitted RSpec suite's rspec-mocks chains run through it (tests/emit_and_run/rspec_specs.rs).
+          gem install --no-document mocha
           # The Rails the fixture locks (see generate-fixture), whole: the native Rails controls need
           # actionpack, actionview, actioncable and railties too, and skip without them.
           gem install --no-document rails -v 8.1.4
+          # jbuilder for the Jbuilder oracle (tests/jbuilder_dynamic_partial_forms.rs), at the release it
+          # renders with; its actionview and activesupport are the Rails above.
+          gem install --no-document jbuilder -v 2.15.1
           gem install --no-document sequel -v 5.99.0
           # solid_queue's record models, at the fixture's locked version (tests/support/solid_queue_worker.rs).
           gem install --no-document --ignore-dependencies solid_queue -v "$(sed -n 's/^    solid_queue (\(.*\))$/\1/p' fixtures/real-blog/Gemfile.lock)"
+          # sitemap_generator, which the compiled config/sitemap.rb drives on this lane (tests/emit_and_run/sitemap_generator.rs).
+          gem install --no-document sitemap_generator -v 6.3.0
           # rack-attack, compiled from its source (tests/emit_and_run/rack_attack.rs).
           gem install --no-document --ignore-dependencies rack-attack -v 6.7.0
           # addressable and its public_suffix, compiled from source (tests/emit_and_run/addressable.rs).
@@ -607,11 +631,15 @@ jobs:
           gem install --no-document --ignore-dependencies responders -v 3.1.1
           # doorkeeper, compiled from source (tests/emit_and_run/doorkeeper.rs).
           gem install --no-document --ignore-dependencies doorkeeper -v 5.8.2
+          # message_bus, compiled from source (tests/emit_and_run/message_bus.rs).
+          gem install --no-document --ignore-dependencies message_bus -v 5.0.0
           # view_component, compiled from source (tests/emit_and_run/view_component.rs).
           gem install --no-document --ignore-dependencies view_component -v 3.23.2
           gem install --no-document --ignore-dependencies method_source -v 1.1.0
           # aasm, compiled from source (tests/emit_and_run/aasm_source.rs).
           gem install --no-document --ignore-dependencies aasm -v 5.5.1
+          # rails-settings-cached, compiled from source (tests/emit_and_run/rails_settings_cached.rs).
+          gem install --no-document --ignore-dependencies rails-settings-cached -v 2.9.6
           # simple_form, compiled from source (tests/emit_and_run/simple_form.rs).
           gem install --no-document --ignore-dependencies simple_form -v 5.4.1
           # OmniAuth for devise's :omniauthable, installed as the Ruby family loads it (tests/emit_and_run/devise.rs).
@@ -1008,11 +1036,10 @@ jobs:
       shard-3: ${{ steps.result.outputs.shard-3 }}
       shard-4: ${{ steps.result.outputs.shard-4 }}
     runs-on: ubuntu-latest
-    # 30m: upstream's shards take 11-14m, but a fork's runners take about
-    # 1.7x that (a 20m bound cut a passing shard 2 there, fork run
-    # 38923600903). Still short of papering over a hung suite. The script
-    # stops its suites at 27m, so this bound only catches a slow setup.
-    timeout-minutes: 30
+    # The plan's, three minutes past the budget the script stops its suites
+    # at (ci-plan.py spinel_budget: 27m and 30m without recorded seconds),
+    # so this bound only catches a slow setup.
+    timeout-minutes: ${{ matrix.timeout_minutes }}
 
     continue-on-error: ${{ needs.plan.outputs.spinel-advisory == 'true' }}
     # spinel_pg_db runs the PostgreSQL Db shim against this server
@@ -1059,7 +1086,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       # Full runs select all native suites; targeted runs select their owners.
       # Continue after a failing suite without losing its failure status.
@@ -1074,6 +1101,7 @@ jobs:
           ROUNDHOUSE_PG_TEST_REQUIRED: "1"
           CI_SPINEL_TIMINGS: ${{ needs.plan.outputs.spinel-timings }}
           CI_SPINEL_TIMINGS_OUT: ${{ runner.temp }}/spinel-timings/framework-${{ matrix.shard }}.jsonl
+          CI_SPINEL_FRAMEWORK_BUDGET: ${{ matrix.budget }}
         run: scripts/ci-spinel-framework.sh
       # Not !cancelled(): a job past its limit reads as cancelled, and its finished suites' seconds still count.
       - name: Upload recorded test seconds
@@ -1139,7 +1167,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       # One thread: both tests flush and fill the same scratch database.
       - name: Run the live Sidekiq gates
@@ -1313,7 +1341,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - name: System libvips + libsqlite3-dev + libjemalloc-dev
         # libvips-dev pulls ~150 packages; slow Azure apt has burned 8m
@@ -1579,7 +1607,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - name: System libvips + libsqlite3-dev + libjemalloc-dev
         timeout-minutes: 20
@@ -2006,7 +2034,8 @@ jobs:
       shard-3: ${{ steps.result.outputs.shard-3 }}
       shard-4: ${{ steps.result.outputs.shard-4 }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # The plan's, a minute past this shard's deadline (24m and 25m without recorded seconds).
+    timeout-minutes: ${{ fromJSON(needs.spinel-toolchain-plan.outputs.budgets)[matrix.shard].timeout_minutes }}
 
     continue-on-error: ${{ needs.plan.outputs.spinel-advisory == 'true' }}
     env:
@@ -2018,7 +2047,9 @@ jobs:
     steps:
       # Not left to timeout-minutes: a job stopped there uploads no seconds, so the planner kept the shard as it was. Not earlier than a minute before it: shards that used to pass near 24 minutes would fail.
       - name: Set this shard's deadline
-        run: echo "CI_SPINEL_DEADLINE=$(( $(date +%s) + 1440 ))" >> "$GITHUB_ENV"
+        env:
+          BUDGET: ${{ fromJSON(needs.spinel-toolchain-plan.outputs.budgets)[matrix.shard].budget }}
+        run: echo "CI_SPINEL_DEADLINE=$(( $(date +%s) + BUDGET ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       # No setup-rust: the producer archive restores the test binaries.
       - uses: actions/download-artifact@v8
@@ -2052,7 +2083,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       # Not -O2, as in spinel-framework: these tests judge behavior. `spin build` finds the spinel beside it and keeps -O2.
       - name: Compile with spinel at -O0
@@ -2086,6 +2117,10 @@ jobs:
           # view_component and method_source, built natively (tests/spinel_toolchain/view_component.rs).
           gem install --no-document --ignore-dependencies view_component -v 3.23.2
           gem install --no-document --ignore-dependencies method_source -v 1.1.0
+          # aasm, built natively, and what the CRuby tree its build boots to observe aasm needs (tests/spinel_toolchain/aasm.rs).
+          gem install --no-document --ignore-dependencies aasm -v 5.5.1
+          gem install --no-document --ignore-dependencies concurrent-ruby -v 1.3.8
+          gem install --no-document sqlite3 -v 2.10.0
       # One process per test, as many as libtest's threads, so each test's seconds are its own.
       - name: run spinel_toolchain ignored suite (${{ matrix.shard }})
         env:
@@ -2223,6 +2258,7 @@ jobs:
     if: ${{ !cancelled() && contains(fromJSON(needs.plan.outputs.jobs), 'spinel-toolchain') && needs.generate-fixture.result == 'success' && needs.spinel-build.outputs.artifact-id != '' && needs.spinel-toolchain-build.outputs.artifact-id != '' }}
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      budgets: ${{ steps.budgets.outputs.budgets }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: ${{ needs.plan.outputs.spinel-advisory == 'true' }}
@@ -2257,19 +2293,20 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       # Every run_spinel contract and HTTP server overlay is collected (each test stops at it), and
       # the cases one build can share are planned as units; a case left out compiles in its test.
       - name: Collect and plan shared toolchain builds
         env:
           RUST_MIN_STACK: "33554432"
+          CI_SPINEL_GEMS: ${{ needs.plan.outputs.spinel-gems }}
         run: |
           test -x "$SPINEL_TOOLCHAIN_BIN"
           out="$RUNNER_TEMP/bundle-plan"
           mkdir -p "$out/bundle-all"
           "$SPINEL_TOOLCHAIN_BIN" --ignored --list --format terse | sed -n 's/: test$//p' \
-            | grep -vx -e spinel_bundle_build -e spinel_bundle_plan > "$out/tests.txt"
+            | grep -vx -e spinel_bundle_build -e spinel_bundle_plan | python3 scripts/ci-plan.py toolchain-tests > "$out/tests.txt"
           test -s "$out/tests.txt"
           start=$(date +%s)
           # Not checked: a collected test stops by failing, and one that is not collected is killed.
@@ -2279,6 +2316,12 @@ jobs:
             "$SPINEL_TOOLCHAIN_BIN" --ignored --exact spinel_bundle_plan
           python3 -c 'import json, sys; units = json.load(open(sys.argv[1])); assert units and all(units), units' "$out/bundle-plan.json"
           echo "collected $(ls "$out/bundle-all" | wc -l) cases into $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$out/bundle-plan.json") units in $(( $(date +%s) - start ))s"
+      # From the same tests, units and seconds each shard plans its own tests with (`toolchain-shard`).
+      - name: Size each shard's deadline from the seconds it is planned with
+        id: budgets
+        env:
+          CI_SPINEL_TIMINGS: ${{ needs.plan.outputs.spinel-timings }}
+        run: python3 scripts/ci-plan.py toolchain-budgets --units "$RUNNER_TEMP/bundle-plan/bundle-plan.json" < "$RUNNER_TEMP/bundle-plan/tests.txt"
       - name: Upload the toolchain plan
         id: upload
         uses: actions/upload-artifact@v7
@@ -3160,10 +3203,8 @@ jobs:
         run: scripts/compare jruby
 
   # spinel-compare: DOM-diff against a live AOT-compiled binary served
-  # over Tep::Server (FFI HTTP/1.1). The spinel-transpile Makefile
-  # target vendors the Tep transport (precompiles sphttp.o + sed-
-  # substitutes @TEP_SPHTTP_O@ in net.rb) before AOT-compile; the
-  # scaffold's `make build` then drives `spinel main.rb -o build/blog`.
+  # over Tep::Server. The emitted tree's `make build` runs `spin build`
+  # on bin/blog.rb, which requires main.rb and calls Main.start.
   # 7/7 paths match against Rails as of matz/spinel#1017 (PR #1018)
   # + #1020 (commit 23d9a18). `continue-on-error` is still on because
   # spinel master can churn faster than this job rebuilds against it;
@@ -3194,7 +3235,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - uses: actions/download-artifact@v8
         with:
@@ -3484,7 +3525,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - name: Install libsqlite3-dev + libjemalloc-dev
         timeout-minutes: 8
@@ -3581,7 +3622,7 @@ jobs:
       - name: Stage spinel binaries (if built)
         run: |
           if [ -x spinel-dist/spinel ] || [ -f spinel-dist/spinel ]; then
-            chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+            chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
             echo "$PWD/spinel-dist" >> $GITHUB_PATH
           else
             echo "::warning::no spinel toolchain this run; campfire/docker.tgz will be skipped"
@@ -3817,7 +3858,7 @@ jobs:
           path: spinel-dist
       - name: Stage spinel binaries
         run: |
-          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract
+          chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       - name: Install libsqlite3-dev + libjemalloc-dev + libvips-dev
         timeout-minutes: 20
@@ -4368,8 +4409,10 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .ci-timings/spinel-timings.json
-          key: spinel-timings-${{ github.run_id }}
-          restore-keys: spinel-timings-
+          key: ${{ env.SPINEL_TIMINGS_KEY }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ env.SPINEL_TIMINGS_KEY }}-
+            spinel-timings-
       - name: Collect this run's test seconds
         continue-on-error: true
         uses: actions/download-artifact@v8
@@ -4383,7 +4426,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .ci-timings/spinel-timings.json
-          key: spinel-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ env.SPINEL_TIMINGS_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   archive-results:
     needs: [plan, build-site, campfire-archive-build, smoke, spinel-smoke, campfire-smoke, campfire-smoke-docker]

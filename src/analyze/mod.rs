@@ -23,7 +23,9 @@
 //!
 //! Each of those comes when a fixture forces it.
 
+pub(crate) mod aasm_surface;
 mod alba;
+pub mod relation_params;
 pub(crate) mod assoc_pluck;
 mod enum_raw_input;
 pub(crate) use enum_raw_input::{generated_reads, raw_input_columns, roda_generated_reads};
@@ -36,7 +38,7 @@ mod class_new;
 pub(crate) use body::{creates_rows, indexed_pluck, string_answers};
 #[cfg(test)]
 pub(crate) use body::counted_first_last;
-pub(crate) use body::{ConstResolver, ConstResolverTask, definition_index, has_ambiguous_namespace, is_core_value_constant};
+pub(crate) use body::{ConstResolver, ConstResolverTask, definition_index, has_ambiguous_namespace, is_core_value_constant, platform_constant_type};
 pub use body::DefinitionIndex;
 pub use body::PreparedConstResolver;
 pub mod async_color;
@@ -82,6 +84,7 @@ pub(crate) mod hash_keys;
 pub use inferred_types::inferred_types;
 pub use inquiry::inquirer_methods;
 pub use diagnostics::{diagnose, diagnose_helper_modules, diagnose_with_coverage, unknown_receiver_sends, UnknownReceiverSend};
+pub use forwarding::dedup_keyword_refusals;
 
 pub use body::{stamp_expected_on_empty_return_tail, BodyTyper, ClassInfo, ConstScope, Ctx};
 pub(crate) use body::PARAM_VALUE;
@@ -91,6 +94,7 @@ use render::{
     extract_partial_render_sites, is_layout_view_name, is_partial_view_name,
 };
 pub(crate) use body::union_of;
+pub(crate) use body::rebound_names;
 pub use preload::{missing_preload_report, PreloadCoverage};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,6 +220,10 @@ pub struct Analyzer {
     constant_predicates: HashMap<(ClassId, Symbol), bool>,
     /// [`predicate_bodies`] of the app.
     predicate_bodies: HashMap<(ClassId, Symbol), (Vec<Symbol>, Expr)>,
+    /// [`relation_params::relation_params`] of the app.
+    relation_params: relation_params::RelationParams,
+    /// What the app stores under each session key, refreshed each production round (`body::app_session_key_types`).
+    session_key_types: HashMap<String, Ty>,
     /// Registered Data factories that use the generated initializer, so
     /// `.new` call-site types do not manufacture a source `initialize`.
     data_factories_without_custom_initialize: HashSet<ClassId>,
@@ -421,8 +429,15 @@ impl Analyzer {
             // `Base.uncached`), and its value is the block's, as
             // `transaction`'s is.
             cls.class_methods.insert(Symbol::from("uncached"), Ty::Untyped);
+            // Inherited from Base in a routed app (below); a view's call on the connection class resolves here.
+            for (method, ty) in ROUTED_SCOPE_METHODS.iter().filter(|_| app.database_routes.is_some()) {
+                cls.class_methods.insert(Symbol::from(*method), ty.clone());
+            }
             cls.class_methods.insert(Symbol::from("current_transaction"), registry::ar::transaction_ty());
             cls.class_methods.insert(Symbol::from("connection"), registry::ar::connection_ty());
+            cls.class_methods.insert(Symbol::from("lease_connection"), registry::ar::connection_ty());
+            // The block's value, as `transaction`'s (connection.rb's `Base.with_connection`).
+            cls.class_methods.insert(Symbol::from("with_connection"), Ty::Untyped);
             cls.class_methods.insert(Symbol::from("connection_pool"), Ty::Untyped);
             cls.class_methods.insert(Symbol::from("establish_connection"), Ty::Untyped);
             cls.class_methods.insert(Symbol::from("table_name"), Ty::Str);
@@ -724,6 +739,14 @@ impl Analyzer {
                     cls.materializing_scopes.insert(scope.name.clone());
                 }
             }
+            // What aasm's block defines as the class loads (`aasm_surface`); a method the app writes itself wins.
+            for (name, ty) in aasm_surface::instance_methods(model) {
+                cls.instance_methods.entry(name).or_insert(ty);
+            }
+            for name in aasm_surface::scope_names(model, app) {
+                cls.class_methods.entry(name.clone()).or_insert_with(|| Ty::Relation { of: model.name.clone() });
+                cls.relation_derived.insert(name);
+            }
             // `has_rich_text :body` declares two preload scopes beside
             // the association (`with_rich_text_body`,
             // `with_rich_text_body_and_embeds`). They are relation-
@@ -912,8 +935,9 @@ impl Analyzer {
                 ("attribute_in_database", Ty::Untyped),
                 ("saved_changes", Ty::Untyped),
                 ("saved_changes?", Ty::Bool),
-                ("changes", Ty::Untyped),
-                ("previous_changes", Ty::Untyped),
+                // runtime/ruby/active_record/base.rb: String-keyed, as `lower::indifferent_access` reads Rails' indifferent Hash.
+                ("changes", crate::analyze::indifferent::of(Ty::Untyped)),
+                ("previous_changes", crate::analyze::indifferent::of(Ty::Untyped)),
                 ("changed_attributes", Ty::Untyped),
                 ("changed", Ty::Array { elem: std::sync::Arc::new(Ty::Str) }),
                 // Turbo::Broadcastable, which turbo-rails mixes into
@@ -1137,6 +1161,15 @@ impl Analyzer {
         // ActiveRecord::AdapterInterface contract, and the Arel node family —
         // see `registry::ar`.
         registry::ar::register(&mut classes);
+        // Role and shard switching on the literal Base, which only a routed
+        // app's runtime answers; any other app keeps the refusal of an
+        // unknown Base method.
+        if app.database_routes.is_some() {
+            let base = classes.entry(ClassId(Symbol::from("ActiveRecord::Base"))).or_default();
+            for (method, ty) in ROUTED_SCOPE_METHODS {
+                base.class_methods.entry(Symbol::from(*method)).or_insert(ty.clone());
+            }
+        }
         registry::ar::register_action_text(&mut classes);
         registry::ar::register_action_cable(&mut classes);
         if app.gem_lock.as_ref().is_some_and(|lock| lock.has("sentry-ruby")) {
@@ -1198,6 +1231,7 @@ impl Analyzer {
         // Library classes (route-helper/Singleton includes, superclass links),
         // ActionMailer classes, ActiveJob classes, and Sidekiq workers —
         // see `registry::library`.
+        let catalog_classes: HashSet<ClassId> = classes.keys().cloned().collect();
         registry::library::register(&mut classes, app, &route_helper_names);
         for (class, readers) in crate::ingest::method_missing_readers() {
             let Some(cls) = classes.get_mut(&ClassId(Symbol::from(*class))) else { continue };
@@ -1313,6 +1347,8 @@ impl Analyzer {
                 }
             }
         }
+
+        registry::class_side::mark(&mut classes, app, &catalog_classes);
 
         for (id, method) in app.models.iter()
             .flat_map(|model| model.methods().map(move |method| (&model.name, method)))
@@ -1506,6 +1542,8 @@ impl Analyzer {
             class_factories: HashMap::default(),
             constant_predicates: constant_predicates(app),
             predicate_bodies: predicate_bodies(app),
+            relation_params: relation_params::relation_params(app),
+            session_key_types: HashMap::default(),
             data_factories_without_custom_initialize,
             view_seeds: None,
             callers_by_target: HashMap::default(),
@@ -1527,6 +1565,15 @@ impl Analyzer {
 
     /// Build a body-typer borrowing this analyzer's dispatch tables.
     /// Cheap — just a struct with a reference.
+    /// Re-join what the app stores under each session key (`body::app_session_key_types`); true when it
+    /// moved, so a write typed this round retypes every read of its key, wherever it is.
+    fn refresh_session_key_types(&mut self, app: &App) -> bool {
+        let keys = body::app_session_key_types(app);
+        let moved = keys != self.session_key_types;
+        self.session_key_types = keys;
+        moved
+    }
+
     fn body_typer(&self) -> BodyTyper<'_> {
         let typer = BodyTyper::new(&self.classes)
             .with_module_self_types(&self.module_self_types)
@@ -1537,7 +1584,7 @@ impl Analyzer {
             .with_open_classes(&self.open_classes)
             .with_typed_constants(&self.typed_constants)
             .with_data_factories(&self.data_factories);
-        let typer = typer.with_class_factories(&self.class_factories).with_constant_predicates(&self.constant_predicates).with_predicate_bodies(&self.predicate_bodies);
+        let typer = typer.with_class_factories(&self.class_factories).with_constant_predicates(&self.constant_predicates).with_predicate_bodies(&self.predicate_bodies).with_relation_params(&self.relation_params).with_session_key_types(&self.session_key_types);
         if self.source_indexed { typer.with_const_resolver(self.const_resolver.clone()) } else { typer }
     }
 
@@ -1601,7 +1648,8 @@ impl Analyzer {
     /// the refined registry. Iterates to a fixed point (capped; see
     /// `FIXPOINT_CAP`) using a structural registry snapshot to detect convergence.
     pub fn analyze(&mut self, app: &mut App) {
-        crate::lower::i18n_translate::with_plan_cache(|| self.analyze_cached(app))
+        let catalog = std::sync::Arc::clone(&self.i18n);
+        crate::lower::i18n_translate::with_catalog_plans(&catalog, || self.analyze_cached(app))
     }
 
     fn analyze_cached(&mut self, app: &mut App) {
@@ -1762,11 +1810,13 @@ impl Analyzer {
                 self.unify_params_from_call_sites(app, UnifyScope::Production)
             });
             self.settle_oscillations(&prev_hints.sig);
+            let session_moved = self.refresh_session_key_types(app);
             // Returns+params settle independently of block-value
             // verdicts (`DirtyHints`); both must be quiet before the
             // loop stops, or a newly block-valued method leaves its
             // callers on the registered return instead of the block.
             if unseen.is_empty()
+                && !session_moved
                 && self.inference_matches(&prev_hints.sig)
                 && self.block_value_matches(&prev_hints)
             {
@@ -1783,7 +1833,7 @@ impl Analyzer {
             // so the later rounds retype the whole app for a handful of
             // returns. `dirty_classes_for_retype` is that handful plus
             // everything that reads it.
-            let mut dirty = self.dirty_classes_for_retype(app, &prev_hints);
+            let mut dirty = if session_moved { None } else { self.dirty_classes_for_retype(app, &prev_hints) };
             if let Some(dirty) = dirty.as_mut() {
                 dirty.extend(unseen.drain());
             }
@@ -1932,13 +1982,15 @@ impl Analyzer {
                 }
                 self.overlay_test_params(app);
                 self.settle_oscillations(&absorb_hints.sig);
-                if self.inference_matches(&absorb_hints.sig)
+                let session_moved = self.refresh_session_key_types(app);
+                if !session_moved
+                    && self.inference_matches(&absorb_hints.sig)
                     && self.block_value_matches(&absorb_hints)
                 {
                     rounds.absorb = LoopEnd::Settled(round);
                     break;
                 }
-                absorb_dirty = self.dirty_classes_for_retype(app, &absorb_hints);
+                absorb_dirty = if session_moved { None } else { self.dirty_classes_for_retype(app, &absorb_hints) };
                 absorb_hints = self.capture_dirty_hints();
             }
         } else {
@@ -2019,8 +2071,13 @@ impl Analyzer {
             self.overlay_test_params(app);
             self.apply_pinned_params();
             self.settle.params(&mut self.inferred_params, &before);
+            let session_moved = self.refresh_session_key_types(app);
+            if session_moved {
+                // Its readers anywhere; the frontier below reads only what the param rows moved.
+                fed = None;
+            }
             // Not pinned while the loop still moves: a `Var` mid-loop may be an argument the next round types.
-            if self.inferred_params == before && returns_settled && !(app.pins_unresolved_params && self.pin_open_params()) {
+            if !session_moved && self.inferred_params == before && returns_settled && !(app.pins_unresolved_params && self.pin_open_params()) {
                 rounds.restamp.end = LoopEnd::Settled(round);
                 break;
             }
@@ -2072,6 +2129,7 @@ impl Analyzer {
         // reads it for private-helper params). Published AFTER the
         // fixpoint on purpose: mid-loop copies would carry a round's
         // under-informed answers.
+        app.relation_params = self.relation_params.clone();
         app.inferred_method_params = self
             .inferred_params
             .keys()
@@ -2277,7 +2335,7 @@ impl Analyzer {
                 unseen_params: Default::default(),
                 constants: Default::default(),
                 annotate_self_dispatch: false,
-                in_view: false, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                in_view: false, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
                 view_name: None,
             };
             self.body_typer().analyze_expr(&mut helper.body, &ctx);
@@ -2644,7 +2702,7 @@ impl Analyzer {
                     unseen_params: Default::default(),
                     constants: shared.clone(),
                     annotate_self_dispatch: false,
-                    in_view: false, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                    in_view: false, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
                     view_name: None,
                 };
                 let ty = typer.analyze_expr(value, &ctx);
@@ -2941,7 +2999,7 @@ impl Analyzer {
                 call_site_params: Default::default(),
                 unseen_params: Default::default(),
                 constants: global_constants.clone(),
-                annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
             };
             for item in model.body.iter_mut() {
                 if let ModelBodyItem::Unknown { expr, .. } = item {
@@ -2961,7 +3019,7 @@ impl Analyzer {
                 call_site_params: Default::default(),
                 unseen_params: Default::default(),
                 constants: class_constants.clone(),
-                annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
             };
 
             // Pass A: type every method body with only `@attributes`
@@ -3033,7 +3091,7 @@ impl Analyzer {
                     call_site_params: Default::default(),
                     unseen_params: Default::default(),
                     constants: class_constants.clone(),
-                    annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                    annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
                 };
 
                 // The class body has run before any class method does, so its writes are not nilable there.
@@ -3104,7 +3162,7 @@ impl Analyzer {
                 call_site_params: Default::default(),
                 unseen_params: Default::default(),
                 constants: global_constants.clone(),
-                annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
             };
             if retype {
                 for item in controller.body.iter_mut() {
@@ -3128,7 +3186,7 @@ impl Analyzer {
                 call_site_params: Default::default(),
                 unseen_params: Default::default(),
                 constants: class_constants.clone(),
-                annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
             };
 
             // Snapshot this controller's own segment of the filter chain
@@ -3735,7 +3793,7 @@ impl Analyzer {
                             call_site_params: Default::default(),
                             unseen_params: Default::default(),
                             constants: meta.class_constants.clone(),
-                            annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                            annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
                         };
                         // Seed helper-method params from the inferred-params
                         // table too, so `period(query)`'s body resolves on
@@ -4223,7 +4281,7 @@ impl Analyzer {
                         unseen_params: Default::default(),
                         constants: class_constants.clone(),
                         annotate_self_dispatch: false,
-                        in_view: false, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                        in_view: false, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
                         view_name: None,
                     };
                     let origin = app
@@ -4297,7 +4355,7 @@ impl Analyzer {
                         unseen_params: Default::default(),
                         constants: class_constants.clone(),
                         annotate_self_dispatch: false,
-                        in_view: false, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: false,
+                        in_view: false, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: false,
                         view_name: None,
                     };
                     let mut inner_ctx = self.seed_action_params(
@@ -4533,12 +4591,21 @@ impl Analyzer {
                 unseen_params: Default::default(),
                 // Not empty: a constant the class macros made (an option's default lambda) has no source answer, and the
                 // bare-name values are where its reads find it.
-                constants: global_constants.clone(), annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: self.helper_modules.contains(&lc.name),
+                constants: global_constants.clone(), annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: self.helper_modules.contains(&lc.name),
             };
 
             if retype {
+                // Class side: an initializer runs in the class body, where `self` is the class (`class_attribute
+                // :x, default: field_helpers` calls `FormBuilder.field_helpers`), and an unknown method there raises
+                // when the class loads.
+                // Not the sole includer a module's methods are typed against: its own body is the module's.
+                let body_ctx = Ctx {
+                    class_side: true,
+                    self_ty: Some(Ty::Class { id: lc.name.clone(), args: vec![].into() }),
+                    ..class_ctx.clone()
+                };
                 for initializer in &mut lc.class_ivar_initializers {
-                    self.body_typer().analyze_expr(initializer, &class_ctx);
+                    self.body_typer().analyze_expr(initializer, &body_ctx);
                 }
                 for (_, value) in &mut lc.constants {
                     if self.data_factories.contains_key(&value.span) || self.class_factories.contains_key(&value.span) {
@@ -4712,7 +4779,7 @@ impl Analyzer {
                     query_class_objects: Default::default(),
                     call_site_params: Default::default(),
                     unseen_params: Default::default(),
-                    constants: global_constants.clone(), annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), super_method: None, helper_body: class_ctx.helper_body,
+                    constants: global_constants.clone(), annotate_self_dispatch: false, in_view: false, view_name: None, class_side: false, claimed_macro_template: false, instance_body: false, method_body: false, building_self: false, live_class_locals: Default::default(), has_many_locals: Default::default(), super_method: None, helper_body: class_ctx.helper_body,
                 };
                 for method in &mut lc.methods {
                     let mctx = self.seed_method_params(&reseeded_ctx, &lc_name, method, true);
@@ -4779,8 +4846,8 @@ impl Analyzer {
         // so their expression types are known at each `render` call site. We
         // then harvest the locals each render passes to the target partial,
         // keying by the partial's view name, and analyze partials with that
-        // seed. Nested partial-of-partial isn't handled here (would need a
-        // fixpoint); real-blog's dependency graph is shallow enough to skip.
+        // seed. A partial's own renders seed the partials it renders after
+        // Phase 3b, to a fixpoint (see below).
         let mut partial_locals_by_name: HashMap<Symbol, HashMap<Symbol, Ty>> = HashMap::default();
 
         // Renderer → partials-it-renders edges, harvested as views are
@@ -5030,9 +5097,16 @@ impl Analyzer {
         // and ivar_bindings from the propagated controller context, then
         // analyze.
         let attachable_partial_bindings = crate::lower::attachable::attachable_partial_bindings(app);
-        // Each partial types against the registry and the seeds above alone, so the partials are typed side by side.
-        let mut partials: Vec<&mut crate::dialect::View> = app.views.iter_mut().filter(|view| is_partial_view_name(&view.name)).collect();
-        parallel::map(&mut partials, |view| {
+        // The bodies as ingested, so a partial whose locals a nested render
+        // seeds below retypes from scratch rather than over its first typing.
+        // Kept by position, not name: a partial's formats share one (`_boost`
+        // is both `.html.erb` and `.json.jbuilder`).
+        let untyped_partials: Vec<Option<Expr>> = app
+            .views
+            .iter()
+            .map(|view| is_partial_view_name(&view.name).then(|| view.body.clone()))
+            .collect();
+        let type_partial = |view: &mut crate::dialect::View, locals_by_name: &HashMap<Symbol, HashMap<Symbol, Ty>>| {
             let mut view_ctx = Ctx::default();
             view_ctx.in_view = true; // `yield` here renders to a String
             view_ctx.view_name = Some(view.name.clone());
@@ -5043,7 +5117,7 @@ impl Analyzer {
                 args: vec![].into(),
             });
             view_ctx.constants = global_constants.clone();
-            if let Some(locals) = partial_locals_by_name.get(&view.name) {
+            if let Some(locals) = locals_by_name.get(&view.name) {
                 view_ctx.local_bindings = locals.clone();
             }
             // Partials the FRAMEWORK renders, so no site in the app seeds
@@ -5083,7 +5157,59 @@ impl Analyzer {
                 view_ctx.ivar_bindings = ivars.clone();
             }
             self.body_typer().analyze_expr(&mut view.body, &view_ctx);
-        });
+        };
+        // Each partial types against the registry and the seeds above alone, so the partials are typed side by side.
+        let mut partials: Vec<&mut crate::dialect::View> = app.views.iter_mut().filter(|view| is_partial_view_name(&view.name)).collect();
+        parallel::map(&mut partials, |view| type_partial(view, &partial_locals_by_name));
+
+        // A partial rendered from another partial (`articles/_form`
+        // rendering `_field_error`, resource: form.object) takes
+        // its locals from that render, which reads only once its renderer
+        // is typed. Each round harvests the typed partials' render sites,
+        // fills the locals no view or layout typed, and retypes the
+        // partials that gained one, until a round fills nothing. A local
+        // is filled once, so the rounds end even through a render cycle;
+        // the cap bounds them as the ivar propagation's does.
+        for _ in 0..16 {
+            let mut nested: HashMap<Symbol, HashMap<Symbol, Ty>> = HashMap::default();
+            for view in app.views.iter().filter(|view| is_partial_view_name(&view.name)) {
+                extract_partial_render_sites(&view.body, &view.name, &mut nested, &mut Vec::new());
+            }
+            let mut seeded: HashSet<Symbol> = HashSet::default();
+            for (partial, locals) in nested {
+                if !is_partial_view_name(&partial) {
+                    continue;
+                }
+                let entry = partial_locals_by_name.entry(partial.clone()).or_default();
+                for (local, ty) in locals {
+                    // Not `Array[unknown]` either: filled once, it would keep
+                    // out the `Array[Article]` a later round reads. A seed
+                    // that is itself `Array[unknown]` (`items: []`) gives way
+                    // to a known one; once known, a local is never refilled.
+                    if ty.mentions_unknown() || entry.get(&local).is_some_and(|prev| !prev.mentions_unknown()) {
+                        continue;
+                    }
+                    entry.insert(local, ty);
+                    seeded.insert(partial.clone());
+                }
+            }
+            if seeded.is_empty() {
+                break;
+            }
+            let mut retype: Vec<(&mut crate::dialect::View, &Expr)> = app
+                .views
+                .iter_mut()
+                .zip(&untyped_partials)
+                .filter_map(|(view, untyped)| match untyped {
+                    Some(body) if seeded.contains(&view.name) => Some((view, body)),
+                    _ => None,
+                })
+                .collect();
+            parallel::map(&mut retype, |(view, untyped)| {
+                view.body = untyped.clone();
+                type_partial(view, &partial_locals_by_name)
+            });
+        }
 
         // Record the render-site local types on the App. They already
         // seeded each partial's body typing above; persisting them is
@@ -5230,6 +5356,11 @@ impl Analyzer {
             for init in &lc.class_ivar_initializers {
                 writes(init, &mut vars);
             }
+            // Not `SelfInstance`: an initializer's `new` builds the declaring class, read the same from a subclass.
+            let declaring = Ty::Class { id: lc.name.clone(), args: vec![].into() };
+            for ty in vars.values_mut() {
+                *ty = ty.subst_self(&declaring);
+            }
             for method in lc.methods.iter().filter(|m| m.receiver == crate::dialect::MethodReceiver::Class) {
                 writes(&method.body, &mut vars);
             }
@@ -5255,7 +5386,11 @@ impl Analyzer {
                     if method.as_str() != "prepend" || !recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)) { continue; }
                     for arg in args {
                         if let ExprNode::Const { path } = &*arg.node {
-                            if let Some(id) = resolver.namespace(arg.span, path) { includes.entry(owner).or_default().push(id.clone()); }
+                            // Not by its span alone: a top-level mixin's opening writes the module rooted, at a span no reference is indexed at.
+                            let rooted = (path.first().is_some_and(|p| p.as_str().is_empty()) && arg.decisions & crate::expr::GENERATED_CONST_REF != 0)
+                                .then(|| ClassId(Symbol::from(path.iter().map(|p| p.as_str()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("::"))))
+                                .filter(|id| classes.contains_key(id));
+                            if let Some(id) = resolver.namespace(arg.span, path).cloned().or(rooted) { includes.entry(owner).or_default().push(id); }
                         }
                     }
                 }
@@ -5817,7 +5952,9 @@ impl Analyzer {
         // parallel; the registry is written afterwards, in source order.
         let this = &*self;
         let returns = parallel::map_ref(&app.library_classes, |lc| {
-            lc.methods.iter().map(|method| this.method_return_ty(&lc.name, method)).collect::<Vec<_>>()
+            lc.methods.iter().map(|method| {
+                this.method_return_ty(&lc.name, method).map(|ret| this.widen_empty_base_list(app, lc, method, ret))
+            }).collect::<Vec<_>>()
         });
         for (lc, rets) in app.library_classes.iter().zip(returns) {
             let class_id = &lc.name;
@@ -6326,6 +6463,50 @@ impl Analyzer {
     /// call `x.session = v` EVALUATES to `v`; the body typer answers
     /// the call-site fact, the harvest the function's, and a compiled
     /// target (spinel) returns what the function returns.
+    /// A base's `def filters = []` that subclasses override answers, under Ruby's dispatch, one of their Arrays.
+    fn widen_empty_base_list(&self, app: &App, lc: &crate::dialect::LibraryClass, method: &crate::dialect::MethodDef, ret: Ty) -> Ty {
+        let empty = |e: &crate::expr::Expr| matches!(&*e.node, ExprNode::Array { elements, .. } if elements.is_empty());
+        let last = match &*method.body.node {
+            ExprNode::Seq { exprs } => exprs.last(),
+            _ => Some(&method.body),
+        };
+        if lc.is_module
+            || method.receiver != crate::dialect::MethodReceiver::Instance
+            || !last.is_some_and(empty)
+            || !matches!(&ret, Ty::Array { elem } if elem.is_unknown())
+        {
+            return ret;
+        }
+        let descends = |start: Option<&ClassId>| {
+            let mut at = start.cloned();
+            for _ in 0..32 {
+                match at {
+                    Some(id) if id == lc.name => return true,
+                    Some(id) => at = self.classes.get(&id).and_then(|c| c.parent.clone()),
+                    None => return false,
+                }
+            }
+            false
+        };
+        let mut elems = Vec::new();
+        for sub in app.library_classes.iter().filter(|c| !c.is_module && descends(c.parent.as_ref())) {
+            if !sub.methods.iter().any(|m| m.name == method.name && m.receiver == method.receiver) {
+                continue;
+            }
+            match self.classes.get(&sub.name).and_then(|c| c.instance_methods.get(&method.name)) {
+                Some(Ty::Array { elem }) if !elem.is_unknown() => elems.push((**elem).clone()),
+                Some(Ty::Tuple { elems: slots }) if !slots.is_empty() && slots.iter().all(|t| !t.is_unknown()) => {
+                    elems.extend(slots.iter().cloned());
+                }
+                _ => return ret,
+            }
+        }
+        match elems.into_iter().reduce(body::union_of) {
+            Some(elem) => Ty::Array { elem: std::sync::Arc::new(elem) },
+            None => ret,
+        }
+    }
+
     fn method_return_ty(&self, _class_id: &ClassId, method: &crate::dialect::MethodDef) -> Option<Ty> {
         // A declared signature (ingest-expanded DSL, RBS, …) wins over
         // body harvest: `delegated_type`'s `def page; leafable if page?;
@@ -6775,7 +6956,7 @@ impl Analyzer {
     fn apply_param_sites(
         &mut self,
         sites: Vec<SendSite>,
-        params_by_method: &HashMap<ParamKey, ParamShape>,
+        params_by_method: &ParamShapes,
         defined: &BTreeSet<ParamKey>,
     ) {
         let unknown = unknown_receiver();
@@ -6793,7 +6974,7 @@ impl Analyzer {
     fn param_observations(
         &self,
         sites: &[&SendSite],
-        params_by_method: &HashMap<ParamKey, ParamShape>,
+        params_by_method: &ParamShapes,
         defined: &BTreeSet<ParamKey>,
         open: &mut BTreeSet<(ParamKey, usize)>,
     ) -> Vec<(ParamKey, Vec<Ty>)> {
@@ -6806,7 +6987,7 @@ impl Analyzer {
     fn call_observations(
         &self,
         sites: &[(&ClassId, &SendSite)],
-        params_by_method: &HashMap<ParamKey, ParamShape>,
+        params_by_method: &ParamShapes,
         defined: &BTreeSet<ParamKey>,
         open: &mut BTreeSet<(ParamKey, usize)>,
     ) -> Vec<(ParamKey, Vec<Ty>)> {
@@ -6833,7 +7014,7 @@ impl Analyzer {
     fn param_observations_of(
         &self,
         sites: &[(&ClassId, &SendSite)],
-        params_by_method: &HashMap<ParamKey, ParamShape>,
+        params_by_method: &ParamShapes,
         defined: &BTreeSet<ParamKey>,
         open: &mut BTreeSet<(ParamKey, usize)>,
     ) -> Vec<(ParamKey, Vec<Ty>)> {
@@ -6847,7 +7028,30 @@ impl Analyzer {
             let Some(key) = key else { continue };
             // Not the placed row: keyword placement pads the slots a call leaves to their defaults with the same `Var`.
             let positional = arg_tys.len().saturating_sub(usize::from(kw_tys.group));
-            let shape = params_by_method.get(&key);
+            let shape = params_by_method.get(&key).or_else(|| {
+                // Not an includer whose own `def`s disagree: Ruby runs those, never the module's.
+                if params_by_method.poisoned.contains(&key) {
+                    return None;
+                }
+                let (shape, keyword_named) = self.included_param_shape(&key, params_by_method)?;
+                // Not past a `*rest`: a row puts every positional after it in the rest slot,
+                // so a keyword placed on its own index would read as one more rest element.
+                if shape.slots.iter().any(|(_, kind)| matches!(kind, ParamKind::Rest)) {
+                    return None;
+                }
+                // The module's shape places a key by name, keyword or not, so
+                // only where every key names a source keyword: `f(name: x)`
+                // against `def f(name)` binds the whole Hash, as Ruby does.
+                // A call with no keyword group places nothing.
+                let by_keyword = kw_tys.splat.is_none()
+                    && !kw_tys.anonymous_forward
+                    && if kw_tys.keys.is_empty() {
+                        !kw_tys.group
+                    } else {
+                        kw_tys.keys.iter().all(|(k, _)| keyword_named.contains(k))
+                    };
+                by_keyword.then_some(shape)
+            });
             for (i, t) in arg_tys.iter().take(positional).enumerate() {
                 // Not skipped without a shape: a concern's method keys to the includer, which has none, and its row folds into the module's.
                 let plain = shape.is_none_or(|s| s.slots.get(i).is_some_and(|(_, kind)| matches!(kind, ParamKind::Required | ParamKind::Optional)));
@@ -6861,9 +7065,13 @@ impl Analyzer {
                 match shape {
                     Some(shape) => {
                         // Not a positional argument nobody typed: the join leaves it out (`open_param_slots`), the default unused.
-                        for (i, (_, kind)) in shape.slots.iter().enumerate() {
+                        // A module's shape (`included_param_shape`): its flattened keyword a key filled is not left to its default.
+                        let from_module = params_by_method.get(&key).is_none();
+                        for (i, (name, kind)) in shape.slots.iter().enumerate() {
                             let left = match kind {
-                                ParamKind::Optional => i >= positional,
+                                ParamKind::Optional => {
+                                    i >= positional && !(from_module && kw_tys.keys.iter().any(|(k, _)| k == name))
+                                }
                                 ParamKind::Keyword { required: false } => arg_tys.get(i).is_none_or(|t| t.is_unknown()),
                                 _ => false,
                             };
@@ -6880,6 +7088,72 @@ impl Analyzer {
             observations.push((key, arg_tys));
         }
         observations
+    }
+
+    /// The shape of the module `def` a call keyed to an includer reaches.
+    ///
+    /// A concern's method keys to the class that includes it, which
+    /// declares no `def` of its own and so has no row in `param_shapes`;
+    /// `fold_concern_param_sites` moves the row onto the module later.
+    /// Without the module's shape here, `place_keyword_args` left the
+    /// call's kwargs Hash where it sits, and `def label(name: nil,
+    /// pinned: false)` called `label(name: "x", pinned: true)` typed
+    /// `name` as `Hash[Symbol, (String | bool)]`.
+    ///
+    /// Searched the way the fold searches: the class's own includes and
+    /// its ancestors', module→module includes followed. `None` when no
+    /// module defines it, or when two that do disagree on the shape. A
+    /// module whose own `def`s of it disagree (a poisoned entry) counts
+    /// as a disagreement, not as a module to skip: it may be the one
+    /// Ruby reaches. Leaving the Hash where it is was the behaviour
+    /// before. Beside the shape, the names of the parameters that were
+    /// keywords in the source, flattened or not.
+    fn included_param_shape<'a>(
+        &self,
+        key: &ParamKey,
+        params_by_method: &'a ParamShapes,
+    ) -> Option<(&'a ParamShape, &'a BTreeSet<Symbol>)> {
+        let (class_id, method, side) = key;
+        let mut queue: Vec<ClassId> = Vec::new();
+        let mut cur = Some(class_id.clone());
+        let mut depth = 0;
+        while let Some(cid) = cur {
+            let Some(c) = self.classes.get(&cid) else { break };
+            queue.extend(c.includes.iter().cloned());
+            depth += 1;
+            if depth > 32 {
+                break;
+            }
+            cur = c.parent.clone();
+        }
+        let mut seen: BTreeSet<ClassId> = BTreeSet::new();
+        let mut found: Option<(&'a ParamShape, &'a BTreeSet<Symbol>)> = None;
+        let mut qi = 0;
+        while qi < queue.len() {
+            let m = queue[qi].clone();
+            qi += 1;
+            if !seen.insert(m.clone()) {
+                continue;
+            }
+            let module_key = (m.clone(), method.clone(), *side);
+            if params_by_method.poisoned.contains(&module_key) {
+                return None;
+            }
+            if let Some(shape) = params_by_method.get(&module_key) {
+                // Its `def`s disagree on which parameters were keywords.
+                let Some(Some(keyword_named)) = params_by_method.keyword_named.get(&module_key) else {
+                    return None;
+                };
+                match found {
+                    Some(prev) if prev != (shape, keyword_named) => return None,
+                    _ => found = Some((shape, keyword_named)),
+                }
+            }
+            if let Some(ci) = self.classes.get(&m) {
+                queue.extend(ci.includes.iter().cloned());
+            }
+        }
+        found
     }
 
     /// The parameter row a call of `method` on `class_id` records under.
@@ -7072,6 +7346,8 @@ impl Analyzer {
         targets.sort_by(|a, b| a.0.cmp(&b.0));
         let mut adds: Vec<(ParamKey, Vec<Ty>)> = Vec::new();
         let mut open_adds: Vec<(ParamKey, usize)> = Vec::new();
+        let mut defaulted_adds: Vec<(ParamKey, usize)> = Vec::new();
+        let defaulted = self.defaulted_param_slots.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for (id, includes) in targets {
             let mut queue = includes;
             let mut seen: BTreeSet<ClassId> = queue.iter().cloned().collect();
@@ -7110,6 +7386,11 @@ impl Analyzer {
                                     open_adds.push(((m.clone(), name.clone(), side), i));
                                 }
                             }
+                            // The slots a call left to their defaults, placed by the module's shape;
+                            // past the row too (`tint(1)` leaves `tone:`). Not the `usize::MAX` catch-all.
+                            for (_, i) in defaulted.range((from.clone(), 0)..(from.clone(), usize::MAX)) {
+                                defaulted_adds.push(((m.clone(), name.clone(), side), *i));
+                            }
                         }
                     }
                 }
@@ -7117,6 +7398,7 @@ impl Analyzer {
         }
         fold_param_observations(&mut self.inferred_params, adds);
         self.open_param_slots.extend(open_adds);
+        self.defaulted_param_slots.lock().unwrap_or_else(|e| e.into_inner()).extend(defaulted_adds);
     }
 
     /// Every (class, method) pair's parameter names and canonical kinds
@@ -7128,9 +7410,21 @@ impl Analyzer {
     /// rather than pick one: placing keywords from the wrong `def` is
     /// worse than leaving the hash where it sits, which is the
     /// behaviour that stood before this table existed.
-    fn param_shapes(app: &App) -> HashMap<ParamKey, ParamShape> {
+    fn param_shapes(app: &App) -> ParamShapes {
         let mut out: HashMap<ParamKey, Option<ParamShape>> = HashMap::default();
+        let mut keyword_named: HashMap<ParamKey, Option<BTreeSet<Symbol>>> = HashMap::default();
         let mut record = |class: &ClassId, m: &crate::dialect::MethodDef| {
+            let names: BTreeSet<Symbol> =
+                // Named keywords only: a `**rest` kept as one (`keyword` and `rest`) binds the Hash, never a key's value.
+                m.params.iter().filter(|p| (p.keyword || p.from_keyword) && !p.rest).map(|p| p.name.clone()).collect();
+            keyword_named
+                .entry((class.clone(), m.name.clone(), m.receiver))
+                .and_modify(|slot| {
+                    if slot.as_ref() != Some(&names) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(names));
             let shape = ParamShape {
                 slots: m.params.iter().map(|p| (p.name.clone(), p.ty_kind())).collect(),
                 keywords_by_kind: false,
@@ -7195,7 +7489,18 @@ impl Analyzer {
                     .or_insert(Some(shape));
             }
         }
-        out.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect()
+        let mut shapes = ParamShapes { keyword_named, ..ParamShapes::default() };
+        for (k, v) in out {
+            match v {
+                Some(v) => {
+                    shapes.by_key.insert(k, v);
+                }
+                None => {
+                    shapes.poisoned.insert(k);
+                }
+            }
+        }
+        shapes
     }
 
     /// Place a call's trailing keyword arguments on the parameter slots
@@ -7371,6 +7676,24 @@ impl Analyzer {
     /// the most recent typing pass, so call sites whose receivers
     /// resolve to a class flow their args back here; bare-name Sends
     /// against implicit-self use the enclosing class.
+    fn defines_source_method(&self, class_id: &ClassId, name: &Symbol, side: SiteRecv) -> bool {
+        let mut next = Some(class_id);
+        let mut seen = crate::det::HashSet::default();
+        while let Some(id) = next {
+            if !seen.insert(id) { break; }
+            let Some(class) = self.classes.get(id) else { break };
+            let own = match side {
+                SiteRecv::Instance => &class.source_instance_methods,
+                SiteRecv::Class | SiteRecv::DotClass => &class.source_class_methods,
+            };
+            if own.contains(name) {
+                return true;
+            }
+            next = class.parent.as_ref();
+        }
+        false
+    }
+
     fn collect_send_sites(
         &self,
         expr: &Expr,
@@ -7403,6 +7726,7 @@ impl Analyzer {
                     Some(r) if r.ty.as_ref().is_none_or(|t| t.is_unknown()) && !matches!(&*r.node, ExprNode::Const { .. }) => {
                         vec![unknown_receiver()]
                     }
+                    Some(r) if matches!(r.ty, Some(Ty::SelfInstance)) => self_class.cloned().into_iter().collect(),
                     Some(r) => r
                         .ty
                         .as_ref()
@@ -7545,7 +7869,23 @@ impl Analyzer {
                     // `new` is some other method entirely.
                     let record_initialize = method.as_str() == "new"
                         && recv.as_ref().is_some_and(|r| matches!(&*r.node, ExprNode::Const { .. }));
+                    let sent = match args.first().map(|a| &*a.node) {
+                        Some(ExprNode::Lit { value: Literal::Sym { value } })
+                            if matches!(method.as_str(), "send" | "__send__" | "public_send") =>
+                        {
+                            Some(value.clone())
+                        }
+                        _ => None,
+                    };
+                    // Not `recv_classes`: it reads an Array's or a Relation's elements, and their `send` is the container's.
+                    let sent_to_elements = recv
+                        .as_ref()
+                        .and_then(|r| r.ty.as_ref())
+                        .is_some_and(|t| !t.is_unknown() && !matches!(t, Ty::SelfInstance) && direct_class_ids(t).is_empty());
                     for class_id in recv_classes {
+                        if let Some(sent) = sent.as_ref().filter(|_| !sent_to_elements && !self.defines_source_method(&class_id, method, site_recv)) {
+                            out.push((class_id.clone(), sent.clone(), arg_tys[1..].to_vec(), kw_tys.clone(), site_recv));
+                        }
                         if record_initialize
                             && !self.data_factories_without_custom_initialize.contains(&class_id)
                         {
@@ -7876,7 +8216,20 @@ pub(crate) fn scope_return_seed(
     if let Some(kind) = body_tail_terminal_kind(body, model_id, scope_names) {
         return instantiate_return_kind(kind, model_id);
     }
-    Ty::Array { elem: std::sync::Arc::new(Ty::Class { id: model_id.clone(), args: vec![].into() }) }
+    let record = Ty::Class { id: model_id.clone(), args: vec![].into() };
+    // `group_by(&:group)` over this model's relation: Rails' `scope` hands back the body's Hash as it is.
+    let tail = match &*body.node {
+        ExprNode::Seq { exprs } => exprs.last().unwrap_or(body),
+        _ => body,
+    };
+    if let ExprNode::Send { recv: Some(recv), method, block: Some(_), .. } = &*tail.node
+        && matches!(method.as_str(), "group_by" | "index_by")
+        && body_tail_yields_relation(recv, model_id, scope_names)
+    {
+        let value = if method.as_str() == "group_by" { Ty::Array { elem: std::sync::Arc::new(record) } } else { record };
+        return Ty::Hash { key: std::sync::Arc::new(Ty::Untyped), value: std::sync::Arc::new(value) };
+    }
+    Ty::Array { elem: std::sync::Arc::new(record) }
 }
 
 /// Did [`scope_return_seed`] actually classify this body, or fall back?
@@ -9068,6 +9421,7 @@ fn build_sourced_filter_chain(
                                 only_present: false,
                                 block: Some(expr.clone()),
                                 prepend: false,
+                                forgery_strategy: None,
                             },
                             source,
                         ));
@@ -9119,6 +9473,7 @@ fn build_sourced_filter_chain(
                                 only_present: target_info.only_present,
                                 block: Some(expr.clone()),
                                 prepend: target_info.prepend,
+                                forgery_strategy: None,
                             },
                             source,
                         ));
@@ -9276,7 +9631,8 @@ fn guessed_receiver_sites<'a>(unknown: &[&'a SendSite], app: &'a App) -> Vec<(&'
     }
     let mut defining: HashMap<&Symbol, Vec<&ClassId>> = HashMap::default();
     for lc in &app.library_classes {
-        for m in lc.methods.iter().filter(|m| m.receiver == MethodReceiver::Instance) {
+        // Not a private method: a call with a receiver never reaches one (MissionControl's private `offset(executions_or_jobs)` took the Integer of `executions_or_jobs.offset(offset_value)`).
+        for m in lc.methods.iter().filter(|m| m.receiver == MethodReceiver::Instance && m.visibility != crate::dialect::MethodVisibility::Private) {
             defining.entry(&m.name).or_default().push(&lc.name);
         }
     }
@@ -9658,6 +10014,15 @@ fn class_object_arg_ty(arg: &Expr, ty: Ty) -> Ty {
 /// Class ids a typed call receiver contributes to param unify and the
 /// reverse call graph. Mirrors the receivers dispatch actually chases:
 /// bare Class, Relation→model, Array elem, and Class arms of a Union.
+fn direct_class_ids(ty: &Ty) -> Vec<ClassId> {
+    match ty {
+        _ if let Some(of) = singleton_of(Some(ty)) => direct_class_ids(of),
+        Ty::Class { id, .. } => vec![id.clone()],
+        Ty::Union { variants } => variants.iter().flat_map(direct_class_ids).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn class_ids_for_call_receiver(ty: &Ty) -> Vec<ClassId> {
     match ty {
         _ if let Some(of) = singleton_of(Some(ty)) => class_ids_for_call_receiver(of),
@@ -9824,16 +10189,27 @@ pub(crate) fn record_class_side_ownership(classes: &mut HashMap<ClassId, ClassIn
         }
         out
     }
-    fn hook_methods(includes: &[ClassId], hook: &str, app: &App, by_name: &crate::ingest::LibraryClassesByName, resolver: &ConstResolver, seen: &mut crate::det::HashSet<(ClassId, String)>) -> crate::det::HashSet<Symbol> {
-        fn body(expr: &Expr, target: &Symbol, app: &App, by_name: &crate::ingest::LibraryClassesByName, resolver: &ConstResolver, seen: &mut crate::det::HashSet<(ClassId, String)>) -> Option<crate::det::HashSet<Symbol>> {
+    // `extended` gathers the modules a hook `extend`s its argument with (version_gem's `base.extend(Api)`).
+    fn hook_methods(includes: &[ClassId], hook: &str, app: &App, by_name: &crate::ingest::LibraryClassesByName, resolver: &ConstResolver, seen: &mut crate::det::HashSet<(ClassId, String)>, extended: &mut Vec<ClassId>) -> crate::det::HashSet<Symbol> {
+        fn body(expr: &Expr, target: &Symbol, app: &App, by_name: &crate::ingest::LibraryClassesByName, resolver: &ConstResolver, seen: &mut crate::det::HashSet<(ClassId, String)>, extended: &mut Vec<ClassId>) -> Option<crate::det::HashSet<Symbol>> {
+            fn raises_or_nothing(e: &Expr) -> bool {
+                match &*e.node {
+                    ExprNode::Raise { .. } | ExprNode::Lit { value: crate::expr::Literal::Nil } => true,
+                    ExprNode::Send { recv: None, method, .. } => method.as_str() == "raise",
+                    ExprNode::Seq { exprs } => exprs.iter().all(raises_or_nothing),
+                    _ => false,
+                }
+            }
             let mut methods = crate::det::HashSet::default();
             match &*expr.node {
                 ExprNode::Seq { exprs } => for expr in exprs {
-                    methods.extend(body(expr, target, app, by_name, resolver, seen)?);
+                    methods.extend(body(expr, target, app, by_name, resolver, seen, extended)?);
                     if matches!(&*expr.node, ExprNode::Return { .. }) { break; }
                 },
-                ExprNode::Return { value } => return body(value, target, app, by_name, resolver, seen),
+                ExprNode::Return { value } => return body(value, target, app, by_name, resolver, seen, extended),
                 ExprNode::Lit { .. } => {},
+                // `raise Error, "…" unless defined?(base::VERSION)`: a guard installs nothing on the paths that go on.
+                ExprNode::If { then_branch, else_branch, .. } if raises_or_nothing(then_branch) && raises_or_nothing(else_branch) => {},
                 ExprNode::Send { recv: Some(recv), method, args, block, .. }
                     if matches!(&*recv.node, ExprNode::Var { name, .. } if name == target) => {
                     if method.as_str() == "define_singleton_method" && block.is_some() && args.len() == 1 {
@@ -9845,7 +10221,8 @@ pub(crate) fn record_class_side_ownership(classes: &mut HashMap<ClassId, ClassIn
                             let ExprNode::Const { path } = &*arg.node else { return None };
                             modules.push(resolver.namespace(arg.span, path).cloned().unwrap_or_else(|| mixin_path_id(path)));
                         }
-                        methods.extend(hook_methods(&modules, if method.as_str() == "include" { "included" } else { "extended" }, app, by_name, resolver, seen));
+                        if method.as_str() == "extend" { extended.extend(modules.iter().cloned()); }
+                        methods.extend(hook_methods(&modules, if method.as_str() == "include" { "included" } else { "extended" }, app, by_name, resolver, seen, extended));
                     } else { return None; }
                 },
                 _ => return None,
@@ -9861,7 +10238,11 @@ pub(crate) fn record_class_side_ownership(classes: &mut HashMap<ClassId, ClassIn
                 .flat_map(|class| class.methods.iter().rev())
                 .find(|method| method.receiver == MethodReceiver::Class && method.name.as_str() == hook && method.params.len() == 1)
             {
-                if let Some(installed) = body(&method.body, &method.params[0].name, app, by_name, resolver, seen) { methods.extend(installed); }
+                let mut found = Vec::new();
+                if let Some(installed) = body(&method.body, &method.params[0].name, app, by_name, resolver, seen, &mut found) {
+                    methods.extend(installed);
+                    extended.extend(found);
+                }
             }
         }
         methods
@@ -9871,13 +10252,37 @@ pub(crate) fn record_class_side_ownership(classes: &mut HashMap<ClassId, ClassIn
         (model.name.clone(), model_includes(model), extensions(exprs, resolver))
     }).chain(app.library_classes.iter().map(|class|
         (class.name.clone(), class.includes.clone(), extensions(class.unknown_calls.iter(), resolver))));
+    // `Pinned::Version.extend(Pinned::Basic)` as a gem file loads (version_gem's pinning, its `class_eval` block
+    // as calls): the receiver's own extension, as the statement in its body would be.
+    let mut loaded: HashMap<ClassId, Vec<ClassId>> = HashMap::default();
+    for program in &app.file_programs {
+        for item in &program.items {
+            let crate::app::ProgramItem::Statement(e) = item else { continue };
+            let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*e.node else { continue };
+            let ExprNode::Const { path } = &*recv.node else { continue };
+            if method.as_str() != "extend" { continue; }
+            let Some(owner) = resolver.namespace(recv.span, path).cloned() else { continue };
+            for arg in args.iter().rev() {
+                let ExprNode::Const { path } = &*arg.node else { continue };
+                loaded.entry(owner.clone()).or_default().push(resolver.namespace(arg.span, path).cloned().unwrap_or_else(|| mixin_path_id(path)));
+            }
+        }
+    }
+    let declarations: Vec<_> = declarations.map(|(id, includes, mut extensions)| {
+        if let Some(more) = loaded.get(&id) { extensions.extend(more.iter().cloned()); }
+        (id, includes, extensions)
+    }).collect();
     let by_name = crate::ingest::library_classes_by_name(app);
     for (id, mut includes, extensions) in declarations {
-        let mut installed = hook_methods(&includes, "included", app, &by_name, resolver, &mut crate::det::HashSet::default());
-        installed.extend(hook_methods(&extensions, "extended", app, &by_name, resolver, &mut crate::det::HashSet::default()));
+        let mut hooked = Vec::new();
+        let mut installed = hook_methods(&includes, "included", app, &by_name, resolver, &mut crate::det::HashSet::default(), &mut hooked);
+        installed.extend(hook_methods(&extensions, "extended", app, &by_name, resolver, &mut crate::det::HashSet::default(), &mut hooked));
         includes.extend(extensions.iter().cloned());
         let info = classes.entry(id).or_default();
         info.class_method_extensions.extend(extensions);
+        for module in hooked {
+            if !info.hook_extensions.contains(&module) { info.hook_extensions.push(module); }
+        }
         info.class_side_hook_methods.extend(installed);
         info.unknown_class_side_hook |= crate::ingest::unconsumed_class_side_hook(&includes, app, &by_name).is_some();
     }
@@ -10269,6 +10674,7 @@ mod source_method_index_tests {
             parent_span: Default::default(),
             includes: includes.iter().map(|i| id(i)).collect(),
             include_spans: Vec::new(),
+            include_statements: Vec::new(),
             methods,
             nullable_columns: Vec::new(),
             origin: None,
@@ -10465,6 +10871,26 @@ struct SiteKeywords {
     /// The opaque final `**` can override the explicit pairs, so they are
     /// not type evidence for the receiving named parameters.
     anonymous_forward: bool,
+}
+
+/// [`Analyzer::param_shapes`]: each key's shape, and the keys whose
+/// `def`s disagree, kept apart so a missing shape is not read as a
+/// missing `def`.
+#[derive(Debug, Default, PartialEq)]
+struct ParamShapes {
+    by_key: HashMap<ParamKey, ParamShape>,
+    /// Two `def`s of the key whose shapes differ: no shape, but a `def`.
+    poisoned: BTreeSet<ParamKey>,
+    /// The parameters that were keywords in the source (`Param::keyword`
+    /// or `Param::from_keyword`), for the models', library classes' and
+    /// test modules' `def`s; `None` when two `def`s of a key disagree.
+    keyword_named: HashMap<ParamKey, Option<BTreeSet<Symbol>>>,
+}
+
+impl ParamShapes {
+    fn get(&self, key: &ParamKey) -> Option<&ParamShape> {
+        self.by_key.get(key)
+    }
 }
 
 /// A method's declared parameter slots, in declaration order, as
@@ -11987,6 +12413,18 @@ fn register_attr_accessors(body: &[ModelBodyItem], methods: &mut HashMap<Symbol,
     }
 }
 
+/// Rails' role and shard switching, the class methods `runtime/spinel/db.rb` answers on ActiveRecord::Base.
+const ROUTED_SCOPE_METHODS: &[(&str, Ty)] = &[
+    ("connected_to", Ty::Untyped),
+    ("while_preventing_writes", Ty::Untyped),
+    ("connected_to?", Ty::Bool),
+    ("current_preventing_writes", Ty::Bool),
+    ("current_role", Ty::Sym),
+    ("current_shard", Ty::Sym),
+    ("default_shard", Ty::Sym),
+    ("with_connection", Ty::Untyped),
+];
+
 /// `attribute :name, :type` (ActiveModel::Attributes) declares a typed
 /// virtual attribute backed by something other than a schema column
 /// (a casted form field, a default-valued non-persisted value, …). It's
@@ -12144,6 +12582,9 @@ fn register_typed_store_decls(expr: &Expr, methods: &mut HashMap<Symbol, Ty>) {
             // without depending on the Array method registry.
             let ty = if typed_store_is_array(args) && !matches!(elem_ty, Ty::Untyped) {
                 Ty::Array { elem: std::sync::Arc::new(elem_ty.clone()) }
+            } else if !matches!(elem_ty, Ty::Untyped | Ty::Bool) && typed_store_default_is_nil(args) {
+                // The gem's reader answers nil for an attribute with no default that was never written.
+                Ty::Union { variants: vec![elem_ty, Ty::Nil].into() }
             } else {
                 elem_ty
             };
@@ -12183,6 +12624,19 @@ pub(crate) fn typed_store_is_array(args: &[Expr]) -> bool {
         entries.iter().any(|(k, v)| {
             matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "array")
                 && matches!(&*v.node, ExprNode::Lit { value: Literal::Bool { value: true } })
+        })
+    })
+}
+
+/// True when a `typed_store` declaration gives no `default:`, or `default: nil`: the attribute reads nil until written
+/// (`lower::typed_store::TypedStoreAttr::nilable`).
+pub(crate) fn typed_store_default_is_nil(args: &[Expr]) -> bool {
+    !args.iter().any(|a| {
+        let ExprNode::Hash { entries, .. } = &*a.node else { return false };
+        entries.iter().any(|(k, v)| {
+            (matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "default")
+                || matches!(&*k.node, ExprNode::Lit { value: Literal::Str { value } } if value == "default"))
+                && !matches!(&*v.node, ExprNode::Lit { value: Literal::Nil })
         })
     })
 }
@@ -12244,8 +12698,10 @@ mod typed_store_tests {
 
         // string → getter + setter + presence predicate (typedstore
         // generates `name?` for every column, like a schema column).
-        assert_eq!(methods.get(&Symbol::from("twitter_username")), Some(&Ty::Str));
-        assert_eq!(methods.get(&Symbol::from("twitter_username=")), Some(&Ty::Str));
+        // No default: the reader answers nil until written.
+        let nilable_str = Ty::Union { variants: vec![Ty::Str, Ty::Nil].into() };
+        assert_eq!(methods.get(&Symbol::from("twitter_username")), Some(&nilable_str));
+        assert_eq!(methods.get(&Symbol::from("twitter_username=")), Some(&nilable_str));
         assert_eq!(methods.get(&Symbol::from("twitter_username?")), Some(&Ty::Bool));
         // boolean → getter + setter + predicate
         assert_eq!(methods.get(&Symbol::from("email_replies")), Some(&Ty::Bool));
@@ -12642,6 +13098,7 @@ mod yield_only_local_tests {
                 rest_param: None,
                 params: vec![],
                 block_param: None,
+                block_locals: Vec::new(),
                 body: assign(replacement),
                 block_style: Default::default(),
             },
@@ -12821,6 +13278,7 @@ mod concern_method_snapshot_tests {
             parent_span: Span::synthetic(),
             includes: includes.iter().map(|n| ClassId(Symbol::from(*n))).collect(),
             include_spans: Vec::new(),
+            include_statements: Vec::new(),
             methods,
             nullable_columns: Vec::new(),
             origin: None,
@@ -12859,6 +13317,7 @@ mod concern_method_snapshot_tests {
             body: includes.iter().map(|n| mixin_item("include", n)).collect(),
             layout: crate::dialect::LayoutDecl::Inherit,
             sibling_classes: vec![],
+            csp_header: false,
         }
     }
 
@@ -13013,7 +13472,7 @@ impl Analyzer {
     /// is measured on a copy. Destructured without `..`, so a new field has
     /// to be listed here; `Copy` fields own no heap.
     pub fn census_drop(self) -> HashMap<ClassId, ClassInfo> {
-        let Analyzer { classes, module_self_types, upload_array_fields, materialized_associations, inferred_params, open_param_slots, pinned_param_slots, defaulted_param_slots, seeding_unseen_params: _, deferring_pending_slots: _, unseen_or_assign_classes, test_call_arities, declared_signatures, adapter, concern_folded, host_folded, inquirers, i18n, helper_modules, helper_index, open_classes, refined_action_bindings, const_resolver, source_indexed, typed_constants, data_factories, class_factories, constant_predicates, data_factories_without_custom_initialize, view_seeds, callers_by_target, controller_action_meta_cache, fixpoint_rounds, fixpoint_checks, settle, written_ivars, class_ivar_writes, site_cache, retyped_since_unify, settled_constants, surveys, retyped_since_survey, unify_memo } = self;
+        let Analyzer { classes, module_self_types, upload_array_fields, materialized_associations, inferred_params, open_param_slots, pinned_param_slots, defaulted_param_slots, seeding_unseen_params: _, deferring_pending_slots: _, unseen_or_assign_classes, test_call_arities, declared_signatures, adapter, concern_folded, host_folded, inquirers, i18n, helper_modules, helper_index, open_classes, refined_action_bindings, const_resolver, source_indexed, typed_constants, data_factories, class_factories, constant_predicates, data_factories_without_custom_initialize, view_seeds, callers_by_target, controller_action_meta_cache, fixpoint_rounds, fixpoint_checks, settle, written_ivars, class_ivar_writes, site_cache, retyped_since_unify, settled_constants, surveys, retyped_since_survey, unify_memo, session_key_types } = self;
         let mut freed: Vec<(&str, i64)> = vec![
             ("classes (kept)", crate::memory_census::live_delta(|| classes.clone())),
             ("module_self_types", crate::memory_census::freed_by(|| drop(module_self_types))),
@@ -13049,6 +13508,7 @@ impl Analyzer {
             ("fixpoint_checks", crate::memory_census::freed_by(|| drop(fixpoint_checks))),
             ("settle", crate::memory_census::freed_by(|| drop(settle))),
             ("written_ivars", crate::memory_census::freed_by(|| drop(written_ivars))),
+            ("session_key_types", crate::memory_census::freed_by(|| drop(session_key_types))),
             ("class_ivar_writes", crate::memory_census::freed_by(|| drop(class_ivar_writes))),
             ("site_cache", crate::memory_census::freed_by(|| drop(site_cache))),
             ("retyped_since_unify", crate::memory_census::freed_by(|| drop(retyped_since_unify))),

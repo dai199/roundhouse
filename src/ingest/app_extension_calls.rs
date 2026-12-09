@@ -12,9 +12,11 @@
 //! same ordered replay only for value-only class state. Dispatching methods
 //! and unverified order retain the existing dropped-call warning.
 //!
-//! Only top-level statements are marked: a call inside a block or
-//! condition (`plugins.each { |p| load_settings(p) }`) is not one the
-//! replay can carry whole, and stays dropped and reported.
+//! A call inside a condition or loop (`if GlobalSetting.load_plugins?`
+//! over `Dir[…].each { |file| load_settings(file) }`) is carried with
+//! the whole statement, when the statement's every call on the class is
+//! to an extended module's method and it reads only locals it binds;
+//! otherwise it stays dropped and reported.
 
 use crate::det::HashSet;
 
@@ -160,6 +162,9 @@ pub(super) fn mark(app: &mut App) {
         entry.1.extend(lc.methods.iter().filter(|m| m.receiver == MethodReceiver::Instance).map(|m| m.name.as_str().to_string()));
     }
     let modules: Vec<(String, HashSet<String>)> = openings.into_iter().map(|(name, (_, methods))| (name, methods)).collect();
+    let setters = sole_setters(app, &modules);
+    let sources = &app.sources;
+    let mut setter_calls = Vec::new();
     for model in &mut app.models {
         let owner = model.name.0.as_str().to_string();
         let mut extended: Vec<usize> = Vec::new();
@@ -168,7 +173,8 @@ pub(super) fn mark(app: &mut App) {
             model.methods().filter(|m| m.receiver == MethodReceiver::Class).map(|m| m.name.as_str().to_string()).collect();
         let direct = own.clone();
         let mixed_body = model.body.iter().any(|item| matches!(item, ModelBodyItem::Unknown { expr, .. } if mixin_statement(expr)));
-        if let Some(methods) = parents.get(&owner).and_then(|p| inherited.get(p)) {
+        let parent_methods = parents.get(&owner).and_then(|p| inherited.get(p));
+        if let Some(methods) = parent_methods {
             own.extend(methods.iter().cloned());
         }
         let unplaced: Vec<_> = model.body.iter().filter_map(|item| match item {
@@ -176,6 +182,16 @@ pub(super) fn mark(app: &mut App) {
                 && !matches!(&*expr.node, ExprNode::Send { recv, method, .. } if recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)) && own.contains(method.as_str())) => Some(expr.span),
             _ => None,
         }).collect();
+        // A method copied from a concern is installed by its include. Only
+        // the model's own source definitions use their local definition order.
+        let spliced = app.concern_spliced_class_methods.get(&model.name);
+        let mut first_def = crate::det::HashMap::default();
+        for m in model.methods().filter(|m| m.receiver == MethodReceiver::Class && !m.name_span.is_synthetic()) {
+            if !spliced.is_some_and(|methods| methods.contains_key(&m.name)) {
+                let first = first_def.entry((m.name_span.file, m.name.clone())).or_insert(m.name_span.start);
+                *first = (*first).min(m.name_span.start);
+            }
+        }
         for item in &mut model.body {
             let ModelBodyItem::Unknown { expr, .. } = item else { continue };
             // A call of its own class method (`custom_strategy :title, with: …`)
@@ -187,17 +203,51 @@ pub(super) fn mark(app: &mut App) {
                 && !expr.span.is_synthetic()
                 && block.as_ref().is_none_or(|b| direct.contains(method.as_str()) && reads_no_local(b) && args.iter().all(reads_no_local))
             {
+                // The later definition is replayed in source order. Keep the
+                // earlier call there only if Ruby can already dispatch it.
+                if !method.as_str().ends_with('=')
+                    && first_def.get(&(expr.span.file, method.clone())).is_some_and(|start| expr.span.start < *start)
+                    && !extended.iter().any(|&i| modules[i].1.contains(method.as_str()))
+                {
+                    if !parent_methods.is_some_and(|methods| methods.contains(method.as_str())) || redefined.contains(&owner) {
+                        continue;
+                    }
+                    // Targets without ordered class-body replay must still refuse an inherited call.
+                    expr.decisions |= crate::expr::INHERITED_CLASS_BODY;
+                }
+                let value_only = parents.get(&owner).and_then(|p| dispatching.get(p)).is_none_or(|m| !m.contains(method.as_str()))
+                    && args.iter().all(literal_argument);
+                // `token_prefix "pst"` to the one setter macro its base has (`sole_setters`) only stores the literal.
+                let stored = match args.as_slice() {
+                    [arg] if !value_only && !direct.contains(method.as_str())
+                        && parents.get(&owner).and_then(|p| setters.get(p)).is_some_and(|names| names.contains(method.as_str())) =>
+                        stored_literal(arg, method.as_str(), sources),
+                    _ => None,
+                };
                 if direct.contains(method.as_str())
-                    || (!mixed_body && !redefined.contains(&owner)
-                        && parents.get(&owner).and_then(|p| dispatching.get(p)).is_none_or(|m| !m.contains(method.as_str())) && args.iter().all(literal_argument)
+                    || (!mixed_body && !redefined.contains(&owner) && (value_only || stored.is_some())
                         && !unplaced.iter().any(|s| s.file == expr.span.file && s.start < expr.span.start))
                 {
                     expr.decisions |= crate::expr::REPLAYED_CLASS_BODY;
-                    if !direct.contains(method.as_str()) { expr.decisions |= crate::expr::INHERITED_CLASS_BODY; }
+                    if let Some(frozen) = stored {
+                        setter_calls.push((expr.span, frozen));
+                    } else if !direct.contains(method.as_str()) {
+                        expr.decisions |= crate::expr::INHERITED_CLASS_BODY;
+                    }
                 }
                 continue;
             }
-            let ExprNode::Send { recv: None, method, args, .. } = &*expr.node else { continue };
+            let reaches = |m: &str| extended.iter().any(|&i| modules[i].1.contains(m));
+            if !expr.span.is_synthetic() && whole_statement(expr, &reaches) {
+                expr.decisions |= crate::expr::REPLAYED_CLASS_BODY;
+                continue;
+            }
+            let ExprNode::Send { recv, method, args, block, .. } = &*expr.node else { continue };
+            if let Some(recv) = recv
+                && !(method.as_str() == "extend" && block.is_none() && matches!(&*recv.node, ExprNode::SelfRef))
+            {
+                continue;
+            }
             if method.as_str() == "extend" {
                 let found: Option<Vec<usize>> = args
                     .iter()
@@ -231,6 +281,7 @@ pub(super) fn mark(app: &mut App) {
             }
         }
     }
+    app.setter_macro_calls.extend(setter_calls);
 }
 
 /// Methods the source class side supplies after the class has loaded. Keep
@@ -327,6 +378,86 @@ fn inherited_class_methods(
     (parents, methods, redefined, dispatching)
 }
 
+/// A condition or loop whose every call on the class is to an extended
+/// module's method, at least one of them, and which reads only locals
+/// it has assigned before the read, in scope.
+fn whole_statement(expr: &crate::expr::Expr, reaches: &dyn Fn(&str) -> bool) -> bool {
+    let compound = match &*expr.node {
+        ExprNode::If { .. } | ExprNode::Case { .. } | ExprNode::While { .. } => true,
+        ExprNode::Send { block: Some(_), .. } => true,
+        _ => false,
+    };
+    if !compound {
+        return false;
+    }
+    let mut calls = 0usize;
+    let mut clean = true;
+    walk(expr, &mut |e| match &*e.node {
+        ExprNode::Send { recv, method, .. } if recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)) => {
+            if reaches(method.as_str()) { calls += 1 } else { clean = false }
+        }
+        // A `yield`, `return` or `super` in a class body means another frame than the replayed one.
+        ExprNode::Yield { .. } | ExprNode::Return { .. } | ExprNode::Super { .. } | ExprNode::ForwardArgs | ExprNode::Retry | ExprNode::Redo
+        | ExprNode::MultiAssign { .. } => clean = false,
+        _ => {}
+    });
+    clean && calls > 0 && initialized_reads(expr, &mut Vec::new())
+}
+
+/// Every local `expr` reads is one assigned earlier on its path, or a parameter of an enclosing block.
+// Not one assigned anywhere in the statement: the replay drops the body's own assignment before it, so
+// `names = names.map { … }` or a read after a branch that may not have run would read another value.
+fn initialized_reads(expr: &crate::expr::Expr, bound: &mut Vec<crate::ident::Symbol>) -> bool {
+    match &*expr.node {
+        ExprNode::Var { name, .. } => bound.contains(name),
+        ExprNode::OpAssign { target: crate::expr::LValue::Var { name, .. }, value, .. } => bound.contains(name) && initialized_reads(value, bound),
+        ExprNode::Assign { target: crate::expr::LValue::Var { name, .. }, value } => {
+            let ok = initialized_reads(value, bound);
+            bound.push(name.clone());
+            ok
+        }
+        ExprNode::Seq { exprs } => exprs.iter().all(|e| initialized_reads(e, bound)),
+        ExprNode::Defined { operand } => scoped(bound, |b| initialized_reads(operand, b)),
+        ExprNode::Lambda { params, rest_param, extra_params, block_param, body, .. } => scoped(bound, |b| {
+            b.extend(params.iter().cloned());
+            b.extend(rest_param.iter().cloned());
+            b.extend(block_param.iter().cloned());
+            extra_params.iter().all(|p| {
+                // Not binding what a default assigns: a caller passing the argument skips it.
+                let ok = p.default.as_ref().is_none_or(|d| scoped(b, |b| initialized_reads(d, b)));
+                b.push(p.name.clone());
+                ok
+            }) && initialized_reads(body, b)
+        }),
+        ExprNode::If { cond, then_branch, else_branch } => {
+            initialized_reads(cond, bound)
+                && scoped(bound, |b| initialized_reads(then_branch, b))
+                && scoped(bound, |b| initialized_reads(else_branch, b))
+        }
+        _ => {
+            let mut ok = true;
+            expr.node.for_each_child(&mut |c| ok &= scoped(bound, |b| initialized_reads(c, b)));
+            ok
+        }
+    }
+}
+
+fn scoped(bound: &mut Vec<crate::ident::Symbol>, f: impl FnOnce(&mut Vec<crate::ident::Symbol>) -> bool) -> bool {
+    let depth = bound.len();
+    let ok = f(bound);
+    bound.truncate(depth);
+    ok
+}
+
+fn walk(e: &crate::expr::Expr, f: &mut dyn FnMut(&crate::expr::Expr)) {
+    f(e);
+    // Not left to `for_each_child` alone, which does not enter a `defined?` operand.
+    if let ExprNode::Defined { operand } = &*e.node {
+        walk(operand, f);
+    }
+    e.node.for_each_child(&mut |c| walk(c, f));
+}
+
 fn mixin_statement(expr: &crate::expr::Expr) -> bool {
     matches!(&*expr.node, ExprNode::Send { recv, method, .. }
         if recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef))
@@ -344,6 +475,141 @@ fn plain_value(expr: &crate::expr::Expr) -> bool {
     let mut children = true;
     expr.node.for_each_child(&mut |child| children &= plain_value(child));
     allowed && children
+}
+
+/// Per app model at the top of the app's classes, opened once, the class methods its subclasses reach through
+/// exactly one definition, a setter macro (`setter_macro`): its own, or one in a module it includes. Not when its
+/// body holds a statement besides those includes and `primary_abstract_class`, a scope, or an included module that
+/// is not plain (a hook, a mixin of its own, a `ClassMethods`, a statement besides `extend ActiveSupport::Concern`
+/// and `included do`): each could add or wrap a class method Ruby dispatches to first.
+fn sole_setters(app: &App, modules: &[(String, HashSet<String>)]) -> std::collections::BTreeMap<String, HashSet<String>> {
+    let concern_call = |e: &crate::expr::Expr| matches!(&*e.node, ExprNode::Send { recv: None, method, args, block, .. }
+        if (method.as_str() == "included" && args.is_empty() && block.is_some())
+            || (method.as_str() == "extend" && block.is_none() && matches!(args.as_slice(), [a] if matches!(&*a.node, ExprNode::Const { path }
+                if path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).eq(["ActiveSupport", "Concern"])))));
+    let text = |file: crate::span::FileId| app.sources.get((file.0 as usize).checked_sub(1)?).map(|s| s.text.as_str());
+    // Nor a module with singleton methods of its own (`def self.x`, `class << self`), which never reach the includer.
+    let plain_module = |name: &str| {
+        let openings: Vec<_> = app.library_classes.iter().filter(|lc| lc.name.0.as_str() == name).collect();
+        let plain = !openings.is_empty() && !app.library_classes.iter().any(|lc| lc.name.0.as_str() == format!("{name}::ClassMethods"))
+            && !openings.iter().flat_map(|lc| &lc.methods).any(|m| text(m.name_span.file).is_some_and(|t| t.contains("def self.") || t.contains("class << self")))
+            && openings.iter().all(|lc| lc.is_module && lc.origin.is_none() && lc.includes.is_empty() && lc.unknown_calls.iter().all(concern_call)
+                && !lc.methods.iter().any(|m| m.receiver == MethodReceiver::Class
+                    && matches!(m.name.as_str(), "included" | "extended" | "prepended" | "append_features" | "prepend_features" | "extend_object")));
+        plain.then(|| openings.into_iter().flat_map(|lc| lc.methods.iter().filter(|m| m.receiver == MethodReceiver::Class)).collect::<Vec<_>>())
+    };
+    let app_class = |name: &str| app.models.iter().filter(|m| m.name.0.as_str() == name).count() + app.library_classes.iter().filter(|lc| lc.name.0.as_str() == name).count();
+    let mut out = std::collections::BTreeMap::new();
+    for base in &app.models {
+        let name = base.name.0.as_str();
+        if name.contains("::") || app_class(name) != 1 || base.parent.as_ref().is_none_or(|p| app_class(p.0.as_str().trim_start_matches("::")) != 0) {
+            continue;
+        }
+        // Nor a base whose singleton class another statement can reach: from any app file, its own, or a hook.
+        let touched = app.sources.iter().any(|s| s.text.contains(&format!("class << {name}"))
+                || ["singleton_class", "prepend", "include", "extend"].iter().any(|m| s.text.contains(&format!("{name}.{m}"))))
+            || base.body.iter().any(|item| text(item.span().file).is_some_and(|t| t.contains("singleton_class") || t.contains("class <<")))
+            || base.methods().any(|m| m.receiver == MethodReceiver::Class && m.name.as_str() == "inherited");
+        if touched {
+            continue;
+        }
+        let spliced = app.concern_spliced_class_methods.get(&base.name);
+        let mut defs: Vec<&crate::dialect::MethodDef> =
+            base.methods().filter(|m| m.receiver == MethodReceiver::Class && !spliced.is_some_and(|s| s.contains_key(&m.name))).collect();
+        let mut plain = true;
+        for item in &base.body {
+            match item {
+                ModelBodyItem::Unknown { expr, .. } => match &*expr.node {
+                    ExprNode::Send { recv: None, method, args, block: None, .. } if method.as_str() == "primary_abstract_class" && args.is_empty() => {}
+                    ExprNode::Send { recv: None, method, args, block: None, .. } if method.as_str() == "include" && !args.is_empty() => {
+                        for arg in args {
+                            let found = match &*arg.node {
+                                ExprNode::Const { path } => resolve_from(name, path, &|n| modules.iter().any(|(m, _)| m == n)).and_then(|m| plain_module(&m)),
+                                _ => None,
+                            };
+                            match found { Some(found) => defs.extend(found), None => plain = false }
+                        }
+                    }
+                    _ => plain = false,
+                },
+                ModelBodyItem::Scope { .. } => plain = false,
+                _ => {}
+            }
+        }
+        let sole = defs.iter().filter(|d| plain && defs.iter().filter(|e| e.name == d.name).count() == 1 && setter_macro(d));
+        out.insert(name.to_string(), sole.map(|d| d.name.as_str().to_string()).collect::<HashSet<String>>());
+    }
+    out
+}
+
+/// Active Record 8.1.4's class state on a model class (its class ivars after ordinary use, and its configuration
+/// readers) that Roundhouse also handles: a macro storing one of these changes what Rails reads back.
+const ACTIVE_RECORD_CLASS_STATE: &str = "abstract_class aggregate_reflections arel_table attribute_aliases \
+    attribute_method_patterns attribute_names attribute_types automatic_scope_inversing \
+    automatically_invert_plural_associations base_class cache_timestamp_format cache_versioning \
+    collection_cache_versioning column_names columns columns_hash configurations connection_handler \
+    connection_specification_name counter_cached_association_names current_scope default_connection_handler \
+    default_role default_scope_override default_scopes default_shard defined_enums destroy_association_async_batch_size \
+    destroy_association_async_job encrypted_attributes ignored_columns implicit_order_column include_root_in_json \
+    inheritance_column lock_optimistically locking_column logger model_name name nested_attributes_options \
+    normalized_attributes param_delimiter partial_inserts partial_updates pluralize_table_names primary_key \
+    primary_key_prefix_type record_timestamps sequence_name signed_id_verifier_secret \
+    skip_time_zone_conversion_for_attributes store_full_class_name store_full_sti_class strict_loading_by_default \
+    strict_loading_mode table_name table_name_prefix table_name_suffix time_zone_aware_attributes time_zone_aware_types";
+
+/// The names main's lowering reads as a declaration in a model's body (`unclaimed::calls`): main's handling stands.
+const DECLARATIONS: &str = "attr_accessor attr_reader attr_writer attribute broadcasts_to connects_to default_scope encrypts \
+    establish_connection extend friendly_id generates_token_for has_json has_many_attached has_markdown has_one_attached \
+    has_rich_text has_secure_password has_secure_token include normalizes primary_abstract_class private private_constant \
+    protected public serialize store typed_store";
+
+/// `def token_prefix(value = nil); @token_prefix = value if value; @token_prefix || model_name.singular; end`:
+/// given a truthy value, it stores it in the ivar of its own name and answers it, never reaching the fallback.
+/// One positional parameter, so a call with one argument binds it as Ruby does.
+fn setter_macro(m: &crate::dialect::MethodDef) -> bool {
+    let [param] = m.params.as_slice() else { return false };
+    let name = m.name.as_str();
+    let nil = |e: &crate::expr::Expr| matches!(&*e.node, ExprNode::Lit { value: crate::expr::Literal::Nil });
+    let is_param = |e: &crate::expr::Expr| matches!(&*e.node, ExprNode::Var { name, .. } if *name == param.name);
+    if param.keyword || param.rest || param.forwarding || param.from_keyword || param.from_kwrest || m.block_param.is_some()
+        || m.has_anonymous_block || m.unsupported_formals.is_some() || !param.default.as_ref().is_some_and(nil)
+        || name.starts_with('_') || ACTIVE_RECORD_CLASS_STATE.split_whitespace().chain(DECLARATIONS.split_whitespace()).any(|state| state == name)
+    {
+        return false;
+    }
+    let ExprNode::Seq { exprs } = &*m.body.node else { return false };
+    let [store, answer] = exprs.as_slice() else { return false };
+    let ExprNode::If { cond, then_branch, else_branch } = &*store.node else { return false };
+    let ExprNode::Assign { target: crate::expr::LValue::Ivar { name: ivar }, value } = &*then_branch.node else { return false };
+    ivar.as_str() == name && is_param(cond) && is_param(value) && nil(else_branch)
+        && matches!(&*answer.node, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, left, .. }
+            if matches!(&*left.node, ExprNode::Ivar { name } if name == ivar))
+}
+
+/// A literal the emitted call stores as the source's does: an Integer, `true`, or a Symbol or String of plain text in
+/// a file that names no coding; a String only where its frozen state is certain (`Some(true)`: the file's first line
+/// is its one directive). Not where the model's file names the macro again (`scope :name`, an enum value `name:`, a `def`).
+fn stored_literal(arg: &crate::expr::Expr, name: &str, sources: &[crate::span::SourceFile]) -> Option<bool> {
+    // Only a bare literal token: not `+"pst"`, which the parser keeps as a hinted literal (a mutable String).
+    if arg.hint().is_some() {
+        return None;
+    }
+    let text = &sources.get((arg.span.file.0 as usize).checked_sub(1)?)?.text;
+    if [format!(":{name}"), format!("{name}:"), format!("def {name}"), format!("def self.{name}")].iter().any(|again| text.contains(again.as_str())) {
+        return None;
+    }
+    let plain = |s: &str| !text.lines().take(2).any(|line| line.contains("coding")) && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-./: ".contains(c));
+    match &*arg.node {
+        ExprNode::Lit { value: crate::expr::Literal::Int { .. } | crate::expr::Literal::Bool { value: true } } => Some(false),
+        ExprNode::Lit { value: crate::expr::Literal::Sym { value } } => plain(value.as_str()).then_some(false),
+        // Ruby takes the last of several directives: the first line answers only when it is the one.
+        ExprNode::Lit { value: crate::expr::Literal::Str { value } } if plain(value) => match text.matches("frozen_string_literal").count() {
+            0 => Some(false),
+            1 if text.lines().next() == Some("# frozen_string_literal: true") => Some(true),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn reads_no_local(expr: &crate::expr::Expr) -> bool {

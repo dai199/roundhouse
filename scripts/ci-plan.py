@@ -12,6 +12,7 @@ advisory Spinel (unless a focus label is already set).
 
 import argparse
 import json
+import math
 import os
 import re
 import signal
@@ -82,6 +83,7 @@ JRUBY_BIND_INPUTS = {
 }
 PARAM_BIND_TESTS = ["param_binds", "param_binds_values", "param_binds_planner", "param_binds_cleanup"]
 SPINEL_TESTS = [
+    "constructor_extend_forwardable_spinel",
     "route_request_defaults",
     "data_record_composition",
     "spinel_chunked_body",
@@ -97,6 +99,7 @@ SPINEL_TESTS = [
     "framework_tests_spinel",
     "object_blank",
     "untyped_key_conversion",
+    "hash_deep_transform",
     "spinel_web_push_crypto",
     "openssl_random",
     "openssl_registrations",
@@ -123,6 +126,11 @@ SPINEL_TESTS = [
     "routes_segment_pattern_spinel",
     "open_telemetry_stub_spinel",
     "spinel_mini_profiler",
+    "typed_store_rails_spinel",
+    "sitemap_generator_spinel",
+    "batches_order_spinel",
+    "loaded_first_spinel",
+    "serialize_coder_where_spinel",
     "spinel_active_support_instrumentation",
     "around_block_filter_spinel",
     "included_hook_constructor_spinel",
@@ -145,6 +153,7 @@ SPINEL_TESTS = [
     "url_helpers_absolute_spinel",
     "jbuilder_extract_attributes_spinel",
     "jbuilder_merge_attributes_override_spinel",
+    "jbuilder_merge_untyped_spinel",
     "jbuilder_dynamic_partial_spinel",
     "hash_to_query_symbol_keys_spinel",
     "storage_proxy_path_spinel",
@@ -163,6 +172,9 @@ SPINEL_TESTS = [
     "render_relation_chain",
     "render_object_locals",
     "rails_cache_entry_options_spinel",
+    "authenticity_token_xor",
+    "csrf_secret_decoded_once",
+    "base64_nopad_bytes",
 ]
 # Inputs of the Sidekiq push gate (tests/sidekiq_push.rs): the files its
 # driver loads beside it.
@@ -257,6 +269,17 @@ SPINEL_TIMING_KINDS = ("framework", "toolchain")
 # Not the toolchain seconds alone: a test's wall seconds grow with what shares its runner, and the plan that put them there is made from them.
 SPINEL_TOOLCHAIN_CPU = "toolchain_cpu"
 SPINEL_TIMING_STORED = (*SPINEL_TIMING_KINDS, SPINEL_TOOLCHAIN_CPU)
+# ci-spinel-framework.sh runs a shard's suites four at a time (nproc on ubuntu-latest), and these alone after them.
+SPINEL_FRAMEWORK_PARALLEL = 4
+SPINEL_FRAMEWORK_SERIAL = ("spinel_pg_db",)
+# Not one fixed budget for every shard: a suite or shard planned past it stopped whatever the change (#2201). A shard's
+# budget is half again the seconds it is planned with, for a slower runner and seconds that grew since they were recorded;
+# never under the fixed budget it had before, which it keeps without recorded seconds; never over 90 minutes, inside
+# GitHub's six-hour job limit and the three hours between Full validations.
+SPINEL_BUDGET_MARGIN = 1.5
+SPINEL_BUDGET_CAP = 90 * 60
+SPINEL_FRAMEWORK_BUDGET = 1620
+SPINEL_TOOLCHAIN_BUDGET = 1440
 # Inputs of the ActiveJob payload gate (tests/active_job_payload.rs):
 # the files its driver loads beside it.
 ACTIVE_JOB_PAYLOAD_INPUTS = {
@@ -434,13 +457,61 @@ PROJECT_BUILDERS = {
 # Focus mode is NARROW: BASE + selected focus lanes only.
 CI_FULL = "ci:full"
 CI_SPINEL = "ci:spinel"
+# Not every plan: a gem's own Spinel suite pins that gem's source, not the
+# shared pipeline, and the slowest of them outran the shards' deadlines (#2219).
+# Full validation runs them, and so does a PR labelled `ci:gems`.
+CI_GEMS = "ci:gems"
+GEM_SPINEL_TESTS = {
+    "solid_queue_durability",
+    "pundit_source_spinel",
+    "acts_as_tenant_spinel",
+    "open_telemetry_stub_spinel",
+    "jbuilder_dynamic_partial_spinel",
+    "jbuilder_extract_attributes_spinel",
+    "jbuilder_merge_attributes_override_spinel",
+    "jbuilder_merge_untyped_spinel",
+    "jbuilder_array_value_spinel",
+}
+GEM_TOOLCHAIN_PREFIXES = (
+    "view_component::",
+    "addressable::",
+    "aasm::",
+    "solid_queue_clear::",
+    "haml_class_shortcut_merge_native::",
+    "active_model_serializer::",
+    "representable::",
+    "dry_initializer_",
+    "dry_struct_",
+    "dry_validation_",
+    "dry_monads_",
+    "oj_under_mimic_json_",
+)
+
+
+def is_gem_toolchain_test(name):
+    return name.startswith(GEM_TOOLCHAIN_PREFIXES)
+
+
+def apply_gem_suites(plan, gems):
+    plan["spinel_gems"] = bool(gems)
+    if gems:
+        return
+    kept = [t for t in plan["spinel_tests"] if t not in GEM_SPINEL_TESTS]
+    if len(kept) != len(plan["spinel_tests"]):
+        plan["reasons"].append(f"gem Spinel suites left to Full validation and {CI_GEMS}")
+        # (not an empty shard: the framework loop fails on no suites, as on a plan that lost them)
+        if not kept:
+            for key in ("jobs", "required", "advisory"):
+                if key in plan:
+                    plan[key] = [j for j in plan[key] if j != "spinel-framework"]
+    plan["spinel_tests"] = kept
 CI_JRUBY = "ci:jruby"
 CI_EXTRAS = "ci:extras"
 CI_FOCUS_BY_LABEL = {f"ci:{t}": t for t in EXTRA_COMPARE_TARGETS}
 CI_COMPARE_BY_LABEL = {f"ci:{t}": t for t in COMPARE_TARGETS}
 
 CoverageLabels = namedtuple(
-    "CoverageLabels", "full focus_spinel focus_jruby focus_extras focus_compare"
+    "CoverageLabels", "full focus_spinel focus_jruby focus_extras focus_compare gems"
 )
 
 
@@ -480,10 +551,11 @@ def parse_coverage_labels(names, *, env_full=False):
     )
     return CoverageLabels(
         full=full,
-        focus_spinel=CI_SPINEL in labels,
+        focus_spinel=CI_SPINEL in labels or CI_GEMS in labels,
         focus_jruby=CI_JRUBY in labels,
         focus_extras=focus_extras,
         focus_compare=focus_compare,
+        gems=CI_GEMS in labels,
     )
 
 
@@ -569,6 +641,11 @@ def native_coverage(path):
         or path in {f"tests/{name}.rs" for name in SPINEL_TESTS}
         or path == "tests/support/db_concurrency_spinel.rb"
         or path == "tests/support/full_forwarding.rs"
+        or path in {
+            "src/analyze/forwarding.rs",
+            "tests/spinel_toolchain/forwarding_spinel_native.rs",
+            "tests/support/forwarding_spinel_native.rs",
+        }
     ) and not interpreter_only
     suites = set()
     # Owning a suite also selects CORE, so these run the native HTTP half
@@ -613,6 +690,7 @@ def native_coverage(path):
         suites.add("object_blank")
     if path in {"runtime/ruby/active_support_ext.rb", "src/lower/symbolize_keys.rs", "src/lower/config_reader.rs", "src/lower/mod.rs"}:
         suites.add("untyped_key_conversion")
+        suites.add("hash_deep_transform")
     # `Model.transaction` (rollback, nesting, savepoints) lives here; its
     # gate compiles it with the real_blog fixture.
     if path in {
@@ -623,6 +701,10 @@ def native_coverage(path):
     focused = re.fullmatch(r"tests/([^/]+)\.(?:rs|rb)", path)
     if focused and focused[1] in SPINEL_TESTS:
         suites.add(focused[1])
+    # A fixture shared as tests/support/<name>.rs by `emit_and_run` and tests/<name>_spinel.rs selects that lane.
+    shared = re.fullmatch(r"tests/support/([^/]+)\.rs", path)
+    if shared and f"{shared[1]}_spinel" in SPINEL_TESTS:
+        suites.add(f"{shared[1]}_spinel")
     if path in {"src/emit/ruby/rbs.rs", "src/emit/ruby/library.rs", "src/rbs.rs", "src/ingest/sorbet_sig.rs", "src/app.rs", "src/ingest/app.rs"}:
         suites.add("qualified_constant_rbs")
     if path in {
@@ -653,7 +735,8 @@ def native_coverage(path):
     if path.startswith("tests/spinel_chunked_body") or path in {
         "tests/spinel_toolchain/chunked_body.rs",
         "tests/support/server_check_io.rb",
-        "tests/tep_server_harness.rb", "runtime/spinel/tep/chunked_body.rb",
+        "tests/tep_server_harness.rb", "tests/spinel_body_pause.rs", "tests/spinel_body_pause.rb",
+        "runtime/spinel/tep/tep_core.rb", "runtime/spinel/tep/chunked_body.rb",
         "runtime/spinel/tep/request.rb", "runtime/spinel/tep/parser.rb",
         "runtime/spinel/tep/net.rb", "runtime/spinel/tep/tep.rb",
         "runtime/spinel/tep/server.rb", "runtime/spinel/tep/server_threaded.rb",
@@ -931,8 +1014,14 @@ def select(
 
         if path in {
             "src/analyze/data.rs",
+            "src/dialect.rs",
+            "src/expr.rs",
             "src/analyze/mod.rs",
             "src/ingest/library_class.rs",
+            "src/ingest/data_factory.rs",
+            "src/ingest/delegate.rs",
+            "runtime/ruby/active_support_ext.rb",
+            "src/lower/class_body_new.rs",
             "src/ingest/app.rs",
             "src/ingest/file_program.rs",
             "src/ingest/mod.rs",
@@ -940,6 +1029,9 @@ def select(
             "src/emit/ruby/library.rs",
             "src/emit/ruby/rbs.rs",
             "tests/data_factory_constants.rs",
+            "tests/data_declaration_composition.rs",
+            "tests/support/data_declaration_composition.rs",
+            "tests/spinel_toolchain/data_declaration_composition.rs",
             "tests/emit_and_run/data_record_siblings.rs",
             "tests/spinel_toolchain/data_record_siblings.rs",
             "tests/support/data_record_siblings.rs",
@@ -948,8 +1040,24 @@ def select(
             spinel = True
             jobs_selected.update(CORE)
             spinel_tests.add("data_record_composition")
+        if path in {
+            "src/database.rs",
+            "src/ingest/database_ownership.rs",
+            "src/ingest/database_yml.rs",
+            "src/ingest/expr.rs",
+            "tests/database_routes.rs",
+            "tests/spinel_toolchain/database_routes.rs",
+            "tests/support/database_routes.rs",
+        }:
+            reasons.append(f"{path}: unit and spinel-toolchain (role and shard routes)")
+            spinel = True
+            jobs_selected.update(CORE)
         if path in {"tests/emit_and_run/class_body_calls.rs", "tests/support/class_body_calls.rs"}:
             reasons.append(f"{path}: unit (emit_and_run), spinel-toolchain (ordinary class-body calls)")
+            spinel = True
+            jobs_selected.update(CORE)
+        if path in {"tests/constant_only_files_run.rs", "tests/support/constant_only_files.rs"}:
+            reasons.append(f"{path}: unit and spinel-toolchain (files of constants alone)")
             spinel = True
             jobs_selected.update(CORE)
         if path in AFTER_INITIALIZE_BOOT_INPUTS:
@@ -1103,7 +1211,7 @@ def select(
         if not full:
             raise ValueError("publication requires full validation mode")
         jobs.append("assemble-site")
-    return finish(
+    plan = finish(
         jobs,
         extra,
         floor_smoke,
@@ -1116,6 +1224,9 @@ def select(
         smoke_extra=extra_smoke,
         compare=compare,
     )
+    # (a shared code-generation path promotes the plan to full here, past the caller's labels)
+    plan["full"] = full
+    return plan
 
 
 def positive_seconds(value):
@@ -1166,23 +1277,60 @@ def spinel_toolchain_cpu(test, timings=None):
     return (timings or {}).get(SPINEL_TOOLCHAIN_CPU, {}).get(test)
 
 
+def spinel_budget(planned, floor, setup_minutes):
+    """A shard's budget in seconds (see SPINEL_BUDGET_MARGIN) and its job's timeout-minutes, setup_minutes past it."""
+    budget = min(max(math.ceil(planned * SPINEL_BUDGET_MARGIN), floor), SPINEL_BUDGET_CAP)
+    return {"budget": budget, "timeout_minutes": math.ceil(budget / 60) + setup_minutes}
+
+
+def spinel_makespan(seconds, workers):
+    """When `workers` finish jobs of these seconds started in this order, each by the first one free."""
+    free = [0] * workers
+    for s in seconds:
+        free[free.index(min(free))] += s
+    return max(free)
+
+
+def spinel_framework_seconds(tests, timings=None):
+    """A shard's planned seconds, as ci-spinel-framework.sh runs it: its suites longest recorded first (unrecorded last),
+    each started as one of its parallel runs frees, and then those it runs alone."""
+    recorded = (timings or {}).get("framework", {})
+    beside = sorted((t for t in tests if t not in SPINEL_FRAMEWORK_SERIAL), key=lambda t: -recorded.get(t, 0))
+    alone = [t for t in tests if t in SPINEL_FRAMEWORK_SERIAL]
+    return spinel_makespan([spinel_test_seconds(t, timings) for t in beside], SPINEL_FRAMEWORK_PARALLEL) + sum(
+        spinel_test_seconds(t, timings) for t in alone
+    )
+
+
 def spinel_framework_shards(tests, count=SPINEL_FRAMEWORK_SHARDS, timings=None):
-    """Longest suite first onto the lightest shard; each shard keeps SPINEL_TESTS order."""
+    """Longest suite first onto the lightest shard; each shard keeps SPINEL_TESTS order, and has its budget.
+
+    The budget starts once the shard's script does, so its job's limit is three minutes past it for the setup."""
     shards = [[] for _ in range(min(count, len(tests)) or 1)]
     loads = [0] * len(shards)
     for test in sorted(tests, key=lambda t: -spinel_test_seconds(t, timings)):
         i = loads.index(min(loads))
         shards[i].append(test)
         loads[i] += spinel_test_seconds(test, timings)
-    return [{"shard": i, "tests": [t for t in tests if t in shard]} for i, shard in enumerate(shards)]
+    return [
+        {"shard": i, "tests": mine, **spinel_budget(spinel_framework_seconds(mine, timings), SPINEL_FRAMEWORK_BUDGET, 3)}
+        for i, mine in enumerate([t for t in tests if t in shard] for shard in shards)
+    ]
 
 
 def spinel_toolchain_shard(tests, shard, count=SPINEL_TOOLCHAIN_SHARDS, timings=None, units=None):
-    """This shard's tests: longest first onto the shard that would end first, and longest first within it.
+    """This shard's tests: longest first onto the shard that would end first, and longest first within it."""
+    return spinel_toolchain_plan(tests, count, timings, units)[0][shard]
+
+
+def spinel_toolchain_plan(tests, count=SPINEL_TOOLCHAIN_SHARDS, timings=None, units=None):
+    """Each shard's tests, and the seconds each is planned to end at.
 
     A unit (tests one shared Spinel build would take, from spinel_bundle_plan) goes to one
-    shard whole: split across shards, each part pays the build again. A shard ends once its
-    CPU seconds are spread over its threads, and not before its longest item."""
+    shard whole: split across shards, each part pays the build again. A shard is placed as
+    ending once its CPU seconds are spread over its threads, and not before its longest item;
+    its planned end is also no sooner than its threads take its tests in order, each the first
+    one free (five 2000 s tests on four threads take 4000 s), and then the tail on the last."""
     loads = [0] * count
     longest = [0] * count
     tail = (timings or {}).get("toolchain", {}).get(SPINEL_TOOLCHAIN_TAIL, SPINEL_TOOLCHAIN_TAIL_SECONDS)
@@ -1208,17 +1356,25 @@ def spinel_toolchain_shard(tests, shard, count=SPINEL_TOOLCHAIN_SHARDS, timings=
         return sum(seconds) if all(seconds) else cost(item)
     def ends(i, item):
         return max((loads[i] + cpu(item)) / SPINEL_TOOLCHAIN_THREADS, longest[i], cost(item))
-    mine = []
+    shards = [[] for _ in range(count)]
     for item in sorted(items, key=lambda item: (-cpu(item), item[0])):
         # Not the lowest index on a tie: equal tests end every shard at the longest one, and the index alone left the last shards empty.
         i = min(range(count), key=lambda i: (ends(i, item), loads[i], i))
         loads[i] += cpu(item)
         longest[i] = max(longest[i], cost(item))
-        if i == shard:
-            mine.extend(item)
+        shards[i].extend(item)
     # Not by name order: the threads start the tests in this order, and a long test listed last starts after the
     # short ones and passes the shard's deadline (view_component's native build, about ten minutes).
-    return sorted(mine, key=lambda t: (-spinel_toolchain_seconds(t, timings), t))
+    shards = [sorted(mine, key=lambda t: (-spinel_toolchain_seconds(t, timings), t)) for mine in shards]
+    return shards, [
+        max(
+            spinel_makespan([spinel_toolchain_seconds(t, timings) for t in mine], SPINEL_TOOLCHAIN_THREADS)
+            + (tail if i == count - 1 else 0),
+            load / SPINEL_TOOLCHAIN_THREADS,
+            most,
+        )
+        for i, (mine, load, most) in enumerate(zip(shards, loads, longest))
+    ]
 
 
 def record_timing(kind, name, seconds, ok, timed_out=False, cpu=None):
@@ -1632,7 +1788,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["plan", "gate", "compact-gate", "toolchain-shard", "timed", "cpu-of", "run-tests", "merge-timings"],
+        choices=["plan", "gate", "compact-gate", "toolchain-shard", "toolchain-tests", "toolchain-budgets", "timed", "cpu-of", "run-tests", "merge-timings"],
     )
     parser.add_argument("--shard", type=int)
     parser.add_argument("--units")
@@ -1648,11 +1804,22 @@ def main():
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
     command = argv[split + 1 :]
-    if args.command == "toolchain-shard":
+    if args.command in ("toolchain-shard", "toolchain-budgets"):
         tests = [line.strip() for line in sys.stdin if line.strip()]
         units = json.loads(Path(args.units).read_text()) if args.units and Path(args.units).is_file() else None
-        for test in spinel_toolchain_shard(tests, args.shard, timings=spinel_timings_from_env(), units=units):
+        shards, seconds = spinel_toolchain_plan(tests, timings=spinel_timings_from_env(), units=units)
+        if args.command == "toolchain-budgets":
+            # Each shard's deadline is set as its job starts, so its job's limit is a minute past it.
+            write_outputs({"budgets": [spinel_budget(s, SPINEL_TOOLCHAIN_BUDGET, 1) for s in seconds]})
+            return False
+        for test in shards[args.shard]:
             print(test)
+        return False
+    if args.command == "toolchain-tests":
+        gems = os.environ.get("CI_SPINEL_GEMS") == "true"
+        for line in sys.stdin:
+            if line.strip() and (gems or not is_gem_toolchain_test(line.strip())):
+                print(line.strip())
         return False
     if args.command == "timed":
         # The command's own status: the framework loop tells timeout(1)'s 124 from a failure.
@@ -1766,6 +1933,7 @@ def main():
         plan["reasons"].append(reason)
     if marker is not None and not coverage.full:
         plan["reasons"].append(f"{CI_FULL_MARKER} in commit {marker[:12]}".rstrip())
+    apply_gem_suites(plan, full or plan.get("full", False) or coverage.gems)
     timings = spinel_timings_from_env()
     plan["spinel_framework_shards"] = spinel_framework_shards(plan["spinel_tests"] or [], timings=timings)
     if not any(timings.values()):
@@ -1791,6 +1959,7 @@ def main():
             "extra-compare": plan["extra_compare"],
             "compare": plan["compare"],
             "spinel-tests": plan["spinel_tests"],
+            "spinel-gems": plan["spinel_gems"],
             "spinel-framework-shards": plan["spinel_framework_shards"],
             # Not the two wall kinds alone: each toolchain shard plans from this, on its CPU seconds where recorded.
             "spinel-timings": {

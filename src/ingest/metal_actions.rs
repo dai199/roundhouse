@@ -128,6 +128,7 @@ fn replace(e: &mut Expr, controller: &str, action: &str, dispatch: &Expr, ok: &m
             rest_param: None,
             extra_params: Vec::new(),
             block_param: None,
+            block_locals: Vec::new(),
             body: dispatch.clone(),
             block_style: Default::default(),
         });

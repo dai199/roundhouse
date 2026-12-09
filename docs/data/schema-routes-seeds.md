@@ -288,12 +288,49 @@ the environment is a mapping, otherwise the one configuration
 the adapter (`adapter:`, or the scheme of a literal `url:`, which wins;
 an environment given as a URL string is that URL's configuration).
 Only identity keys are read (`adapter`, `url`, `replica`,
-`database_tasks`, `migrations_paths`, `schema_search_path`), so no
-connection value or credential reaches the IR. ERB is not run: an
+`database_tasks`, `migrations_paths`, `schema_search_path`, a literal
+`schema_dump`, and a SQLite configuration's literal `database`), so no
+credential reaches the IR. ERB is not run: an
 output tag in a connection value does not matter, one in an identity key
 leaves that configuration out with a warning, and a control tag leaves
 them all out. `DATABASE_URL` is not read. The primary's SQLite
 `pragmas:` are read from the same file (`App::database_pragmas`).
+
+The test environment's primary may name its schema file with
+`schema_dump:` (`database_yml::named_schema`). One form is read: a plain
+or quoted YAML string, written directly in that configuration, naming a
+relative `.rb` file under `db/`, read in place of `db/schema.rb`, or a
+`.sql` file when the configuration says `schema_format: sql` itself. The
+guards are conservative: a `.rb` name is refused when a `schema_format`
+other than a direct literal `ruby` is written there, or, when the
+configuration sets no `schema_format` of its own, when any Ruby file under
+`config/` mentions `schema_format` (a literal one in the configuration
+wins over the application's, as in Rails). A name is also refused when
+any Ruby file under `config/` mentions `.paths`, `paths[`, `paths.add` or `db_dir`
+(comments included; `config.assets.paths` aside), or when a directory under `config/`
+can't be listed or a file there can't be read, or when the
+configuration's `url:` is
+computed, not a string, written under more than one spelling (`:url`,
+quoted, any case), or names `schema_dump` or `schema_format` in its
+query, or when the file runs any ERB control flow (`<% ... %>`), or when a
+merge key (`<<:`) comes after other keys in that configuration or merges
+configurations into the test environment, since Rails' YAML applies a
+merge where it is written, or when the file has a root-level merge or a
+top-level `shared:` block, which Rails applies to the test configuration.
+`false`, null or an unquoted YAML 1.1
+boolean names no file, and the schema is found as before. Any other
+`schema_dump:` there (ERB, an anchor, alias, merge or flow value, the
+`:schema_dump:` key, another name, a missing file) is an error naming
+the configuration and the setting. Another test database whose schema
+file exists is a warning, except a replica (`replica: true`), one with
+`database_tasks: false`, and solid_queue's `db/queue_schema.rb` once its
+tables have joined the primary's; no warning doesn't mean no such file.
+The file named is the one its `schema_dump` names, else the default its
+literal `schema_format` names. A file the parser can't settle (it doesn't
+parse once its ERB is set aside, a merge key doesn't merge a mapping, or
+the test environment's key may be computed) refuses a named file when the
+word `schema_dump` appears on any line but a comment line, and otherwise
+builds as before.
 
 Which database a model runs on is read from source, never from the
 file: a literal `connects_to database: { writing:, reading: }` in an
@@ -308,6 +345,50 @@ for `connected_to`, `connected_to_many` and `connecting_to`, passes the
 `role:` or `shard:` Rails requires; a call on another object is the
 app's own method. A `connects_to` whose
 writing database is the primary checks clean and runs.
+
+The Spinel target on SQLite carries one routed shape
+(`App::database_routes`): one abstract class directly under
+`ActiveRecord::Base` declares a literal `connects_to database:` or
+`connects_to shards:`, and every model descends from it. Each
+configuration it names is a SQLite file written as a literal
+`database:` (which is read for this), and each writable one is the
+primary or says `schema_dump: schema.rb`, the app's own schema file:
+Rails' default for another database is a schema file of its own, which
+is not read. `Db.configure` then opens a pool per shard and role, in an
+arm per environment the file describes this way, and creates the
+schema's tables in each writable file; an environment without an arm
+raises at boot. Each pool's file comes from
+`AppDatabase.path_for_name(env, name)` in boot.rb, beside the
+`AppDatabase.path_for(env)` the server asks for the primary: the literal
+`database:` of each SQLite configuration read as above, by environment
+and String name. Rails' other spellings are not read there: a top-level
+`shared:` block, a non-String key such as `2026`, and a `:cache` key,
+which Rails names `cache`. The roles are Rails' defaults, `writing` and
+`reading`.
+
+In such an app `connected_to` and `while_preventing_writes` run as in
+Rails 8.1.4, on `ActiveRecord::Base` or the connection class, with a
+block of their own: the role and shard resolve separately through the
+enclosing blocks, the block's selection is restored when it returns,
+raises, or is left by `return` or `break`, a pool nothing defines
+raises `ActiveRecord::ConnectionNotDefined` at the first query, and a
+reading role, `while_preventing_writes` or a `replica: true`
+configuration raises `ActiveRecord::ReadOnlyError` before a write
+runs. The selection belongs to the thread, as under Rails' default
+`isolation_level`. `current_role`, `current_shard`,
+`current_preventing_writes`, `connected_to?` and `default_shard`
+answer as Rails does. Still refused there, each by name: a string or
+configured role name, computed options, a forwarded block,
+`connected_to_many`, `connecting_to`, `prohibit_shard_swapping`,
+`connection_handler`, a registration at run time, and any of these
+blocks in a view, a seed or a test helper. A connection handle
+(`connection`, `lease_connection`, `with_connection`) is routed when
+it is taken and stays on that pool, as in Rails. Refused when called,
+with `NotImplementedError`: a block that selects another database
+inside an open transaction (including a raw transaction on a leased connection),
+a raw transaction on a handle outside the active model route, a block that returns a relation,
+`connection_pool`, `raw_connection`, and `ActiveRecord::Base.transaction`
+when Base's database is not the models'. Every other target keeps one error for the app.
 
 The primary the test environment names decides the SQL dialect of the
 Ruby target's emit (`schema_sql::Dialect::for_app`). For postgresql, the
@@ -572,6 +653,58 @@ The real-blog fixture generator (`scripts/create-blog`) runs
 always exists by the time ingest runs. See
 [fixture setup](../development/testing.md#fixtures).
 
+## `db/migrate/*.rb` → `App::migrations` → `Migrations.all` → `db:migrate`
+
+Whatever the schema source, the migrations are also read one by one, as
+`rails db:migrate` runs them (`record_migration` in
+`src/ingest/schema.rs`): each keeps its version (the filename's digits)
+and the schema changes it makes, in order (`MigrationStep` in
+`src/schema.rs`). `render_migration_step`
+(`src/emit/shared/schema_sql.rs`) turns each step into the statements
+Rails' SQLite adapter issues:
+
+- `add_column`, `rename_column`, `rename_table`: `ALTER TABLE` in place;
+- `remove_column`, `change_column`, `change_column_null`,
+  `change_column_default`, foreign-key changes: SQLite's table rebuild
+  (new definition, rows copied, old table dropped, new one renamed into
+  place, indexes recreated, foreign keys checked at commit), which
+  Rails' `alter_table` performs;
+- `add_index` / `remove_index` and the indexes a reference or a rename
+  brings: `CREATE INDEX` / `DROP INDEX`;
+- `execute` with a literal `UPDATE` / `INSERT` / `DELETE`: run as written.
+
+`src/lower/migrations_to_library` lowers them to `Migrations.all`
+(`config/migrations.rb`): one array per migration, `[version, why it
+cannot run or "", statement, …]`. A migration with anything else (Ruby
+beside the verbs, a model backfill, DDL through `execute`) is a
+transpile warning, and is recorded as one that cannot run.
+
+`ActiveRecord::Migrator` (`runtime/ruby/active_record/migrator.rb`)
+keeps Rails' bookkeeping, `schema_migrations` and `ar_internal_metadata`:
+
+- `<app> db:migrate` runs each pending migration in its own transaction
+  and records its version; a failure rolls that migration back and
+  stops, exit status 1. A pending migration that cannot run stops it
+  with the reason.
+- `<app> db:prepare` loads `Schema.statements` into a database that was
+  never set up, records the versions the schema includes as applied
+  (`Migrations.schema_versions`: schema.rb's `define(version:)` and older,
+  the versions structure.sql inserts, or every migration when the schema
+  is the fold), then runs the newer ones, as Rails'
+  `assume_migrated_upto_version` and `db:prepare` do. A set-up database
+  is migrated.
+- The server, at boot, sets up a database that was never set up, as
+  before (migrations newer than the schema are left pending); on a
+  set-up one it applies nothing (Rails' server does not
+  migrate) and names the pending migrations on stderr. A database an
+  earlier build created (tables, no `schema_migrations`) keeps the old
+  behaviour: missing tables are created, nothing is recorded.
+
+The Ruby target has the same commands as `rake db:migrate` and
+`rake db:prepare`. `db/seed.sql` records the same versions, so a
+database created from it counts as set up. SQLite only, like the rest of the
+emitted DDL; `down` and rollback are not modeled.
+
 ## Test fixtures: `test/fixtures/*.yml`
 
 Not under `db/` or `config/`, but worth naming here since it rounds
@@ -607,10 +740,12 @@ methods.
 | `src/ingest/database_yml.rs` | `config/database.yml` → configurations and pragmas, at build time |
 | `src/ingest/database_ownership.rs` | `connects_to` and connection overrides → `App::model_databases`, routing refusals |
 | `src/rbs.rs` | `sig/**/*.rbs` sidecars → `App::rbs_signatures` |
-| `src/emit/shared/schema_sql.rs` | Schema → CREATE TABLE DDL statements (sibling `seed_sql.rs` renders seed rows) |
+| `src/emit/shared/schema_sql.rs` | Schema → CREATE TABLE DDL statements; `render_migration_step` (sibling `seed_sql.rs` renders seed rows and version stamps) |
 | `src/lower/routes.rs` | `RouteTable` → `Vec<FlatRoute>` |
 | `src/lower/fixtures.rs` | YAML fixtures → loader plan |
 | `src/lower/schema_to_library/` | Schema → `LibraryFunction` (`Schema.statements`) |
+| `src/lower/migrations_to_library/` | App::migrations → `LibraryFunction` (`Migrations.all`) |
+| `runtime/ruby/active_record/migrator.rb` | `db:migrate` / `db:prepare` / boot over `schema_migrations` |
 | `src/lower/routes_to_library/` | FlatRoutes → `Vec<LibraryFunction>` (RouteHelpers + the `RouteTable` dispatch surface + `direct` helpers) |
 | `src/lower/seeds_to_library/` | App::seeds → `LibraryFunction` (`Seeds.run`) |
 | `src/lower/importmap_to_library/` | Importmap → `Vec<LibraryFunction>` (`Importmap.{pins, entry}`) |

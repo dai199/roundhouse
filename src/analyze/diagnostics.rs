@@ -7,7 +7,7 @@
 use crate::App;
 use crate::ide::render_ty;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::expr::{Expr, ExprNode, LValue};
+use crate::expr::{Expr, ExprNode, LValue, Pattern};
 use crate::ty::Ty;
 use crate::ident::{ClassId, Symbol};
 use crate::det::HashMap;
@@ -71,7 +71,9 @@ fn descends_from_form_builder(app: &App, id: &crate::ident::ClassId) -> bool {
 }
 
 fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
-    fn visit(app: &App, expr: &Expr, out: &mut Vec<Diagnostic>) {
+    type Overrides = crate::det::HashMap<String, crate::det::HashSet<String>>;
+    fn visit(app: &App, overrides: &Overrides, expr: &Expr, out: &mut Vec<Diagnostic>) {
+        let overridden = |id: &crate::ident::ClassId, m: &str| overrides.get(id.0.as_str()).is_some_and(|o| o.contains(m));
         // A builder class of the app's or a gem's own (`builder: MoneyFormBuilder`): a method the lowering does not
         // expand runs on Rails' builder at request time, which the Ruby family's overlay carries and no other tree.
         if let ExprNode::Send { recv: Some(r), method, .. } = &*expr.node
@@ -80,7 +82,7 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
             && id.0.as_str() != "ActionView::Helpers::FormBuilder"
             && descends_from_form_builder(app, id)
             && method.as_str() != "object"
-            && crate::lower::classify_form_builder_method(method.as_str()).is_none()
+            && (crate::lower::classify_form_builder_method(method.as_str()).is_none() || overridden(id, method.as_str()))
         {
             out.push(Diagnostic::unsupported(
                 expr.span,
@@ -98,9 +100,9 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
         {
             let base = id.0.as_str() == "ActionView::Helpers::FormBuilder";
             let m = method.as_str();
-            if crate::lower::classify_form_builder_method(m).is_none() {
+            if crate::lower::classify_form_builder_method(m).is_none() || overridden(id, m) {
                 if !base {
-                    expr.node.for_each_child(&mut |child| visit(app, child, out));
+                    expr.node.for_each_child(&mut |child| visit(app, overrides, child, out));
                     return;
                 }
                 out.push(Diagnostic::unsupported(
@@ -131,7 +133,7 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
                 ));
             }
         }
-        expr.node.for_each_child(&mut |child| visit(app, child, out));
+        expr.node.for_each_child(&mut |child| visit(app, overrides, child, out));
     }
     /// The option of `method`'s call that Rails' `Tags::*#render`
     /// rewrites: `NumberField` (and `RangeField`) turn `in:`/`within:`
@@ -155,9 +157,148 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
             rewritten.iter().find(|o| **o == key).copied()
         })
     }
+    // A `fields_for` block's builder is the outer form's class in Rails, though the analysis types one inside another as
+    // the base: carry the class in, and report an override called on it as the outer level's is.
+    fn nested(expr: &Expr, overrides: &Overrides, scope: &[(Symbol, crate::ident::ClassId)], out: &mut Vec<Diagnostic>) {
+        // A block that binds a name again (`others.each do |child|`) hides the builder of that name inside it.
+        if let ExprNode::Lambda { params, body, .. } = &*expr.node
+            && scope.iter().any(|(n, _)| params.contains(n))
+        {
+            let inner: Vec<_> = scope.iter().filter(|(n, _)| !params.contains(n)).cloned().collect();
+            nested(body, overrides, &inner, out);
+            return;
+        }
+        let class_of = |r: &Expr| -> Option<crate::ident::ClassId> {
+            match &*r.node {
+                ExprNode::Var { name, .. } => scope.iter().rev().find(|(n, _)| n == name).map(|(_, c)| c.clone()),
+                _ => None,
+            }
+            .or_else(|| match &r.ty {
+                Some(Ty::Class { id, .. }) if overrides.contains_key(id.0.as_str()) => Some(id.clone()),
+                _ => None,
+            })
+        };
+        if let ExprNode::Send { recv: Some(r), method, block, .. } = &*expr.node
+            && let Some(class) = class_of(r)
+        {
+            let typed_as_it = matches!(&r.ty, Some(Ty::Class { id, .. }) if *id == class);
+            if !typed_as_it && !expr.span.is_synthetic() && overrides.get(class.0.as_str()).is_some_and(|o| o.contains(method.as_str())) {
+                out.push(Diagnostic::unsupported(
+                    expr.span,
+                    None,
+                    "custom form builder method",
+                    format!("`form.{}` is {}'s own method, which runs on Rails' FormBuilder at request time, carried by the Ruby family's runtime only", method.as_str(), class.0.as_str()),
+                ));
+            }
+            if method.as_str() == "fields_for"
+                && let Some(b) = block
+                && let ExprNode::Lambda { params, body, .. } = &*b.node
+                && let Some(param) = params.first()
+            {
+                let mut inner = scope.to_vec();
+                inner.push((param.clone(), class));
+                nested(body, overrides, &inner, out);
+                if let ExprNode::Send { recv, args, .. } = &*expr.node {
+                    for e in recv.iter().chain(args.iter()) {
+                        nested(e, overrides, scope, out);
+                    }
+                }
+                return;
+            }
+        }
+        expr.node.for_each_child(&mut |c| nested(c, overrides, scope, out));
+    }
+    // Rails adds the persisted child's hidden id unless the body wrote it at render; one written only under a
+    // condition is known then, and the lowering decides at compile time.
+    fn conditional_hidden_id(e: &Expr, param: &Symbol, under: bool) -> bool {
+        if let ExprNode::Send { recv: Some(r), method, args, .. } = &*e.node
+            && under
+            && method.as_str() == "hidden_field"
+            && matches!(&*r.node, ExprNode::Var { name, .. } if name == param)
+            && matches!(args.first().map(|a| &*a.node), Some(ExprNode::Lit { value: crate::expr::Literal::Sym { value } }) if value.as_str() == "id")
+        {
+            return true;
+        }
+        let branch = under || matches!(&*e.node, ExprNode::If { .. } | ExprNode::Case { .. } | ExprNode::While { .. } | ExprNode::BoolOp { .. } | ExprNode::Lambda { .. });
+        let mut found = false;
+        e.node.for_each_child(&mut |c| found |= conditional_hidden_id(c, param, branch));
+        found
+    }
+    fn nested_attributes_fields(nested: &crate::det::HashMap<(String, String), bool>, expr: &Expr, out: &mut Vec<Diagnostic>) {
+        if let ExprNode::Send { recv: Some(r), method, args, block: Some(b), .. } = &*expr.node
+            && method.as_str() == "fields_for"
+            && let Some(Ty::Class { args: tyargs, .. }) = &r.ty
+            && let [Ty::Class { id: model, .. }] = tyargs.as_slice()
+            && let Some(ExprNode::Lit { value: crate::expr::Literal::Sym { value: assoc } }) = args.first().map(|a| &*a.node)
+            && nested.contains_key(&(model.0.as_str().to_string(), assoc.as_str().to_string()))
+            && let ExprNode::Lambda { params, body, .. } = &*b.node
+            && let Some(param) = params.first()
+            && conditional_hidden_id(body, param, false)
+        {
+            out.push(Diagnostic::unsupported(
+                expr.span,
+                None,
+                "fields_for nested attributes",
+                format!("`fields_for :{}` writes the record's hidden id only under a condition: Rails adds it unless the body wrote it at render, which the lowering decides at compile time", assoc.as_str()),
+            ));
+        }
+        expr.node.for_each_child(&mut |c| nested_attributes_fields(nested, c, out));
+    }
+    // A `fields_for` builder handed to a partial: the partial calls the object, which only the Ruby family's overlay builds.
+    fn nested_builder_renders(expr: &Expr, params: &[Symbol], out: &mut Vec<Diagnostic>) {
+        if let ExprNode::Lambda { params: own, body, .. } = &*expr.node
+            && params.iter().any(|p| own.contains(p))
+        {
+            let inner: Vec<_> = params.iter().filter(|p| !own.contains(p)).cloned().collect();
+            nested_builder_renders(body, &inner, out);
+            return;
+        }
+        if let ExprNode::Send { method, block: Some(b), .. } = &*expr.node
+            && method.as_str() == "fields_for"
+            && let ExprNode::Lambda { params: own, body, .. } = &*b.node
+            && let Some(param) = own.first()
+        {
+            let mut inner = params.to_vec();
+            inner.push(param.clone());
+            nested_builder_renders(body, &inner, out);
+            if let ExprNode::Send { recv, args, .. } = &*expr.node {
+                for e in recv.iter().chain(args.iter()) {
+                    nested_builder_renders(e, params, out);
+                }
+            }
+            return;
+        }
+        if let ExprNode::Send { recv: None, method, args, .. } = &*expr.node
+            && method.as_str() == "render"
+            && !expr.span.is_synthetic()
+        {
+            fn hands(e: &Expr, params: &[Symbol]) -> bool {
+                match &*e.node {
+                    ExprNode::Var { name, .. } => params.contains(name),
+                    ExprNode::Hash { entries, .. } => entries.iter().any(|(_, v)| hands(v, params)),
+                    _ => false,
+                }
+            }
+            if args.iter().any(|a| hands(a, params)) {
+                // The Ruby family builds Rails' FormBuilder for it, which no other tree carries.
+                out.push(Diagnostic::unsupported(
+                    expr.span,
+                    None,
+                    "custom form builder method",
+                    "a `fields_for` builder handed to a partial is Rails' FormBuilder object at request time, carried by the Ruby family's runtime only".to_string(),
+                ));
+            }
+        }
+        expr.node.for_each_child(&mut |c| nested_builder_renders(c, params, out));
+    }
     let mut out = Vec::new();
+    let overrides = crate::lower::view::form_builder_overrides(app);
+    let nested_attributes = crate::lower::view::nested_attribute_associations(app);
     for view in &app.views {
-        visit(app, &view.body, &mut out);
+        visit(app, &overrides, &view.body, &mut out);
+        nested(&view.body, &overrides, &[], &mut out);
+        nested_builder_renders(&view.body, &[], &mut out);
+        nested_attributes_fields(&nested_attributes, &view.body, &mut out);
     }
     out
 }
@@ -253,6 +394,42 @@ pub(crate) fn datetime_local_time_reads(app: &App) -> Vec<crate::span::Span> {
 /// reading (or passed) its dir-convention record local, would see the
 /// body there. Those are refused, as is any other block-form render
 /// (`render partial: "x", locals: … do` raises in Rails).
+/// A view's `render partial: <computed>` (maybe's `render partial: permitted_import_configuration_path(@import)`): the
+/// lowering dispatches a runtime name only over the pool a controller assigns an ivar, so this one was emitted as a bare
+/// `render(…)` in the view's module, which has no such method, and the page raised.
+fn unmodeled_computed_partial_renders(app: &App) -> Vec<Diagnostic> {
+    use crate::lower::view::classify_render_partial;
+    fn computed(args: &[Expr]) -> bool {
+        let Some(ExprNode::Hash { entries, .. }) = args.first().map(|a| &*a.node) else { return false };
+        entries.iter().any(|(k, v)| {
+            matches!(&*k.node, ExprNode::Lit { value: crate::expr::Literal::Sym { value } } if value.as_str() == "partial")
+                && !matches!(&*v.node, ExprNode::Lit { .. } | ExprNode::Var { .. } | ExprNode::Ivar { .. })
+        })
+    }
+    fn visit(e: &Expr, unreachable: bool, out: &mut Vec<Diagnostic>) {
+        if let ExprNode::Send { recv: None, method, args, block: None, .. } = &*e.node
+            && method.as_str() == "render"
+            && !e.span.is_synthetic()
+            && computed(args)
+            && classify_render_partial(None, method.as_str(), args, None, &|_| true, &|_| true).is_none()
+        {
+            let why = "the partial's name is computed when the page renders, and the lowering dispatches a runtime name only over the partials a controller assigns an ivar";
+            let mut d = Diagnostic::unsupported(e.span, None, "render of a computed partial", why);
+            // A template no request reaches keeps it as a warning, as the other render reports do.
+            if unreachable {
+                d.severity = crate::diagnostic::Severity::Warning;
+            }
+            out.push(d);
+        }
+        e.node.for_each_child(&mut |c| visit(c, unreachable, out));
+    }
+    let mut out = Vec::new();
+    for view in &app.views {
+        visit(&view.body, app.unreachable_views.contains(&view.name), &mut out);
+    }
+    out
+}
+
 /// A view's `render` of an object (`render(Widget.new)`) that is not known to render itself: Rails asks the object to
 /// (`render_in(view_context)`), which only `lower::renderable` models, for an object typed as answering it. Left alone it was emitted as a bare `render(…)` in the
 /// view's module, which has no such method, so it raised when the page rendered.
@@ -283,13 +460,54 @@ fn unmodeled_block_renders(app: &App) -> Vec<Diagnostic> {
     use crate::lower::view::{classify_render_partial, RenderPartial};
     // Bare `yield`s, and whether any sits inside a loop: a `while`, or the
     // block of a method that runs it per element. A block run once
-    // (`form_with … do |form|`, `content_tag … do`) yields once.
+    // (`form_with … do |form|`, `content_tag … do`) yields once, and a
+    // `case` runs one arm (a partial's locale templates, merged into a
+    // `case I18n.locale`), so it yields as often as each arm does when
+    // they all agree.
     fn yields(e: &Expr, nested: bool, count: &mut usize, in_block: &mut bool) {
+        fn pattern_yields(p: &Pattern, nested: bool, count: &mut usize, in_block: &mut bool) {
+            match p {
+                Pattern::Expr { expr } => yields(expr, nested, count, in_block),
+                Pattern::Array { elems, .. } => elems.iter().for_each(|p| pattern_yields(p, nested, count, in_block)),
+                Pattern::Record { fields, .. } => fields.iter().for_each(|(_, p)| pattern_yields(p, nested, count, in_block)),
+                Pattern::Wildcard | Pattern::Bind { .. } | Pattern::Lit { .. } => {}
+            }
+        }
         if let ExprNode::Yield { args } = &*e.node
             && args.is_empty()
         {
             *count += 1;
             *in_block |= nested;
+        }
+        if let ExprNode::Case { scrutinee, arms } = &*e.node {
+            yields(scrutinee, nested, count, in_block);
+            let mut conditions = 0;
+            for arm in arms {
+                pattern_yields(&arm.pattern, nested, &mut conditions, in_block);
+                if let Some(guard) = &arm.guard {
+                    yields(guard, nested, &mut conditions, in_block);
+                }
+            }
+            let mut bodies: Vec<usize> = arms
+                .iter()
+                .map(|arm| {
+                    let mut n = 0;
+                    yields(&arm.body, nested, &mut n, in_block);
+                    n
+                })
+                .collect();
+            // No `else`: a value no arm matches runs none.
+            if !arms.iter().any(|arm| matches!(arm.pattern, Pattern::Wildcard)) {
+                bodies.push(0);
+            }
+            // Arms that disagree (a locale's template that does not yield
+            // beside one that does) would run the captured block where Rails
+            // doesn't, and so would a yield in a `when` condition, which runs
+            // only until an arm matches: counted as more than once, which is
+            // refused.
+            let agree = bodies.iter().all(|n| *n == bodies[0]);
+            *count += if conditions == 0 && agree { bodies[0] } else { 2 };
+            return;
         }
         let iterates = match &*e.node {
             ExprNode::While { .. } => true,
@@ -1030,6 +1248,7 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
     out.extend(super::alba::diagnose(app));
     out.extend(unmodeled_block_renders(app));
     out.extend(unmodeled_object_renders(app));
+    out.extend(unmodeled_computed_partial_renders(app));
     out.extend(crate::gems::extension_gem_refusals(app, None));
     // graphql-ruby object types: their bodies, and each `null: false`
     // field's resolved value.
@@ -1099,6 +1318,7 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
                 message: format!("no known method `{}` on {}", method.as_str(), render_ty(recv_ty)),
             });
         }
+        regexp_call_refusal(expr, out);
         expr.node.for_each_child(&mut |child| collect_constants(child, out));
     }
     // Declaration DSL arguments are handled by the class-body ledger;
@@ -1155,6 +1375,14 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
     }));
     out.extend(overridden_synthesized_accessors(app));
     out.extend(runtime_defined_surfaces(app));
+    // Model class-body statements no pass lowers: their effect would be
+    // dropped from the output, so each is an error, not an emit warning.
+    let mut reported: crate::det::HashSet<crate::span::Span> =
+        out.iter().filter(|d| d.severity == crate::diagnostic::Severity::Error).map(|d| d.span).collect();
+    // Not by a synthetic span: unrelated calls share it.
+    out.extend(
+        crate::lower::model_to_library::unclaimed::diagnostics(app).into_iter().filter(|d| d.span.is_synthetic() || reported.insert(d.span)),
+    );
     // A filter's return value is Rails' to discard (`around_action
     // :switch_locale` → `I18n.with_locale(locale, &action)`): nothing
     // escapes from its tail, so an `untyped` there is not a gradual
@@ -1199,10 +1427,29 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
         None => out.extend(diagnose_helper_modules(app)),
     }
     out.extend(app.unknown_association_targets.iter().cloned());
+    // A pagy before 43's initializer settings pagy9.rb does not carry: the emitted app would paginate without them.
+    if let Some(major) = crate::ingest::pagy_locked_major(app).filter(|m| *m < 9)
+        && let Some(lock) = app.gem_lock.as_ref()
+    {
+        let version = lock.version_of("pagy").unwrap_or_default();
+        out.push(Diagnostic::unsupported(
+            crate::span::Span::synthetic(),
+            None,
+            "pagy",
+            format!("pagy {version} (major {major}) is not modeled: only 9 (runtime pagy9.rb) and 43 (pagy.rb) are"),
+        ));
+    }
+    if app.gem_lock.as_ref().is_some_and(|lock| lock.has("pagy")) && crate::ingest::pagy_locked_before_43(app) {
+        for (span, what) in &app.pagy.unmodeled {
+            out.push(Diagnostic::unsupported(*span, None, "pagy", format!("{what} is not modeled; the emitted app paginates without it")));
+        }
+    }
     out.extend(app.gem_middleware_refusals.iter().cloned());
     out.extend(app.included_hoist_conflicts.iter().cloned());
     out.extend(app.superclass_refusals.iter().cloned());
+    out.extend(app.current_attribute_refusals.iter().cloned());
     out.extend(app.gem_route_gaps.iter().cloned());
+    out.extend(app.sitemap_gaps.iter().cloned());
     // after_initialize bodies are the app's own code run at boot
     // (`ingest::after_initialize`): checked like a model method, not under
     // the library policy, so a call with no runtime behind it is an error.
@@ -1360,7 +1607,7 @@ pub fn diagnose_with_coverage(app: &App) -> (Vec<Diagnostic>, PreloadCoverage) {
             .views
             .iter()
             .filter(|v| app.unreachable_views.contains(&v.name))
-            .map(|v| v.body.span.file)
+            .flat_map(|v| std::iter::once(v.body.span.file).chain(v.variant_files()))
             .collect();
         for d in &mut out {
             if d.severity == crate::diagnostic::Severity::Error && files.contains(&d.span.file) {
@@ -1455,6 +1702,38 @@ pub fn diagnose_helper_modules(app: &App) -> Vec<Diagnostic> {
     helper_out
 }
 
+/// A `<stem>_url` call that names no `protocol:` of its own, for a route whose `protocol:` would pick it
+/// (`root to: …, protocol: …`): the emitted helper builds the request's protocol instead. A call naming its own
+/// protocol, and every `_path`, take nothing from the option. Run at ingest (`ingest::app`), before the lowering
+/// rewrites a `_url(host:)` call into a string.
+pub(crate) fn route_protocol_urls(app: &App) -> Vec<Diagnostic> {
+    if app.routes.url_protocols.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    crate::lower::for_each_emit_body_ref(app, &mut |body| {
+        fn visit(e: &Expr, protocols: &[(String, crate::span::Span)], out: &mut Vec<Diagnostic>) {
+            if let ExprNode::Send { recv, method, args, .. } = &*e.node
+                && recv.as_ref().is_none_or(crate::lower::controller_to_library::rewrites::is_rails_url_helpers_chain)
+                && let Some((stem, _)) = protocols.iter().find(|(stem, _)| method.as_str().strip_suffix("_url") == Some(stem.as_str()))
+                && !args.iter().any(|a| matches!(&*a.node, ExprNode::Hash { entries, .. }
+                    if entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: crate::expr::Literal::Sym { value } } if value.as_str() == "protocol"))))
+                && !e.span.is_synthetic()
+            {
+                out.push(Diagnostic::unsupported(
+                    e.span,
+                    None,
+                    "route protocol",
+                    format!("`{}` takes its protocol from the `{stem}` route's `protocol:`, which is not modeled; pass `protocol:` here", method.as_str()),
+                ));
+            }
+            e.node.for_each_child(&mut |c| visit(c, protocols, out));
+        }
+        visit(body, &app.routes.url_protocols, &mut out);
+    });
+    out
+}
+
 /// A call in an `after_initialize` body that nothing checks: its receiver
 /// is the gradual escape or untyped, or an implicit-self call is
 /// unresolved. In a model method such a call is a warning; a carried
@@ -1465,23 +1744,29 @@ fn unchecked_callback_calls(expr: &Expr, out: &mut Vec<Diagnostic>) {
     fn unchecked(expr: &Expr) -> bool {
         match &*expr.node {
             ExprNode::Send { recv: Some(r), .. } => {
-                matches!(r.ty, Some(Ty::Untyped)) || is_unknown_ty(r.ty.as_ref())
+                matches!(r.ty, Some(Ty::Untyped)) || is_unknown_ty(r.ty.as_ref()) || open_framework_miss(r, expr)
             }
             ExprNode::Send { recv: None, .. } => is_unknown_ty(expr.ty.as_ref()),
             _ => false,
         }
     }
+    // Typed on the receiver, yet unchecked: the open class answers a name it does not model untyped, and nothing runs it.
+    fn open_framework_miss(recv: &Expr, call: &Expr) -> bool {
+        matches!(&recv.ty, Some(Ty::Class { id, .. }) if crate::analyze::registry::stdlib::OPEN_FRAMEWORK_RECEIVERS.contains(&id.0.as_str()))
+            && matches!(call.ty, Some(Ty::Untyped))
+    }
     if let ExprNode::Send { recv, method, .. } = &*expr.node {
         let link_of_reported_chain = recv.as_ref().is_some_and(|r| unchecked(r));
         if unchecked(expr) && !link_of_reported_chain && expr.diagnostic().is_none() && !expr.span.is_synthetic() {
+            let why = match recv.as_ref().map(|r| (r, &r.ty)) {
+                Some((r, Some(Ty::Class { id, .. }))) if open_framework_miss(r, expr) => format!("`{}` does not model it", id.0.as_str()),
+                _ => "it has no typed receiver".to_string(),
+            };
             out.push(Diagnostic::unsupported(
                 expr.span,
                 None,
                 "after_initialize callback call",
-                format!(
-                    "`{}` has no typed receiver, so nothing checks that the emitted program answers it at boot",
-                    method.as_str()
-                ),
+                format!("`{}`: {why}, so nothing checks that the emitted program answers it at boot", method.as_str()),
             ));
         }
     }
@@ -1693,6 +1978,17 @@ fn unresolved_name(expr: &Expr) -> Option<crate::ident::Symbol> {
     }
 }
 
+fn regexp_call_refusal(expr: &Expr, out: &mut Vec<Diagnostic>) {
+    if let Some(name) = crate::lower::string_core_ext::regexp_call_on_ruby_family_only(expr) {
+        out.push(Diagnostic::unsupported(
+            expr.span,
+            Some(Symbol::from("strict targets")),
+            format!("String#{name} with a Regexp"),
+            "the Regexp form runs on the Ruby family's and Spinel's runtime only".to_string(),
+        ));
+    }
+}
+
 fn diagnose_expr(expr: &Expr, out: &mut Vec<Diagnostic>) {
     diagnose_expr_in(expr, out, true)
 }
@@ -1704,6 +2000,20 @@ fn diagnose_expr(expr: &Expr, out: &mut Vec<Diagnostic>) {
 /// same `I18n.with_locale` twice (the call, then the body `Seq` that
 /// takes its tail's type) and once more for nothing. Every other
 /// diagnostic is position-independent and reported regardless.
+fn core_value_lacks(ty: &Ty, method: &str) -> bool {
+    let class = match ty {
+        Ty::Str => "String",
+        Ty::Int => "Integer",
+        Ty::Float => "Float",
+        Ty::Sym => "Symbol",
+        Ty::Array { .. } => "Array",
+        Ty::Hash { .. } => "Hash",
+        _ => return false,
+    };
+    !crate::lower::core_method_names::defined_by_every_object(method)
+        && !crate::lower::core_method_names::core_value_definers(method).contains(&class)
+}
+
 fn diagnose_expr_in(expr: &Expr, out: &mut Vec<Diagnostic>, value_used: bool) {
     // Diagnostic annotations set by the body-typer during analyze.
     // These are the IR-carried path: detection happens once at the
@@ -1785,7 +2095,10 @@ fn diagnose_expr_in(expr: &Expr, out: &mut Vec<Diagnostic>, value_used: bool) {
             let severity = match kind {
                 // Not an error where some operand arm takes it: Ruby raises for the others, which the ruby family runs as written and a strict target reports or checks (`lower::nil_operand`)
                 DiagnosticKind::IncompatibleBinop { op, lhs_ty, rhs_ty }
-                    if crate::analyze::body::some_operands_take_it(op.as_str(), lhs_ty, rhs_ty) =>
+                    if crate::analyze::body::some_operands_take_it(op.as_str(), lhs_ty, rhs_ty)
+                        // Not with a nil operand, which the receiver's own operator does not take either.
+                        || (matches!(&*expr.node, ExprNode::Send { recv: Some(r), .. } if r.decisions & crate::expr::NILABLE_OPERATOR_RECEIVER != 0)
+                            && !matches!(rhs_ty, Ty::Nil)) =>
                 {
                     crate::diagnostic::Severity::Warning
                 }
@@ -1857,13 +2170,21 @@ fn diagnose_expr_in(expr: &Expr, out: &mut Vec<Diagnostic>, value_used: bool) {
             }
         }
         ExprNode::Send { recv: Some(r), method, .. } => {
+            regexp_call_refusal(expr, out);
             // A resolved content-type writer can answer an unresolved RHS.
             // Its result warning is already carried by the typer; it is not
             // evidence that the receiver lacks the writer.
             let unresolved_assignment = method.as_str() == "content_type="
                 && matches!(expr.diagnostic(), Some(DiagnosticKind::UnresolvedType { expr_kind, .. })
                     if expr_kind.as_str() == "assignment result");
-            if !is_unknown_ty(r.ty.as_ref()) && is_unknown_ty(expr.ty.as_ref()) && !unresolved_assignment {
+            // Not every untyped send: one a lowering built after analysis carries no type at all (`None`), and reading that
+            // as a failed dispatch reported `String#to_s` at emit, never at check; only a core value missing the method is.
+            let failed = match &expr.ty {
+                Some(Ty::Var { .. }) => true,
+                None => r.ty.as_ref().is_some_and(|t| core_value_lacks(t, method.as_str())),
+                _ => false,
+            };
+            if !is_unknown_ty(r.ty.as_ref()) && failed && !unresolved_assignment {
                 let recv_ty = r.ty.clone().unwrap_or_else(|| Ty::Var { var: crate::ident::TyVar(0) });
                 let kind = DiagnosticKind::SendDispatchFailed {
                     method: method.clone(),
@@ -2108,7 +2429,9 @@ fn diagnose_expr_in(expr: &Expr, out: &mut Vec<Diagnostic>, value_used: bool) {
 fn unsettled_conditional_writes(app: &App) -> Vec<Diagnostic> {
     fn writes<'a>(conditional: &'a crate::dialect::ConditionalDefinitions, out: &mut Vec<&'a Expr>) {
         for arm in &conditional.arms {
-            out.extend(arm.statements.iter());
+            // Not a branch's `include` / `require` / visibility marker: the emitted conditional writes those in it.
+            out.extend(arm.statements.iter().filter(|st| !matches!(&*st.node,
+                ExprNode::Send { recv: None, method, .. } if matches!(method.as_str(), "include" | "require" | "private" | "public" | "protected"))));
             for nested in &arm.nested {
                 writes(nested, out);
             }

@@ -39,8 +39,8 @@
 # `bind_text` is unblocked at the FFI layer (spinel #576 +
 # matz/spinel#686 doc fix).
 #
-# Module-level state is `@slots`: one DbSlot per database (one today),
-# each holding `pools`,
+# Module-level state is `@slots`: one DbSlot per database and role the
+# app reaches (one, for an app on one database), each holding `pools`,
 # N independent DbPool shards of M opaque
 # dbh ptrs each (see `configure` for why it is sharded rather than one
 # opaque dbh ptrs). `Db.current_conn` reads Thread.current[:db_conn] when
@@ -97,6 +97,10 @@ module SQL
   ffi_func :sqlite3_exec,              [:ptr, :str, :ptr, :ptr, :ptr],        :int
   ffi_func :sqlite3_prepare_v2,        [:ptr, :str, :int, :ptr, :ptr],        :int
   ffi_func :sqlite3_step,              [:ptr],                                :int
+  ffi_func :sqlite3_stmt_readonly,     [:ptr],                                :int
+  # A stmt's SQL text: `qc_note_write` reads it only for a read-only stmt with
+  # no columns (transaction control), to tell a ROLLBACK apart.
+  ffi_func :sqlite3_sql,               [:ptr],                                :str
   ffi_func :sqlite3_finalize,          [:ptr],                                :int
   # Prepared-statement reuse (roundhouse#12, Path A.1). `reset` rewinds a
   # stepped stmt so it can be re-stepped; `clear_bindings` drops any bound
@@ -117,6 +121,7 @@ module SQL
   # coercion for the -1 destructor is the spinel primitive validated in
   # spinel's test/ffi_ptr_int_literal.rb.
   ffi_func :sqlite3_bind_int64,        [:ptr, :int, :long],                   :int
+  ffi_func :sqlite3_bind_double,       [:ptr, :int, :double],                 :int
   ffi_func :sqlite3_bind_null,         [:ptr, :int],                          :int
   ffi_func :sqlite3_bind_text,         [:ptr, :int, :str, :int, :ptr],        :int
   ffi_func :sqlite3_bind_blob,         [:ptr, :int, :str, :int, :ptr],        :int
@@ -153,6 +158,12 @@ module SQL
   # timeout per connection, and 64-bit integer columns.
   ffi_func :sqlite3_busy_timeout,      [:ptr, :int],                          :int
   ffi_func :sqlite3_column_int64,      [:ptr, :int],                          :long
+  # `execute_batch` splits its SQL where `sqlite3_complete` says a
+  # statement ends, and binds only a statement with as many `?`s as values.
+  ffi_func :sqlite3_complete,          [:str],                                :int
+  ffi_func :sqlite3_bind_parameter_count, [:ptr],                             :int
+  # A Hash of bind values binds each value to its `:name`.
+  ffi_func :sqlite3_bind_parameter_index, [:ptr, :str],                       :int
 
   # Out-params — sqlite3_open writes the db handle here, prepare_v2
   # writes the stmt handle. 8 bytes is enough for a 64-bit pointer.
@@ -384,6 +395,25 @@ class QcEntry
     v = @texts[row * @ncols + i]
     v.nil? ? "" : v
   end
+
+  # The first `rows` rows of `other` (same SQL), cell for cell: rows a
+  # replay has already read keep the values it read (#2441).
+  def copy_rows(other, rows)
+    r = 0
+    while r < rows
+      i = 0
+      while i < @ncols
+        @kinds.push(other.cell_kind(r, i))
+        @ints.push(other.cell_int(r, i))
+        @floats.push(other.cell_float(r, i))
+        @texts.push(other.cell_text(r, i))
+        i += 1
+      end
+      @nrows += 1
+      r += 1
+    end
+    nil
+  end
 end
 
 # A replay in progress: which entry, which row the cursor sits on (-1
@@ -396,6 +426,25 @@ class QcCursor
     @pos = -1
     @promoted = false
     @real_ptr = nil
+    @live_ptr = nil
+    @stale = false
+  end
+
+  # A write ran on the connection after `qc_end` left `live_ptr` open:
+  # what that stmt reads next is undefined (#2441).
+  def stale
+    @stale
+  end
+
+  def mark_stale
+    @stale = true
+    nil
+  end
+
+  # The real stmt `qc_end` left positioned just past the rows it read
+  # for this replay, when the result ran past its bound (#2441).
+  def live_ptr
+    @live_ptr
   end
 
   def preparable
@@ -426,6 +475,15 @@ class QcCursor
   def promote_to(ptr)
     @promoted = true
     @real_ptr = ptr
+    nil
+  end
+
+  # The rows read when the cache ended, in place of the partial capture,
+  # and the stmt that goes on past them (nil at eof); the position stays
+  # where the consumer is (#2441).
+  def complete_with(entry, live)
+    @entry = entry
+    @live_ptr = live
     nil
   end
 end
@@ -677,6 +735,10 @@ class DbConn
       i += 1
     end
     @open.clear
+    # The lease is over: a replay its request never finalized (it raised
+    # first) is dropped here, since the cache toggles keep in-flight
+    # cursors (#2441).
+    @qc_cursors = []
     if rc != SQL::OK
       discard_closed
       raise "Db.release failed (" + rc.to_s + "): " + SQL.sqlite3_errmsg(@dbh)
@@ -757,28 +819,190 @@ class DbConn
     @qc_on
   end
 
+  # Neither end of the cache drops `@qc_cursors`: a replay already being
+  # stepped keeps its rows until it is finalized (`qc_finalize` pops it),
+  # as a Rails read already being iterated does across `uncached`, which
+  # ends the cache for its block and starts it again after (#2441). The
+  # lease's `release_all` drops any its request abandoned.
   def qc_begin
     @qc_on = true
     @qc_by_sql = {}
     @qc_recording = {}
-    @qc_cursors = []
     nil
   end
 
   def qc_end
+    begin
+      qc_complete_partial_replays
+    ensure
+      # A completion that raised (its table dropped, say) still turns the
+      # cache off; that replay promotes as before if stepped on.
+      qc_close
+    end
+  end
+
+  # The cache off at a lease end: nothing there steps on, and
+  # `release_all` drops the cursors next.
+  def qc_close
     @qc_on = false
     @qc_by_sql = {}
     @qc_recording = {}
-    @qc_cursors = []
+    nil
+  end
+
+  # Rows `qc_end` reads ahead for one partial replay. Past them the replay
+  # goes on from the stmt itself, so a large result is not copied.
+  QC_COMPLETE_ROWS = 256
+
+  # A replay that has not yet passed its partial capture would re-run its
+  # SQL when it does, after whatever a write or a cache-off block changes,
+  # and skip rows by count. Rails' read already holds its rows, so each
+  # such replay runs its SQL now, before that write or block (`qc_clear`,
+  # `qc_note_write`, `qc_end`): it keeps up to
+  # QC_COMPLETE_ROWS rows, and past them the stmt stays open where it
+  # is, to be stepped on as any live read is.
+  def qc_complete_partial_replays
+    i = 0
+    while i < @qc_cursors.length
+      c = @qc_cursors[i]
+      if !c.nil? && !c.promoted && c.live_ptr.nil? && !c.qc_entry.eof
+        sql = c.qc_entry.qc_sql
+        ptr = c.preparable ? prepare_cached(sql) : prepare_uncached(sql)
+        live = nil
+        begin
+          prefix = c.qc_entry
+          rows = qc_entry_for(ptr, sql)
+          # The captured rows stay as captured; the run supplies only
+          # what follows them.
+          rows.copy_rows(prefix, prefix.nrows)
+          more = true
+          skipped = 0
+          while more && skipped < prefix.nrows
+            more = step_checked(ptr)
+            skipped += 1
+          end
+          more = step_checked(ptr) if more
+          while more && rows.nrows < QC_COMPLETE_ROWS
+            rows.record_row(ptr)
+            more = step_checked(ptr)
+          end
+          if more
+            live = ptr
+          else
+            rows.mark_eof
+          end
+        ensure
+          release(ptr) if live.nil?
+        end
+        c.complete_with(rows, live)
+      end
+      i += 1
+    end
     nil
   end
 
   # A write: Rails empties the whole cache. In-flight captures are
   # abandoned too, so a SELECT that began before the write cannot
-  # install pre-write rows after it.
+  # install pre-write rows after it. A replay that has not passed its
+  # partial capture reads the rest of its rows first: Rails' read holds
+  # them already, and a re-run after the write would skip rows by count
+  # (#2475).
   def qc_clear
+    qc_complete_partial_replays if !@qc_cursors.empty?
+    qc_forget_after_write
+  end
+
+  # A ROLLBACK runs even when a partial replay's completion fails: the
+  # transaction must end. The replays that could not read their rows
+  # refuse to re-run instead (they would skip rows by count).
+  def qc_clear_rollback
+    begin
+      qc_complete_partial_replays if !@qc_cursors.empty?
+    rescue StandardError
+      qc_mark_partial_stale
+    end
+    qc_forget_after_write
+  end
+
+  def qc_mark_partial_stale
+    i = 0
+    while i < @qc_cursors.length
+      c = @qc_cursors[i]
+      c.mark_stale if !c.nil? && !c.promoted && c.live_ptr.nil? && !c.qc_entry.eof
+      i += 1
+    end
+    nil
+  end
+
+  def qc_forget_after_write
     @qc_by_sql = {}
     @qc_recording = {}
+    # A replay going on from a stmt `qc_end` left open cannot keep its
+    # unread rows across this write (SQLite leaves an open SELECT's view
+    # of the same connection's later writes undefined); it raises when it
+    # next needs that stmt instead of answering rows that may be wrong.
+    qc_mark_open_stale
+    nil
+  end
+
+  # Replays reading from an open stmt that a write now crosses: one
+  # `qc_end` left open, or one already promoted while the cache is off
+  # (the `uncached` block main raised in). With the cache on, a promoted
+  # replay reads on as any live stmt does.
+  def qc_mark_open_stale
+    i = 0
+    while i < @qc_cursors.length
+      c = @qc_cursors[i]
+      c.mark_stale if !c.nil? && (!c.live_ptr.nil? || (c.promoted && !@qc_on))
+      i += 1
+    end
+    nil
+  end
+
+  # A write that reaches a stmt without `Db.write` (and so `qc_clear`),
+  # such as DML `SqliteAdapter.each_row` prepares: SQLite says whether
+  # the stmt writes, whatever its text looks like.
+  #
+  # SQLite counts a ROLLBACK read-only, but it restores rows a partial
+  # replay would re-run against: it completes the replays first too, and
+  # runs even when a completion fails (`qc_clear_rollback`).
+  def qc_note_write(ptr)
+    if SQL.sqlite3_stmt_readonly(ptr) != 0
+      return nil if SQL.sqlite3_column_count(ptr) > 0
+      return nil if !qc_skip_sql_trivia(SQL.sqlite3_sql(ptr)).upcase.start_with?("ROLLBACK")
+      begin
+        qc_complete_partial_replays
+      rescue StandardError
+        qc_mark_partial_stale
+      end
+      qc_mark_open_stale
+      return nil
+    end
+    qc_complete_partial_replays
+    qc_mark_open_stale
+  end
+
+  # `sql` past its leading whitespace and block/line comments: the text
+  # `sqlite3_sql` returns is the statement as written.
+  def qc_skip_sql_trivia(sql)
+    t = sql.strip
+    while true
+      if t.start_with?("/*")
+        i = t.index("*/")
+        return "" if i.nil?
+        t = t[i + 2, t.length].strip
+      elsif t.start_with?("--")
+        i = t.index("\n")
+        return "" if i.nil?
+        t = t[i + 1, t.length].strip
+      else
+        return t
+      end
+    end
+  end
+
+  def qc_refuse_stale(c)
+    raise "a cached read stepping a live statement crossed a write; its remaining rows are no longer defined (see roundhouse #2441)" if c.stale
     nil
   end
 
@@ -806,6 +1030,10 @@ class DbConn
   def qc_record(sql, ptr)
     return nil if !@qc_on || sql.include?("?")
     return nil if !@qc_recording[ptr].nil?
+    # A write (`UPDATE ... RETURNING`) is never replayed or run again by a
+    # promotion: Rails does not cache it, and SQLite writes at the first
+    # step whatever the reader does after.
+    return nil if SQL.sqlite3_stmt_readonly(ptr) == 0
     ncols = SQL.sqlite3_column_count(ptr)
     names = []
     i = 0
@@ -898,6 +1126,7 @@ class DbConn
   end
 
   def step_checked(ptr)
+    qc_note_write(ptr) if !@qc_cursors.empty?
     rc = SQL.sqlite3_step(ptr)
     return true if rc == SQL::ROW
     return false if rc == SQL::DONE
@@ -925,15 +1154,26 @@ class DbConn
 
   def qc_step?(handle)
     c = qc_cursor(handle)
-    return step_checked(c.real_ptr) if c.promoted
+    if c.promoted
+      qc_refuse_stale(c)
+      return step_checked(c.real_ptr)
+    end
     e = c.qc_entry
     if c.row_pos + 1 < e.nrows
       c.advance_row
       return true
     end
     return false if e.eof
+    if !c.live_ptr.nil?
+      # `qc_end` read ahead and left the stmt on the row after them.
+      qc_refuse_stale(c)
+      c.promote_to(c.live_ptr)
+      c.advance_row
+      return true
+    end
     # The first consumer stopped before the end and this one wants more:
     # re-run the real statement and fast-forward past what was replayed.
+    qc_refuse_stale(c)
     ptr = c.preparable ? prepare_cached(e.qc_sql) : prepare_uncached(e.qc_sql)
     c.promote_to(ptr)
     n = 0
@@ -959,6 +1199,8 @@ class DbConn
     return nil if c.nil?
     if c.promoted
       release(c.real_ptr)
+    elsif !c.live_ptr.nil?
+      release(c.live_ptr)
     end
     @qc_cursors[handle - 1] = nil
     @qc_cursors.pop while !@qc_cursors.empty? && @qc_cursors.last.nil?
@@ -1199,13 +1441,22 @@ class DbPool
   # Pop a free connection index (LIFO), parking this green thread while
   # the pool is empty: `release` signals. (The lease used to spin on a
   # scheduler pause; a condition variable is the shape for threads.)
-  def lease
-    idx = 0
+  # With a `timeout`, -1 when none came free within it.
+  def lease(timeout = 0.0)
+    idx = -1
     @lock.synchronize do
-      while @free.length == 0
-        @cv.wait(@lock)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+      expired = false
+      while @free.length == 0 && !expired
+        if timeout <= 0.0
+          @cv.wait(@lock)
+        elsif deadline > Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          @cv.wait(@lock, deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC))
+        else
+          expired = true
+        end
       end
-      idx = @free.delete_at(@free.length - 1)
+      idx = @free.delete_at(@free.length - 1) if !expired
     end
     idx
   end
@@ -1294,19 +1545,43 @@ class DbPermit
   end
 end
 
-# One pool slot: the connections of one database, with their statement
-# caches and leases, and the write permit of its file. There is one
-# today; the state is here and not on Db so a second database can have
-# its own.
+# One pool slot: Rails' ConnectionPool for one shard and role. Two roles
+# on one file are two slots that share the file's write permit.
+# `replica` (`replica: true`) refuses writes whatever the scope says.
 class DbSlot
-  attr_reader :path, :pools, :permit
+  attr_reader :path, :pools, :permit, :replica
   attr_accessor :closed
 
-  def initialize(path, pools, permit)
+  def initialize(path, pools, permit, replica)
     @path = path
     @pools = pools
     @permit = permit
+    @replica = replica
     @closed = false
+  end
+end
+
+# One `connected_to` block running on a thread. A nil role or shard
+# inherits; `global` is a block on ActiveRecord::Base itself; `slot` is
+# -1 when no pool is defined for it; `held` is the lease it set aside.
+# A parked frame holds a handle's lease without selecting its slot for models.
+class DbScope
+  attr_reader :global, :role, :shard, :prevent
+  attr_accessor :slot, :held, :from, :lease, :parked, :connection, :home, :pool
+
+  def initialize(global, role, shard, prevent)
+    @global = global
+    @role = role
+    @shard = shard
+    @prevent = prevent
+    @slot = 0
+    @held = nil
+    @from = 0
+    @lease = -1
+    @parked = false
+    @connection = nil
+    @home = nil
+    @pool = nil
   end
 end
 
@@ -1328,7 +1603,8 @@ module Db
   # pool object (DbPool, below) keeps its connections in an INSTANCE-ivar
   # array, which spinel types as a concrete DbConn PtrArray (same shape as
   # DbConn#@entries) — preserving the object tag.
-  # Slot 0 is the database `configure` opened.
+  # Slot 0 is the database `configure` opened (Rails' primary); `route`
+  # adds one per shard and role.
   @slots = nil
   # Query-log capture (issue #27). `nil` ⇒ not capturing; an Array ⇒
   # accumulate the SQL each prepare/exec issues. Kept in parity with the
@@ -1347,7 +1623,9 @@ module Db
   # the pools it was started for, and must queue with the writers of a
   # later `configure` on the same file.
   @permits = {}
-  @checkpoint_wanted = false
+  # Rails' `checkout_timeout`, for a thread that holds a lease and selects
+  # another pool: two that each hold what the other waits for raise.
+  @checkout_timeout = 5.0
   @db_path = ""
   CHECKPOINT_INTERVAL = 0.25
   CHECKPOINT_RESTART_FRAMES = 8192 # ~32 MB of 4 KB pages
@@ -1391,9 +1669,16 @@ module Db
     # as given.
     key = File.expand_path(path)
     @permits[key] = DbPermit.new if !@permits.key?(key)
-    @slots = [DbSlot.new(path, open_pools(path, n), @permits[key])]
+    @slots = [DbSlot.new(path, open_pools(path, n), @permits[key], false)]
+    @route_shards = [:default]
+    @route_roles = [:writing]
+    @route_slots = [0]
+    @default_shard = :default
+    @routed = false
     @assign_lock = Mutex.new
     @next_pool = 0
+    # >>> generated: database-routes
+    # <<< generated: database-routes
   end
 
   def self.open_pools(path, n)
@@ -1411,9 +1696,331 @@ module Db
     pools
   end
 
-  # The slot this thread's statements run on.
+  def self.mkdir_parent(path)
+    begin
+      Dir.mkdir(path)
+    rescue Errno::EEXIST
+      raise unless Dir.exist?(path)
+    end
+    nil
+  end
+
+  # Register the pool of one shard and role: Rails' `connects_to`,
+  # resolved at build time. An empty `path` is the primary, slot 0.
+  # `schema` creates the tables, only for a writable configuration that
+  # names the app's schema file.
+  def self.route(shard, role, path, replica, schema, n)
+    index = 0
+    if path != ""
+      if schema && !replica
+        directory = File.dirname(path)
+        parent = directory.start_with?("/") ? "/" : ""
+        directory.split("/").each do |part|
+          if !part.empty?
+            parent += "/" if !parent.empty? && parent != "/"
+            parent += part
+            mkdir_parent(parent) unless Dir.exist?(parent)
+          end
+        end
+      end
+      key = File.expand_path(path)
+      @permits[key] = DbPermit.new if !@permits.key?(key)
+      @slots.push(DbSlot.new(path, open_pools(path, n), @permits[key], replica))
+      index = @slots.length - 1
+      if schema
+        conn = @slots[index].pools[0].first
+        Schema.statements.each { |sql| exec_raw(conn, ActiveRecord::Relation.inline_sql(sql)) }
+      end
+    end
+    known = false
+    i = 0
+    while i < @route_slots.length
+      if @route_shards[i] == shard && @route_roles[i] == role
+        @route_slots[i] = index
+        known = true
+      end
+      i += 1
+    end
+    if !known
+      @route_shards.push(shard)
+      @route_roles.push(role)
+      @route_slots.push(index)
+    end
+    @routed = true
+    nil
+  end
+
+  # The connection class's default shard; Base's own stays `:default`.
+  def self.default_shard
+    @default_shard
+  end
+
+  # This thread's `connected_to` blocks. A thread variable: its fibers
+  # share it and a new thread starts empty, as Rails' default `:thread`.
+  def self.scopes
+    stack = Thread.current.thread_variable_get(:db_scopes)
+    if stack.nil?
+      stack = [DbScope.new(true, nil, nil, false)]
+      stack.clear
+      Thread.current.thread_variable_set(:db_scopes, stack)
+    end
+    stack
+  end
+
+  # Rails' `current_role`, `current_shard`, `current_preventing_writes`.
+  # `base`: for Base itself, which a block on the connection class skips.
+  def self.scope_role(base)
+    stack = scopes
+    i = stack.length - 1
+    while i >= 0
+      role = stack[i].role
+      return role if !role.nil? && (stack[i].global || !base)
+      i -= 1
+    end
+    :writing
+  end
+
+  def self.scope_shard(base)
+    stack = scopes
+    i = stack.length - 1
+    while i >= 0
+      shard = stack[i].shard
+      return shard if !shard.nil? && (stack[i].global || !base)
+      i -= 1
+    end
+    base ? :default : @default_shard
+  end
+
+  def self.scope_prevent(base)
+    stack = scopes
+    i = stack.length - 1
+    while i >= 0
+      return stack[i].prevent if !stack[i].parked && (stack[i].global || !base)
+      i -= 1
+    end
+    false
+  end
+
+  # A held handle is available to its statements without changing the models' route.
+  def self.scope_slot
+    stack = scopes
+    i = stack.length - 1
+    while i >= 0
+      return stack[i].slot if !stack[i].parked
+      i -= 1
+    end
+    route_slot(@default_shard, :writing)
+  end
+
+  def self.held_connection(index)
+    conn = nil
+    scopes.each do |frame|
+      home = frame.home
+      next if !home.nil? && home.closed
+      conn = frame.held if frame.from == index && !frame.held.nil?
+      conn = frame.connection if frame.parked && frame.slot == index && !frame.connection.nil? && home == @slots[index]
+    end
+    conn
+  end
+
+  def self.hold_slot(index, base)
+    enter_slot(index, base)
+    frame = scopes[scopes.length - 1]
+    frame.connection = Thread.current[:db_conn]
+    frame.parked = true
+    Thread.current[:db_conn] = frame.held if frame.slot != frame.from
+    nil
+  end
+
+  # The slot the models reach now. No pool for the role and shard
+  # raises, as Rails does at the first query; never the primary instead.
   def self.slot
-    @slots[0]
+    return @slots[0] if !@routed
+    index = scope_slot
+    if index < 0
+      shard = scope_shard(false)
+      role = scope_role(false)
+      parts = []
+      parts.push("'" + shard.to_s + "' shard") if shard != :default
+      parts.push("'" + role.to_s + "' role") if role != :writing
+      raise ActiveRecord::ConnectionNotDefined, "No database connection defined" + (parts.empty? ? "" : " for " + parts.join(" and ")) + "."
+    end
+    @slots[index]
+  end
+
+  def self.route_slot(shard, role)
+    i = 0
+    while i < @route_slots.length
+      return @route_slots[i] if @route_shards[i] == shard && @route_roles[i] == role
+      i += 1
+    end
+    -1
+  end
+
+  # Rails' `connected_to` (`with_role_and_shard`). An explicit reading
+  # role turns the guard on. When the block selects another slot, the
+  # thread's lease on the outer one is set aside, so a query inside
+  # leases from the selected pool, or takes back the lease an outer block
+  # set aside there (a second lease would wait on this thread). A block
+  # that returns a relation is refused: Rails loads it there, and a
+  # loaded relation here does not keep its rows through `first`.
+  def self.connected_to(global, role, shard, prevent)
+    raise ArgumentError, "must provide a `shard` and/or `role`." if role.nil? && shard.nil?
+    stack = scopes
+    before = scope_slot
+    home = @slots.nil? || before < 0 ? nil : @slots[before]
+    frame = DbScope.new(global, role, shard, prevent || role == :reading)
+    frame.home = home
+    stack.push(frame)
+    @routed = true
+    frame.slot = route_slot(scope_shard(false), scope_role(false))
+    switched = frame.slot != before
+    outer = nil
+    reuse = nil
+    if switched
+      if _txn_depth > 0 || Thread.current[:db_txn_pin] == true || (in_lease? && transaction_open?)
+        stack.pop
+        raise NotImplementedError, "connected_to selects another database inside an open transaction; a transaction across databases is not supported yet"
+      end
+      outer = Thread.current[:db_conn]
+      frame.held = outer
+      frame.from = before
+      reuse = held_connection(frame.slot)
+      Thread.current[:db_conn] = reuse
+    end
+    error = nil
+    begin
+      if outer.nil? || frame.slot < 0 || !reuse.nil?
+        result = yield
+      else
+        with_connection(@checkout_timeout) do
+          result = yield
+          nil
+        end
+      end
+      if result.is_a?(ActiveRecord::Relation)
+        raise NotImplementedError, "connected_to returns a relation, which is not carried yet; load it in the block (to_a)"
+      end
+    rescue Exception => e
+      error = e
+    ensure
+      begin
+        # A transaction the block began and never ended goes no further.
+        exec("ROLLBACK") if switched && (Thread.current[:db_txn_pin] == true || (in_lease? && transaction_open?))
+      rescue StandardError => e
+        # Ignore a rollback failure only when SQLite already ended the transaction.
+        error = e if error.nil? && (Thread.current[:db_txn_pin] == true || (in_lease? && transaction_open?))
+      ensure
+        Thread.current[:db_conn] = (home.nil? || !home.closed) ? outer : nil if switched
+        stack.pop
+      end
+    end
+    raise error if !error.nil?
+    result
+  end
+
+  def self.checkout_timeout=(seconds)
+    @checkout_timeout = seconds
+  end
+
+  def self.checkout_expired
+    "could not obtain a connection from the pool within " + @checkout_timeout.to_s + " seconds; all pooled connections were in use"
+  end
+
+  # The slot a connection handle taken now stays on (Rails raises when
+  # no pool is defined). -1 on one database; -2 before `configure`: the
+  # class's default then, the pool a handle Rails hands out at boot is on.
+  def self.connection_slot(base)
+    return -2 if @slots.nil?
+    return -1 if !@routed
+    return route_slot(scope_shard(false), scope_role(false)) if !base && slot
+    index = route_slot(scope_shard(true), scope_role(true))
+    raise ActiveRecord::ConnectionNotDefined, "No database connection defined." if index < 0
+    index
+  end
+
+  # A handle's statement runs on its slot, between these two, leased as
+  # a block's queries are. The write guard is the handle's class's where
+  # the statement runs, as in Rails.
+  def self.enter_slot(index, base)
+    index = route_slot(base ? :default : @default_shard, :writing) if index < 0
+    stack = scopes
+    before = scope_slot
+    if index != before && (_txn_depth > 0 || Thread.current[:db_txn_pin] == true || (in_lease? && transaction_open?))
+      raise NotImplementedError, "a connection taken on another database is used inside an open transaction; a transaction across databases is not supported yet"
+    end
+    frame = DbScope.new(false, nil, nil, scope_prevent(base))
+    frame.slot = index
+    frame.from = before
+    stack.push(frame)
+    if index != before
+      frame.held = Thread.current[:db_conn]
+      reuse = nil
+      reuse = held_connection(index)
+      Thread.current[:db_conn] = reuse
+    end
+    frame.home = slot
+    # Leased also on a thread that holds none: the unleased fallback is the
+    # slot's first connection, which threads would share through a handle.
+    return nil if !Thread.current[:db_conn].nil? || !@routed
+    pool = pool_for_thread
+    frame.pool = pool
+    frame.lease = pool.lease(@checkout_timeout)
+    if frame.lease < 0
+      Thread.current[:db_conn] = frame.held
+      stack.pop
+      raise ActiveRecord::ConnectionTimeoutError, checkout_expired
+    end
+    Thread.current[:db_conn] = pool.conn(frame.lease)
+    nil
+  end
+
+  # Released and restored also when the connection's cleanup raises.
+  def self.leave_slot
+    stack = scopes
+    frame = stack[stack.length - 1]
+    parked = frame.parked
+    home = frame.home
+    closed = home.nil? || home.closed
+    pool = frame.pool
+    route_connection = Thread.current[:db_conn]
+    frame.parked = false
+    Thread.current[:db_conn] = frame.connection if parked && frame.lease >= 0 && !closed
+    begin
+      if frame.lease >= 0
+        begin
+          if !closed
+            conn = current_conn
+            release_abandoned_write(conn)
+            conn.release_all
+            conn.trim!
+          end
+        ensure
+          pool.release(frame.lease) if !pool.nil?
+        end
+      end
+    ensure
+      Thread.current[:db_conn] = frame.held if !closed && (frame.lease >= 0 || frame.slot != frame.from)
+      Thread.current[:db_conn] = route_connection if !closed && parked && frame.slot != frame.from
+      Thread.current[:db_conn] = nil if closed
+      stack.pop
+    end
+    nil
+  end
+
+  # Rails' write guard (`ensure_writes_are_allowed`), with its SQLite
+  # adapter's own read pattern: a guard against accidental writes, not a
+  # permission (a `WITH ... INSERT` passes, as in Rails).
+  READ_QUERY = /\A(?:[(\s]|--.*\n|\/\*(?:[^*]|\*[^\/])*\*\/)*(?:pragma|begin|commit|explain|release|rollback|savepoint|select|with)/i
+  OPEN_TRANSACTION = /\A(?:[(\s]|--.*\n|\/\*(?:[^*]|\*[^\/])*\*\/)*(?:begin|savepoint)\b/i
+  def self.refuse_write(sql)
+    return nil if !@routed
+    if sql.match?(OPEN_TRANSACTION) && scope_slot != route_slot(scope_shard(false), scope_role(false))
+      raise NotImplementedError, "BEGIN or SAVEPOINT on a connection outside the active model route is not supported yet"
+    end
+    return nil if !slot.replica && !scope_prevent(false)
+    return nil if sql.match?(READ_QUERY)
+    raise ActiveRecord::ReadOnlyError, "Write query attempted while in readonly mode: " + sql
   end
 
   # The shard this thread uses, chosen once and remembered. Round-robin
@@ -1656,7 +2263,7 @@ module Db
     nil
   end
 
-  def self.with_connection
+  def self.with_connection(timeout = 0.0)
     # Re-entrant: a nested lease, or one inside a transaction that a BEGIN
     # outside any lease pinned (`pin_transaction`), keeps the thread's
     # connection. A second lease would rebind it and, on release, unbind
@@ -1672,10 +2279,11 @@ module Db
     end
     home = slot
     pool = pool_for_thread
-    idx = pool.lease
+    idx = pool.lease(timeout)
+    raise ActiveRecord::ConnectionTimeoutError, checkout_expired if idx < 0
     conn = pool.conn(idx)
     Thread.current[:db_conn] = conn
-    prepare_for_checkpointer(conn) if @checkpoint_wanted
+    prepare_for_checkpointer(conn) if home.permit.checkpointing
     # Rails wraps every request in the query cache; so does this lease.
     conn.qc_begin
     request_error = nil
@@ -1710,7 +2318,7 @@ module Db
           cleanup_error = e if cleanup_error.nil?
         end
         begin
-          conn.qc_end
+          conn.qc_close
           conn.release_all
         rescue StandardError => e
           cleanup_error = e if cleanup_error.nil?
@@ -1905,19 +2513,17 @@ module Db
   # past CHECKPOINT_RESTART_FRAMES; each pooled connection turns its own
   # automatic checkpoint off at its next lease. The measured Spinel lane
   # is one process (WORKERS=1); with `--workers N` the parent starts this
-  # thread before prefork and children inherit `@checkpoint_wanted`
+  # thread before prefork and children inherit the permits' flags
   # without their own loop — do not paper over that with a flock (second
   # home); default does not hit it. Only a database file has a WAL to
   # checkpoint.
   def self.checkpoint_in_background!
-    return nil if @checkpoint_wanted
-    # One loop per file, whichever slots are open on it.
+    # One loop per file; one opened after an earlier call gets its own.
     @slots.each do |s|
       path = s.path
       permit = s.permit
       next if permit.checkpointing || path == "" || path == ":memory:" || path.start_with?("file:")
       permit.checkpointing = true
-      @checkpoint_wanted = true
       Thread.new do
         Db.checkpoint_loop(path, permit)
       end
@@ -2087,10 +2693,27 @@ module Db
   # exec's write path. `returning` reads the rows into a QcEntry and
   # returns it; otherwise nil.
   def self.write(conn, sql, returning)
+    refuse_write(sql)
     out = nil
     # Any exec is (per the Db contract) DDL or a write — Rails
     # invalidates the whole query cache on write; so do we.
-    conn.qc_clear
+    rollback = conn.qc_skip_sql_trivia(sql).upcase.start_with?("ROLLBACK")
+    rollback ? conn.qc_clear_rollback : conn.qc_clear
+    # Every pool's on this thread, as Rails' `clear_query_caches_for_current_thread`:
+    # a connection a block set aside, a reader's on the same file among them,
+    # would otherwise replay a read from before this write.
+    if @routed
+      scopes.each do |f|
+        home = f.home
+        next if !home.nil? && home.closed
+        held = f.held
+        (rollback ? held.qc_clear_rollback : held.qc_clear) if !held.nil?
+        end_snapshot(held) if !held.nil? && @slots[f.from].permit == slot.permit
+        parked = f.connection
+        (rollback ? parked.qc_clear_rollback : parked.qc_clear) if f.parked && !parked.nil?
+        end_snapshot(parked) if f.parked && !parked.nil? && @slots[f.slot].permit == slot.permit
+      end
+    end
     end_snapshot(conn)
     if conn.holds_permit
       # Inside this connection's own transaction: already permitted.
@@ -2203,6 +2826,7 @@ module Db
   # contain \x01 inside string literals (unmarked bind_literal values);
   # those bytes are data and must not be stripped or re-dispatched.
   def self.prepare_plain(sql)
+    refuse_write(sql)
     conn = current_conn
     handle = conn.qc_lookup(sql)
     if handle != 0
@@ -2231,6 +2855,7 @@ module Db
     sql = binds[0].to_s
     key = binds[1].to_s
     return prepare_plain(key) if binds.length <= 2
+    refuse_write(sql)
     conn = current_conn
     handle = conn.qc_lookup(key)
     if handle != 0
@@ -2266,6 +2891,7 @@ module Db
     # Keep shared cache keys string-typed even when the compiled program
     # has no transient call site from which Spinel can infer this argument.
     sql = sql.to_s
+    refuse_write(sql)
     conn = current_conn
     handle = conn.qc_lookup(sql, false)
     if handle != 0
@@ -2695,5 +3321,41 @@ module Db
   # Read a boolean column. SQLite returns 0/1 (integer), widen to bool.
   def self.column_bool(stmt, idx)
     column_int(stmt, idx) != 0
+  end
+end
+
+# Rails' role and shard switching (ActiveRecord::ConnectionHandling). A
+# block on Base applies to every class; one on the connection class
+# leaves Base's own role and shard alone.
+module ActiveRecord
+  class Base
+    def self.connected_to(role: nil, shard: nil, prevent_writes: false, &block)
+      Db.connected_to(self == ActiveRecord::Base, role, shard, prevent_writes, &block)
+    end
+
+    def self.while_preventing_writes(enabled = true, &block)
+      base = self == ActiveRecord::Base
+      Db.connected_to(base, Db.scope_role(base), nil, enabled, &block)
+    end
+
+    def self.connected_to?(role:, shard: :default)
+      current_role == role.to_sym && current_shard == shard.to_sym
+    end
+
+    def self.current_role
+      Db.scope_role(self == ActiveRecord::Base)
+    end
+
+    def self.current_shard
+      Db.scope_shard(self == ActiveRecord::Base)
+    end
+
+    def self.current_preventing_writes
+      Db.scope_prevent(self == ActiveRecord::Base)
+    end
+
+    def self.default_shard
+      self == ActiveRecord::Base ? :default : Db.default_shard
+    end
   end
 end

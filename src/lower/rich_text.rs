@@ -215,6 +215,7 @@ pub fn synthesize_record_model(app: &mut App) {
         sti_subclass_names: Vec::new(),
         mixin_sends: Vec::new(),
         select_aliases: Vec::new(),
+        refused_class_macros: Vec::new(),
         i18n: Default::default(),
         name: class,
         parent: Some(ClassId(Symbol::from("ApplicationRecord"))),
@@ -228,6 +229,8 @@ pub fn synthesize_record_model(app: &mut App) {
         enum_defaults: indexmap::IndexMap::new(),
         class_attr_defaults: indexmap::IndexMap::new(),
         lexical_json_shadow: false,
+        shares_attributes_with_clones: false,
+        singleton_coders: Vec::new(),
     });
 }
 
@@ -843,6 +846,7 @@ fn each_destroy(rows: Expr) -> Expr {
             params: vec![var.clone()],
             rest_param: None,
             block_param: None,
+            block_locals: Vec::new(),
             body: no_arg_send(var_ref(var), "destroy"),
             block_style: crate::expr::BlockStyle::Brace,
         },

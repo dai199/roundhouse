@@ -193,6 +193,7 @@ module ActiveRecord
       @limit = nil
       @offset = nil
       @includes = []
+      @references = []
       @skip_preloading = false
       # Rails' NullRelation flag: `Model.none` and `where(id: [])` must not
       # hit the database. Chain methods call `unload_records`, which keeps
@@ -276,6 +277,7 @@ module ActiveRecord
         @havings,
         @ctes,
         @includes,
+        @references,
         @scope_attributes
       )
       target.take_query_scalars(
@@ -437,6 +439,7 @@ module ActiveRecord
           @havings,
           @ctes,
           @includes,
+          @references,
           @scope_attributes
         )
       end
@@ -445,7 +448,7 @@ module ActiveRecord
 
     # List accumulators go through copy_* so inference types the
     # parameters. Scalars come from `clone` (shallow ivar copy).
-    def take_query_lists(wheres, where_cols, where_null, joins, orders, groups, havings, ctes, includes, attrs)
+    def take_query_lists(wheres, where_cols, where_null, joins, orders, groups, havings, ctes, includes, references, attrs)
       @wheres = copy_string_list(wheres)
       @where_cols = copy_cols_list(where_cols)
       @where_null = copy_bool_list(where_null)
@@ -455,6 +458,7 @@ module ActiveRecord
       @havings = copy_string_list(havings)
       @ctes = copy_string_list(ctes)
       @includes = copy_symbol_list(includes)
+      @references = copy_string_list(references)
       @scope_attributes = copy_scope_attributes(attrs)
       self
     end
@@ -638,8 +642,10 @@ module ActiveRecord
     end
 
     def or!(other)
-      return self if other.null_relation?
+      own_lists
       unload_records
+      merge_reference_names!(other)
+      return self if other.null_relation?
       mine = @wheres.length > 0 ? @wheres.join(" AND ") : "1=1"
       other_wheres = other.where_clauses
       theirs = other_wheres.length > 0 ? other_wheres.join(" AND ") : "1=1"
@@ -673,6 +679,7 @@ module ActiveRecord
         end
       end
       other.having_clauses.each { |h| @havings << h unless @havings.include?(h) }
+      merge_reference_names!(other)
       mark_null! if other.null_relation?
       @none = true if other.explicit_none?
       self
@@ -1563,6 +1570,20 @@ module ActiveRecord
     # model's synthesized `preload_associations` (batched `IN` loads
     # into the `_preload_<assoc>` caches). Models without a synthesized
     # override inherit Base's no-op and stay lazy (correct, just N+1).
+    # The JOINs written, and each one an `includes` implies because a condition names its association (Rails'
+    # `references_eager_loaded_tables?`), which preloading alone leaves out of the query.
+    def rendered_joins
+      return @joins if @includes.length == 0
+      out = copy_string_list(@joins)
+      # Not every name the SQL qualifies by: only a hash condition (`"name".`) or `references(:name)` joins in Rails.
+      named = @wheres.join(" ")
+      @references.each { |name| named = named + " \"" + name + "\"." }
+      copy_string_list(@model._eager_load_joins(@includes, named, @joins.join(" "))).each do |join|
+        out << join unless out.include?(join)
+      end
+      out
+    end
+
     def includes(*names)
       spawn.include_names!(names)
     end
@@ -1601,14 +1622,26 @@ module ActiveRecord
       spawn.include_names!(names)
     end
 
-    # `references(:assoc)` — Rails' marker that a string condition
-    # mentions an eager-loaded table. The preload machinery here decides
-    # what to load from `eager_load`/`includes` alone, so the marker
-    # carries no state; accept and ignore it so marker-bearing chains
-    # stay chainable (lobsters' filters page).
+    # Not ignored: a string condition on an included table joins it only once `references` names it, as in Rails.
     def references(*names)
-      names
-      unloaded_spawn
+      spawn.reference_names!(names)
+    end
+
+    def reference_names!(names)
+      own_lists
+      unload_records
+      names.each { |n| @references << n.to_s }
+      self
+    end
+
+    def reference_names
+      @references
+    end
+
+    # Rails' `references_values |= other.references_values`, for `or`, `and` and `merge`.
+    def merge_reference_names!(other)
+      other.reference_names.each { |n| @references << n unless @references.include?(n) }
+      nil
     end
 
     # `merge(other)` — fold another relation's WHEREs and ORDER BY in.
@@ -1624,6 +1657,7 @@ module ActiveRecord
         push_where(w)
         @opaque_wheres = true
       end
+      merge_reference_names!(other)
       merge_orders!(other)
       mark_null! if other.null_relation?
       @none = true if other.explicit_none?
@@ -2183,6 +2217,12 @@ module ActiveRecord
       out
     end
 
+    # `relation.reject { … }` — Rails delegates it to the loaded records
+    # and answers an Array, as `filter` does (#2466).
+    def reject
+      loaded_records.reject { |x| yield x }
+    end
+
     # `relation + array` — Rails materializes and concatenates
     # (`to_a + other`), yielding a plain Array. The set operations
     # (`&`, `|`, `-`) are delegated to the loaded records the same
@@ -2275,12 +2315,14 @@ module ActiveRecord
       h
     end
 
-    # `find_each` — Rails batches; corpus sizes make one load the same
-    # answer. Loop duplicated from `each`: a nested `{ |x| yield x }`
-    # left `x` as TyVar under Bar A.
-    def find_each
+    # `find_each` — Rails batches in primary-key order, the scope's own
+    # order ignored (8.1 `batches.rb`, `order:` :asc or :desc); one load
+    # in that order walks the same rows. Loop duplicated from `each`: a
+    # nested `{ |x| yield x }` left `x` as TyVar under Bar A.
+    def find_each(order: :asc)
       return self unless block_given?
-      records = loaded_records
+      ensure_batch_order!(order)
+      records = batch_records(order)
       i = 0
       n = records.length
       while i < n
@@ -2290,14 +2332,61 @@ module ActiveRecord
       self
     end
 
-    # `find_in_batches` — Rails yields successive Arrays of rows.
-    # Corpus sizes make one load the same answer as find_each; yield
-    # the whole page as a single batch. Campfire's unread fanout /
-    # push paths call this on memberships.
-    def find_in_batches
-      records = loaded_records
-      yield records
+    # `find_in_batches` — Rails yields successive Arrays of `batch_size`
+    # rows in primary-key order, as `find_each` walks them. Campfire's
+    # unread fanout / push paths call this on memberships.
+    def find_in_batches(batch_size: 1000, order: :asc)
+      ensure_batch_order!(order)
+      # (Rails' `LIMIT 0` reads no batch, and SQLite's `LIMIT -1` all of them in one)
+      return self if batch_size == 0
+      records = batch_records(order)
+      size = batch_size < 0 ? records.length : batch_size
+      i = 0
+      n = records.length
+      while i < n
+        batch = []
+        j = i
+        while j < n && j < i + size
+          batch << records[j]
+          j += 1
+        end
+        yield batch
+        i = j
+      end
       self
+    end
+
+    # The relation Rails' batches walk: its rows by primary key, whatever order the scope gave (it logs that it
+    # ignores it), within the scope's limit.
+    # The rows Rails' batches walk: by primary key, whatever order the scope gave (it logs that it ignores it), within
+    # the scope's limit; a loaded relation's own records, sorted so, with what was changed on them.
+    # (an Array of directions, one per cursor column, is not taken: the cursor here is the primary key alone)
+    def ensure_batch_order!(order)
+      return if order == :asc || order == :desc
+      raise ArgumentError, ":order must be :asc or :desc or an array consisting of :asc or :desc, got #{order.inspect}"
+    end
+
+    def batch_records(order)
+      # (the query's term quotes the key, as `order(id: :asc)` does: a key named after an SQL keyword reads bare as syntax)
+      term = @model.primary_key.to_s + (order == :desc ? " DESC" : " ASC")
+      query = format_order_hash({ @model.primary_key.to_s.to_sym => (order == :desc ? :desc : :asc) })
+      loaded = @records
+      return batch_query(query) if loaded.nil?
+      # (copied as `order_parts!` copies its loaded cache: built by pushes, the copy has the records' own type)
+      sorted = []
+      i = 0
+      while i < loaded.length
+        sorted << loaded[i]
+        i += 1
+      end
+      sort_in_place!(sorted, [term]) ? sorted : batch_query(query)
+    end
+
+    def batch_query(term)
+      rel = spawn
+      rel.clear_ordering
+      rel.reordered!
+      rel.order_sql!(term).loaded_records
     end
 
     # Not split into `of:`-row relations: one batch is the same answer at corpus sizes (as `find_in_batches`), so the block and the enumerator are this relation.
@@ -2418,6 +2507,9 @@ module ActiveRecord
     end
 
     def first
+      # (a loaded relation answers its own first record, as Rails' `find_nth_with_limit` does: a query would drop its edits)
+      loaded = @records
+      return row_at(loaded, 0) unless loaded.nil?
       prior = @limit
       @limit = 1
       rows = to_a
@@ -2717,7 +2809,8 @@ module ActiveRecord
       return 0.0 if @null
       term = expr.is_a?(Symbol) ? aggregate_column(expr.to_s) : expr.to_s
       sql = "#{cte_prefix}SELECT COALESCE(SUM(#{term}), 0) AS n FROM #{from_source}"
-      sql = "#{sql} #{@joins.join(" ")}" if @joins.length > 0
+      joins = rendered_joins
+      sql = "#{sql} #{joins.join(" ")}" if joins.length > 0
       sql = "#{sql} WHERE #{@wheres.join(" AND ")}" if @wheres.length > 0
       rows = ActiveRecord.adapter.select_rows(sql)
       rows.length == 0 ? 0.0 : rows[0]["n"].to_f
@@ -3051,7 +3144,8 @@ module ActiveRecord
       return false if @null
       return true if n < 0
       sql = "#{cte_prefix}SELECT 1 AS one FROM #{from_source}"
-      sql = "#{sql} #{@joins.join(" ")}" if @joins.length > 0
+      joins = rendered_joins
+      sql = "#{sql} #{joins.join(" ")}" if joins.length > 0
       sql = "#{sql} WHERE #{@wheres.join(" AND ")}" if @wheres.length > 0
       sql = "#{sql} LIMIT 1 OFFSET #{n}"
       ActiveRecord.adapter.select_rows(sql).length > 0
@@ -3209,12 +3303,14 @@ module ActiveRecord
     # statement, not a subquery over every row.
     def scoped_write_where
       windowed = @orders.length > 0 || !@limit.nil? || !@offset.nil?
-      return "" if @wheres.length == 0 && @joins.length == 0 && !windowed
-      if @joins.length == 0 && !windowed
+      # Not `@joins` alone: an `includes` a condition or `references` names joins too, as a read renders it.
+      joined = rendered_joins.length > 0
+      return "" if @wheres.length == 0 && !joined && !windowed
+      if !joined && !windowed
         return " WHERE #{@wheres.join(" AND ")}"
       end
       primary_key = @model.primary_key
-      if windowed && @joins.length > 0
+      if windowed && joined
         inner = append_window(append_join_where("SELECT #{@model._columns_sql} FROM #{@table}"))
         return " WHERE #{primary_key} IN (SELECT #{primary_key} FROM (#{inner}) AS __rh_window)"
       end
@@ -3532,16 +3628,24 @@ module ActiveRecord
       raise RecordNotFound.new("Couldn't find #{@model.name} without an ID", @model.name, @model.primary_key) if id.nil?
       return find_ids(id) if id.is_a?(Array)
       key = @model._cast_primary_key(id)
-      prior_limit = @limit
-      own_lists
-      push_where("#{@table}.#{@model.primary_key} = #{bind_literal(key)}")
-      begin
-        @limit = 1
-        rows = load_records
-        record = rows.length == 0 ? nil : rows[0]
-      ensure
-        @limit = prior_limit
-        pop_where
+      # A PostgreSQL uuid key casts as `find_by` and `exists?` cast it
+      # (Rails' OID::Uuid, ActiveRecord::UuidCast): canonical, or "" for
+      # a value that is no uuid, which finds no row without a query.
+      uuid_key = uuid_query_column?(@model.primary_key.to_s)
+      key = ActiveRecord::UuidCast.cast_text(id) if uuid_key
+      record = nil
+      unless uuid_key && key == ""
+        prior_limit = @limit
+        own_lists
+        push_where("#{@table}.#{@model.primary_key} = #{bind_literal(key)}")
+        begin
+          @limit = 1
+          rows = load_records
+          record = rows.length == 0 ? nil : rows[0]
+        ensure
+          @limit = prior_limit
+          pop_where
+        end
       end
       if record.nil?
         raise RecordNotFound.new("Couldn't find #{@model.name} with '#{@model.primary_key}'=#{id.inspect}", @model.name, @model.primary_key, id)
@@ -3614,8 +3718,10 @@ module ActiveRecord
     def with_borrowed_condition(conditions)
       prior_null = @null
       prior_records = @records
-      pushed = add_condition(conditions, [], false)
+      pushed = false
       begin
+        # (inside the ensure: a refused predicate raises after add_condition has cleared @records)
+        pushed = add_condition(conditions, [], false)
         yield
       ensure
         pop_where if pushed
@@ -3803,7 +3909,8 @@ module ActiveRecord
       distinct = @distinct ? "DISTINCT " : ""
       hints = @optimizer_hints.empty? ? "" : "/*+ #{@optimizer_hints} */ "
       sql = "#{cte_prefix}SELECT #{hints}#{distinct}#{cols} FROM #{from_source}"
-      sql = "#{sql} #{@joins.join(" ")}" if @joins.length > 0
+      joins = rendered_joins
+      sql = "#{sql} #{joins.join(" ")}" if joins.length > 0
       sql = "#{sql} WHERE #{@wheres.join(" AND ")}" if @wheres.length > 0
       sql = "#{sql} GROUP BY #{@groups.join(", ")}" if @groups.length > 0
       sql = "#{sql} HAVING #{@havings.join(" AND ")}" if @havings.length > 0
@@ -3840,7 +3947,8 @@ module ActiveRecord
     # JOIN + WHERE only — shared by count_sql / exists_sql so DISTINCT
     # and GROUP arms do not re-paste the ladder.
     def append_join_where(sql)
-      sql = "#{sql} #{@joins.join(" ")}" if @joins.length > 0
+      joins = rendered_joins
+      sql = "#{sql} #{joins.join(" ")}" if joins.length > 0
       sql = "#{sql} WHERE #{@wheres.join(" AND ")}" if @wheres.length > 0
       sql
     end
@@ -4021,6 +4129,10 @@ module ActiveRecord
     def column_predicate(col, val)
       col = sql_ident(col)
       qcol = col.include?(".") ? quote_qualified_ident(col) : "#{@table}.#{ActiveRecord.adapter.quote_column_name(col)}"
+      # A coded column's value, or each of an Array's (an `IN` list), is what the coder dumps, as Rails' serialized type
+      # casts it for the database.
+      coded = own_column_name(col)
+      return coded_predicate(coded, qcol, val) if coded_column?(coded) && !val.is_a?(Relation)
       if val.is_a?(Relation)
         # A relation value is Rails' subquery form —
         # `where(story_id: Tagging.where(...).select(:story_id))` →
@@ -4042,6 +4154,12 @@ module ActiveRecord
         # static `v && v.id` narrowing was dropped in favor of this
         # runtime dispatch: hash values from untyped scope params can
         # be a record OR a collection, and only the runtime knows.
+        # On a uuid column the id casts as any other value there does; an
+        # unsaved record's is nil (`uuid_record_key`), which is `IS NULL`.
+        if uuid_query_column?(col)
+          key = uuid_record_key(val)
+          return key.nil? ? "#{qcol} IS NULL" : uuid_value_predicate(qcol, key)
+        end
         "#{qcol} = #{bind_literal(val._primary_key_value)}"
       elsif enum_column?(col)
         # An enum label held in a variable (the literal ones were cast
@@ -4050,10 +4168,75 @@ module ActiveRecord
         stored = @model._enum_where_value(col, val)
         stored.nil? ? "#{qcol} IS NULL" : "#{qcol} = #{bind_literal(stored)}"
       else
+        return uuid_value_predicate(qcol, val) if uuid_query_column?(col)
         limit = integer_query_limit(col)
         return integer_value_predicate(qcol, val, limit) if limit > 0
         "#{qcol} = #{bind_literal(column_bound_value(col, val))}"
       end
+    end
+
+    # ---- uuid query values --------------------------------------------
+    #
+    # A PostgreSQL uuid column casts its value as Rails' OID::Uuid does
+    # (ActiveRecord::UuidCast): a uuid in any form Rails accepts is
+    # bound canonical, and anything else is nil, `= NULL`, which matches
+    # no row and whose negation matches none either. As written, a blank
+    # or malformed String is a literal PostgreSQL rejects. The columns
+    # are the model's emitted `schema_uuid_query_columns`, PostgreSQL
+    # only: SQLite stores the column as text and Rails does not cast it.
+    def uuid_query_column?(col)
+      table_name = @model.table_name.to_s
+      prefix = "#{table_name}."
+      name = col.start_with?(prefix) ? col[prefix.length, col.length].to_s : col
+      return false if name.include?(".")
+      @model.schema_uuid_query_columns.include?(name.to_sym)
+    end
+
+    def uuid_value_predicate(qcol, val)
+      cast = ActiveRecord::UuidCast.cast_text(val)
+      cast.empty? ? "#{qcol} = NULL" : "#{qcol} = #{bind_literal(cast)}"
+    end
+
+    # Rails' ArrayHandler on a uuid column: nil is `IS NULL` and each
+    # Range its own arm; one other value is an Equality (`= NULL` when it
+    # is no uuid), and several a HomogeneousIn, which drops the values
+    # that are no uuid and writes `IN (NULL)` when none is left.
+    # A record's id under a uuid column. An unsaved record has none, which
+    # Rails writes `IS NULL` (alone or as an IN list's nil arm); its
+    # emitted id is "", which the cast would drop, so it reads as nil.
+    def uuid_record_key(record)
+      key = record._primary_key_value
+      record.new_record? && key.to_s.empty? ? nil : key
+    end
+
+    def uuid_list_predicate(qcol, vals)
+      scalars = []
+      ranges = []
+      has_nil = false
+      vals.each do |x|
+        if x.nil?
+          has_nil = true
+        elsif x.is_a?(Range)
+          ranges << range_predicate(qcol, x)
+        else
+          scalars << x
+        end
+      end
+      arms = []
+      if scalars.length == 1
+        arms << uuid_value_predicate(qcol, scalars[0])
+      elsif scalars.length > 1
+        kept = []
+        scalars.each do |x|
+          cast = ActiveRecord::UuidCast.cast_text(x)
+          kept << cast unless cast.empty?
+        end
+        arms << "#{qcol} IN (#{kept.empty? ? "NULL" : escape_list(kept)})"
+      end
+      arms << "#{qcol} IS NULL" if has_nil
+      ranges.each { |r| arms << r }
+      return arms[0] if arms.length == 1
+      "(#{arms.join(" OR ")})"
     end
 
     # ---- integer query values -----------------------------------------
@@ -4165,10 +4348,13 @@ module ActiveRecord
     # predicate (`1=0`): never `IN ()`. Pure — NullRelation is set by
     # `mark_null!` from `none` / lasting positive `where` only.
     def list_predicate(col, qcol, val)
-      ids = val.map { |x| x.is_a?(Base) ? x._primary_key_value : column_bound_value(col, x) }
+      uuid = uuid_query_column?(col)
+      ids = val.map { |x| x.is_a?(Base) ? (uuid ? uuid_record_key(x) : x._primary_key_value) : column_bound_value(col, x) }
       limit = integer_query_limit(col)
       if ids.empty?
         "1=0"
+      elsif uuid
+        uuid_list_predicate(qcol, ids)
       elsif limit > 0
         integer_list_predicate(qcol, ids, limit)
       elsif ids.any? { |x| x.nil? || x.is_a?(Range) }
@@ -4185,10 +4371,55 @@ module ActiveRecord
     # other value, and a column of another table, binds as given. The
     # boolean test comes first: `schema_column_types` builds its hash on
     # each call, and every `where(id: ids)` element passes through here.
+    # An Integer, the usual value, returns before it: it is never `true`
+    # or `false`, and comparing it with them is a YJIT side exit per
+    # value (`Integer#==` is compiled only for two fixnums).
     def column_bound_value(col, val)
+      return val if val.is_a?(Integer)
       return 1 if val == true && integer_column?(col)
       return 0 if val == false && integer_column?(col)
       val
+    end
+
+    # Rails' ArrayHandler over a serialized column: one element is that element's predicate (an Array again, so a
+    # nested one-element Array unwraps), several an `IN` list of what the coder dumps each to.
+    # Of an Array, the nils given are set aside before counting and add `IS NULL`; a value the coder dumps to nil
+    # leaves the list (HomogeneousIn).
+    def coded_predicate(col, qcol, val)
+      # (Rails dumps a Range's bounds; read as an untyped value here, they would leave the runtime's typing)
+      raise NotImplementedError, "a Range on serialized column #{col} is not carried by this build" if val.is_a?(Range)
+      return coded_predicate(col, qcol, val._primary_key_value) if val.is_a?(Base)
+      if val.is_a?(Array)
+        given = val.compact.map { |x| x.is_a?(Base) ? x._primary_key_value : x }
+        return coded_predicate(col, qcol, given[0]) if given.length == 1 && given.length == val.length
+        return "#{qcol} IS NULL" if given.empty? && !val.empty?
+        values_sql = if given.length == 1
+          coded_predicate(col, qcol, given[0])
+        else
+          dumped = []
+          given.each do |v|
+            d = @model._coded_where_value(col, v)
+            dumped << d unless d.nil?
+          end
+          # (HomogeneousIn keeps `IN (NULL)` when every value dumps to nil; an empty list would read as 1=0 and flip under NOT)
+          dumped.empty? && !given.empty? ? "#{qcol} IN (NULL)" : list_predicate(col, qcol, dumped)
+        end
+        return values_sql if given.length == val.length
+        return "(#{values_sql} OR #{qcol} IS NULL)"
+      end
+      dumped = @model._coded_where_value(col, val)
+      dumped.nil? ? "#{qcol} IS NULL" : "#{qcol} = #{bind_literal(dumped)}"
+    end
+
+    # `tasks.arguments` on Task's own relation is its `arguments`; a column of another table keeps its name.
+    def own_column_name(col)
+      return col unless col.include?(".")
+      table, name = col.split(".", 2)
+      table == @model.table_name.to_s ? name.to_s : col
+    end
+
+    def coded_column?(col)
+      !col.include?(".") && @model.schema_coded_columns.include?(col.to_sym)
     end
 
     def enum_column?(col)
@@ -4293,7 +4524,9 @@ module ActiveRecord
       index = 0
       while index < parts.length - 1
         if index < args.length
-          result = result + bound_text(args[index])
+          value = args[index]
+          # Rails' `quote_bound_value`: an Array is its quoted elements joined, an empty one NULL, as the named binds do.
+          result = result + (value.is_a?(Array) ? bound_list(value) : bound_text(value))
         else
           result = result + "?"
         end
@@ -4353,10 +4586,16 @@ module ActiveRecord
       named_bind_start?(ch) || (ch >= "0" && ch <= "9")
     end
 
-    def escape_list(vals)
+    # `quote_bound_value`'s list: joined by "," with no space, which `to_sql` shows.
+    def bound_list(vals)
+      return "NULL" if vals.empty?
+      escape_list(vals, ",")
+    end
+
+    def escape_list(vals, separator = ", ")
       out = []
       vals.each { |v| out << ActiveRecord.adapter.escape_value(v) }
-      out.join(", ")
+      out.join(separator)
     end
 
     # ---- bound values -----------------------------------------------

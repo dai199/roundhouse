@@ -60,12 +60,29 @@ module RoundhouseShapeObserver
 
     # The statement, or the conditional around it when that holds it alone, has no `else` and only asks the class (`unless klass.const_defined?(c)`).
     def widened(stmt, path)
+      # Not only the statement: the `class_eval do end` left around it still runs a block on a class held in self.
+      stmt = enclosing_eval(parse(path).value, stmt) || stmt
       parent = enclosing_conditional(parse(path).value, stmt)
       return stmt unless parent
       only = parent.statements&.body&.size == 1
       bare = parent.respond_to?(:subsequent) ? parent.subsequent.nil? : parent.else_clause.nil?
       pure = parent.predicate.is_a?(Prism::CallNode) && PURE.include?(parent.predicate.name)
       only && bare && pure ? parent : stmt
+    end
+
+    EVALS = %i[class_eval module_eval class_exec module_exec].freeze
+
+    def enclosing_eval(node, stmt)
+      node.compact_child_nodes.each do |child|
+        if child.is_a?(Prism::CallNode) && EVALS.include?(child.name) && (child.receiver.nil? || child.receiver.is_a?(Prism::SelfNode)) &&
+           child.arguments.nil? && child.block.is_a?(Prism::BlockNode) && child.block.body.is_a?(Prism::StatementsNode) &&
+           child.block.body.body.size == 1 && child.block.body.body[0].location.start_offset == stmt.location.start_offset
+          return child
+        end
+        found = enclosing_eval(child, stmt)
+        return found if found
+      end
+      nil
     end
 
     def enclosing_conditional(node, stmt)
@@ -116,6 +133,11 @@ module RoundhouseShapeObserver
       ok ? value.inspect : nil
     end
 
+    def record_base_loaded?
+      Object.const_defined?(:ActiveRecord, false) && !Object.autoload?(:ActiveRecord) && !ActiveRecord.autoload?(:Base) &&
+        ActiveRecord.const_defined?(:Base, false)
+    end
+
     def refuse(why)
       @refusals << why
       nil
@@ -130,7 +152,8 @@ module RoundhouseShapeObserver
     # The same as a lambda literal, for a macro handed one.
     def lambda_literal(name, proc_)
       parts = body_of(name, proc_) or return nil
-      "->(#{parts[0]}) { #{parts[1]} }"
+      # Not the brace on the body's last line: a trailing comment there would swallow it.
+      "->(#{parts[0]}) {\n#{parts[1]}\n}"
     end
 
     MUTATORS = %i[<< push append unshift prepend concat insert []= store update merge! replace clear delete delete_if keep_if select! reject! map! collect! compact! flatten! uniq! sort! sort_by! shift pop fill transform_values! transform_keys!].freeze
@@ -197,7 +220,11 @@ module RoundhouseShapeObserver
       body = node.body
       return nil if body && !walk.call(body, 0)
       source = File.binread(path)
-      text = body ? source.byteslice(body.location.start_offset, body.location.end_offset - body.location.start_offset) : "nil"
+      # Not a body holding `=begin`/`=end`: written into the class body indented, they would no longer be comments.
+      return refuse("#{name}: an embedded `=begin` comment") if source.byteslice(node.location.start_offset, node.location.end_offset - node.location.start_offset).match?(/^=begin\b/)
+      # Not the body's own end: Prism ends a statement list before the `)` of a last call handed `&block`.
+      finish = node.closing_loc ? node.closing_loc.start_offset : body&.location&.end_offset
+      text = body ? source.byteslice(body.location.start_offset, finish - body.location.start_offset).rstrip : "nil"
       base = body ? body.location.start_offset : 0
       edits.sort_by { |s, _, _| -s }.each { |s, e, t| text = text.byteslice(0, s - base) + t + text.byteslice(e - base..) }
       signature = params ? source.byteslice(params.location.start_offset, params.location.end_offset - params.location.start_offset) : ""
@@ -230,7 +257,16 @@ module RoundhouseShapeObserver
       @effects.each do |e|
         refuse("#{e["site"]} changes a class that is not the app's too") if e["site"] && @sites.fetch(e["site"], []).include?(false)
       end
-      File.write(OUT, JSON.pretty_generate({ "effects" => @effects, "refusals" => @refusals.uniq }))
+      File.write(OUT, JSON.pretty_generate({ "effects" => @effects, "refusals" => @refusals.uniq, "loaded" => loaded }))
+    end
+
+    # Not only the files a gem requires by a literal name: one it builds (aasm's `require_persistence`) loads others.
+    def loaded
+      $LOADED_FEATURES.filter_map do |f|
+        path = File.realpath(f) rescue next
+        root = GEMS.find { |g| path.start_with?("#{g}/") }
+        File.basename(root) + path[root.size..] if root && path.end_with?(".rb")
+      end.uniq.sort
     end
   end
 
@@ -257,15 +293,17 @@ module RoundhouseShapeObserver
         site = RoundhouseShapeObserver.gem_site
         RoundhouseShapeObserver.note_site(site, self)
         # Last first, as Ruby mixes them in: `include A, B` gives A the higher place.
-        mods.reverse_each { |m| RoundhouseShapeObserver.record(self, "#{kind} ::#{m.name}", "#{kind} ::#{m.name}", site) if m.name }
+        mods.reverse_each do |m|
+          mod_name = Module.instance_method(:name).bind_call(m)
+          RoundhouseShapeObserver.record(self, "#{kind} ::#{mod_name}", "#{kind} ::#{mod_name}", site) if mod_name
+        end
         super(*mods)
       end
     end
 
+    # Not recorded, only its site noted: the observation is the Spinel tree's, which defines no ruby2_keywords and passes keywords as written.
     def ruby2_keywords(*names)
-      site = RoundhouseShapeObserver.gem_site
-      RoundhouseShapeObserver.note_site(site, self)
-      names.each { |n| RoundhouseShapeObserver.record(self, "ruby2_keywords :#{n}", "ruby2_keywords :#{n}", site) }
+      RoundhouseShapeObserver.note_site(RoundhouseShapeObserver.gem_site, self)
       super
     end
 
@@ -286,8 +324,10 @@ Module.prepend(RoundhouseShapeObserver::Recorder)
 # A class macro a gem's code calls on a model (`base.after_initialize :aasm_ensure_initial_state`).
 RoundhouseShapeObserver::MACRO = /\A(?:(?:after|before|around)_\w+|validates?|validates_\w+|scope|attribute|enum|serialize|store_accessor|has_many|has_one|belongs_to|has_and_belongs_to_many|delegate|alias_attribute)\z/
 TracePoint.new(:call) do |tp|
-  next unless tp.self.is_a?(Class) && RoundhouseShapeObserver::MACRO.match?(tp.method_id.to_s)
-  next unless defined?(ActiveRecord::Base) && tp.self < ActiveRecord::Base
+  # Not `tp.self.is_a?` or `<`: a deprecated constant's proxy (ActiveSupport's) answers those through method_missing.
+  next unless Class === tp.self && RoundhouseShapeObserver::MACRO.match?(tp.method_id.to_s)
+  # Not `defined?(ActiveRecord::Base)`: in the app's own boot that autoloads Base while ActiveRecord is still loading.
+  next unless RoundhouseShapeObserver.record_base_loaded? && ActiveRecord::Base > tp.self
   caller_frame = caller_locations(2, 1).first
   next unless caller_frame && RoundhouseShapeObserver.gem_file?(caller_frame.path)
   next if RoundhouseShapeObserver.gem_file?(tp.path)

@@ -456,6 +456,7 @@ fn normalize_condition(model: &ClassId, method: &Symbol, value: Expr) -> Expr {
             params: vec![name],
             rest_param: None,
             block_param: None,
+            block_locals: Vec::new(),
             body,
             block_style: crate::expr::BlockStyle::Brace,
         },

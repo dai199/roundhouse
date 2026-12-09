@@ -78,6 +78,8 @@ Options:
                        whole app instead, as a pass that needs it does.
       --report PATH    With --target fractal: write the build's decisions
                        (compiled files, methods, rewrites, declines) as JSON.
+      --spinel-package NAME
+                       With --target spinel: use Spinel's own package for a curated gem. Repeatable.
       --site           Build all targets + landing-page assets.
                        Default INPUT=fixtures/real-blog  Default OUT=./_site/
       --archives LIST  Build only comma-separated targets' browse archives.
@@ -144,8 +146,8 @@ fn cli() -> ExitCode {
                 }
             }
         }
-        Ok(Action::Transpile { target, input, out, allow_unsupported, survey }) => {
-            match run_transpile(target, &input, &out, allow_unsupported, survey) {
+        Ok(Action::Transpile { target, input, out, allow_unsupported, survey, spinel_packages }) => {
+            match run_transpile(target, &input, &out, allow_unsupported, survey, &spinel_packages) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("roundhouse: {e}");
@@ -185,6 +187,7 @@ enum Action {
         out: PathBuf,
         allow_unsupported: bool,
         survey: bool,
+        spinel_packages: Vec<String>,
     },
     Site {
         input: PathBuf,
@@ -216,6 +219,7 @@ fn parse_args(args: Vec<String>) -> Result<Action, String> {
     let mut files: Vec<String> = Vec::new();
     let mut report: Option<PathBuf> = None;
     let mut whole_app = false;
+    let mut spinel_packages: Vec<String> = Vec::new();
     let mut positional: Vec<String> = Vec::new();
 
     let mut iter = args.into_iter();
@@ -248,6 +252,7 @@ fn parse_args(args: Vec<String>) -> Result<Action, String> {
             "--file" => files.push(iter.next().ok_or("--file requires a path")?),
             "--whole-app" => whole_app = true,
             "--report" => report = Some(PathBuf::from(iter.next().ok_or("--report requires a path")?)),
+            "--spinel-package" => spinel_packages.push(roundhouse::ingest::spinel_packages::lookup(&iter.next().ok_or("--spinel-package requires a package name")?)?.0.to_string()),
             "-o" | "--output" => {
                 let v = iter
                     .next()
@@ -257,6 +262,7 @@ fn parse_args(args: Vec<String>) -> Result<Action, String> {
             "--target=fractal" => fractal = true,
             s if s.starts_with("--file=") => files.push(s["--file=".len()..].to_string()),
             s if s.starts_with("--report=") => report = Some(PathBuf::from(&s["--report=".len()..])),
+            s if s.starts_with("--spinel-package=") => spinel_packages.push(roundhouse::ingest::spinel_packages::lookup(&s["--spinel-package=".len()..])?.0.to_string()),
             s if s.starts_with("--target=") => {
                 target = Some(parse_target(&s["--target=".len()..])?);
             }
@@ -278,6 +284,9 @@ fn parse_args(args: Vec<String>) -> Result<Action, String> {
         ));
     }
 
+    if !spinel_packages.is_empty() && (fractal || site || archives.is_some() || target != Some(BuildTarget::Spinel)) {
+        return Err("--spinel-package is only meaningful with --target spinel".into());
+    }
     if fractal {
         if target.is_some() || site || archives.is_some() || allow_unsupported {
             return Err("--target fractal cannot be combined with another --target, --site, --archives or --allow-unsupported".into());
@@ -314,7 +323,7 @@ fn parse_args(args: Vec<String>) -> Result<Action, String> {
                 .unwrap_or_else(|| PathBuf::from("."));
             let out =
                 out.unwrap_or_else(|| PathBuf::from("out").join(target.as_str()));
-            Ok(Action::Transpile { target, input, out, allow_unsupported, survey })
+            Ok(Action::Transpile { target, input, out, allow_unsupported, survey, spinel_packages })
         }
         (None, true) => {
             let input = positional
@@ -350,6 +359,7 @@ fn run_transpile(
     out: &std::path::Path,
     allow_unsupported: bool,
     survey: bool,
+    spinel_packages: &[String],
 ) -> Result<(), String> {
     // The concern-accessor admission check observes the analyzed app.
     // Ingest would analyze a clone of the whole app for it; a target that
@@ -370,17 +380,18 @@ fn run_transpile(
         }
         OBSERVED.with(|c| c.set(true));
     }
-    let mut first = transpile(target, input, out, allow_unsupported, survey, defer)?;
+    let mut first = transpile(target, input, out, allow_unsupported, survey, defer, spinel_packages)?;
     if let Transpiled::Observe { gems, key } = first {
-        match roundhouse::timings::phase("observe shapes", || observe_shapes(input, &gems, &key)) {
+        let emit_ruby = |tmp: &std::path::Path| transpile(BuildTarget::Ruby, input, tmp, true, false, false, &[]).map(|_| ());
+        match roundhouse::timings::phase("observe shapes", || roundhouse::observed_shapes::observe(input, &gems, &key, roundhouse::observed_shapes::Boot::Tree(&emit_ruby))) {
             Ok(patches) => roundhouse::observed_shapes::install(patches),
             Err(why) => eprintln!("roundhouse: note: {} change a class held in a variable, and observing the boot did not answer it: {why}", gems.join(", ")),
         }
         OBSERVED.with(|c| c.set(true));
-        first = transpile(target, input, out, allow_unsupported, survey, defer)?;
+        first = transpile(target, input, out, allow_unsupported, survey, defer, spinel_packages)?;
     }
     if first == Transpiled::Overturned {
-        transpile(target, input, out, allow_unsupported, survey, false)?;
+        transpile(target, input, out, allow_unsupported, survey, false, spinel_packages)?;
     }
     roundhouse::observed_shapes::uninstall();
     Ok(())
@@ -391,144 +402,6 @@ thread_local! {
 }
 
 /// Boot the app's CRuby tree once with the shape observer, or reuse the observation cached under the same key.
-fn observe_shapes(
-    input: &std::path::Path,
-    gems: &[String],
-    key: &str,
-) -> Result<roundhouse::observed_shapes::Patches, String> {
-    use roundhouse::observed_shapes as obs;
-    let cache = input.join(obs::CACHE);
-    let cached = std::fs::read(&cache)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<obs::Cached>(&b).ok())
-        .filter(|c| c.key == key && c.env.as_ref().is_none_or(|env| *env == obs::environment(input)));
-    let observation = match cached {
-        Some(c) => c.observation,
-        None => {
-            // Not reused once the Ruby or its gems differ: a failed boot may be the machine's, and a gem may shape a class by the Ruby it runs on.
-            let before = obs::environment(input);
-            let booted = boot_observer(input, gems);
-            let env = Some(before).filter(|before| *before == obs::environment(input));
-            let observation = booted.unwrap_or_else(|why| obs::Observation {
-                effects: Vec::new(),
-                refusals: vec![why],
-            });
-            // Not only a boot that answered: one that failed would otherwise be tried again on every build.
-            // Nor one whose Ruby or gems changed while it ran: which of them it saw is not known.
-            if env.is_some() {
-                if let Some(dir) = cache.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(
-                    &cache,
-                    serde_json::to_vec_pretty(&obs::Cached { key: key.to_string(), observation: observation.clone(), env })
-                        .unwrap_or_default(),
-                );
-            }
-            observation
-        }
-    };
-    obs::patches(
-        &observation,
-        &input.canonicalize().map_err(|e| e.to_string())?,
-    )
-}
-
-fn boot_observer(
-    input: &std::path::Path,
-    gems: &[String],
-) -> Result<roundhouse::observed_shapes::Observation, String> {
-    // Not a name another user can guess and create first: the boot runs the Ruby files in it.
-    let tmp = (0..16)
-        .map(|attempt| {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-            std::env::temp_dir().join(format!("roundhouse-observe-{}-{nanos:x}-{attempt}", std::process::id()))
-        })
-        .find(|dir| std::fs::create_dir(dir).is_ok())
-        .ok_or("no fresh temporary directory for the observed boot")?;
-    let observed = boot_observer_in(input, gems, &tmp);
-    if std::env::var_os("ROUNDHOUSE_OBSERVE_KEEP").is_none() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-    observed
-}
-
-fn boot_observer_in(
-    input: &std::path::Path,
-    gems: &[String],
-    tmp: &std::path::Path,
-) -> Result<roundhouse::observed_shapes::Observation, String> {
-    use roundhouse::observed_shapes as obs;
-    let tmp = tmp.to_path_buf();
-    {
-        {
-            transpile(BuildTarget::Ruby, input, &tmp, true, false, false)?;
-            let mut roots = Vec::new();
-            for gem in gems {
-                let (name, version) = gem
-                    .rsplit_once('-')
-                    .ok_or_else(|| format!("`{gem}` names no version"))?;
-                // In the app's directory: its `.ruby-version` names the Ruby whose gems the app runs on.
-                let found = std::process::Command::new("ruby")
-                    .args([
-                        "-e",
-                        &format!(
-                            "print Gem::Specification.find_by_name({name:?}, {version:?}).gem_dir"
-                        ),
-                    ])
-                    .current_dir(input)
-                    .output()
-                    .map_err(|e| format!("ruby: {e}"))?;
-                if !found.status.success() {
-                    return Err(format!("CRuby does not have {gem} installed"));
-                }
-                roots.push(String::from_utf8_lossy(&found.stdout).into_owned());
-            }
-            let observer = tmp.join(".roundhouse-shape-observer.rb");
-            let out = tmp.join(".roundhouse-shapes.json");
-            std::fs::write(&observer, obs::OBSERVER).map_err(|e| e.to_string())?;
-            let mut child = std::process::Command::new("ruby")
-                .arg(format!("-r{}", observer.display()))
-                .args([
-                    "-e",
-                    &format!("require {:?}", tmp.join("boot").display().to_string()),
-                ])
-                .current_dir(input)
-                .env("RH_SHAPE_OUT", &out)
-                .env("RH_SHAPE_APP", &tmp)
-                .env("RH_SHAPE_GEMS", roots.join(":"))
-                .stdout(std::process::Stdio::null())
-                .stderr(std::fs::File::create(tmp.join(".roundhouse-boot.log")).map_err(|e| e.to_string())?)
-                .spawn()
-                .map_err(|e| format!("ruby: {e}"))?;
-            let started = std::time::Instant::now();
-            // Not left to run: a boot that waits on a server or a socket would hold the build.
-            let status = loop {
-                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                    break status;
-                }
-                if started.elapsed() > std::time::Duration::from_secs(120) {
-                    let _ = child.kill();
-                    return Err("the boot did not finish in 120 s".into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            };
-            if !status.success() {
-                let stderr = std::fs::read_to_string(tmp.join(".roundhouse-boot.log")).unwrap_or_default();
-                return Err(format!(
-                    "the boot failed: {}",
-                    stderr.lines().next().unwrap_or("")
-                ));
-            }
-            let observation: obs::Observation =
-                serde_json::from_slice(&std::fs::read(&out).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-            Ok(observation)
-        }
-    }
-}
-
-
 #[derive(PartialEq)]
 enum Transpiled {
     /// The Spinel tree needs what these gems do to the app's classes as it boots (`observed_shapes`): nothing was written.
@@ -546,6 +419,7 @@ fn transpile(
     allow_unsupported: bool,
     survey: bool,
     defer: bool,
+    spinel_packages: &[String],
 ) -> Result<Transpiled, String> {
     if !input.exists() {
         return Err(format!("input {} does not exist", input.display()));
@@ -581,6 +455,7 @@ fn transpile(
         Ok(app) => {
             #[cfg(feature = "memory-census")]
             roundhouse::memory_census::census("after ingest", &app);
+            if target == BuildTarget::Spinel { roundhouse::ingest::spinel_packages::verify(&app, spinel_packages)?; }
             if target == BuildTarget::Spinel && !OBSERVED.with(|c| c.get()) && std::env::var_os("ROUNDHOUSE_OBSERVE_SHAPES").is_none_or(|v| v != "0") {
                 let gems = roundhouse::observed_shapes::needed(&app);
                 if !gems.is_empty() {
@@ -689,6 +564,7 @@ fn transpile(
         _ => diagnose(&app),
     };
     analyze_diags.extend(lower_diags);
+    roundhouse::analyze::dedup_keyword_refusals(&mut analyze_diags);
 
     roundhouse::session::drop_answered_by_target(&app, target, &mut analyze_diags);
 
@@ -751,8 +627,9 @@ fn transpile(
     let list_audit = std::env::var_os("ROUNDHOUSE_AUDIT").is_some();
     let gates = roundhouse::emit::audit::gates(target);
     let audit = list_audit || gates;
-    let ((files_result, mut diags), rendered) =
-        if audit { roundhouse::emit::ruby::record_rendered(emit) } else { (emit(), Vec::new()) };
+    let run_emit = || if audit { roundhouse::emit::ruby::record_rendered(emit) } else { (emit(), Vec::new()) };
+    let (((files_result, mut diags), rendered), carried_extension_gems) =
+        if target == BuildTarget::Spinel && !spinel_packages.is_empty() { project::record_carried_extension_gems(run_emit) } else { (run_emit(), Vec::new()) };
     if audit
         && let Ok(files) = &files_result
     {
@@ -923,7 +800,8 @@ fn transpile(
 
     // Gate passed (or every error was downgraded): materialize the emit
     // output, propagating any hard emit failure now.
-    let files = files_result?;
+    let mut files = files_result?;
+    if target == BuildTarget::Spinel { project::omit_spinel_packages(&mut files, spinel_packages, &carried_extension_gems); }
     #[cfg(feature = "memory-census")]
     roundhouse::memory_census::note(
         "after emit",

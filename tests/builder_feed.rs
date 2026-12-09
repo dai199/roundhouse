@@ -78,6 +78,6 @@ fn the_rss_branch_renders_the_feed_view_with_its_mime_type() {
     assert!(views.contains("def self.feed_rss(notes, title"), "{views}");
     assert!(views.contains("<?xml version=\\\"1.0\\\" encoding=\\\"UTF-8\\\"?>"), "{views}");
     assert!(views.contains("builder_text"), "{views}");
-    // `rfc822` is Rails' `to_fs(:rfc822)` on a UTC TimeWithZone.
-    assert!(views.contains("created_at.getutc.strftime(\"%a, %d %b %Y %H:%M:%S %z\")"), "{views}");
+    // `rfc822` is Rails' `to_fs(:rfc822)`, in the zone the record's time is presented in.
+    assert!(views.contains("created_at.strftime(\"%a, %d %b %Y %H:%M:%S %z\")"), "{views}");
 }

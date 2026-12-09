@@ -49,7 +49,9 @@ module ActionView
         name = xml_name_escape(k.to_s)
         # A blank name is no attribute, as in the shared body.
         next if name.empty?
-        if v.is_a?(Hash)
+        if v.is_a?(Hash) && name == "class"
+          out << " class=\"" << html_escape(v.filter_map { |ck, cv| ck.to_s if cv && !ck.to_s.empty? }.join(" ")) << "\""
+        elsif v.is_a?(Hash)
           v.each do |inner_k, inner_v|
             next if inner_v.nil?
             inner_name = xml_name_escape(k.to_s + "-" + inner_k.to_s.tr("_", "-"))

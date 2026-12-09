@@ -708,6 +708,7 @@ end
                 only_present: false,
                 block: Some(expr),
                 prepend: false,
+                forgery_strategy: None,
             };
             let id = ClassId(Symbol::from("SamplesController"));
             let resolution = ControllerResolution {

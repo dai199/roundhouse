@@ -1693,8 +1693,8 @@ fn lowered_form_partial_form_with_inline_expansion() {
         "expected inline text_field name/id attrs; got:\n{src}",
     );
     assert!(
-        src.contains("ActionView::ViewHelpers.optional_value_attr(article[:title])"),
-        "expected optional_value_attr on article[:title]; got:\n{src}",
+        src.contains("ActionView::ViewHelpers.value_attr(article[:title])"),
+        "expected value_attr on article[:title] (a nullable column keeps its \"\"); got:\n{src}",
     );
     assert!(
         src.contains("name=\\\"article[body]\\\" id=\\\"article_body\\\""),
@@ -1967,16 +1967,15 @@ fn lowered_show_view_form_with_nested_array_model_dispatches_form_builder() {
         src.contains("form_method = :post"),
         "expected form_method = :post for nested-resource child; got:\n{src}",
     );
-    // Nested action lands in the open form tag's action attribute.
+    // Nested action is bound once and lands in the open form tag's action attribute (and the form's own token).
     assert!(
-        src.contains(
-            "ActionView::ViewHelpers.html_escape(RouteHelpers.article_comments_path(article.id))"
-        ),
+        src.contains("form_action = RouteHelpers.article_comments_path(article.id)")
+            && src.contains("ActionView::ViewHelpers.html_escape(form_action)"),
         "expected nested collection path in form action; got:\n{src}",
     );
     // Inline form.X expansions read attributes through form_record.
     assert!(
-        src.contains("<label for=\\\"comment_commenter\\\"")
+        src.contains("\\\" for=\\\"comment_commenter\\\">Commenter</label>")
             && src.contains(">Commenter</label>"),
         "expected inline commenter label; got:\n{src}",
     );
@@ -1988,9 +1987,9 @@ fn lowered_show_view_form_with_nested_array_model_dispatches_form_builder() {
     );
     assert!(
         src.contains(
-            "ActionView::ViewHelpers.optional_value_attr(form_record[:commenter])"
+            "ActionView::ViewHelpers.value_attr(form_record[:commenter])"
         ),
-        "expected optional_value_attr on form_record[:commenter]; got:\n{src}",
+        "expected value_attr on form_record[:commenter]; got:\n{src}",
     );
     assert!(
         src.contains("name=\\\"comment[body]\\\" id=\\\"comment_body\\\""),

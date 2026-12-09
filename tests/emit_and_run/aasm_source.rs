@@ -1,100 +1,9 @@
-//! aasm compiled from its installed source: `include AASM` gives the model `aasm` (the gem's `included` hook
+//! aasm compiled from its installed source (the app is support/aasm_gem.rs's): `include AASM` gives the model `aasm` (the gem's `included` hook
 //! extends it with `AASM::ClassMethods`), and its `aasm column: … do … end` block runs as the class loads. The
 //! record starts in the initial state (the hook's `after_initialize`), fires an event, refuses one its state
 //! does not allow, persists the state column and answers the state's scope, as aasm 5.5.1 answers on Rails.
 
-#[path = "../support/prerequisite.rs"]
-mod prerequisite;
-use super::emit_and_run;
-
-const VERSION: &str = "5.5.1";
-
-fn installed_aasm() -> Option<std::path::PathBuf> {
-    let out = std::process::Command::new("ruby")
-        .args(["-e", &format!("print Gem::Specification.find_by_name('aasm', '{VERSION}').gem_dir")])
-        .output();
-    match out {
-        Ok(out) if out.status.success() => Some(std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).into_owned())),
-        _ => {
-            prerequisite::missing(&format!("ruby with aasm {VERSION} installed"));
-            None
-        }
-    }
-}
-
-fn files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            files(root, &path, out);
-        } else {
-            out.push(path.strip_prefix(root).unwrap().to_path_buf());
-        }
-    }
-}
-
-const MODEL: &str = r#"class Article < ApplicationRecord
-  include AASM
-
-  aasm column: :status do
-    state :draft, initial: true
-    state :published
-
-    event :publish do
-      transitions from: :draft, to: :published
-    end
-  end
-"#;
-
-const SCRIPT: &str = r#"article = Article.create!(title: "Hello", body: "A body long enough")
-got = [article.status, article.draft?, article.may_publish?]
-article.publish!
-got += [article.status, article.published?, Article.find(article.id).status, article.may_publish?]
-begin
-  article.publish!
-  got << :no_raise
-rescue AASM::InvalidTransition => e
-  got << e.class.name
-end
-got << Article.published.count
-got << Article.where(title: "Elsewhere").published.count
-want = ["draft", true, true, "published", true, "published", false, "AASM::InvalidTransition", 1, 0]
-raise "got #{got.inspect}" unless got == want
-puts "aasm passed"
-"#;
-
-fn app() -> Option<emit_and_run::Overlay> {
-    let gem = installed_aasm()?;
-    let fixture = roundhouse::fixtures::real_blog();
-    let lock = std::fs::read_to_string(fixture.join("Gemfile.lock")).unwrap();
-    let lock = lock
-        .replacen("\n    rack (", &format!("\n    aasm ({VERSION})\n      concurrent-ruby (~> 1.0)\n    rack ("), 1)
-        .replacen("DEPENDENCIES\n", "DEPENDENCIES\n  aasm\n", 1);
-    let gemfile = std::fs::read_to_string(fixture.join("Gemfile")).unwrap() + "gem \"aasm\"\n";
-    let mut overlay = emit_and_run::real_blog()
-        .write("Gemfile", &gemfile)
-        .write("Gemfile.lock", &lock)
-        .write(".bundle/config", "---\nBUNDLE_PATH: \"vendor/bundle\"\n")
-        .edit("db/schema.rb", "  create_table \"articles\", force: :cascade do |t|\n", "  create_table \"articles\", force: :cascade do |t|\n    t.string \"status\"\n")
-        .edit("app/models/article.rb", "class Article < ApplicationRecord\n", MODEL);
-    let mut list = Vec::new();
-    files(&gem, &gem.join("lib"), &mut list);
-    for file in list {
-        let Ok(text) = std::fs::read_to_string(gem.join(&file)) else { continue };
-        overlay = overlay.write(&format!("vendor/bundle/ruby/3.4.0/gems/aasm-{VERSION}/{}", file.display()), &text);
-    }
-    Some(overlay)
-}
-
-/// What the gem's own Ruby does that the strict analysis cannot follow, none of which this flow reaches on the Ruby
-/// family (which loads the real gem): Module reflection on a class the analysis cannot prove is one.
-const KNOWN_GAPS: [&str; 5] = [
-    "const_defined? requires a proven class/module object receiver",
-    "method_defined? requires a proven class/module object receiver",
-    "instance_method requires a proven class/module object receiver",
-    "module_eval requires a proven class/module object receiver",
-    "instance_methods requires a proven class/module object receiver",
-];
+use super::aasm_gem::{app, KNOWN_GAPS, SCRIPT};
 
 #[test]
 fn aasm_fires_events_and_persists_the_state_on_ruby() {
@@ -107,4 +16,79 @@ fn aasm_fires_events_and_persists_the_state_on_ruby() {
     }
     assert!(run.program_succeeded(), "{}\n{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("aasm passed"), "{}", run.stdout);
+}
+
+/// maybe's `@account.active?` / `@account.disable!` from a controller: the methods aasm's block defines as the
+/// class loads are known to the analysis (`analyze::aasm_surface`), so the controller's calls to them are typed and
+/// run as aasm 5.5.1 answers them, on a machine the size of maybe's `Account` (four states, four events) with a
+/// machine-wide callback as maybe's `Sync` has.
+#[test]
+fn a_controllers_calls_to_aasm_methods_are_typed_and_run() {
+    let Some(app) = app() else { return };
+    let run = app
+        .edit("app/models/article.rb", "    state :published\n", "    state :published\n    state :archived\n    state :removed\n\n    after_all_transitions :note_transition\n\n    event :archive do\n      transitions from: [:draft, :published], to: :archived\n    end\n\n    event :restore do\n      transitions from: :archived, to: :draft\n    end\n\n    event :remove do\n      transitions from: [:draft, :published, :archived], to: :removed\n    end\n")
+        .edit("app/models/article.rb", "class Article < ApplicationRecord\n", "class Article < ApplicationRecord\n  def note_transition\n    @transitions = (@transitions || 0) + 1\n  end\n\n  def transitions_seen = @transitions.to_i\n\n")
+        .edit("app/controllers/articles_controller.rb", "  def show\n  end\n", "  def show\n    @article.publish! if @article.draft? && @article.may_publish?\n    @article.archive!\n    @review = [@article.published?, @article.archived?, @article.may_restore?, @article.may_publish?, @article.transitions_seen].join(\",\")\n  end\n")
+        .edit("app/views/articles/show.html.erb", "<hr class=\"my-8\">\n", "<hr class=\"my-8\">\n<div id=\"review\"><%= @review %></div>\n")
+        .run_ruby(r##"
+article = Article.create!(title: "Hello", body: "A body long enough")
+status, _h, body = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/articles/#{article.id}", "rack.input" => StringIO.new(""))
+got = body.join[%r{<div id="review">(.*?)</div>}m, 1]
+raise "status #{status}, review #{got.inspect}" unless status == 200 && got == "false,true,true,false,2"
+raise "status column" unless Article.find(article.id).status == "archived"
+puts "typed aasm calls passed"
+"##);
+    let unknown: Vec<_> = run.errors.iter().filter(|e| !KNOWN_GAPS.iter().any(|gap| e.contains(gap))).collect();
+    assert!(unknown.is_empty(), "{unknown:#?}");
+    assert!(run.program_succeeded(), "{}\n{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("typed aasm calls passed"), "{}", run.stdout);
+}
+
+/// maybe's `family.accounts.active` / `Sync.failed`: the scope aasm creates per state, on the class, on a relation
+/// and after an association read, which is lowered to the association's relation so the runtime's scope answers it.
+#[test]
+fn aasm_state_scopes_answer_on_a_class_a_relation_and_an_association() {
+    let Some(app) = app() else { return };
+    let run = app
+        .edit("db/schema.rb", "  create_table \"comments\", force: :cascade do |t|\n", "  create_table \"comments\", force: :cascade do |t|\n    t.string \"status\"\n")
+        .edit(
+            "app/models/comment.rb",
+            "class Comment < ApplicationRecord\n",
+            "class Comment < ApplicationRecord\n  include AASM\n\n  aasm column: :status do\n    state :pending, initial: true\n    state :approved\n\n    event :approve do\n      transitions from: :pending, to: :approved\n    end\n  end\n\n",
+        )
+        .edit("app/controllers/articles_controller.rb", "  def show\n  end\n", "  def show\n    @approved = @article.comments.approved.map(&:commenter).join(\",\")\n    @pending = Comment.pending.where(article_id: @article.id).count\n  end\n")
+        .edit("app/views/articles/show.html.erb", "<hr class=\"my-8\">\n", "<hr class=\"my-8\">\n<div id=\"scopes\"><%= @approved %>|<%= @pending %></div>\n")
+        .run_ruby(r##"
+a = Article.create!(title: "Hello", body: "A body long enough")
+b = Article.create!(title: "Other", body: "A body long enough")
+Comment.create!(article: a, commenter: "Ann", body: "x").approve!
+Comment.create!(article: a, commenter: "Bob", body: "y")
+Comment.create!(article: b, commenter: "Cy", body: "z").approve!
+status, _h, body = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/articles/#{a.id}", "rack.input" => StringIO.new(""))
+got = body.join[%r{<div id="scopes">(.*?)</div>}m, 1]
+raise "status #{status}, scopes #{got.inspect}" unless status == 200 && got == "Ann|1"
+puts "aasm scopes passed"
+"##);
+    let unknown: Vec<_> = run.errors.iter().filter(|e| !KNOWN_GAPS.iter().any(|gap| e.contains(gap))).collect();
+    assert!(unknown.is_empty(), "{unknown:#?}");
+    assert!(run.program_succeeded(), "{}\n{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("aasm scopes passed"), "{}", run.stdout);
+}
+
+/// A state named like a class method an extended module gives the model (`extend Finder` with `Finder#approved`):
+/// aasm creates no scope over it, so the call stays the module's.
+#[test]
+fn an_extended_modules_method_of_a_states_name_is_not_a_scope() {
+    let Some(app) = app() else { return };
+    let errors = app
+        .edit("db/schema.rb", "  create_table \"comments\", force: :cascade do |t|\n", "  create_table \"comments\", force: :cascade do |t|\n    t.string \"status\"\n")
+        .write("app/models/finder.rb", "module Finder\n  def approved\n    7\n  end\nend\n")
+        .edit(
+            "app/models/comment.rb",
+            "class Comment < ApplicationRecord\n",
+            "class Comment < ApplicationRecord\n  include AASM\n  extend Finder\n\n  aasm column: :status do\n    state :pending, initial: true\n    state :approved\n  end\n\n  def self.approved_plus_one = approved + 1\n\n",
+        )
+        .check_errors();
+    let unknown: Vec<_> = errors.iter().filter(|e| !KNOWN_GAPS.iter().any(|gap| e.contains(gap))).collect();
+    assert!(unknown.is_empty(), "{unknown:#?}");
 }

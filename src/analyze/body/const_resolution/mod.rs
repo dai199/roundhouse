@@ -58,6 +58,14 @@ class Enumerator < Object\nend\n";
 /// `core_rbs()` emits the RBS; `core_value_type` answers the type.
 const CORE_VALUE_CONSTS: &[(&str, &str, fn() -> Ty)] = &[
     ("Float", "INFINITY", || Ty::Float),
+    // `2 * Math::PI * radius` (maybe's progress circle).
+    ("Math", "PI", || Ty::Float),
+    ("Math", "E", || Ty::Float),
+    // `Date::ABBR_MONTHNAMES.compact` (maybe's budget picker): index 0 is nil, as Ruby's are.
+    ("Date", "MONTHNAMES", || Ty::Array { elem: std::sync::Arc::new(Ty::Union { variants: vec![Ty::Str, Ty::Nil].into() }) }),
+    ("Date", "ABBR_MONTHNAMES", || Ty::Array { elem: std::sync::Arc::new(Ty::Union { variants: vec![Ty::Str, Ty::Nil].into() }) }),
+    ("Date", "DAYNAMES", || Ty::Array { elem: std::sync::Arc::new(Ty::Str) }),
+    ("Date", "ABBR_DAYNAMES", || Ty::Array { elem: std::sync::Arc::new(Ty::Str) }),
     ("Float", "NAN", || Ty::Float),
     ("Float", "EPSILON", || Ty::Float),
     ("Float", "MAX", || Ty::Float),
@@ -113,6 +121,21 @@ const CORE_VALUE_CONSTS: &[(&str, &str, fn() -> Ty)] = &[
     // `packages/openssl` (same values) on spinel.
     ("OpenSSL::SSL", "VERIFY_NONE", || Ty::Int),
     ("OpenSSL::SSL", "VERIFY_PEER", || Ty::Int),
+    // `sock.setsockopt(Socket::IPPROTO_TCP, Socket::TCP_NODELAY, 1)` — a network client's connection options.
+    // The values both CRuby and spinel answer on every platform the trees build on (not SOL_TCP or
+    // TCP_KEEPIDLE, which one of them lacks on macOS).
+    ("Socket", "IPPROTO_TCP", || Ty::Int),
+    ("Socket", "IPPROTO_IPV6", || Ty::Int),
+    ("Socket", "SOL_SOCKET", || Ty::Int),
+    ("Socket", "SO_KEEPALIVE", || Ty::Int),
+    ("Socket", "SO_REUSEADDR", || Ty::Int),
+    ("Socket", "TCP_NODELAY", || Ty::Int),
+    ("Socket", "TCP_KEEPINTVL", || Ty::Int),
+    ("Socket", "TCP_KEEPCNT", || Ty::Int),
+    ("Socket", "AF_INET", || Ty::Int),
+    ("Socket", "AF_INET6", || Ty::Int),
+    ("Socket", "AF_UNSPEC", || Ty::Int),
+    ("Socket", "SOCK_STREAM", || Ty::Int),
     ("Zlib", "BEST_COMPRESSION", || Ty::Int),
     ("Zlib", "MAX_WBITS", || Ty::Int),
     ("Zlib", "FINISH", || Ty::Int),
@@ -125,7 +148,14 @@ const CORE_VALUE_CONSTS: &[(&str, &str, fn() -> Ty)] = &[
     ("URI", "DEFAULT_PARSER", uri_rfc3986_parser),
     ("URI", "RFC3986_PARSER", uri_rfc3986_parser),
     ("URI", "RFC2396_PARSER", uri_rfc2396_parser),
+    // `RbConfig::CONFIG["host_os"]` — a gem's platform branch. Ruby's own on the ruby family, spinel's
+    // `builtins/rbconfig.rb` (the machine it compiled for, String values throughout) on spinel.
+    ("RbConfig", "CONFIG", str_str_hash),
 ];
+
+fn str_str_hash() -> Ty {
+    Ty::Hash { key: std::sync::Arc::new(Ty::Str), value: std::sync::Arc::new(Ty::Str) }
+}
 
 fn uri_rfc2396_parser() -> Ty {
     Ty::Class { id: ClassId(Symbol::from("URI::RFC2396_Parser")), args: vec![].into() }
@@ -136,7 +166,7 @@ fn uri_rfc3986_parser() -> Ty {
 }
 
 /// Owners of value Consts that Ruby defines as modules, not classes.
-const CORE_VALUE_MODULES: &[&str] = &["URI", "Math", "Zlib"];
+const CORE_VALUE_MODULES: &[&str] = &["URI", "Math", "Zlib", "RbConfig"];
 
 /// Ruby's top-level value Consts: `STDERR.puts "…"` (discourse's
 /// warnings) reads the process's own stream, which `$stderr` is only
@@ -145,7 +175,7 @@ const CORE_TOP_CONSTS: &[&str] = &["STDIN", "STDOUT", "STDERR"];
 
 /// `if RUBY_VERSION >= "2.7.1"` (aasm, hashie): the running Ruby's own
 /// version, which a compile-time answer would freeze to the wrong one.
-const CORE_TOP_STR_CONSTS: &[&str] = &["RUBY_VERSION", "RUBY_PLATFORM"];
+const CORE_TOP_STR_CONSTS: &[&str] = &["RUBY_VERSION", "RUBY_PLATFORM", "RUBY_ENGINE"];
 
 fn io_ty() -> Ty {
     Ty::Class { id: ClassId(Symbol::from("IO")), args: vec![].into() }
@@ -158,6 +188,7 @@ const CORE_VALUE_CLASSES: &[(&str, &str)] = &[
     ("File", "IO"),
     ("Encoding", "Object"),
     ("OpenSSL::SSL", "Object"),
+    ("Socket", "IO"),
     ("Regexp", "Object"),
     ("Date", "Object"),
 ];
@@ -172,6 +203,9 @@ fn rbs_type_name(ty: &Ty) -> &'static str {
         Ty::Int => "Integer",
         Ty::Str => "String",
         Ty::Class { id, .. } if id.0.as_str() == "Encoding" => "Encoding",
+        Ty::Hash { key, value } if matches!((&**key, &**value), (Ty::Str, Ty::Str)) => "Hash[String, String]",
+        Ty::Array { elem } if matches!(&**elem, Ty::Str) => "Array[String]",
+        Ty::Array { elem } if matches!(&**elem, Ty::Union { variants } if variants.len() == 2 && variants.contains(&Ty::Str) && variants.contains(&Ty::Nil)) => "Array[String?]",
         _ => "untyped",
     }
 }
@@ -180,6 +214,22 @@ fn core_rbs() -> &'static str {
     static RBS: OnceLock<String> = OnceLock::new();
     RBS.get_or_init(|| {
         let mut out = String::from(CORE_RBS_BASE);
+        // (the namespace too: a `class OpenSSL::SSL` alone leaves `OpenSSL` undeclared, and a read of
+        // `OpenSSL::SSL::VERIFY_NONE` from inside a nested module found no `OpenSSL` to start the path from)
+        let mut declared: Vec<&str> = Vec::new();
+        for (class, _) in CORE_VALUE_CLASSES {
+            let mut at = 0;
+            while let Some(i) = class[at..].find("::") {
+                let outer = &class[..at + i];
+                if !declared.contains(&outer) && !CORE_VALUE_CLASSES.iter().any(|(c, _)| *c == outer) {
+                    declared.push(outer);
+                    out.push_str("module ");
+                    out.push_str(outer);
+                    out.push_str("\nend\n");
+                }
+                at += i + 2;
+            }
+        }
         for (class, parent) in CORE_VALUE_CLASSES {
             out.push_str("class ");
             out.push_str(class);
@@ -262,6 +312,19 @@ pub(crate) fn is_core_value_constant(name: &str) -> bool {
     core_value_type(name).is_some()
 }
 
+/// The type of a value constant `core_rbs()` declares (`Math::PI`), for a reference no source document answers.
+pub(crate) fn core_value_constant_type(name: &str) -> Option<Ty> {
+    core_value_type(name)
+}
+
+/// The constants a platform may lack, read where a load-time branch has tested for them
+/// (`ingest::platform_guards`); not core values, since a read anywhere else may raise NameError.
+const PLATFORM_CONSTANTS: &[&str] = &["Socket::SOL_TCP", "Socket::TCP_KEEPIDLE", "Socket::TCP_KEEPALIVE"];
+
+pub(crate) fn platform_constant_type(name: &str) -> Option<Ty> {
+    PLATFORM_CONSTANTS.contains(&name.trim_start_matches("::")).then_some(Ty::Int)
+}
+
 /// The value contract contributed by a constant declared in `core_rbs()`.
 fn core_value_type(name: &str) -> Option<Ty> {
     if name.trim_start_matches("Object::") == "ENV" {
@@ -273,6 +336,7 @@ fn core_value_type(name: &str) -> Option<Ty> {
     if CORE_TOP_STR_CONSTS.contains(&name.trim_start_matches("Object::")) {
         return Some(Ty::Str);
     }
+    let name = name.trim_start_matches("Object::");
     CORE_VALUE_CONSTS.iter().find_map(|(owner, field, ty)| {
         let need = owner.len() + 2 + field.len();
         (name.len() == need
@@ -785,7 +849,7 @@ impl ConstResolver {
     /// App and runtime sources define this reference; RBI declarations do
     /// not enter this graph and cannot establish source ownership.
     /// [`FileAnswers::rooted`].
-    pub(super) fn rooted(&self, span: Span, path: &[Symbol]) -> bool {
+    pub(crate) fn rooted(&self, span: Span, path: &[Symbol]) -> bool {
         let Some(length) = path.last().and_then(|last| u32::try_from(last.as_str().len()).ok()) else { return false };
         span.end.checked_sub(length).is_some_and(|start| self.file(span.file).is_some_and(|file| file.rooted.contains(&start)))
     }
@@ -814,9 +878,18 @@ impl ConstResolver {
         }
     }
 
+    /// The fully qualified name a reference resolves to, a namespace's or
+    /// a value's; None when Rubydex found no source declaration for it.
+    pub(crate) fn resolved_name(&self, span: Span, path: &[Symbol]) -> Option<&str> {
+        match self.reference(span, path)?? {
+            ResolvedConstant::Namespace { class, .. } => Some(class.0.as_str()),
+            ResolvedConstant::Value { name, .. } => Some(name.0.as_str()),
+        }
+    }
+
     /// A declaration header is not a constant reference. Its body still runs
     /// on the resolved namespace, including qualified reopenings and aliases.
-    pub(in crate::analyze) fn namespace_body(&self, span: Span) -> Option<&ClassId> {
+    pub(crate) fn namespace_body(&self, span: Span) -> Option<&ClassId> {
         self.file(span.file)?.namespace_bodies.get(&span.end)
     }
 
@@ -1374,6 +1447,24 @@ fn answer_file(
                     ResolvedConstant::Value { declaration: id, name: Arc::new(ClassId(Symbol::from(hoisted_name(name).as_ref()))), runtime, runtime_decl, singleton: name.contains("::<") }
                 }
             });
+        // Workaround for Rubydex (Shopify/rubydex#1110): remove this check and `scoped_elsewhere`/`looked_up_top_level` once the
+        // pinned rubydex includes that fix and `a_scoped_reference_does_not_reach_a_top_level_constant` passes without it.
+        // Not a top-level declaration for `A::B`: Ruby 2.5+ looks `B` up in `A` and its ancestors short of Object, and
+        // raises NameError rather than answer `::B` (Rubydex v0.4.2 searches Object too, so `Net::HTTP::Post` became `::Post`).
+        // Not the written qualifier: `Root::Post` with `Root = Object` is Object's own lookup, so the scope Rubydex
+        // resolved the qualifier to decides, alias followed.
+        let scoped_elsewhere = graph.names().get(reference.name_id()).is_some_and(|name| match name.parent_scope() {
+            ParentScope::Some(scope) => graph.name_id_to_declaration_id(*scope)
+                .map(|id| graph.resolve_alias(id).unwrap_or(*id))
+                .and_then(|id| graph.declarations().get(&id))
+                .is_some_and(|scope| scope.name() != "Object"),
+            _ => false,
+        });
+        // Not the answer after alias normalization: `Comment::Mirror = Post` binds a scoped name to a top-level class.
+        let looked_up_top_level = graph.name_id_to_declaration_id(*reference.name_id())
+            .and_then(|id| graph.declarations().get(id))
+            .is_some_and(|declaration| !declaration.name().contains("::"));
+        let target = target.filter(|_| !(scoped_elsewhere && looked_up_top_level));
         match answers.references.entry(key) {
             Entry::Vacant(slot) => {
                 if !exact {
@@ -1386,6 +1477,43 @@ fn answer_file(
                     slot.insert(target);
                 }
             }
+        }
+    }
+    // `extend Plugs::Basic` in a file-level block (`Version.class_eval do … end`): the index records a mixin only in
+    // a namespace's body, so it keeps the path's `Plugs` and drops `Basic`. A name after a resolved namespace is that
+    // namespace's own, as `Plugs::Basic` is anywhere; only a class or module there is taken.
+    let namespaces: Vec<(u32, Arc<ClassId>)> = answers.references.iter()
+        .filter_map(|(key, answer)| match answer {
+            Some(ResolvedConstant::Namespace { class, .. }) => Some((*key, Arc::clone(class))),
+            _ => None,
+        })
+        .collect();
+    let ident_len = |at: usize| source.text.get(at..).map_or(0, |rest| rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count());
+    for (start, class) in namespaces {
+        let mut owner = class.0.to_string();
+        let mut end = start as usize + ident_len(start as usize);
+        while source.text.get(end..end + 2) == Some("::") {
+            let at = end + 2;
+            let len = ident_len(at);
+            let Some(name) = source.text.get(at..at + len).filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase())) else { break };
+            let Ok(key) = u32::try_from(at) else { break };
+            if answers.references.contains_key(&key) {
+                break;
+            }
+            let full = format!("{owner}::{name}");
+            let Some(declaration) = graph.declarations().get(&DeclarationId::from(full.as_str())) else { break };
+            if declaration.as_namespace().is_none() || is_assigned_value(graph, declaration) {
+                break;
+            }
+            if declaration.kind() == "Class" {
+                answers.class_references.insert(key);
+            }
+            answers.references.insert(key, Some(ResolvedConstant::Namespace {
+                class: Arc::new(ClassId(Symbol::from(hoisted_name(declaration.name()).as_ref()))),
+                runtime: is_runtime_declaration(graph, declaration),
+            }));
+            owner = full;
+            end = at + len;
         }
     }
     for definition_id in document.definitions() {
@@ -1503,6 +1631,56 @@ fn answer_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pins the Rubydex workaround in `answer_file` (Shopify/rubydex#1110); keep it after the workaround is removed.
+    /// `A::B` names `A`'s own `B` (or an ancestor's short of Object), as Ruby 2.5+ looks it up: a top-level `B` alone
+    /// answers NameError there. `::B`, `Object::B`, a bare `B` and a scoped alias of it (`A::M = B`) still name it.
+    #[test]
+    fn a_scoped_reference_does_not_reach_a_top_level_constant() {
+        let sources = vec![
+            SourceFile {
+                path: "app/models/probe.rb".into(),
+                text: "\
+class Post; end
+class Post2; end
+class Comment
+  class Note; end
+end
+class Reply < Comment; end
+module Café; end
+Root = Object
+class Probe
+  def run
+    [Comment::Post, ::Post, Object::Post, Post, Comment::Note, Reply::Note, Café::Post, Comment::Mirror, Root::Post, Comment:: Post2]
+  end
+end
+".into(),
+            },
+            SourceFile { path: "app/models/mirror.rb".into(), text: "Comment::Mirror = Post\n".into() },
+        ];
+        let resolver = ConstResolver::from_app_sources(&sources);
+        let text = &sources[0].text;
+        // The reference sits where its final name starts, inside a needle that occurs once.
+        let at = |needle: &str, name: &str| {
+            let start = (text.find(needle).unwrap() + needle.rfind(name).unwrap()) as u32;
+            let span = Span { file: FileId(1), start, end: start + name.len() as u32 };
+            match resolver.reference(span, &[Symbol::from(name)]) {
+                Some(Some(ResolvedConstant::Namespace { class, .. })) => Some(class.0.to_string()),
+                _ => None,
+            }
+        };
+        let post = Some("Post".to_string());
+        assert_eq!(at("[Comment::Post", "Post"), None);
+        assert_eq!(at(", ::Post", "Post"), post);
+        assert_eq!(at(", Object::Post", "Post"), post);
+        assert_eq!(at(", Post,", "Post"), post);
+        assert_eq!(at("Comment::Note", "Note"), Some("Comment::Note".to_string()));
+        assert_eq!(at("Reply::Note", "Note"), Some("Comment::Note".to_string()));
+        assert_eq!(at("Café::Post", "Post"), None);
+        assert_eq!(at("Comment::Mirror", "Mirror"), post);
+        assert_eq!(at("Root::Post", "Post"), post);
+        assert_eq!(at("Comment:: Post2", "Post2"), None);
+    }
 
     #[test]
     fn singleton_namespace_answers_use_hoisted_names() {

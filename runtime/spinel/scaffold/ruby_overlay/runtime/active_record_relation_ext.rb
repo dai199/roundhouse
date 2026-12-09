@@ -100,13 +100,13 @@ module ActiveRecord
     # id (`where(story_id: [<Story rows>, 7])` → `IN (3, 5, 7)`). The
     # shared escape_list feeds values straight to the adapter, which only
     # knows scalars — so the record→id cast happens here, on the overlay.
-    def escape_list(vals)
+    def escape_list(vals, separator = ", ")
       out = []
       vals.each do |v|
-        v = v.id if v.is_a?(ActiveRecord::Base)
+        v = v._primary_key_value if v.is_a?(ActiveRecord::Base)
         out << ActiveRecord.adapter.escape_value(v)
       end
-      out.join(", ")
+      out.join(separator)
     end
   end
 end

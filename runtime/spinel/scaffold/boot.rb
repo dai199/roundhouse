@@ -2,13 +2,16 @@
 # Boot chain — every `require_relative` the app needs, in the order it
 # needs them, and NOTHING that starts anything.
 #
-# Split out of main.rb so `test/test_helper.rb` can share it. The two
-# cannot share main.rb itself: the spinel-AOT main.rb boots the server
-# UNCONDITIONALLY (its own comment explains why the
-# `__FILE__ == $PROGRAM_NAME` guard cannot work under AOT — `__FILE__`
-# is "main.rb" and `$PROGRAM_NAME` is the binary's argv[0]), so a test
-# that required it opened `storage/development.sqlite3` and died with
-# `sqlite3_open(...) failed (14)` before running an assertion.
+# Split out of main.rb so `test/test_helper.rb` can share it. When the
+# split was made the two could not share main.rb itself: the spinel-AOT
+# main.rb booted the server at its top level (a
+# `__FILE__ == $PROGRAM_NAME` guard cannot work under AOT —
+# `$PROGRAM_NAME` is the binary's argv[0]), so a test that required it
+# opened `storage/development.sqlite3` and died with
+# `sqlite3_open(...) failed (14)` before running an assertion. main.rb
+# now starts the server in `Main.start`, which only the compile root
+# (`bin/blog.rb`) calls: requiring main.rb runs this chain and starts
+# no server.
 #
 # ONE owner for the order. The harness previously kept its own
 # hand-maintained subset of this list; by the time anyone noticed it was
@@ -30,6 +33,7 @@ require_relative "runtime/db"
 # the stdlib equivalents with semantically-identical implementations
 # for the surface framework Ruby actually uses.
 require_relative "runtime/base64"
+require_relative "runtime/securerandom_active_support"
 # Module-only Shellwords — packages/shellwords reopens String/Array and
 # poisons String#split (PolyArray → C compile fail). See
 # runtime/spinel/shellwords_spinel.rb; defining the module drops
@@ -136,6 +140,7 @@ require_relative "runtime/active_record_equality_spinel"
 # `transaction_open?` over the Db shim loaded above.
 require_relative "runtime/active_record_db_config"
 require_relative "config/schema"
+require_relative "config/migrations"
 require_relative "runtime/action_dispatch"
 # Typed Request value object (remote_ip / referer / xhr? / env bag) —
 # spinel-tree only; the CRuby overlay keeps its CGI-env-backed Request
@@ -247,9 +252,9 @@ require_relative "runtime/request_forgery_protection"
 # Rails' HTTP Token and Basic auth helpers — another reopen of
 # ActionController::Base, ruby-family only (see the file).
 require_relative "runtime/http_authentication"
-# The signatures on the session and flash cookies — the helpers the two
-# dispatchers restore and persist those cookies through (see the file).
-require_relative "runtime/signed_cookies"
+# Rails' encrypted session cookie, and the flash inside it: what the two
+# dispatchers restore and persist the session through (see the file).
+require_relative "runtime/cookie_store"
 # The mocha slot `lower::mocha` prepends to an app method a test stubs
 # (`User#reset_remote_connections`): the guard is in the APP's code, so it
 # runs in production too, where it asks the registry, finds nothing and

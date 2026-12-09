@@ -268,7 +268,7 @@ fn rewrite_expr(expr: &Expr, registry: &CalleeRegistry, class_name: &str) -> Exp
             left: rewrite_expr(left, registry, class_name),
             right: rewrite_expr(right, registry, class_name),
         },
-        ExprNode::Lambda { rest_param, extra_params, params, block_param, body, block_style } => ExprNode::Lambda { rest_param: rest_param.clone(),
+        ExprNode::Lambda { rest_param, extra_params, params, block_param, block_locals, body, block_style } => ExprNode::Lambda { rest_param: rest_param.clone(),
             // Defaults are call sites like the body: same coercion.
             extra_params: extra_params
                 .iter()
@@ -280,6 +280,7 @@ fn rewrite_expr(expr: &Expr, registry: &CalleeRegistry, class_name: &str) -> Exp
                 .collect(),
             params: params.clone(),
             block_param: block_param.clone(),
+            block_locals: block_locals.clone(),
             body: rewrite_expr(body, registry, class_name),
             block_style: *block_style,
         },
@@ -684,6 +685,7 @@ mod tests {
                 rest_param: None,
                 extra_params: vec![Param::keyword(Symbol::from("label"), Some(call_take()))],
                 block_param: None,
+                block_locals: Vec::new(),
                 body: call_take(),
                 block_style: Default::default(),
             },

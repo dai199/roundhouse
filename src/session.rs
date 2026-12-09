@@ -45,6 +45,11 @@ pub fn analyze_and_lower(app: &mut App) -> Vec<Diagnostic> {
 }
 
 fn analyze_and_lower_with_target(app: &mut App, target: crate::build_target::BuildTarget) -> Vec<Diagnostic> {
+    // The translate fold reads the plans typing made over the same catalog.
+    crate::lower::i18n_translate::with_session_plans(|| analyze_and_lower_in_session(app, target))
+}
+
+fn analyze_and_lower_in_session(app: &mut App, target: crate::build_target::BuildTarget) -> Vec<Diagnostic> {
     if target == crate::build_target::BuildTarget::Spinel {
         crate::ingest::source_gem_autoload::answer_nil(app);
     }
@@ -67,7 +72,7 @@ fn analyze_and_lower_with_target(app: &mut App, target: crate::build_target::Bui
     #[cfg(feature = "memory-census")]
     crate::memory_census::census("after analyze", app);
     app.helper_diagnostics = Some(crate::analyze::diagnose_helper_modules(app));
-    // Only the registry outlives the analysis.
+    // Only the registry outlives the analysis (and the session's translate plans, until the fold has read them).
     #[cfg(feature = "memory-census")]
     let registry = if crate::memory_census::enabled() { analyzer.census_drop() } else { analyzer.into_class_registry() };
     #[cfg(not(feature = "memory-census"))]
@@ -90,8 +95,31 @@ pub fn analyze_and_lower_for(app: &mut App, target: crate::build_target::BuildTa
     for column in app.schema.tables.values_mut().flat_map(|table| &mut table.columns) {
         column.legacy_default_persistence = !target.supports_generated_column_insert_returning();
     }
-    if matches!(target, crate::build_target::BuildTarget::Ruby | crate::build_target::BuildTarget::Jruby | crate::build_target::BuildTarget::Spinel) {
+    // A setter macro's call is replayed by the targets that write a class body as code, its String frozen
+    // where its file froze it; any other keeps main's unmodelled call (`ingest::app_extension_calls`).
+    let replays = matches!(target, crate::build_target::BuildTarget::Ruby | crate::build_target::BuildTarget::Jruby | crate::build_target::BuildTarget::Spinel);
+    let setter_calls: crate::det::HashMap<crate::span::Span, bool> = std::mem::take(&mut app.setter_macro_calls).into_iter().collect();
+    if !setter_calls.is_empty() {
+        crate::lower::for_each_hook_body(app, &mut |expr| {
+            let Some(&frozen) = setter_calls.get(&expr.span) else { return };
+            let crate::expr::ExprNode::Send { args, .. } = &mut *expr.node else { return };
+            if !replays {
+                expr.decisions &= !crate::expr::REPLAYED_CLASS_BODY;
+            } else if frozen && let [arg] = args.as_mut_slice() {
+                let literal = arg.clone();
+                let freeze = crate::expr::ExprNode::Send { recv: Some(literal.clone()), method: crate::ident::Symbol::from("freeze"), args: Vec::new(), block: None, parenthesized: false };
+                *arg = crate::expr::Expr::new(literal.span, freeze);
+            }
+        });
+    }
+    // Not in analyze_and_lower_in_session: strict-target emitters and their tests come through `analyze_and_lower` too.
+    let ruby_family = replays;
+    for column in app.schema.tables.values_mut().flat_map(|table| &mut table.columns) {
+        column.nil_until_saved = ruby_family && column.primary_key;
+    }
+    if ruby_family {
         app.native_library_keywords = true;
+        app.native_data_super_keywords = matches!(target, crate::build_target::BuildTarget::Ruby | crate::build_target::BuildTarget::Jruby);
         app.pins_unresolved_params = true;
         for class in &mut app.library_classes {
             for method in &mut class.methods {
@@ -119,6 +147,7 @@ pub fn analyze_and_lower_for(app: &mut App, target: crate::build_target::BuildTa
     }
     let mut refused = if target.lowers_validates_with() {
         let mut found = crate::ingest::validates_with::expand(app);
+        found.extend(crate::ingest::validate_block::expand(app));
         crate::ingest::mailer_defaults::expand(app);
         crate::ingest::has_many_hold::expand(app);
         crate::ingest::has_one_write::expand(app);
@@ -129,8 +158,11 @@ pub fn analyze_and_lower_for(app: &mut App, target: crate::build_target::BuildTa
         found
     } else {
         let mut found = crate::ingest::each_validator::refuse(app, target.as_str());
+        found.extend(crate::ingest::sitemap_config::refuse(app, target.as_str()));
+        found.extend(crate::lower::serialize::refuse_coded(app, target.as_str()));
         found.extend(crate::ingest::mailer_callbacks::refuse(app, target.as_str()));
         found.extend(crate::ingest::has_one_write::refuse(app, false));
+        found.extend(crate::ingest::validate_block::refuse(app, target.as_str()));
         found
     };
     if !target.parses_numericality_input() {
@@ -176,6 +208,14 @@ pub fn drop_answered_by_target(app: &App, target: crate::build_target::BuildTarg
 /// file's program).
 pub fn drop_runtime_answered(target: crate::build_target::BuildTarget, diags: &mut Vec<Diagnostic>) {
     use crate::build_target::BuildTarget;
+    // Spinel's SQLite Db opens the pools of an app that routes by role and shard (`ingest::database_ownership`); no
+    // other target's does, and they keep the refusal.
+    if target == BuildTarget::Spinel {
+        diags.retain(|diagnostic| !matches!(&diagnostic.kind, crate::diagnostic::DiagnosticKind::Unsupported { construct, .. } if construct.as_str() == "database_routes"));
+    }
+    if matches!(target, BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel) {
+        diags.retain(|diagnostic| !matches!(&diagnostic.kind, crate::diagnostic::DiagnosticKind::Unsupported { target: Some(only), .. } if only.as_str() == "strict targets"));
+    }
     if !matches!(target, BuildTarget::Ruby | BuildTarget::Jruby) {
         return;
     }

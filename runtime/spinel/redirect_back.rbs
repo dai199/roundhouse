@@ -2,5 +2,8 @@
 module ActionController
   class Base
     def redirect_back_or_to: (String fallback, ?notice: String?, ?alert: String?, ?status: Symbol) -> void
+    def referer_host_allowed?: (String ref, String host) -> bool
+    def uri_scheme?: (String text) -> bool
+    def host_without_port: (String authority) -> String
   end
 end

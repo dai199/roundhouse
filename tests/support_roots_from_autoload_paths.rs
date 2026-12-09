@@ -267,3 +267,56 @@ end
     assert_eq!(not_followed.len(), 1, "gaps = {gaps:?}");
     assert!(not_followed[0].contains("File.join"), "gaps = {gaps:?}");
 }
+
+const IGNORING_CUSTOM_COPS: &str = r#"module Blog
+  class Application < Rails::Application
+    config.autoload_lib(ignore: %w[custom_cops])
+  end
+end
+"#;
+
+#[test]
+fn a_file_a_model_requires_relative_from_an_ignored_lib_directory_is_ingested() {
+    // Zeitwerk skips the ignored directory, but Ruby loads the file when
+    // the model requires it, so its constants are defined.
+    let (app, diags) = diagnostics(&[
+        ("config/application.rb", IGNORING_CUSTOM_COPS),
+        (
+            "app/models/report.rb",
+            "require_relative \"../../lib/custom_cops/build_report\"\n\nclass Report < ApplicationRecord\nend\n",
+        ),
+        ("lib/custom_cops/build_report.rb", INTERACTOR),
+    ]);
+    assert!(
+        !interactor_error(&app, &diags),
+        "a file the model requires is app code; diagnostics = {diags:?}"
+    );
+}
+
+#[test]
+fn a_file_a_model_requires_through_lib_from_an_ignored_lib_directory_is_ingested() {
+    // Rails puts `lib/` on the load path.
+    let (app, diags) = diagnostics(&[
+        ("config/application.rb", IGNORING_CUSTOM_COPS),
+        ("app/models/report.rb", "require \"custom_cops/build_report\"\n\nclass Report < ApplicationRecord\nend\n"),
+        ("lib/custom_cops/build_report.rb", INTERACTOR),
+    ]);
+    assert!(
+        !interactor_error(&app, &diags),
+        "a file the model requires through lib/ is app code; diagnostics = {diags:?}"
+    );
+}
+
+#[test]
+fn a_file_a_required_ignored_file_requires_is_ingested() {
+    let (app, diags) = diagnostics(&[
+        ("config/application.rb", IGNORING_CUSTOM_COPS),
+        ("app/models/report.rb", "require \"custom_cops/reports\"\n\nclass Report < ApplicationRecord\nend\n"),
+        ("lib/custom_cops/reports.rb", "require_relative \"build_report\"\n"),
+        ("lib/custom_cops/build_report.rb", INTERACTOR),
+    ]);
+    assert!(
+        !interactor_error(&app, &diags),
+        "a file a required file requires is app code; diagnostics = {diags:?}"
+    );
+}

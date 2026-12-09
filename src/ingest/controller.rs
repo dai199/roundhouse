@@ -444,6 +444,7 @@ pub fn ingest_controller(source: &[u8], file: &str) -> IngestResult<Option<Contr
         body: body_items,
         layout,
         sibling_classes,
+        csp_header: false,
     }))
 }
 
@@ -565,6 +566,7 @@ fn ingest_controller_body_item(
                 Expr::new(span, ExprNode::Seq { exprs: vec![] })
             }
         };
+        let body_expr = fold_reverse_merge_defaults_local(body_expr);
         let renders = infer_render_template(&body_expr)
             .map(|name| RenderTarget::Template { name, formats: Vec::new() })
             .unwrap_or(RenderTarget::Inferred);
@@ -920,6 +922,7 @@ pub(super) fn parse_filter_call_on(
                 only_present,
                 block: None,
                 prepend,
+                forgery_strategy: None,
             })
             .collect(),
     ))
@@ -954,8 +957,9 @@ pub const VERIFY_AUTHENTICITY_TOKEN: &str = "verify_authenticity_token";
 ///
 /// Rails' handler for an unverified request depends on `with:`
 /// (`:exception` 422, `:null_session` empty session, `:reset_session`
-/// wipe). This runtime has one handler — 422 — so every known strategy
-/// registers the same before/skip filter. A `prepend:` or custom
+/// wipe; a bare `protect_from_forgery` is `:null_session`). The filter
+/// carries it as `forgery_strategy`, and `build_filter_preamble` picks the
+/// handler from the last one the chain declares. A `prepend:` or custom
 /// `store:` still returns `Ok(None)` (unrecognized-macro survey). An
 /// `only:`/`except:` `is_recognized_scope_value` declines returns `Err`
 /// instead — skipping CSRF verification on every action instead of just
@@ -978,6 +982,7 @@ fn parse_forgery_macro(
     let mut if_cond_expr: Option<Expr> = None;
     let mut unless_cond_expr: Option<Expr> = None;
     let mut known_with = true;
+    let mut strategy = Symbol::from("null_session");
 
     for arg in call.arguments().iter().flat_map(|a| a.arguments().iter()) {
         let Some(kh) = arg.as_keyword_hash_node() else { return Ok(None) };
@@ -987,10 +992,11 @@ fn parse_forgery_macro(
             let value = assoc.value();
             match key.as_str() {
                 "with" if protect => {
-                    known_with = matches!(
-                        symbol_value(&value).as_deref(),
-                        Some("exception" | "null_session" | "reset_session")
-                    );
+                    let with = symbol_value(&value);
+                    known_with = matches!(with.as_deref(), Some("exception" | "null_session" | "reset_session"));
+                    if let Some(with) = with {
+                        strategy = Symbol::from(with.as_str());
+                    }
                 }
                 "only" => {
                     if !is_recognized_scope_value(&value) {
@@ -1064,6 +1070,7 @@ fn parse_forgery_macro(
         only_present: false,
         block: None,
         prepend: false,
+        forgery_strategy: protect.then_some(strategy),
     }]))
 }
 
@@ -1867,6 +1874,7 @@ pub(super) fn around_block_filter(
         only_present: false,
         block: None,
         prepend: false,
+        forgery_strategy: None,
     };
     let action = Action {
         name_span: Span::synthetic(),
@@ -2126,4 +2134,224 @@ fn descends_from_controller(class: &ruby_prism::ClassNode<'_>) -> bool {
     };
     parent.first().is_some_and(|s| s == "ActionController")
         || parent.last().is_some_and(|s| s.ends_with("Controller"))
+}
+
+/// `defaults = { k: v, … }` followed at once by a statement whose
+/// `<permit-chain>.reverse_merge(defaults)` is the local's only read:
+/// ingest has already spelled that call `defaults.merge(<chain>)`, which
+/// the params lowering cannot fold, so it raised TypeError at request
+/// time. Put the Hash in the local's place and drop the assignment: the
+/// merge then has the shape a written-out `reverse_merge(k: v, …)` has,
+/// and is lowered the same way, the struct keeping each key the request
+/// provided and taking the default for the rest (#2182).
+///
+/// The Hash is evaluated where the merge reads it, so the merge must run
+/// whenever the statement does: the statement itself, an assignment's or
+/// `return`'s value, or a call's receiver or argument there, never a
+/// branch or a block. The statement must not assign the local, and no
+/// other read may see it, `defined?` included.
+fn fold_reverse_merge_defaults_local(mut body: Expr) -> Expr {
+    use crate::expr::LValue;
+    let ExprNode::Seq { exprs } = &mut *body.node else { return body };
+    let mut i = 0;
+    while i + 1 < exprs.len() {
+        let name = match &*exprs[i].node {
+            ExprNode::Assign { target: LValue::Var { name, .. }, value }
+                if matches!(&*value.node, ExprNode::Hash { entries, .. }
+                    if entries.iter().all(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } }))) =>
+            {
+                name.clone()
+            }
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let reads: usize = exprs.iter().map(|e| local_reads(e, &name)).sum();
+        if reads == 1 && !assigns_local(&exprs[i + 1], &name) && has_reverse_merge_of(&exprs[i + 1], &name) {
+            let assign = exprs.remove(i);
+            let span = assign.span;
+            let ExprNode::Assign { value, .. } = *assign.node else { unreachable!() };
+            let mut hash = value;
+            // Each value that could run code or read a variable is
+            // evaluated where the source evaluates it, once, into a
+            // fresh local the folded Hash reads: the merge may sit after
+            // other arguments that change what it would compute, and the
+            // lowering assigns a default only for a key the request left
+            // out.
+            let mut hoisted = Vec::new();
+            let mut taken: Vec<Expr> = vec![hash.clone()];
+            if let ExprNode::Hash { entries, kwargs } = &mut *hash.node {
+                *kwargs = false;
+                for (key, value) in entries.iter_mut() {
+                    if is_inert_literal(value) {
+                        continue;
+                    }
+                    let ExprNode::Lit { value: Literal::Sym { value: key } } = &*key.node else { unreachable!() };
+                    let temp = fresh_local(exprs.iter().chain(&taken), &format!("__{}_{}", name.as_str(), key.as_str()));
+                    let read = Expr::new(value.span, ExprNode::Var { id: crate::ident::VarId(0), name: temp.clone() });
+                    let computed = std::mem::replace(value, read.clone());
+                    taken.push(read);
+                    hoisted.push(Expr::new(
+                        span,
+                        ExprNode::Assign { target: LValue::Var { id: crate::ident::VarId(0), name: temp }, value: computed },
+                    ));
+                }
+            }
+            let n = hoisted.len();
+            for (k, h) in hoisted.into_iter().enumerate() {
+                exprs.insert(i + k, h);
+            }
+            i += n;
+            replace_reverse_merge_receiver(&mut exprs[i], &name, &mut Some(hash));
+            continue;
+        }
+        i += 1;
+    }
+    body
+}
+
+/// `base`, or `base_2`, `base_3`, …: the first that nothing in `body`
+/// (the method's statements, the defaults Hash, the names already
+/// chosen) reads or assigns as a local or calls without a receiver, so
+/// the hoisted value is neither overwritten by user code nor overwrites
+/// a user local, and a bare helper call is not read as it.
+fn fresh_local<'a>(body: impl Iterator<Item = &'a Expr> + Clone, base: &str) -> Symbol {
+    fn mentions(e: &Expr, n: &str) -> bool {
+        use crate::expr::LValue;
+        let own = match &*e.node {
+            ExprNode::Var { name, .. } => name.as_str() == n,
+            ExprNode::Assign { target: LValue::Var { name, .. }, .. }
+            | ExprNode::OpAssign { target: LValue::Var { name, .. }, .. } => name.as_str() == n,
+            ExprNode::MultiAssign { targets, .. } => {
+                targets.iter().any(|t| matches!(t, LValue::Var { name, .. } if name.as_str() == n))
+            }
+            ExprNode::Defined { operand } => mentions(operand, n),
+            // A receiverless call of that name: once a local of the name
+            // is assigned before it, a bare one reads the local instead.
+            ExprNode::Send { recv: None, method, .. } => method.as_str() == n,
+            _ => false,
+        };
+        let mut nested = false;
+        e.node.for_each_child(&mut |c| nested = nested || mentions(c, n));
+        own || nested
+    }
+    let mut candidate = base.to_string();
+    let mut k = 2;
+    while body.clone().any(|e| mentions(e, &candidate)) {
+        candidate = format!("{base}_{k}");
+        k += 1;
+    }
+    Symbol::from(candidate)
+}
+
+/// A value with nothing to evaluate: a literal, or an Array or Hash of
+/// them. Moving it changes nothing.
+fn is_inert_literal(e: &Expr) -> bool {
+    match &*e.node {
+        ExprNode::Lit { .. } => true,
+        ExprNode::Array { elements, .. } => elements.iter().all(is_inert_literal),
+        ExprNode::Hash { entries, .. } => entries.iter().all(|(k, v)| is_inert_literal(k) && is_inert_literal(v)),
+        _ => false,
+    }
+}
+
+/// How often `e` reads the local `name`: a `Var` of it, a compound write
+/// (`name ||= …`), which reads it first, or one under `defined?`, which
+/// `for_each_child` does not visit.
+fn local_reads(e: &Expr, name: &Symbol) -> usize {
+    let own = match &*e.node {
+        ExprNode::Var { name: n, .. } if n == name => 1,
+        ExprNode::OpAssign { target: crate::expr::LValue::Var { name: n, .. }, .. } if n == name => 1,
+        ExprNode::Defined { operand } => local_reads(operand, name),
+        _ => 0,
+    };
+    let mut nested = 0;
+    e.node.for_each_child(&mut |c| nested += local_reads(c, name));
+    own + nested
+}
+
+/// Whether `e` assigns the local `name` anywhere.
+fn assigns_local(e: &Expr, name: &Symbol) -> bool {
+    use crate::expr::LValue;
+    let own = match &*e.node {
+        ExprNode::Assign { target: LValue::Var { name: n, .. }, .. }
+        | ExprNode::OpAssign { target: LValue::Var { name: n, .. }, .. } => n == name,
+        ExprNode::MultiAssign { targets, .. } => {
+            targets.iter().any(|t| matches!(t, LValue::Var { name: n, .. } if n == name))
+        }
+        _ => false,
+    };
+    let mut nested = false;
+    e.node.for_each_child(&mut |c| nested = nested || assigns_local(c, name));
+    own || nested
+}
+
+/// Whether `e` is a `params` permit or expect chain
+/// (`params.require(:w).permit(…)`, `params.expect(w: […])`).
+fn is_params_permit_chain(e: &Expr) -> bool {
+    let mut permits = false;
+    let mut cur = e;
+    loop {
+        let ExprNode::Send { recv, method, .. } = &*cur.node else { return false };
+        permits |= matches!(method.as_str(), "permit" | "expect");
+        match recv {
+            Some(r) => cur = r,
+            None => return permits && method.as_str() == "params",
+        }
+    }
+}
+
+/// Whether `e` is the `defaults.merge(<permit-chain>)` that ingest made
+/// of `<permit-chain>.reverse_merge(defaults)`, with the local `name` as
+/// its receiver.
+fn is_reverse_merge_of(e: &Expr, name: &Symbol) -> bool {
+    e.decisions & crate::expr::REVERSE_MERGE != 0
+        && matches!(&*e.node, ExprNode::Send { recv: Some(recv), method, args, .. }
+            if method.as_str() == "merge"
+                && matches!(&*recv.node, ExprNode::Var { name: n, .. } if n == name)
+                && matches!(args.as_slice(), [chain] if is_params_permit_chain(chain)))
+}
+
+/// The positions of `e` that run whenever `e` does: `e` itself, an
+/// assignment's or `return`'s value, and a call's receiver and
+/// arguments, but not its block, a branch or a loop.
+fn for_each_unconditional_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) -> bool {
+    if f(e) {
+        return true;
+    }
+    match &mut *e.node {
+        ExprNode::Assign { value, .. } => for_each_unconditional_mut(value, f),
+        ExprNode::Return { value } => for_each_unconditional_mut(value, f),
+        ExprNode::Send { recv, args, .. } => {
+            if let Some(r) = recv
+                && for_each_unconditional_mut(r, f)
+            {
+                return true;
+            }
+            args.iter_mut().any(|a| for_each_unconditional_mut(a, f))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `e` holds such a merge in a position that always runs.
+fn has_reverse_merge_of(e: &Expr, name: &Symbol) -> bool {
+    let mut copy = e.clone();
+    for_each_unconditional_mut(&mut copy, &mut |c| is_reverse_merge_of(c, name))
+}
+
+/// Put `hash` in that merge's receiver slot.
+fn replace_reverse_merge_receiver(e: &mut Expr, name: &Symbol, hash: &mut Option<Expr>) {
+    for_each_unconditional_mut(e, &mut |c| {
+        if !is_reverse_merge_of(c, name) {
+            return false;
+        }
+        if let ExprNode::Send { recv: Some(recv), .. } = &mut *c.node
+            && let Some(h) = hash.take()
+        {
+            *recv = h;
+        }
+        true
+    });
 }

@@ -72,3 +72,29 @@ fn the_recv_loop_bounds_its_accumulator_by_the_drivers_cap() {
         call.trim()
     );
 }
+
+/// The emit side: a text frame whose payload has a non-ASCII character
+/// (a chat message with an accent or an emoji). Its header is BINARY
+/// with a byte past 0x7f, and `+` of a UTF-8 payload to it raised
+/// Encoding::CompatibilityError, so campfire's POST /rooms/1/messages
+/// answered 500 from the Action Cable broadcast.
+#[test]
+fn a_non_ascii_text_frame_encodes_as_its_bytes() {
+    let script = r##"
+require_relative "runtime/spinel/tep/websocket"
+["héllo \u{1F44B}", "é" * 100].each do |text|
+  wire = Tep::WebSocket::Frame.new(true, 0x01, text).encode_unmasked
+  n = text.bytesize
+  head = n <= 125 ? [0x81, n] : [0x81, 126, n >> 8, n & 0xff]
+  raise "#{n}: #{wire.bytes.first(4).inspect}" unless wire.bytes == head + text.bytes
+end
+puts "ok"
+"##;
+    let out = Command::new("ruby").arg("-e").arg(script).current_dir(root()).output().expect("ruby is on PATH");
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok",
+        "=== stdout ===\n{}\n=== stderr ===\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

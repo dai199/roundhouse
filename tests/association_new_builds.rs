@@ -17,10 +17,12 @@ fn an_association_new_builds_with_the_foreign_key() {
             "  validates :title, presence: true",
             "  def draft_comment(who)\n    comments.new(commenter: who, body: \"draft\")\n  end\n\n  validates :title, presence: true",
         )
+        // After the comment list: built before it, the unsaved comment joins the list, whose links have no id for it (a
+        // `UrlGenerationError` in Rails too).
         .edit(
             "app/views/articles/show.html.erb",
-            "<% content_for :title, \"Showing article\" %>",
-            "<% content_for :title, \"Showing article\" %>\n<% blank = @article.comments.new %><i id=\"blank\"><%= blank.article_id %>/<%= blank.persisted? %></i>",
+            "py-2 rounded\" %>\n<% end %>",
+            "py-2 rounded\" %>\n<% end %>\n<% blank = @article.comments.new %><i id=\"blank\"><%= blank.article_id %>/<%= blank.persisted? %></i>",
         )
         .run_ruby(r#"
 def get(path)
