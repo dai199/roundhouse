@@ -2023,14 +2023,23 @@ pub(crate) fn is_relation_builder_name(name: &str) -> bool {
 
 /// Counted `first(n)` / `last(n)` on a relation: one positional argument
 /// and no block. The runtime spells these `first_n` / `last_n` because
-/// one method cannot return both a record and an Array. `count(column)`
-/// is `count_of`: the runtime's `count` takes no argument on any target.
+/// one method cannot return both a record and an Array.
 ///
 /// The name is a catalog terminal on both the class and the relation,
 /// and [`is_relation_builder_name`] rejects it. `take(n)` is the same
 /// terminal shape and stays `take` — this predicate does not rename it.
 /// Enumerable `Array#first(n)` and `String#split.last(n)` share the
 /// call shape; a caller renames only after it has proved a relation.
+/// The runtime's name for a relation terminal with one argument: a counted `first(n)` / `last(n)`, or `count(column)`
+/// as `count_of`, since the runtime's `count` takes no argument on any target. Not [`counted_relation_terminal`]
+/// itself: that one also says the call answers an Array of records, which a count does not.
+pub(crate) fn relation_terminal_rename(name: &str, argc: usize, has_block: bool) -> Option<&'static str> {
+    if name == "count" && argc == 1 && !has_block {
+        return Some("count_of");
+    }
+    counted_relation_terminal(name, argc, has_block)
+}
+
 pub(crate) fn counted_relation_terminal(
     name: &str,
     argc: usize,
@@ -2042,7 +2051,6 @@ pub(crate) fn counted_relation_terminal(
     let runtime = match name {
         "first" => "first_n",
         "last" => "last_n",
-        "count" => "count_of",
         _ => return None,
     };
     let class = lookup(name, ReceiverContext::Class)?;

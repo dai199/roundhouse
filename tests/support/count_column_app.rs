@@ -1,5 +1,5 @@
 //! `count(column)` counts that column as Rails' SQL does (`COUNT(col)`, `COUNT(distinct col)`), on a model, a relation
-//! and an association. lobsters' `Domain#n_submitters` is `stories.count("distinct user_id")`: the association's
+//! and an association, and a class method's `where(…)` before a column calculation stays a relation. lobsters' `Domain#n_submitters` is `stories.count("distinct user_id")`: the association's
 //! loaded Array took it as `Array#count(obj)` and answered 0. Shared by `emit_and_run::count_column` (ruby) and
 //! `spinel_toolchain::count_column` (the Spinel lane).
 
@@ -13,6 +13,11 @@ pub fn app() -> emit_and_run::Overlay {
             "app/models/article.rb",
             "  has_many :comments, dependent: :destroy\n",
             "  has_many :comments, dependent: :destroy\n\n  def n_commenters\n    comments.count(\"distinct commenter\")\n  end\n\n  def n_named\n    comments.count(:commenter)\n  end\n\n  def n_matching(body)\n    Comment.where(article_id: id, body: body).count(\"distinct commenter\")\n  end\n\n  def self.n_commenters_everywhere\n    Comment.count(\"distinct commenter\")\n  end\n",
+        )
+        .edit(
+            "app/models/comment.rb",
+            "  belongs_to :article\n",
+            "  belongs_to :article\n\n  def self.named_twos\n    where(body: \"two\").count(:commenter)\n  end\n\n  def self.last_two_id\n    where(body: \"two\").maximum(:id)\n  end\n",
         )
         .write(
             TEST,
@@ -32,6 +37,12 @@ class CountColumnTest < ActiveSupport::TestCase
     assert_equal 2, article.n_matching("two")
     assert_equal 3, Article.n_commenters_everywhere
     assert_equal 3, article.comments.count
+    assert_equal 4, Comment.count(:all)
+    assert_equal 3, article.comments.count(:all)
+    assert_equal 3, Comment.distinct.count("comments.commenter")
+    assert_equal 3, Comment.distinct.count(:commenter)
+    assert_equal 4, Comment.named_twos + 1
+    assert_equal Comment.order(:id).last.id, Comment.last_two_id
   end
 end
 "#,

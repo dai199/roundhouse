@@ -147,6 +147,17 @@ fn requires_relation_receiver(method: &str) -> bool {
         || is_dynamic_finder(method)
 }
 
+/// A calculation over a column (`count(:col)`, `maximum(:id)`, `sum(:votes)`): the hydrated rows answer none of them as
+/// Rails does (`Array#count(obj)` counts equal elements, `Array#sum` adds the records), so the relation stays.
+fn is_column_calculation(method: &str, args: &[Expr]) -> bool {
+    let column = matches!(args, [a] if matches!(&*a.node, ExprNode::Lit { value: crate::expr::Literal::Sym { .. } | crate::expr::Literal::Str { .. } }));
+    match method {
+        "maximum" | "minimum" => args.len() == 1,
+        "count" | "count_of" | "sum" => column,
+        _ => false,
+    }
+}
+
 /// `find(id)` / `find(ids)`, the primary-key finder, is a finder in the
 /// same sense: when `Model.includes(:x).find(id)` cannot lift, hydrating
 /// only the receiver leaves `Array#find(ifnone)`, which ignores the id
@@ -733,6 +744,7 @@ fn rewrite_arel_inner(
         ExprNode::Send { recv: Some(_), block: None, method, args, .. }
             if requires_relation_receiver_or_scope(method, scopes)
                 || is_id_finder(method.as_str(), args)
+                || is_column_calculation(method.as_str(), args)
     );
     if unlifted_relation_consumer {
         let mut changed = normalized;
