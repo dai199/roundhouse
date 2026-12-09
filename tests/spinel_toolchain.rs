@@ -1182,3 +1182,7 @@ mod rescue_from_env_guard;
 mod url_options_hash_local_app;
 #[path = "spinel_toolchain/url_options_hash_local.rs"]
 mod url_options_hash_local;
+#[path = "support/as_json_keyword_call_app.rs"]
+mod as_json_keyword_call_app;
+#[path = "spinel_toolchain/as_json_keyword_call.rs"]
+mod as_json_keyword_call;

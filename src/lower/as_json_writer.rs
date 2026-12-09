@@ -85,9 +85,9 @@ pub fn writer_method(
         unsupported_formals: None,
         has_anonymous_block: false,
         name_span: Span::synthetic(),
-        name: Symbol::from(WRITER_METHOD),
+        name: Symbol::from(name),
         receiver: MethodReceiver::Instance,
-        params: vec![],
+        params,
         body: with_ty(Expr::new(Span::synthetic(), ExprNode::Seq { exprs: stmts }), Ty::Str),
         signature: None,
         effects: EffectSet::default(),
@@ -141,6 +141,8 @@ pub enum PairEncoding {
     /// `JsonBuilder.encode_datetime` would spell it in UTC with a `Z`,
     /// which is Rails' answer only for an app that never set a zone.
     ZonedTime,
+    /// A value that is already JSON text (a collection of records, each through its own writer): appended as is.
+    Text,
 }
 
 /// The writer for pairs whose encodings the caller settled from their
@@ -148,6 +150,17 @@ pub enum PairEncoding {
 /// (`tags.map(&:tag).sort`) no reader list could.
 pub fn typed_writer_method(
     owner: &ClassId,
+    pairs: &[JsonPair],
+    encodings: &[PairEncoding],
+) -> Result<MethodDef, ShapeError> {
+    typed_writer_method_named(owner, WRITER_METHOD, Vec::new(), pairs, encodings)
+}
+
+/// [`typed_writer_method`] under another name, taking `params` (an `as_json` specialized to the keys a call passes).
+pub fn typed_writer_method_named(
+    owner: &ClassId,
+    name: &str,
+    params: Vec<crate::dialect::Param>,
     pairs: &[JsonPair],
     encodings: &[PairEncoding],
 ) -> Result<MethodDef, ShapeError> {
@@ -204,6 +217,7 @@ fn typed_value(pair: &JsonPair, enc: &PairEncoding) -> Expr {
             };
             json_builder_call("encode_value", text)
         }
+        PairEncoding::Text => value(Ty::Str),
     }
 }
 

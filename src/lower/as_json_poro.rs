@@ -190,6 +190,27 @@ pub fn apply_as_json_synthesis(app: &mut App, registry: &HashMap<ClassId, ClassI
         lc.methods.push(as_json_str_method(&lc.name, &readers));
         written.insert(lc.name.clone());
     }
+    // `render json: record.as_json(k: v)`: the model's own `as_json` specialized to the keys the call passes, once its
+    // nested records' writers are known.
+    let mut call_variants: HashSet<(ClassId, String)> = HashSet::default();
+    let sites = keyword_as_json_sites(app);
+    for model in &mut app.models {
+        let Some(given_sets) = sites.get(&model.name) else { continue };
+        let Some(method) = model.body.iter().find_map(|item| match item {
+            ModelBodyItem::Method { method, .. } if method.name.as_str() == "as_json" => Some(method.clone()),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let table = app.schema.tables.get(&model.table.0);
+        for given in given_sets {
+            let name = keyword_writer_name(given);
+            if let Ok(writer) = keyword_as_json_writer(&model.name, &method, table, registry, given, &written, &name) {
+                call_variants.insert((model.name.clone(), name));
+                model.body.push(ModelBodyItem::Method { method: writer, leading_comments: Vec::new(), leading_blank_line: true });
+            }
+        }
+    }
     let representers = settle_representable_writers(app, registry);
     let serializers = settle_ams_writers(app, registry);
     // Runs even when no class was given a PORO writer: a representer
@@ -197,7 +218,7 @@ pub fn apply_as_json_synthesis(app: &mut App, registry: &HashMap<ClassId, ClassI
     for controller in &mut app.controllers {
         for action in controller.actions_mut() {
             replace_in(&mut action.body, &mut |e| {
-                rewrite_render_json(e, &written, &variants)
+                rewrite_render_json(e, &written, &variants, &call_variants)
                     .or_else(|| rewrite_render_json_representer(e, &representers))
                     .or_else(|| rewrite_render_json_serializer(e, &serializers))
             });
@@ -669,7 +690,12 @@ fn is_sym(k: &Expr, name: &str) -> bool {
 /// "application/json"` when `<v>` is typed as a class this pass wrote a
 /// writer for. Other entries ride along untouched; an author's own
 /// `content_type:` stands (the controller rewrite keeps the first).
-fn rewrite_render_json(e: &Expr, written: &HashSet<ClassId>, variants: &HashSet<(ClassId, String)>) -> Option<Expr> {
+fn rewrite_render_json(
+    e: &Expr,
+    written: &HashSet<ClassId>,
+    variants: &HashSet<(ClassId, String)>,
+    call_variants: &HashSet<(ClassId, String)>,
+) -> Option<Expr> {
     let ExprNode::Send { recv: None, method, args, block, parenthesized } = &*e.node else {
         return None;
     };
@@ -687,6 +713,8 @@ fn rewrite_render_json(e: &Expr, written: &HashSet<ClassId>, variants: &HashSet<
         Some(opts) => Some(variant_text(value, opts, variants)?),
         None => None,
     };
+    // `record.as_json(k: v)`, whose model's own `as_json` was written for those keys.
+    let variant = variant.or_else(|| keyword_call_writer(value, call_variants));
     let record = value.ty.as_ref().and_then(rendered_class).filter(|(id, _)| written.contains(*id));
     let text = matches!(value.ty.as_ref(), Some(Ty::Str));
     if variant.is_none() && record.is_none() && !text && !super::as_json_value::needs_text(value, written) {
@@ -841,6 +869,147 @@ fn collection_text_named(value: &Expr, id: &ClassId, name: &str) -> Expr {
     send(open, "+", vec![str_lit("]")], None, Ty::Str)
 }
 
+/// `as_json_<keys>_str`, the writer for an `as_json` called with those keys.
+fn keyword_writer_name(given: &[(Symbol, Ty)]) -> String {
+    let keys: Vec<&str> = given.iter().map(|(k, _)| k.as_str()).collect();
+    format!("as_json_{}_str", keys.join("_"))
+}
+
+/// `<record>.as_json(k: v, …)` with Symbol keys and non-nil values: the record's class and each key with its value's type.
+fn keyword_as_json_call(value: &Expr) -> Option<(ClassId, Vec<(Symbol, Ty)>, Vec<Expr>, Expr)> {
+    let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &*value.node else { return None };
+    if method.as_str() != "as_json" {
+        return None;
+    }
+    let (id, false) = r.ty.as_ref().and_then(rendered_class)? else { return None };
+    let [arg] = args.as_slice() else { return None };
+    let ExprNode::Hash { entries, kwargs: true } = &*arg.node else { return None };
+    let mut given = Vec::new();
+    let mut values = Vec::new();
+    for (k, v) in entries {
+        let ExprNode::Lit { value: Literal::Sym { value: key } } = &*k.node else { return None };
+        let ty = v.ty.clone()?;
+        // Not a value that may be nil: the guards the keys decide read it for truth.
+        if ty.is_unknown() || matches!(&ty, Ty::Nil) || matches!(&ty, Ty::Union { variants } if variants.iter().any(|t| matches!(t, Ty::Nil))) {
+            return None;
+        }
+        given.push((key.clone(), ty));
+        values.push(v.clone());
+    }
+    Some((id.clone(), given, values, r.clone()))
+}
+
+fn keyword_call_writer(value: &Expr, call_variants: &HashSet<(ClassId, String)>) -> Option<Expr> {
+    let (id, given, values, recv) = keyword_as_json_call(value)?;
+    let name = keyword_writer_name(&given);
+    if !call_variants.contains(&(id, name.clone())) {
+        return None;
+    }
+    let mut call = writer_call_named(recv, &name);
+    if let ExprNode::Send { args, .. } = &mut *call.node {
+        *args = values;
+    }
+    Some(call)
+}
+
+/// Each model's `render json: record.as_json(k: v)` key sets, in controller actions.
+fn keyword_as_json_sites(app: &App) -> HashMap<ClassId, Vec<Vec<(Symbol, Ty)>>> {
+    let mut out: HashMap<ClassId, Vec<Vec<(Symbol, Ty)>>> = HashMap::default();
+    for controller in &app.controllers {
+        for action in controller.actions() {
+            walk(&action.body, &mut |e| {
+                let ExprNode::Send { recv: None, method, args, .. } = &*e.node else { return };
+                if method.as_str() != "render" {
+                    return;
+                }
+                for arg in args {
+                    let ExprNode::Hash { entries, .. } = &*arg.node else { continue };
+                    for (k, v) in entries {
+                        if !is_sym(k, "json") {
+                            continue;
+                        }
+                        if let Some((id, given, _, _)) = keyword_as_json_call(v) {
+                            let sets = out.entry(id).or_default();
+                            if !sets.iter().any(|g| keyword_writer_name(g) == keyword_writer_name(&given)) {
+                                sets.push(given);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+    out
+}
+
+/// A model's own `as_json` specialized to a call passing `given`: a value that is a collection of records whose
+/// writer stands is written through it, as Rails' encoder calls each one's `as_json`.
+fn keyword_as_json_writer(
+    owner: &ClassId,
+    method: &MethodDef,
+    table: Option<&crate::schema::Table>,
+    registry: &HashMap<ClassId, ClassInfo>,
+    given: &[(Symbol, Ty)],
+    written: &HashSet<ClassId>,
+    name: &str,
+) -> Result<MethodDef, ShapeError> {
+    let pairs = super::as_json_shape::as_json_pairs_for_keyword_call(&method.params, &method.body, given)?;
+    let info = registry.get(owner).ok_or("the model has no analyzed class info")?;
+    let mut out_pairs = Vec::new();
+    let mut encodings = Vec::new();
+    for pair in pairs {
+        if let PairValue::Computed(e) = &pair.value
+            && let Some((id, true)) = e.ty.as_ref().and_then(rendered_class)
+        {
+            if !written.contains(id) {
+                return Err("a nested collection's records have no writer");
+            }
+            let text = collection_text(e, id);
+            out_pairs.push(JsonPair { value: PairValue::Computed(text), ..pair });
+            encodings.push(PairEncoding::Text);
+            continue;
+        }
+        encodings.push(pair_encoding(&pair, table, info)?);
+        out_pairs.push(pair);
+    }
+    let params = given
+        .iter()
+        .map(|(k, _)| Param {
+            name: k.clone(),
+            default: None,
+            keyword: false,
+            rest: false,
+            forwarding: false,
+            from_keyword: false,
+            from_kwrest: false,
+        })
+        .collect();
+    super::as_json_writer::typed_writer_method_named(owner, name, params, &out_pairs, &encodings)
+}
+
+/// How one pair of a model's own `as_json` is written, from the schema or the analyzed type.
+fn pair_encoding(pair: &JsonPair, table: Option<&crate::schema::Table>, info: &ClassInfo) -> Result<PairEncoding, ShapeError> {
+    match &pair.value {
+        PairValue::Reader(name) => {
+            let column = table.and_then(|t| t.columns.iter().find(|c| &c.name == name));
+            if let Some(c) = column {
+                if c.col_type == crate::schema::ColumnType::Date {
+                    return Ok(PairEncoding::DateColumn);
+                }
+                if matches!(c.col_type, crate::schema::ColumnType::DateTime | crate::schema::ColumnType::Time) {
+                    return Ok(PairEncoding::ZonedTime);
+                }
+            }
+            let ty = match info.instance_methods.get(name) {
+                Some(Ty::Fn(fn_ty)) => (*fn_ty.ret).clone(),
+                _ => info.attributes.fields.get(name).cloned().ok_or("a key reads a method with no known type")?,
+            };
+            encoding_for(&ty)
+        }
+        PairValue::Computed(e) => encoding_for(e.ty.as_ref().ok_or("a computed key has no type")?),
+    }
+}
+
 /// A model's own `as_json`, specialized to the bare call `render json:`
 /// makes, as an `as_json_str` writer — or why not.
 ///
@@ -868,34 +1037,7 @@ fn declared_as_json_writer(
         .collect();
     let encodings = pairs
         .iter()
-        .map(|pair| match &pair.value {
-            PairValue::Reader(name) => {
-                let column = table.and_then(|t| t.columns.iter().find(|c| &c.name == name));
-                if let Some(c) = column {
-                    if c.col_type == crate::schema::ColumnType::Date {
-                        return Ok(PairEncoding::DateColumn);
-                    }
-                    if matches!(
-                        c.col_type,
-                        crate::schema::ColumnType::DateTime
-                            | crate::schema::ColumnType::Time
-                    ) {
-                        return Ok(PairEncoding::ZonedTime);
-                    }
-                }
-                let ty = match info.instance_methods.get(name) {
-                    Some(Ty::Fn(fn_ty)) => (*fn_ty.ret).clone(),
-                    _ => info
-                        .attributes
-                        .fields
-                        .get(name)
-                        .cloned()
-                        .ok_or("a key reads a method with no known type")?,
-                };
-                encoding_for(&ty)
-            }
-            PairValue::Computed(e) => encoding_for(e.ty.as_ref().ok_or("a computed key has no type")?),
-        })
+        .map(|pair| pair_encoding(pair, table, info))
         .collect::<Result<Vec<_>, _>>()?;
     typed_writer_method(owner, &pairs, &encodings)
 }

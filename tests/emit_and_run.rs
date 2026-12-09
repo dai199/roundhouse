@@ -23820,3 +23820,7 @@ mod rescue_from_env_guard;
 mod url_options_hash_local_app;
 #[path = "emit_and_run/url_options_hash_local.rs"]
 mod url_options_hash_local;
+#[path = "support/as_json_keyword_call_app.rs"]
+mod as_json_keyword_call_app;
+#[path = "emit_and_run/as_json_keyword_call.rs"]
+mod as_json_keyword_call;
