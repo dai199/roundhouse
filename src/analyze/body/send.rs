@@ -4701,7 +4701,10 @@ fn unlike_operand(recv: &Ty, operand: &crate::expr::Expr) -> bool {
     match (recv, t) {
         (_, Ty::Var { .. }) => false,
         (Ty::Int, Ty::Int) | (Ty::Str, Ty::Str) | (Ty::Sym, Ty::Sym) => false,
-        (Ty::Int, Ty::Class { id, .. }) => id.0.as_str() != "Rational",
+        // A bare `Rational` constant types as the class too; `1 <=> Rational` is nil.
+        (Ty::Int, Ty::Class { id, .. }) => {
+            id.0.as_str() != "Rational" || operand.decisions & crate::expr::CLASS_OBJECT_VALUE != 0
+        }
         _ => true,
     }
 }

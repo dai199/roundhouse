@@ -6169,7 +6169,8 @@ fn spaceship_answers_an_integer_or_nil_as_ruby_does() {
     // an `untyped` one.
     let model = format!(
         "class Item < ApplicationRecord\n{probes}  #: (Integer, Integer) -> Integer\n  def self.reversed(a, b)\n    (a <=> b) * -1\n  end\n\n  \
-         def self.var_operand(b)\n    (1 <=> b).answer_of_var_operand\n  end\nend\n"
+         def self.var_operand(b)\n    (1 <=> b).answer_of_var_operand\n  end\n\n  \
+         #: (Integer) -> untyped\n  def self.int_rational_class(a)\n    (a <=> Rational).answer_of_int_rational_class\n  end\nend\n"
     );
     let app = app_from_files(&[
         ("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n"),
@@ -6190,7 +6191,7 @@ fn spaceship_answers_an_integer_or_nil_as_ruby_does() {
     }
     for name in [
         "float", "bool", "int_float", "str_int", "sym_str", "nilable_str", "int_record", "int_untyped", "str_untyped",
-        "sym_untyped",
+        "sym_untyped", "int_rational_class",
     ] {
         assert_eq!(answer(name), Some(int_or_nil.clone()), "{name}");
     }
