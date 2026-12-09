@@ -3164,8 +3164,25 @@ fn collect_rescue_handlers(
         let handler_arity = |name: &Symbol| -> Option<usize> {
             c.actions().find(|a| &a.name == name).map(|a| a.params.fields.len())
         };
+        // A declaration under a class-body `if`/`unless Rails.env.<env>?` is registered or not as the class loads; the
+        // environment does not change after, so its handler re-raises where the condition says it was never declared.
+        let mut declarations: Vec<(&Expr, Option<(&Expr, bool)>)> = Vec::new();
         for item in &c.body {
             let ControllerBodyItem::Unknown { expr, .. } = item else { continue };
+            match &*expr.node {
+                ExprNode::If { cond, then_branch, else_branch } if is_rails_env_predicate(cond) => {
+                    for (branch, holds) in [(then_branch, true), (else_branch, false)] {
+                        let stmts: Vec<&Expr> = match &*branch.node {
+                            ExprNode::Seq { exprs } => exprs.iter().collect(),
+                            _ => vec![branch],
+                        };
+                        declarations.extend(stmts.into_iter().map(|e| (e, Some((cond, holds)))));
+                    }
+                }
+                _ => declarations.push((expr, None)),
+            }
+        }
+        for (expr, guard) in declarations {
             let ExprNode::Send { recv: None, method, args, block, .. } = &*expr.node else {
                 continue;
             };
@@ -3252,10 +3269,42 @@ fn collect_rescue_handlers(
             // reached spinel as a bare `respond_to` in every controller
             // (upstream lobsters: 41 refusals from three handlers).
             let body = unwrap_respond_to_with_format_dispatch(&body, format_breadth);
+            let body = match guard {
+                None => body,
+                Some((cond, holds)) => {
+                    let reraise = Expr::new(
+                        span,
+                        ExprNode::Send {
+                            recv: None,
+                            method: Symbol::from("raise"),
+                            args: vec![Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: exc.clone() })],
+                            block: None,
+                            parenthesized: false,
+                        },
+                    );
+                    let (then_branch, else_branch) = if holds { (body, reraise) } else { (reraise, body) };
+                    Expr::new(span, ExprNode::If { cond: cond.clone(), then_branch, else_branch })
+                }
+            };
             out.push(RescueHandler { classes: class_args.to_vec(), body });
         }
     }
     out
+}
+
+/// `Rails.env.<name>?`, the one class-body condition whose answer is fixed for the life of the process.
+fn is_rails_env_predicate(cond: &Expr) -> bool {
+    let cond = match &*cond.node {
+        ExprNode::Send { recv: Some(inner), method, args, .. } if method.as_str() == "!" && args.is_empty() => inner,
+        _ => cond,
+    };
+    let ExprNode::Send { recv: Some(env), method, args, block: None, .. } = &*cond.node else { return false };
+    if !method.as_str().ends_with('?') || !args.is_empty() {
+        return false;
+    }
+    matches!(&*env.node, ExprNode::Send { recv: Some(rails), method: m, args, .. }
+        if m.as_str() == "env" && args.is_empty()
+            && matches!(&*rails.node, ExprNode::Const { path } if path.len() == 1 && path[0].as_str() == "Rails"))
 }
 
 /// `from` → `to` for every bare local read in `body`.

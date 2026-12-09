@@ -23812,3 +23812,7 @@ mod delegate_block;
 mod as_json_only_list_app;
 #[path = "emit_and_run/as_json_only_list.rs"]
 mod as_json_only_list;
+#[path = "support/rescue_from_env_guard_app.rs"]
+mod rescue_from_env_guard_app;
+#[path = "emit_and_run/rescue_from_env_guard.rs"]
+mod rescue_from_env_guard;

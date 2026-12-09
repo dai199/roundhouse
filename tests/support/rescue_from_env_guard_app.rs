@@ -1,0 +1,40 @@
+//! A `rescue_from` declared under a class-body `unless Rails.env.development?` handles its exception outside
+//! development, and one under `if Rails.env.development?` does not. lobsters answers an unknown format with its 404
+//! page this way; the declaration was dropped with the conditional, and `/comments.json` answered 406.
+//! Shared by `emit_and_run::rescue_from_env_guard` (ruby) and `spinel_toolchain::rescue_from_env_guard`.
+
+use super::emit_and_run;
+
+pub const TEST: &str = "test/controllers/format_probes_controller_test.rb";
+
+const CONTROLLER: &str = "class FormatProbesController < ApplicationController\n  unless Rails.env.development?\n    rescue_from ActionController::UnknownFormat do\n      render plain: \"not here\", status: :not_found\n    end\n  end\n\n  if Rails.env.development?\n    rescue_from ActiveRecord::RecordNotFound do\n      render plain: \"dev only\", status: :gone\n    end\n  end\n\n  def show\n    respond_to do |format|\n      format.html { render plain: \"html\" }\n    end\n  end\n\n  def missing\n    Article.find(0)\n    render plain: \"found\"\n  end\nend\n";
+
+pub fn app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .edit(
+            "config/routes.rb",
+            "  root \"articles#index\"\n",
+            "  root \"articles#index\"\n  get \"/format_probes/show\", to: \"format_probes#show\"\n  get \"/format_probes/missing\", to: \"format_probes#missing\"\n",
+        )
+        .write("app/controllers/format_probes_controller.rb", CONTROLLER)
+        .write(
+            TEST,
+            r#"require "test_helper"
+
+class FormatProbesControllerTest < ActionDispatch::IntegrationTest
+  test "a rescue_from under a Rails.env condition handles as the environment says" do
+    get "/format_probes/show.json"
+    assert_response :not_found
+    assert_equal "not here", response.body
+    status = begin
+      get "/format_probes/missing"
+      response.status
+    rescue ActiveRecord::RecordNotFound
+      404
+    end
+    assert_equal 404, status
+  end
+end
+"#,
+        )
+}
