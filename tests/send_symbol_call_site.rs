@@ -98,6 +98,7 @@ fn a_rationals_digit_count_picks_its_class_like_cruby() {
         ("ceil(1)", "Rational"),
         ("truncate(3)", "Rational"),
         ("round(1, half: :even)", "Rational"),
+        ("round(0, **{})", "Int"),
         ("fdiv(2)", "Float"),
     ] {
         let found = errors(&format!(
@@ -105,6 +106,14 @@ fn a_rationals_digit_count_picks_its_class_like_cruby() {
         ));
         assert!(found.len() == 1 && found[0].contains(class), "{read}: {found:?}");
     }
+}
+
+#[test]
+fn a_reopened_rationals_own_round_answers_what_it_returns() {
+    let found = errors(
+        "class Rational\n  def round(n)\n    \"x\"\n  end\nend\n\nclass Thing < ApplicationRecord\n  def go\n    DateTime.parse(\"2026-01-01\").sec_fraction.round(2).upcase\n  end\nend\n",
+    );
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]

@@ -4850,7 +4850,7 @@ fn digits_rounding(args: &[crate::expr::Expr], fraction: Ty) -> Ty {
     use crate::expr::{ExprNode, Literal};
     // A trailing `half:` keyword hash is the tie-break mode, not a digit count.
     let digits = match args {
-        [rest @ .., last] if matches!(&*last.node, ExprNode::Hash { kwargs: true, .. }) => rest,
+        [rest @ .., last] if matches!(&*last.node, ExprNode::Hash { kwargs: true, .. } | ExprNode::KeywordSplat { .. }) => rest,
         all => all,
     };
     match digits {
