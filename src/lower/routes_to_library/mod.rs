@@ -1489,7 +1489,8 @@ fn build_helper_function(
     // at the call site, naming the helper — rather than a URL with its
     // segments swapped. A wrong URL that returns 200 for the wrong
     // record is the failure this shape must not have.
-    let keyworded = |p: &String| -> bool { !defaults_are_a_suffix && default_for(p).is_some() };
+    let keyworded_set = crate::lower::routes::keyworded_segments(route);
+    let keyworded = |p: &String| -> bool { keyworded_set.contains(p) };
     let keyword_default = |p: &String| -> Expr {
         Expr::new(
             Span::synthetic(),

@@ -442,3 +442,25 @@ fn a_test_helper_assigned_record_fills_the_segment_with_to_param() {
         .run_tests(&["test/controllers/helper_records_controller_test.rb"])
         .assert_passes();
 }
+
+/// A defaulted segment ahead of a required one is a keyword of its helper (`scope defaults: { article_id: "me" }`
+/// over `:id`), so the helper's first positional argument is the `:id`: an untyped record there takes its id, not the
+/// `to_param` of the model the defaulted segment names.
+#[test]
+fn a_keyworded_default_segment_leaves_the_positional_segments_in_place() {
+    let (emitted, _) = app()
+        .edit(
+            "config/routes.rb",
+            "  root \"articles#index\"\n",
+            "  root \"articles#index\"\n  scope \"/boards/:article_id\", as: :board, defaults: { article_id: \"me\" } do\n    get \"/comments/:id\" => \"comments#peek\", as: :peek_comment\n  end\n",
+        )
+        .edit(
+            "app/controllers/comments_controller.rb",
+            "  private\n",
+            "  def peek\n    load_comment\n    redirect_to board_peek_comment_url(@record)\n  end\n\n  private\n    def load_comment\n      @record = Comment.find(params.expect(:id))\n    end\n\n",
+        )
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    let src = std::fs::read_to_string(emitted.join("app/controllers/comments_controller.rb")).expect("read");
+    let call = src.lines().find(|l| l.contains("board_peek_comment_path(")).unwrap_or_else(|| panic!("{src}"));
+    assert!(call.contains("@record.id") && !call.contains("to_param"), "{call}");
+}

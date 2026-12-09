@@ -326,15 +326,30 @@ pub fn ruby_family_helper_id_segments(app: &App) -> crate::det::HashMap<String, 
     segments(app, &own_to_param_models(&app.models))
 }
 
+/// The defaulted segments a route's helper takes as keywords, off its positional parameters: those that are not a
+/// suffix of its segments (`scope defaults: { user_id: "me" }` over a nested `:id`). See `build_helper_function`.
+pub(crate) fn keyworded_segments(route: &FlatRoute) -> crate::det::HashSet<String> {
+    let has_format = route.path.ends_with("(.:format)");
+    let segs: Vec<&String> = route.path_params.iter().filter(|p| !(has_format && p.as_str() == "format")).collect();
+    let defaulted = |p: &String| route.param_defaults.iter().any(|(n, _)| n == p);
+    let suffix = segs.iter().position(|p| defaulted(p)).is_none_or(|first| segs[first..].iter().all(|p| defaulted(p)));
+    if suffix {
+        return crate::det::HashSet::default();
+    }
+    segs.into_iter().filter(|p| defaulted(p)).cloned().collect()
+}
+
 fn segments(app: &App, own_to_param: &crate::det::HashSet<String>) -> crate::det::HashMap<String, Vec<bool>> {
     let mut out: crate::det::HashMap<String, Vec<bool>> = crate::det::HashMap::default();
     for r in flatten_routes_for_helpers(app) {
         if !r.named || r.as_name.is_empty() {
             continue;
         }
+        let keyworded = keyworded_segments(&r);
         let shape: Vec<bool> = r
             .path_params
             .iter()
+            .filter(|p| !keyworded.contains(*p))
             .map(|p| if p == "id" {
                 !id_models(r.controller.0.as_str(), &r.as_name).iter().any(|model| own_to_param.contains(model))
             } else {
