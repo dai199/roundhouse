@@ -157,3 +157,23 @@ fn guarded_handlers_fall_back_through_one_chain_not_nested_copies() {
     let n = out.matches("head(").count() + out.matches("head ").count();
     assert!(n < 16 * 16 * 2, "{n} handler copies");
 }
+
+#[test]
+fn an_undeclared_handlers_class_is_read_only_where_it_is_declared() {
+    let out = emitted(
+        r#"class PostsController < ApplicationController
+  rescue_from(ArgumentError) { head :unprocessable_entity }
+  if Rails.env.development?
+    rescue_from(RangeError) { head :gone }
+  end
+
+  def show
+    @post = Post.find(params[:id])
+  end
+end
+"#,
+    );
+    let clause = out.lines().find(|l| l.contains("rescue StandardError")).expect("one search clause");
+    assert!(!clause.contains("RangeError"), "{clause}");
+    assert!(out.contains("Rails.env.development? && __rescued.is_a?(RangeError)"), "{out}");
+}

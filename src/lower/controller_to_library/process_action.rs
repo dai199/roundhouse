@@ -542,12 +542,12 @@ fn cause_fallback_clause(rescues: &[RescueHandler], exc: &Symbol) -> Option<Resc
 /// exception, then each `cause`, until one an active handler names (the last declared first), and that handler with it:
 ///
 /// ```ruby
-/// rescue StandardError, A, B => __unhandled
+/// rescue StandardError, A => __unhandled
 ///   __rescued = __unhandled
-///   until __rescued.nil? || (__rescued.is_a?(B) && <B active>) || __rescued.is_a?(A)
+///   until __rescued.nil? || (<B active> && __rescued.is_a?(B)) || __rescued.is_a?(A)
 ///     __rescued = __rescued.cause
 ///   end
-///   if __rescued.is_a?(B) && <B active> then <B's handler> elsif __rescued.is_a?(A) then <A's handler>
+///   if <B active> && __rescued.is_a?(B) then <B's handler> elsif __rescued.is_a?(A) then <A's handler>
 ///   else raise __unhandled
 ///   end
 /// ```
@@ -566,8 +566,9 @@ fn handler_search_clause(rescues: &[RescueHandler], exc: &Symbol) -> RescueClaus
         }));
         let first = tests.next().expect("a rescue_from names at least one class");
         let named = tests.fold(first, or);
+        // Not the class first: an undeclared handler's class may not exist in this environment, so it is not read.
         match &h.active {
-            Some(active) => and(named, active.clone()),
+            Some(active) => and(active.clone(), named),
             None => named,
         }
     };
@@ -582,7 +583,7 @@ fn handler_search_clause(rescues: &[RescueHandler], exc: &Symbol) -> RescueClaus
     let reraise = syn(ExprNode::Send { recv: None, method: Symbol::from("raise"), args: vec![var_ref(unhandled)], block: None, parenthesized: false });
     let dispatch = rescues.iter().fold(reraise, |else_branch, h| syn(ExprNode::If { cond: names(h), then_branch: h.body.clone(), else_branch }));
     let mut classes = vec![syn(ExprNode::Const { path: vec![Symbol::from("StandardError")] })];
-    classes.extend(rescues.iter().flat_map(|h| h.classes.iter().cloned()));
+    classes.extend(rescues.iter().filter(|h| h.active.is_none()).flat_map(|h| h.classes.iter().cloned()));
     RescueClause {
         classes,
         binding: Some(Symbol::from(unhandled)),
