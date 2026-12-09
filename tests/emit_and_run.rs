@@ -23824,3 +23824,7 @@ mod url_options_hash_local;
 mod as_json_keyword_call_app;
 #[path = "emit_and_run/as_json_keyword_call.rs"]
 mod as_json_keyword_call;
+#[path = "support/filter_ivar_type_app.rs"]
+mod filter_ivar_type_app;
+#[path = "emit_and_run/filter_ivar_type.rs"]
+mod filter_ivar_type;

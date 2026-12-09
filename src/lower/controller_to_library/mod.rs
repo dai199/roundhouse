@@ -605,7 +605,11 @@ pub fn lower_controllers_with_arel_views_assocs_and_routes(
                 // Class-side helper clones still need the instance pipeline.
                 continue;
             }
-            crate::lower::typing::type_method_body(method, &classes, &framework_ivars);
+            // Not the framework's alone: an ivar a filter writes that is not spliced into this body (one whose target
+            // returns early stays a preamble call) was typed by the analyzer from the filter's binding, and retyping
+            // from scratch would leave every read of it unresolved.
+            let method_ivars = with_analyzed_ivar_reads(&framework_ivars, &method.body);
+            crate::lower::typing::type_method_body(method, &classes, &method_ivars);
             // Bracket, broadcast, and arel all need the first typing
             // pass and do not consume each other's newly-stamped types,
             // so they share one follow-up type when any of them fires.
@@ -629,7 +633,7 @@ pub fn lower_controllers_with_arel_views_assocs_and_routes(
                 }
             }
             if rewritten {
-                crate::lower::typing::type_method_body(method, &classes, &framework_ivars);
+                crate::lower::typing::type_method_body(method, &classes, &method_ivars);
             }
             // `helper[:field].humanize` was an untyped read when the
             // String inflections were grounded; the bracket rewrite just
@@ -638,7 +642,7 @@ pub fn lower_controllers_with_arel_views_assocs_and_routes(
             if bracket_rewritten
                 && crate::lower::string_core_ext::ground_in_place(&mut method.body)
             {
-                crate::lower::typing::type_method_body(method, &classes, &framework_ivars);
+                crate::lower::typing::type_method_body(method, &classes, &method_ivars);
             }
         }
         // After every body is typed: a helper's answer is its body's
@@ -3305,6 +3309,33 @@ fn is_rails_env_predicate(cond: &Expr) -> bool {
     matches!(&*env.node, ExprNode::Send { recv: Some(rails), method: m, args, .. }
         if m.as_str() == "env" && args.is_empty()
             && matches!(&*rails.node, ExprNode::Const { path } if path.len() == 1 && path[0].as_str() == "Rails"))
+}
+
+/// `framework`, plus each ivar the analyzer typed where `body` reads it (the union of its reads, unresolved ones left
+/// out); the framework's own entries stand.
+fn with_analyzed_ivar_reads(
+    framework: &crate::det::HashMap<Symbol, Ty>,
+    body: &Expr,
+) -> crate::det::HashMap<Symbol, Ty> {
+    fn walk(e: &Expr, out: &mut crate::det::HashMap<Symbol, Ty>) {
+        if let ExprNode::Ivar { name } = &*e.node
+            && let Some(ty) = e.ty.as_ref().filter(|t| !t.is_open() && !t.is_unknown())
+        {
+            let joined = match out.remove(name) {
+                Some(prev) => crate::analyze::union_of(prev, ty.clone()),
+                None => ty.clone(),
+            };
+            out.insert(name.clone(), joined);
+        }
+        e.node.for_each_child(&mut |c| walk(c, out));
+    }
+    let mut reads = crate::det::HashMap::default();
+    walk(body, &mut reads);
+    let mut out = framework.clone();
+    for (name, ty) in reads {
+        out.entry(name).or_insert(ty);
+    }
+    out
 }
 
 /// `from` → `to` for every bare local read in `body`.
