@@ -7196,6 +7196,34 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             controller.body.iter().any(|i| matches!(i, ControllerBodyItem::PrivateMarker { .. }));
         let mut actions = Some(actions);
         let mut filters = filters.into_iter().peekable();
+        // An alias of a name whose own alias is dropped above took that alias's method, not the hook's: `alias label
+        // other`, `alias saved label`, then the hook's `label`, leave `saved` the `other` it was. Such an alias names
+        // the method directly (`alias saved other`), until `label` is bound again.
+        let mut rebound: crate::det::HashMap<Symbol, Symbol> = crate::det::HashMap::default();
+        for (index, item) in controller.body.iter_mut().enumerate() {
+            match item {
+                ControllerBodyItem::Unknown { expr, .. } => {
+                    let Some((to, from)) = alias_symbols(expr) else { continue };
+                    let from = rebound.get(&from).cloned().unwrap_or(from);
+                    if superseded.contains(&index) {
+                        rebound.insert(to, from);
+                        continue;
+                    }
+                    rebound.remove(&to);
+                    if let crate::expr::ExprNode::Send { args, .. } = &mut *expr.node {
+                        if let Some(crate::expr::ExprNode::Lit { value: crate::expr::Literal::Sym { value } }) =
+                            args.get_mut(1).map(|arg| &mut *arg.node)
+                        {
+                            *value = from;
+                        }
+                    }
+                }
+                ControllerBodyItem::Action { action, .. } => {
+                    rebound.remove(&action.name);
+                }
+                _ => {}
+            }
+        }
         let mut body = Vec::new();
         for (index, item) in std::mem::take(&mut controller.body).into_iter().enumerate() {
             while let Some((_, module, spliced)) = filters.next_if(|(at, _, _)| *at == index) {
