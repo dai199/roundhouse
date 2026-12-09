@@ -1816,12 +1816,14 @@ jobs:
       # The suite runs each file with `ruby -Itest`, so these gems have to
       # be on the default gem path; a bundler cache is not seen. The apt
       # and gem lists are Campfire's (same shared cache key, and Writebook
-      # boots the same rails-family code), plus redcarpet and rouge in the
-      # step below: Writebook renders Markdown and highlights it.
+      # boots the same rails-family code), plus redcarpet, rouge and
+      # front_matter_parser in the step below: Writebook renders Markdown,
+      # highlights it, and reads a page's front matter; the emit's boot.rb
+      # requires each of them.
       - *app-suite-apt
       - *app-suite-gems
-      - name: Install redcarpet and rouge (Writebook's Markdown)
-        run: gem install redcarpet rouge --no-document
+      - name: Install redcarpet, rouge and front_matter_parser (Writebook's Markdown)
+        run: gem install redcarpet rouge front_matter_parser:1.0.1 --no-document
       - name: Verify the suite's bcrypt test configuration
         run: ruby tests/app_suite_bcrypt.rb
       - name: Fetch Writebook at the pinned SHA
