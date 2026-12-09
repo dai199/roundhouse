@@ -2351,6 +2351,9 @@ impl<'a> BodyTyper<'a> {
                 if id.0.as_str() == "BigDecimal" {
                     return bigdecimal_method(method, call_args).unwrap_or_else(unknown);
                 }
+                if id.0.as_str() == "Rational" && matches!(method.as_str(), "round" | "floor" | "ceil" | "truncate") {
+                    return digits_rounding(call_args, Ty::Class { id: id.clone(), args: vec![].into() });
+                }
                 // OpenStruct answers any name it does not define through
                 // `method_missing`: a member read (nil when unset) or write.
                 // An instance's member may be named like a class method (`OpenStruct.new(new: "x").new`).
@@ -4827,7 +4830,7 @@ pub(super) fn float_method(method: &Symbol, args: &[crate::expr::Expr]) -> Ty {
     match method.as_str() {
         "to_s" | "inspect" => Ty::Str,
         "to_d" => bigdecimal(),
-        "round" | "ceil" | "floor" | "truncate" => float_rounding(args),
+        "round" | "ceil" | "floor" | "truncate" => digits_rounding(args, Ty::Float),
         "to_i" | "to_int" => Ty::Int,
         "to_f" | "abs" | "fdiv" | "clamp" | "modulo" => Ty::Float,
         "div" => Ty::Int,
@@ -4842,8 +4845,8 @@ pub(super) fn float_method(method: &Symbol, args: &[crate::expr::Expr]) -> Ty {
     }
 }
 
-/// CRuby picks `Float#round`/`floor`/`ceil`/`truncate`'s class from the digits value: Integer for none or <= 0, Float above.
-fn float_rounding(args: &[crate::expr::Expr]) -> Ty {
+/// CRuby picks `Float`'s and `Rational`'s `round`/`floor`/`ceil`/`truncate` class from the digits value: Integer for none or <= 0, the receiver's above.
+fn digits_rounding(args: &[crate::expr::Expr], fraction: Ty) -> Ty {
     use crate::expr::{ExprNode, Literal};
     // A trailing `half:` keyword hash is the tie-break mode, not a digit count.
     let digits = match args {
@@ -4853,9 +4856,9 @@ fn float_rounding(args: &[crate::expr::Expr]) -> Ty {
     match digits {
         [] => Ty::Int,
         [n] => match &*n.node {
-            ExprNode::Lit { value: Literal::Int { value } } if *value > 0 => Ty::Float,
+            ExprNode::Lit { value: Literal::Int { value } } if *value > 0 => fraction,
             ExprNode::Lit { value: Literal::Int { .. } } => Ty::Int,
-            _ => Ty::Union { variants: vec![Ty::Int, Ty::Float].into() },
+            _ => Ty::Union { variants: vec![Ty::Int, fraction].into() },
         },
         _ => unknown(),
     }
