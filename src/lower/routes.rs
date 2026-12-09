@@ -251,7 +251,7 @@ fn with_format_requirement(
 /// optionally `\A…\z` / `^…$` anchored)? Those are the only
 /// constraints the regex-free runtime router can enforce; anything
 /// else keeps the pre-existing dropped-at-lowering behavior.
-fn digit_class_regex(rx: &str) -> bool {
+pub(crate) fn digit_class_regex(rx: &str) -> bool {
     let rx = rx
         .strip_prefix("\\A")
         .or_else(|| rx.strip_prefix('^'))
@@ -324,6 +324,13 @@ pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
     // A generated helper's arguments are the record or scope it resolves and its query: neither is an id segment.
     for m in &app.generated_route_helpers {
         out.entry(m.name.as_str().to_string()).or_insert_with(|| vec![false, false]);
+    }
+    // A `direct` helper's block is given its arguments as written, the
+    // record itself (`direct :x do |article, options|`): none is an id
+    // segment. Its body's `route_for` projects each to the target's
+    // segment (`routes_to_library::direct`).
+    for h in &app.routes.direct_helpers {
+        out.entry(format!("{}_path", h.name.as_str())).or_insert_with(|| vec![false; h.params.len()]);
     }
     out
 }

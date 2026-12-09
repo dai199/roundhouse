@@ -54,16 +54,16 @@ module ActionView
       html[:action] = options[:url].is_a?(String) ? options[:url] : polymorphic_path(options[:url])
       html[:"accept-charset"] = "UTF-8"
       html[:method] = method == "get" ? "get" : "post"
-      extra = method == "get" ? "" : ActionView::ViewHelpers.method_override_input(method) + token_tag(options.key?(:authenticity_token) ? options[:authenticity_token] : html.delete(:authenticity_token))
+      extra = method == "get" ? "" : ActionView::ViewHelpers.method_override_input(method) + token_tag(options.key?(:authenticity_token) ? options[:authenticity_token] : html.delete(:authenticity_token), html[:action].to_s, method)
       "<form#{ActionView::ViewHelpers.render_attrs(Helpers::FormBuilder.tag_options(html))}>#{extra}#{body}</form>".html_safe
     end
 
     # Rails' `token_tag`: none for `authenticity_token: false`, the given token, else the session's.
-    def token_tag(token)
+    def token_tag(token, action = "", method = "post")
       return "" if token == false
-      default = ActionView::ViewHelpers.csrf_token_hidden_input
+      default = ActionView::ViewHelpers.csrf_token_hidden_input_for(action, method)
       return default if token.nil? || token == true || default.empty?
-      tag(:input, "type" => "hidden", "name" => "authenticity_token", "value" => token, "autocomplete" => "off")
+      tag(:input, { "type" => "hidden", "name" => "authenticity_token", "value" => token }.merge(ActionView::Base.hidden_autocomplete))
     end
 
     # Rails' `polymorphic_path` for a record, a class or a nesting of them, by the app's route helpers: the
@@ -141,6 +141,22 @@ module ActionView
     class FormBuilder
       attr_reader :object, :object_name, :options, :index
 
+      # Rails' `class_attribute :field_helpers` (`ingest::library_class::FORM_BUILDER_FIELD_HELPERS`): the app's
+      # Rails 7 spells two of them `text_area`/`check_box`, which Rails 8 keeps as aliases.
+      FIELD_HELPERS = %i[fields_for fields label text_field password_field hidden_field file_field textarea checkbox
+                         radio_button color_field search_field telephone_field phone_field date_field time_field
+                         datetime_field datetime_local_field month_field week_field url_field email_field number_field
+                         range_field].freeze
+      RAILS7_FIELD_HELPERS = FIELD_HELPERS.map { |h| { textarea: :text_area, checkbox: :check_box }.fetch(h, h) }.freeze
+
+      def self.field_helpers
+        defined?(Rails::VERSION::MAJOR) && Rails::VERSION::MAJOR < 8 ? RAILS7_FIELD_HELPERS : FIELD_HELPERS
+      end
+
+      def field_helpers
+        self.class.field_helpers
+      end
+
       def initialize(object_name, object, template, options)
         @object_name = object_name
         @object = object
@@ -195,6 +211,14 @@ module ActionView
 
       def radio_button(method, tag_value, options = {})
         @template.radio_button(@object_name, method, tag_value, objectify_options(options))
+      end
+
+      def select(method, choices = nil, options = {}, html_options = {}, &block)
+        @template.select(@object_name, method, choices, objectify_options(options), @default_html_options.merge(html_options), &block)
+      end
+
+      def collection_select(method, collection, value_method, text_method, options = {}, html_options = {})
+        @template.collection_select(@object_name, method, collection, value_method, text_method, objectify_options(options), @default_html_options.merge(html_options))
       end
 
       def label(method, text = nil, options = {}, &block)

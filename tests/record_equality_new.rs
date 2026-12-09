@@ -37,16 +37,16 @@ fn two_new_records_are_not_equal_on_ruby() {
     assert!(run.stdout.contains("record equality passed"), "{}", run.stdout);
 }
 
-/// A string primary key's unsaved id is `""`, not 0 (CodeRabbit on
-/// #1479): two new records there aren't equal either, and a load of a
-/// saved one still is.
+/// A string primary key's unsaved id is nil on the Ruby family, as in Rails
+/// (CodeRabbit on #1479 pinned the sentinel `""` it held before): two new
+/// records there aren't equal either, and a load of a saved one still is.
 const UUID_SCRIPT: &str = r##"
 def check(label, got, want)
   raise "#{label}: #{got.inspect} (want #{want.inspect})" unless got == want
 end
 a = Post.new(title: "a")
 b = Post.new(title: "b")
-check("two new uuid records", [a.id, a == b, a.eql?(b), [a, b].uniq.size], ["", false, false, 2])
+check("two new uuid records", [a.id, a == b, a.eql?(b), [a, b].uniq.size], [nil, false, false, 2])
 p = Post.create!(title: "p")
 l1 = Post.find(p.id)
 l2 = Post.find(p.id)

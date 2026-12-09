@@ -154,6 +154,16 @@ fn hoistable_call_key(e: &Expr) -> Option<String> {
     if !is_view_helpers_const(r) || !HOISTABLE_TAG_HELPERS.contains(&method.as_str()) {
         return None;
     }
+    // Not a tag carrying the request's CSP nonce: the importmap's under an app's nonce generator, or any given
+    // `nonce: true`. Built once at load, it would carry no nonce, and a `script-src` policy blocks the script.
+    if method.as_str() == "javascript_importmap_tags" && REQUEST_NONCES.with(|n| n.get()) {
+        return None;
+    }
+    if args.iter().any(|a| matches!(&*a.node, ExprNode::Hash { entries, .. }
+        if entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "nonce"))))
+    {
+        return None;
+    }
     let mut key = format!("{}(", method.as_str());
     for a in args {
         key.push_str(&literal_key(a)?);
@@ -285,6 +295,17 @@ fn hoist_in_expr_at(
 /// since sibling files of one namespace have no load-order contract), so
 /// two files hoisting the identical call get two constants with equal
 /// values — redundant, and the only alternative that is safe.
+thread_local! {
+    static REQUEST_NONCES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `hoist_pure_helper_constants` for an app whose CSP generates a nonce per request: the importmap's tags carry it.
+pub(crate) fn hoist_pure_helper_constants_with_nonces(lcs: &mut [LibraryClass], request_nonces: bool) {
+    REQUEST_NONCES.with(|n| n.set(request_nonces));
+    hoist_pure_helper_constants(lcs);
+    REQUEST_NONCES.with(|n| n.set(false));
+}
+
 pub(crate) fn hoist_pure_helper_constants(lcs: &mut [LibraryClass]) {
     // Seeded from every class, so a hoisted name can never collide with an
     // app constant defined in a sibling file of the same namespace either.

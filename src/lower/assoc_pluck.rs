@@ -197,6 +197,7 @@ pub(crate) fn rewrite_node(expr: &mut Expr, materialized: &crate::det::HashSet<S
             params: vec![var],
             rest_param: None,
             block_param: None,
+            block_locals: Vec::new(),
             body,
             block_style: BlockStyle::Brace,
         },

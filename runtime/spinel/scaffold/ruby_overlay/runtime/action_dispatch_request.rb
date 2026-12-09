@@ -181,7 +181,7 @@ module ActionDispatch
 
     # Host (with port when the client sent one), as Rails reports it.
     # The shared `ActionDispatch::Request` has always carried this; the
-    # overlay twin did not, and `Rails.application.domain` — the
+    # overlay twin did not, and `Rails.application.request_url_host` — the
     # framework default every `_url` helper grounds against — reads it.
     # So an app with no `domain` of its own raised NoMethodError on its
     # first absolute URL: campfire's message row, which links each
@@ -261,11 +261,19 @@ module ActionDispatch
 
     # See the shared twin: HTTPS=on, or a TLS-terminating proxy's
     # X-Forwarded-Proto, which Rack honors unconfigured.
+    # A request with no proxy header and a plain scheme, the common one,
+    # is answered from the env's own Strings.
     def ssl?
       return true if @env["HTTPS"] == "on"
-      forwarded = @env["HTTP_X_FORWARDED_PROTO"].to_s.split(",").first.to_s.strip.downcase
-      return forwarded == "https" unless forwarded.empty?
-      @env["rack.url_scheme"].to_s.downcase == "https"
+      forwarded = @env["HTTP_X_FORWARDED_PROTO"].to_s
+      unless forwarded.empty?
+        forwarded = forwarded.split(",").first.to_s.strip.downcase
+        return forwarded == "https" unless forwarded.empty?
+      end
+      scheme = @env["rack.url_scheme"].to_s
+      return true if scheme == "https"
+      return false if scheme == "http"
+      scheme.downcase == "https"
     end
 
     # Memoized, as Rails' `ActionDispatch::Request#protocol` is: the env
@@ -337,6 +345,19 @@ module ActionDispatch
       @content_security_policy
     end
 
+    # Rails' `content_security_policy_nonce`: nil without a generator, else generated once per request.
+    def content_security_policy_nonce
+      return nil unless Rails.application.content_security_policy_nonce_generator?
+      @csp_nonce = Rails.application.content_security_policy_nonce_generated(self) if @csp_nonce.nil?
+      @csp_nonce
+    end
+
+    # A controller's `content_security_policy` block on a request whose app has no policy: Rails starts a new one.
+    def content_security_policy=(policy)
+      @csp_ready = true
+      @content_security_policy = policy
+    end
+
     def remote_ip
       @env["REMOTE_ADDR"] || "127.0.0.1"
     end
@@ -382,8 +403,9 @@ module ActionDispatch
       @body ||= StringIO.new(@env["RAW_POST_DATA"].to_s)
     end
 
+    # Rails' `/XMLHttpRequest/i.match?`: anywhere in the header, any case.
     def xhr?
-      @env["HTTP_X_REQUESTED_WITH"] == "XMLHttpRequest"
+      @env["HTTP_X_REQUESTED_WITH"].to_s.downcase.include?("xmlhttprequest")
     end
 
     def inertia?

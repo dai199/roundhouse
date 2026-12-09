@@ -98,9 +98,12 @@ pub fn ingest_sequel_model(
         enum_defaults: indexmap::IndexMap::new(),
         class_attr_defaults: indexmap::IndexMap::new(),
         lexical_json_shadow: false,
+        shares_attributes_with_clones: false,
+        singleton_coders: Vec::new(),
         sti_subclass_names: Vec::new(),
         mixin_sends: Vec::new(),
         select_aliases: Vec::new(),
+        refused_class_macros: Vec::new(),
         i18n: Default::default(),
         span: Span {
             file: super::sources::file_id(file),
@@ -251,6 +254,7 @@ fn parse_sequel_association(
                 // `one_to_many` takes a dataset block, a different thing.
                 extension: Vec::new(),
                 primary_key: None,
+                inverse_of: None,
             }
         }
         "one_to_one" => Association::HasOne {
@@ -271,6 +275,7 @@ fn parse_sequel_association(
             autosave: false,
             validate: false,
             primary_key: None,
+            inverse_of: None,
         },
         "many_to_one" => Association::BelongsTo {
             name: name.clone(),

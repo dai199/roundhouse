@@ -21,6 +21,7 @@ use crate::lower::controller::body::FormatBreadth;
 const SPINEL_TEST_HELPER: &str =
     include_str!("../../runtime/spinel/test/test_helper.rb");
 
+pub(crate) mod class_paths;
 pub(crate) mod expr;
 mod inverse_seating;
 mod library;
@@ -46,6 +47,10 @@ pub use expr::emit_expr;
 
 /// The `models/<stem>` anchor of the file a library class is emitted
 /// into: its outermost enclosing app class's (`library::file_owner`).
+pub(crate) fn library_file_owner(name: &str, app: &App) -> String {
+    library::file_owner(name, app, &app.library_classes)
+}
+
 pub(crate) fn library_file_anchor(name: &str, app: &App) -> String {
     format!("models/{}", crate::naming::underscore(&library::file_owner(name, app, &app.library_classes)))
 }
@@ -425,6 +430,7 @@ pub(crate) fn apply_model_lowering(mut lcs: &mut [LibraryClass], app: &App) {
     // User on campfire's room page, for records that only answer a name.
     // LAST, after every pass that reads or writes `@<assoc>_cache` by name.
     crate::lower::lazy_model_state::apply(&mut lcs, app);
+    crate::lower::rooted_constants::root_shadowed(lcs, app);
 }
 
 fn emit_model_classes(
@@ -442,20 +448,19 @@ fn emit_model_classes(
         .filter(|lc| lc.origin.is_some())
         .map(|lc| {
             let name = lc.name.0.as_str().to_string();
-            let stem = crate::naming::underscore(&name);
-            (name, format!("app/models/{stem}"))
+            let anchor = class_paths::class_anchor(&name);
+            (name, anchor)
         })
         .collect();
     for spec in params_specs.iter() {
         let name = spec.class_id.0.as_str().to_string();
-        let stem = crate::naming::underscore(&name);
-        synthesized.push((name, format!("app/models/{stem}")));
+        let anchor = class_paths::class_anchor(&name);
+        synthesized.push((name, anchor));
     }
 
     lcs.iter()
         .flat_map(|lc| {
-            let stem = crate::naming::underscore(lc.name.0.as_str());
-            let out_path = PathBuf::from(format!("app/models/{stem}.rb"));
+            let out_path = class_paths::class_rb(lc.name.0.as_str());
             library::emit_library_class_pair_with_synthesized(
                 lc,
                 app,
@@ -484,6 +489,14 @@ pub fn emit_lowered_schema(app: &App) -> EmittedFile {
 pub fn emit_lowered_schema_pair(app: &App) -> Vec<EmittedFile> {
     let funcs = crate::lower::lower_schema_module_functions(&app.schema);
     library::emit_module_file_pair(&funcs, app, PathBuf::from("config/schema.rb"))
+}
+
+/// `config/migrations.rb` (+ `.rbs`): the `Migrations` module whose `all`
+/// lists each migration's version and statements, for the runtime's
+/// `ActiveRecord::Migrator` (`db:migrate`, `db:prepare`).
+pub fn emit_lowered_migrations_pair(app: &App) -> Vec<EmittedFile> {
+    let funcs = crate::lower::lower_migrations_module_functions(app);
+    library::emit_module_file_pair(&funcs, app, PathBuf::from("config/migrations.rb"))
 }
 
 /// Emit `config/routes.rb` in spinel-blog shape — a `RouteTable` module
@@ -731,8 +744,8 @@ fn emit_lowered_controllers_from_lcs(
         .filter(|lc| lc.origin.is_some())
         .map(|lc| {
             let name = lc.name.0.as_str().to_string();
-            let stem = crate::naming::underscore(&name);
-            (name, format!("app/models/{stem}"))
+            let anchor = class_paths::class_anchor(&name);
+            (name, anchor)
         })
         .collect();
 
@@ -740,7 +753,7 @@ fn emit_lowered_controllers_from_lcs(
         .flat_map(|lc| {
             let file_stem = crate::naming::underscore(lc.name.0.as_str());
             let out_path = if lc.origin.is_some() {
-                PathBuf::from(format!("app/models/{file_stem}.rb"))
+                class_paths::class_rb(lc.name.0.as_str())
             } else {
                 PathBuf::from(format!("app/controllers/{file_stem}.rb"))
             };
@@ -1047,6 +1060,7 @@ pub(crate) fn emit_spinel_with_param_binds(app: &App, param_binds: bool) -> Vec<
     let _indexes = library::install_lookup_indexes(app);
     let mut files = Vec::new();
     files.extend(emit_lowered_schema_pair(app));
+    files.extend(emit_lowered_migrations_pair(app));
     // routes.rb gets a require-relative header prepended (see
     // emit_lowered_routes); emit the .rb via that path, then derive
     // the .rbs sidecar from the same funcs without the header.
@@ -1946,12 +1960,13 @@ fn render_test_helper(fixture_lcs: &[LibraryClass], truncate_lines: &[String]) -
     // — a require gap that reads exactly like a modeling gap.
     //
     // Defers to `boot.rb`, which is the app's whole chain in its
-    // curated order and NOTHING that starts anything. Deliberately not
-    // `main.rb`: the spinel-AOT main.rb boots the server
-    // unconditionally (the `__FILE__ == $PROGRAM_NAME` guard cannot
-    // work under AOT — see its own comment), so a test that required it
-    // opened the dev database and died at `sqlite3_open(…) failed (14)`
-    // before running an assertion. boot.rb is the half both can share.
+    // curated order and NOTHING that starts anything. Not `main.rb`:
+    // when this was written the spinel-AOT main.rb booted the server at
+    // its top level (the `__FILE__ == $PROGRAM_NAME` guard cannot work
+    // under AOT), so a test that required it opened the dev database
+    // and died at `sqlite3_open(…) failed (14)` before running an
+    // assertion. main.rb now boots only in `Main.start`, which the
+    // compile root calls; boot.rb stays the half both share.
     const REQUIRE_BLOCK: &str = "require_relative \"../runtime/base64\"";
     const REQUIRE_BLOCK_END: &str = "require_relative \"../app/models\"";
 

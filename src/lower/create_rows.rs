@@ -137,6 +137,7 @@ fn rewrite(
                 rest_param: None,
                 extra_params: Vec::new(),
                 block_param: None,
+                block_locals: Vec::new(),
                 body: create_one,
                 // Braces: the call is often an argument (`check(made.map { … })`).
                 block_style: crate::expr::BlockStyle::Brace,

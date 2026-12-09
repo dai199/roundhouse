@@ -206,6 +206,7 @@ fn filter(gate: &Gate) -> Filter {
         only_present: false,
         block: None,
         prepend: false,
+        forgery_strategy: None,
     }
 }
 

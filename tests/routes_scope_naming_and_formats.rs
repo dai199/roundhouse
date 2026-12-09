@@ -176,3 +176,25 @@ fn a_loaded_files_local_does_not_change_a_concerns() {
     assert!(routes.contains(&"/kept/page".to_string()), "{routes:?}");
     assert!(routes.contains(&"/inner".to_string()), "{routes:?}");
 }
+
+#[test]
+fn root_controller_keyword_names_the_controller_as_rails_does() {
+    let src = "Rails.application.routes.draw do\n root controller: :articles, action: :index\n namespace :admin do\n  root controller: :dashboard, action: :show\n end\n scope controller: :pages do\n  root controller: :homes, action: :show, as: :home\n end\nend\n";
+    let mut app = App::default();
+    app.routes = ingest_routes(src.as_bytes(), "config/routes.rb").expect("ingest routes");
+    let roots: Vec<(String, String, String, String)> = flatten_routes_for_helpers(&app)
+        .into_iter()
+        .filter(|r| r.named)
+        .map(|r| (r.as_name, r.path, r.controller.0.as_str().to_string(), r.action.as_str().to_string()))
+        .collect();
+    for want in [
+        ("root", "/", "ArticlesController", "index"),
+        ("admin_root", "/admin", "Admin::DashboardController", "show"),
+        ("home", "/", "HomesController", "show"),
+    ] {
+        assert!(
+            roots.iter().any(|(n, p, c, a)| (n.as_str(), p.as_str(), c.as_str(), a.as_str()) == want),
+            "want {want:?}; got {roots:?}"
+        );
+    }
+}

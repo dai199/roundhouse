@@ -360,3 +360,493 @@ fn an_rbi_patch_does_not_own_a_framework_class() {
     assert!(!diagnose(&app).iter().any(|diagnostic| diagnostic.severity == Severity::Error));
     assert!(project::target_files(&app, Path::new("."), BuildTarget::Ruby).is_ok());
 }
+
+/// A gem the app depends on that depends on railties reads as
+/// `rails_dependent` from the lockfile alone. On a target whose run analyzes
+/// the app, the reference is analysis's error and the target files are
+/// written (`--allow-unsupported` keeps them); Roda runs no analysis, so its
+/// target files refuse the reference themselves (#2280).
+#[test]
+fn an_inferred_rails_plugin_refuses_only_the_target_that_skips_analysis() {
+    let files: HashMap<PathBuf, Vec<u8>> = [
+        ("Gemfile.lock", "GEM\n  specs:\n    gadget-engine (1.0.0)\n      railties (>= 7.0)\n    railties (8.1.0)\n\nDEPENDENCIES\n  gadget-engine\n"),
+        ("app/models/widget.rb", "class Widget\n  def self.token_for(id)\n    GadgetEngine::Token.find_by(id: id)\n  end\nend\n"),
+    ].into_iter().map(|(path, text)| (path.into(), text.as_bytes().to_vec())).collect();
+    let mut app = ingest_app_from_tree(files).expect("ingest inferred plugin app");
+    Analyzer::new(&app).analyze(&mut app);
+    assert!(app.extensions.rails_dependent.iter().any(|row| row.gem == "gadget-engine" && row.inferred),
+        "{:?}", app.extensions.rails_dependent.iter().map(|row| &row.gem).collect::<Vec<_>>());
+    assert!(diagnose(&app).iter().any(|diagnostic| matches!(&diagnostic.kind,
+        DiagnosticKind::Unsupported { construct, .. } if construct.as_str() == "gem_requires_rails")));
+    let message = project::target_files(&app, Path::new("."), BuildTarget::Roda)
+        .expect_err("roda refuses an inferred Rails plugin's reference");
+    assert!(message.contains("GadgetEngine::Token") && message.contains("gem gadget-engine it depends on railties"), "{message}");
+    if let Err(message) = project::target_files(&app, Path::new("."), BuildTarget::Ruby) {
+        panic!("ruby leaves the reference to analysis: {message}");
+    }
+}
+
+/// The shapes Spinel's `packages/fiddle/fiddle.rb` writes: literal and computed constants, endless and block `def`s,
+/// operators, keyword and block parameters, nested classes, a module-level instance variable.
+const FIDDLE_PACKAGE: &str = r#"# Spinel bundled `fiddle`: the stdlib's Fiddle API in Ruby over the ffi package.
+require "ffi"
+
+module Fiddle
+  VERSION = "1.1.8"
+  WINDOWS = false
+
+  class Error < StandardError; end
+  class DLError < Error; end
+
+  TYPE_SIZE_T = -5
+  TYPE_VOIDP = 1
+  ALIGN_VOIDP = 8
+
+  RTLD_LAZY = FFI::Native.rtld(0)
+  FFI_TYPES = {
+    0 => :void, 1 => :pointer
+  }
+
+  def self.__int(v)
+    return v if v.is_a?(Integer)
+    raise ::TypeError, "no implicit conversion of #{v.class} into Integer"
+  end
+
+  @last_error = 0
+
+  def self.last_error = @last_error
+
+  class Pointer
+    class Release
+      def initialize(addr, func)
+        @addr = addr
+      end
+    end
+
+    def self.malloc(size, freefunc = nil) = new(FFI::Native.malloc(size), size, freefunc)
+
+    def initialize(addr, size = 0, freefunc = nil)
+      @addr = addr
+    end
+
+    def ==(other) = other.is_a?(Pointer) && @addr == other.to_i
+    def [](off, len = nil) = FFI::Native.read_bytes(@addr + off, len)
+  end
+
+  NULL = Pointer.new(0)
+
+  class Handle
+    RTLD_LAZY = Fiddle::RTLD_LAZY
+
+    def initialize(lib = nil, flags = RTLD_LAZY)
+      @handle = FFI::Native.dlopen(lib.nil? ? "" : lib, flags)
+    end
+
+    def self.__raw(h)
+      new(nil)
+    end
+
+    DEFAULT = __raw(FFI::Native.rtld(4))
+
+    def [](name) = FFI::Native.dlsym(@handle, name)
+  end
+
+  class Function
+    DEFAULT = 1
+
+    attr_reader :abi, :name
+
+    def initialize(ptr, args, ret_type, abi = DEFAULT, name: nil)
+      @abi = abi
+    end
+
+    def call(*args) = @ffi.invoke(args, nil)
+  end
+
+  class Closure
+    class BlockCaller < Closure
+      def initialize(ctype, args, abi = Function::DEFAULT, &block)
+        @block = block
+      end
+    end
+  end
+end
+"#;
+
+/// An app locking the C-extension gem fiddle 1.1.8 (installed, with a Tapioca RBI), and a compiler whose `fiddle`
+/// package declares that version, beside the ffi object Spinel loads it with.
+fn fiddle_fixture() -> Scratch {
+    let test = Scratch::new();
+    test.write("app/Gemfile", "gem 'fiddle', '1.1.8', require: false\n");
+    test.write("app/Gemfile.lock", "GEM\n  specs:\n    fiddle (1.1.8)\n\nDEPENDENCIES\n  fiddle (= 1.1.8)\n");
+    test.write("app/.bundle/config", "---\nBUNDLE_PATH: vendor/bundle\n");
+    let gem = "app/vendor/bundle/ruby/3.4.0/gems/fiddle-1.1.8";
+    test.write(&format!("{gem}/ext/fiddle/extconf.rb"), "require 'mkmf'\ncreate_makefile('fiddle')\n");
+    test.write(&format!("{gem}/ext/fiddle/fiddle.c"), "void Init_fiddle(void) {}\n");
+    test.write(&format!("{gem}/lib/fiddle.rb"), "module Fiddle\n  INSTALLED = 1\nend\n");
+    test.write(&format!("{gem}/lib/fiddle/struct.rb"), "module Fiddle\n  class CStruct\n  end\nend\n");
+    test.write("app/sorbet/rbi/gems/fiddle@1.1.8.rbi", "module Fiddle\n  TYPE_VOIDP = T.let(T.unsafe(nil), Integer)\nend\n");
+    test.write("app/app/services/probe.rb", "class Probe\n  def self.native\n    require \"fiddle\"\n  end\n  def self.code = Fiddle::TYPE_VOIDP\n  def self.size = Fiddle::TYPE_SIZE_T\n  def self.windows = Fiddle::WINDOWS\n  def self.lazy = Fiddle::RTLD_LAZY\n  def self.handle = Fiddle::Handle::DEFAULT\n  def self.function = Fiddle::Function.new(Fiddle::Handle::DEFAULT[\"strlen\"], [Fiddle::TYPE_VOIDP], Fiddle::TYPE_SIZE_T)\n  def self.abi = Fiddle::Function::DEFAULT\n  def self.length = function.call(\"hello\")\n  def self.error = Fiddle.last_error\n  def self.align = Fiddle::ALIGN_VOIDP\nend\n");
+    test.write("compiler/packages/fiddle/fiddle.rb", FIDDLE_PACKAGE);
+    // A second write of a name, here in another of the package's files, leaves it untyped.
+    test.write("compiler/packages/fiddle/fiddle/import.rb", "require \"fiddle\"\n\nmodule Fiddle\n  ALIGN_VOIDP = \"8\"\n\n  module Importer\n    def dlload(*libs) = @handles = libs\n  end\nend\n");
+    test.write("compiler/packages/fiddle/test/fiddle_constants.rb", "module Fiddle\n  TYPE_VOIDP = \"test\"\nend\n");
+    test.write("compiler/packages/ffi/sp_ffi.o", "");
+    test.write("compiler/packages/ffi/ffi.rb", "module FFI\n  module Native\n  end\nend\n");
+    let exe = format!("compiler/bin/spinel{}", std::env::consts::EXE_SUFFIX);
+    test.write(&exe, "#!/bin/sh\nexit 1\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(test.0.join(exe), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    test
+}
+
+fn compiler(test: &Scratch) -> PathBuf {
+    test.0.join(format!("compiler/bin/spinel{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// The app emitted for `target` with `compiler` as `SPINEL`, permissively, with `extra` flags, at `label`.
+fn fiddle_tree(test: &Scratch, target: &str, compiler: &Path, extra: &[&str], label: &str) -> PathBuf {
+    let output = test.0.join(label);
+    success(Command::new(env!("CARGO_BIN_EXE_roundhouse")).args(["--target", target, "--allow-unsupported"]).args(extra)
+        .arg("-o").arg(&output).arg(test.0.join("app")).env("SPINEL", compiler).output().unwrap());
+    output
+}
+
+/// Run `roundhouse` with `args` and `compiler` as `SPINEL`, expecting a non-zero exit whose stderr names `needle`
+/// without creating `output` (when given).
+fn expect_error(args: &[&str], compiler: &Path, output: Option<&Path>, needle: &str, label: &str) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_roundhouse"));
+    cmd.args(args).env("SPINEL", compiler);
+    if let Some(out) = output {
+        cmd.arg("-o").arg(out);
+    }
+    let out = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{label}: expected failure, got success:\n{stderr}");
+    assert!(stderr.contains(needle), "{label}: expected {needle:?} in stderr:\n{stderr}");
+    if let Some(dir) = output {
+        assert!(!dir.exists(), "{label}: output directory was created on error");
+    }
+}
+
+fn tree_bytes(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() { dirs.push(path) } else { found.insert(path.strip_prefix(root).unwrap().to_owned(), std::fs::read(&path).unwrap()); }
+        }
+    }
+    found
+}
+
+#[test]
+fn spinel_package_option_validates_name_and_target() {
+    let test = fiddle_fixture();
+    let app = test.0.join("app");
+    let app_str = app.to_str().unwrap();
+    let comp = compiler(&test);
+    expect_error(&["--target", "spinel", "--spinel-package", "nokogiri", app_str], &comp, Some(&test.0.join("unknown")), "Valid: fiddle", "unknown");
+    expect_error(&["--target", "spinel", "--spinel-package=", app_str], &comp, Some(&test.0.join("empty")), "Valid: fiddle", "empty");
+    expect_error(&["--target", "spinel", "--spinel-package"], &comp, None, "--spinel-package requires a package name", "missing-value");
+    for (label, args) in [
+        ("ruby", vec!["--target", "ruby", "--spinel-package", "fiddle", app_str]),
+        ("rust", vec!["--target", "rust", "--spinel-package=fiddle", app_str]),
+        ("fractal", vec!["--target", "fractal", "--spinel-package", "fiddle", app_str]),
+        ("site", vec!["--site", "--spinel-package", "fiddle", app_str]),
+        ("archives", vec!["--archives", "spinel", "--spinel-package", "fiddle", app_str]),
+        ("no-target", vec!["--spinel-package", "fiddle", app_str]),
+    ] {
+        expect_error(&args, &comp, Some(&test.0.join(label)), "only meaningful with --target spinel", label);
+    }
+}
+
+#[test]
+fn spinel_package_errors_when_compiler_or_version_checks_fail() {
+    let test = fiddle_fixture();
+    let app = test.0.join("app");
+    let app_str = app.to_str().unwrap();
+    let comp = compiler(&test);
+    let fail = |label: &str, bin: &Path, needle: &str| {
+        expect_error(&["--target", "spinel", "--allow-unsupported", "--spinel-package", "fiddle", app_str], bin, Some(&test.0.join(label)), needle, label);
+    };
+    fail("absent", &test.0.join("absent"), "not an executable file");
+    for (label, version, needle) in [
+        ("older", r#"VERSION = "1.1.7""#, "Spinel ships `fiddle` 1.1.7, but Gemfile.lock locks 1.1.8"),
+        ("computed", "VERSION = FFI::VERSION", "single string literal `Fiddle::VERSION`"),
+        ("missing-version", "", "single string literal `Fiddle::VERSION`"),
+        ("twice", "VERSION = \"1.1.8\"\n  VERSION = \"1.1.8\"", "single string literal `Fiddle::VERSION`"),
+    ] {
+        test.write("compiler/packages/fiddle/fiddle.rb", &FIDDLE_PACKAGE.replacen(r#"VERSION = "1.1.8""#, version, 1));
+        fail(label, &comp, needle);
+    }
+    test.write("compiler/packages/fiddle/fiddle.rb", FIDDLE_PACKAGE);
+    // Strict mode also fails with the compiler error, not a silent fallback.
+    expect_error(&["--target", "spinel", "--spinel-package", "fiddle", app_str], &test.0.join("absent"), Some(&test.0.join("strict-absent")), "not an executable file", "strict-absent");
+    // Spinel loads the package only beside its native layer, which a build without libffi lacks.
+    std::fs::remove_file(test.0.join("compiler/packages/ffi/sp_ffi.o")).unwrap();
+    fail("no-libffi", &comp, "missing package object `packages/ffi/sp_ffi.o`");
+    test.write("compiler/packages/ffi/sp_ffi.o", "");
+    // A lockfile naming another version fails even if that older gem is not installed locally.
+    test.write("app/Gemfile.lock", "GEM\n  specs:\n    fiddle (1.1.7)\n\nDEPENDENCIES\n  fiddle (= 1.1.7)\n");
+    fail("locked-older", &comp, "Spinel ships `fiddle` 1.1.8, but Gemfile.lock locks 1.1.7");
+    test.write("app/Gemfile.lock", "GEM\n  specs:\n    fiddle (1.1.8)\n\nDEPENDENCIES\n  fiddle (= 1.1.8)\n");
+    // Compiler without the package fails naming the missing package.
+    std::fs::remove_file(test.0.join("compiler/packages/fiddle/fiddle.rb")).unwrap();
+    fail("no-package", &comp, "does not ship package `fiddle`");
+}
+
+#[test]
+fn spinel_package_checks_compiler_search_permissions_shadows_and_dependencies() {
+    let test = fiddle_fixture();
+    let app = test.0.join("app");
+    let app_str = app.to_str().unwrap();
+    let comp = compiler(&test);
+    let fail = |label: &str, needle: &str| {
+        expect_error(&["--target", "spinel", "--allow-unsupported", "--spinel-package", "fiddle", app_str], &comp, Some(&test.0.join(label)), needle, label);
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        // The first `spinel` on PATH the user may execute is the compiler a build runs.
+        let decoy = test.0.join("decoy");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::copy(&comp, decoy.join("spinel")).unwrap();
+        mode(&decoy.join("spinel"), 0o644);
+        let rest = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+        let path = std::env::join_paths([decoy, test.0.join("compiler/bin")].into_iter().chain(rest)).unwrap();
+        success(Command::new(env!("CARGO_BIN_EXE_roundhouse"))
+            .args(["--target", "spinel", "--allow-unsupported", "--spinel-package", "fiddle", "-o"])
+            .arg(test.0.join("on-path")).arg(&app).env_remove("SPINEL").env("PATH", path).output().unwrap());
+        assert!(!test.0.join("on-path/vendor/cext/fiddle").exists());
+        mode(&comp, 0o644);
+        fail("unexecutable", "not an executable file");
+        mode(&comp, 0o755);
+        // Every package file is read, and every directory listed, before anything is replaced. A process that can read past
+        // the mode (CAP_DAC_OVERRIDE, root) has nothing unreadable, so it skips the case. The guard restores the mode even
+        // when the assertion fails, so the scratch directory stays removable.
+        struct Restore<'a>(&'a Path, u32);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(self.1));
+            }
+        }
+        let (import, dir) = (test.0.join("compiler/packages/fiddle/fiddle/import.rb"), test.0.join("compiler/packages/fiddle/fiddle"));
+        for (label, path, restricted, open, blocked, needle) in [
+            ("unreadable", &import, 0o000, 0o644, (|p: &Path| std::fs::read(p).is_err()) as fn(&Path) -> bool, "could not read package file"),
+            ("unlistable", &dir, 0o311, 0o755, |p: &Path| std::fs::read_dir(p).is_err(), "could not list package directory"),
+        ] {
+            let _restore = Restore(path, open);
+            mode(path, restricted);
+            if blocked(path) { fail(label, needle) } else { eprintln!("skipping {label}: this process can read past mode {restricted:o}") }
+        }
+    }
+    // Spinel searches `lib/` ahead of `packages/`, and the package's own require of ffi must resolve.
+    test.write("compiler/lib/fiddle.rb", "module Fiddle\nend\n");
+    fail("shadowed", "shadowed outside packages/fiddle/");
+    std::fs::remove_file(test.0.join("compiler/lib/fiddle.rb")).unwrap();
+    test.write("compiler/packages/fiddle/fiddle/import.rb", "require ENV['X']\n");
+    fail("computed-require", "computed require");
+    test.write("compiler/packages/fiddle/fiddle/import.rb", "require \"fiddle\"\n");
+    std::fs::remove_file(test.0.join("compiler/packages/ffi/ffi.rb")).unwrap();
+    fail("no-ffi", "requires `ffi`, which does not resolve");
+}
+
+/// Main's tree without what carrying fiddle adds: the files under `vendor/cext/fiddle/` and the manifest block for them.
+fn uncarried(main: &std::collections::BTreeMap<PathBuf, Vec<u8>>) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut tree: std::collections::BTreeMap<PathBuf, Vec<u8>> =
+        main.iter().filter(|(path, _)| !path.starts_with("vendor/cext/fiddle")).map(|(path, bytes)| (path.clone(), bytes.clone())).collect();
+    let manifest = String::from_utf8(tree[Path::new("spin.toml")].clone()).unwrap();
+    let block = "# Gems with a C extension, carried as installed: spin builds each `ext/` through Spinel's C extension layer.\nfiddle = { path = \"vendor/cext/fiddle\" }\n";
+    let kept = manifest.strip_suffix(block).map(|rest| rest.strip_suffix("\n[dependencies]\n").unwrap_or(rest)).expect("main carries fiddle");
+    tree.insert(PathBuf::from("spin.toml"), kept.as_bytes().to_vec());
+    tree
+}
+
+/// The strict emission's exit and diagnostics, the output directory and the emitted file count masked: the trees
+/// themselves are compared whole.
+fn strict_result(test: &Scratch, compiler: &Path, extra: &[&str], label: &str) -> (Option<i32>, String) {
+    let output = test.0.join(label);
+    let out = Command::new(env!("CARGO_BIN_EXE_roundhouse")).args(["--target", "spinel"]).args(extra).arg("-o").arg(&output)
+        .arg(test.0.join("app")).env("SPINEL", compiler).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).replace(&output.display().to_string(), "OUT");
+    let masked = stderr.lines().map(|line| match line.strip_prefix("roundhouse: emitted ").and_then(|rest| rest.split_once(' ')) {
+        Some((_, rest)) => format!("roundhouse: emitted N {rest}"),
+        None => line.to_owned(),
+    });
+    (out.status.code(), masked.collect::<Vec<_>>().join("\n"))
+}
+
+#[test]
+fn spinel_leaves_fiddle_to_compiler_package_only_when_requested() {
+    let test = fiddle_fixture();
+    // A second file names Fiddle without requiring it, so main's activation rule heads it with `require "fiddle"`.
+    test.write("app/app/services/layout.rb", "class Layout\n  def self.kind = Fiddle::TYPE_VOIDP\nend\n");
+    let carried_absent = tree_bytes(&fiddle_tree(&test, "spinel", &test.0.join("absent"), &[], "carried-absent"));
+    // Without the flag, even with a matching compiler, the tree is identical to main (carried).
+    let carried_present = tree_bytes(&fiddle_tree(&test, "spinel", &compiler(&test), &[], "carried-present"));
+    assert_eq!(carried_present, carried_absent);
+    assert!(carried_present.keys().any(|path| path.starts_with("vendor/cext/fiddle")));
+    // With the flag (space or `=` spelling, or repeated), the tree is main's minus carried fiddle.
+    let tree = tree_bytes(&fiddle_tree(&test, "spinel", &compiler(&test), &["--spinel-package", "fiddle"], "package"));
+    let tree_eq = tree_bytes(&fiddle_tree(&test, "spinel", &compiler(&test), &["--spinel-package=fiddle", "--spinel-package", "fiddle"], "package-eq"));
+    assert_eq!(tree, uncarried(&carried_present));
+    assert_eq!(tree_eq, tree);
+    // Main's require at the file's head and the method's own require both stay, and load the package.
+    let layout = String::from_utf8(tree[Path::new("app/models/layout.rb")].clone()).unwrap();
+    assert!(layout.lines().any(|line| line == r#"require "fiddle""#), "{layout}");
+    let probe = String::from_utf8(tree[Path::new("app/models/probe.rb")].clone()).unwrap();
+    assert!(probe.lines().any(|line| line == r#"    require "fiddle""#), "{probe}");
+    assert_eq!(
+        strict_result(&test, &compiler(&test), &["--spinel-package", "fiddle"], "strict-package"),
+        strict_result(&test, &compiler(&test), &[], "strict-carried"),
+    );
+    // Other targets stay identical without the option.
+    assert_eq!(
+        tree_bytes(&fiddle_tree(&test, "ruby", &compiler(&test), &[], "ruby")),
+        tree_bytes(&fiddle_tree(&test, "ruby", &test.0.join("absent"), &[], "ruby-absent")),
+    );
+}
+
+#[test]
+fn explicit_option_ignores_gemfile_and_every_tree_is_mains_or_uncarried() {
+    // Nothing is inferred from the Gemfile or app requires: without `--spinel-package`, every case matches main;
+    // with `--spinel-package fiddle`, every case main carries fiddle for drops only the carried files and manifest block.
+    let plain = "class Probe\n  def self.value\n    require \"fiddle\"\n    Fiddle::VERSION\n  end\nend\n";
+    let cases: &[(&str, bool, &[(&str, &str)])] = &[
+        ("method", true, &[]),
+        ("file-top", true, &[("app/app/services/probe.rb", "require \"fiddle\"\nclass Probe\n  def self.value = Fiddle::VERSION\nend\n")]),
+        ("constants-only", true, &[("app/app/services/probe.rb", plain), ("app/app/services/native_sizes.rb", "require \"fiddle\"\nclass NativeSizes\n  POINTER = Fiddle::SIZEOF_VOIDP\nend\n")]),
+        ("reopened", true, &[("app/app/models/gateway.rb", "require \"fiddle\"\nclass Gateway\n  def self.first = Fiddle::VERSION\nend\n"), ("app/app/services/gateway.rb", "require \"fiddle/import\"\nclass Gateway\n  def self.after = defined?(Fiddle::Importer)\nend\n")]),
+        ("guarded", true, &[("app/app/services/probe.rb", "class Probe\n  def self.value\n    require \"fiddle/struct\" if Rails.env.development?\n    defined?(Fiddle::CStruct)\n  end\n  def self.open_native\n    Fiddle.dlopen(nil)\n  end\nend\n")]),
+        ("rake", true, &[("app/app/services/probe.rb", plain), ("app/lib/tasks/native_tools.rake", "namespace :native do\n  task :layout do\n    require \"fiddle/struct\"\n  end\nend\n")]),
+        ("ruby-view", true, &[("app/app/services/probe.rb", plain), ("app/app/views/native/show.text.ruby", "require \"fiddle/struct\"\nFiddle::CStruct.name\n")]),
+        ("bin-script", true, &[("app/app/services/probe.rb", plain), ("app/bin/native-layout", "#!/usr/bin/env ruby\nrequire \"fiddle/struct\"\nputs Fiddle::CStruct.name\n")]),
+        ("self-require", true, &[("app/app/services/probe.rb", plain), ("app/config/initializers/native.rb", "self.require \"fiddle/struct\"\n")]),
+        ("computed", true, &[("app/app/services/probe.rb", plain), ("app/config/initializers/native.rb", "FEATURE = \"fiddle/struct\"\nrequire FEATURE\n")]),
+        ("missing-feature", true, &[("app/app/services/probe.rb", "class Probe\n  def self.value\n    require \"fiddle/struct\"\n    Fiddle::CStruct.name\n  end\nend\n")]),
+        ("no-require", true, &[("app/app/services/probe.rb", "class Probe\n  def self.value = Fiddle::VERSION\nend\n")]),
+        ("hash-rocket", true, &[("app/Gemfile", "gem 'fiddle', '1.1.8', :require => false\n")]),
+        ("default", true, &[("app/Gemfile", "gem 'fiddle', '1.1.8'\n")]),
+        ("feature", true, &[("app/Gemfile", "gem 'fiddle', '1.1.8', require: 'fiddle/import'\n")]),
+        ("group", true, &[("app/Gemfile", "group :development do\n  gem 'fiddle', '1.1.8', require: false\nend\n")]),
+        ("other-option", true, &[("app/Gemfile", "gem 'fiddle', '1.1.8', group: :default, require: false\n")]),
+        ("eval", true, &[("app/Gemfile", "eval_gemfile 'Gemfile.native'\n"), ("app/Gemfile.native", "gem 'fiddle', '1.1.8', require: false\n")]),
+        ("gems-rb", true, &[("app/gems.rb", "gem 'fiddle', '1.1.8', require: 'fiddle/import'\n")]),
+        ("unused-fiddle", false, &[("app/app/services/probe.rb", "class Probe\n  def self.value = 1\nend\n")]),
+    ];
+    for &(label, carries, files) in cases {
+        let scratch = fiddle_fixture();
+        for (path, text) in files {
+            scratch.write(path, text);
+        }
+        let main = tree_bytes(&fiddle_tree(&scratch, "spinel", &compiler(&scratch), &[], "carried"));
+        let tree = tree_bytes(&fiddle_tree(&scratch, "spinel", &compiler(&scratch), &["--spinel-package", "fiddle"], label));
+        assert_eq!(main.keys().any(|path| path.starts_with("vendor/cext/fiddle")), carries, "{label}: main carried mismatch");
+        assert_eq!(tree, if carries { uncarried(&main) } else { main }, "{label}");
+        assert_eq!(
+            strict_result(&scratch, &compiler(&scratch), &["--spinel-package", "fiddle"], "strict-package"),
+            strict_result(&scratch, &compiler(&scratch), &[], "strict-carried"),
+            "{label}",
+        );
+    }
+}
+
+#[test]
+fn spinel_package_keeps_model_predicates_retained_by_shaker_and_matches_mains_tree() {
+    let test = fiddle_fixture();
+    // Mirror Fiddle 1.1.8's own Ruby referencing `size_limit?`, `windows?` and `bound?`:
+    // main's tree shaker scans carried gem Ruby and therefore keeps those model predicates.
+    let gem = "app/vendor/bundle/ruby/3.4.0/gems/fiddle-1.1.8";
+    test.write(&format!("{gem}/lib/fiddle/ffi_backend.rb"), "module Fiddle\n  def self.check(ptr)\n    [ptr.size_limit?, ptr.windows?, ptr.bound?]\n  end\nend\n");
+    test.write("app/db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"upload_rules\", force: :cascade do |t|\n    t.integer \"size_limit\"\n    t.boolean \"windows\"\n    t.boolean \"bound\"\n    t.integer \"quota\"\n  end\nend\n");
+    test.write("app/app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n");
+    test.write("app/app/models/upload_rule.rb", "class UploadRule < ApplicationRecord\nend\n");
+    test.write("app/app/services/probe.rb", "class Probe\n  def self.value\n    require \"fiddle\"\n    Fiddle.dlopen(nil)\n  end\nend\n");
+    let emit_strict = |extra: &[&str], label: &str| {
+        let output = test.0.join(label);
+        success(Command::new(env!("CARGO_BIN_EXE_roundhouse")).args(["--target", "spinel"]).args(extra)
+            .arg("-o").arg(&output).arg(test.0.join("app")).env("SPINEL", compiler(&test))
+            .env_remove("ROUNDHOUSE_NO_TREESHAKE").output().unwrap());
+        tree_bytes(&output)
+    };
+    let main = emit_strict(&[], "strict-main");
+    let package = emit_strict(&["--spinel-package", "fiddle"], "strict-package");
+    let main_model = String::from_utf8(main[Path::new("app/models/upload_rule.rb")].clone()).unwrap();
+    let pkg_model = String::from_utf8(package[Path::new("app/models/upload_rule.rb")].clone()).unwrap();
+    for pred in ["def size_limit?", "def windows?", "def bound?"] {
+        assert!(main_model.contains(pred), "main should retain {pred}:\n{main_model}");
+        assert!(pkg_model.contains(pred), "package should retain {pred}:\n{pkg_model}");
+    }
+    assert!(!main_model.contains("def quota?"), "negative control quota? should be shaken:\n{main_model}");
+    assert_eq!(package, uncarried(&main));
+}
+
+#[test]
+fn spinel_package_preserves_other_carried_extension_gems_and_manifest_comment() {
+    let test = fiddle_fixture();
+    test.write("app/Gemfile", "gem 'fiddle', '1.1.8', require: false\ngem 'tinyext', '0.1.0', require: false\n");
+    test.write("app/Gemfile.lock", "GEM\n  specs:\n    fiddle (1.1.8)\n    tinyext (0.1.0)\n\nDEPENDENCIES\n  fiddle (= 1.1.8)\n  tinyext (= 0.1.0)\n");
+    let other = "app/vendor/bundle/ruby/3.4.0/gems/tinyext-0.1.0";
+    test.write(&format!("{other}/ext/tinyext/extconf.rb"), "require 'mkmf'\ncreate_makefile('tinyext')\n");
+    test.write(&format!("{other}/ext/tinyext/tinyext.c"), "void Init_tinyext(void) {}\n");
+    test.write(&format!("{other}/lib/tinyext.rb"), "module Tinyext\n  def self.ok = true\nend\n");
+    test.write("app/app/services/probe.rb", "class Probe\n  def self.value\n    require \"fiddle\"\n    require \"tinyext\"\n    [Fiddle.dlopen(nil), Tinyext.ok]\n  end\nend\n");
+    let main = tree_bytes(&fiddle_tree(&test, "spinel", &compiler(&test), &[], "multi-main"));
+    let package = tree_bytes(&fiddle_tree(&test, "spinel", &compiler(&test), &["--spinel-package", "fiddle"], "multi-package"));
+    assert!(main.keys().any(|p| p.starts_with("vendor/cext/fiddle")));
+    assert!(main.keys().any(|p| p.starts_with("vendor/cext/tinyext")));
+    assert!(!package.keys().any(|p| p.starts_with("vendor/cext/fiddle")));
+    assert!(package.keys().any(|p| p.starts_with("vendor/cext/tinyext")));
+    let mut expected: std::collections::BTreeMap<PathBuf, Vec<u8>> =
+        main.iter().filter(|(p, _)| !p.starts_with("vendor/cext/fiddle")).map(|(p, b)| (p.clone(), b.clone())).collect();
+    let manifest = String::from_utf8(expected[Path::new("spin.toml")].clone()).unwrap();
+    let stripped = manifest.replacen("fiddle = { path = \"vendor/cext/fiddle\" }\n", "", 1);
+    assert_ne!(stripped, manifest);
+    assert!(stripped.contains("# Gems with a C extension, carried as installed:"));
+    assert!(stripped.contains("tinyext = { path = \"vendor/cext/tinyext\" }"));
+    expected.insert(PathBuf::from("spin.toml"), stripped.into_bytes());
+    assert_eq!(package, expected);
+}
+
+#[test]
+fn spinel_package_keeps_non_carried_files_under_vendor_cext_fiddle() {
+    // 1. Review's `stock_license` shape: a Bundler `path "vendor"` source contributes `vendor/cext/fiddle/LICENSE.txt`
+    //    while main carries no fiddle package. `--spinel-package fiddle` must keep the app's file byte for byte.
+    let test = fiddle_fixture();
+    test.write("app/Gemfile", "gem 'fiddle', '1.1.8', require: false\npath 'vendor' do\n  gem 'abbrev', '0.1.2', require: false\nend\n");
+    test.write("app/Gemfile.lock", "PATH\n  remote: vendor\n  specs:\n    abbrev (0.1.2)\n\nGEM\n  specs:\n    fiddle (1.1.8)\n\nDEPENDENCIES\n  abbrev (= 0.1.2)!\n  fiddle (= 1.1.8)\n");
+    test.write("app/vendor/abbrev/abbrev.gemspec", "Gem::Specification.new { |s| s.name = 'abbrev'; s.version = '0.1.2' }\n");
+    test.write("app/vendor/cext/fiddle/LICENSE.txt", "Copyright (C) 1993-2013 Yukihiro Matsumoto. All rights reserved.\n");
+    test.write("app/app/services/probe.rb", "class Probe\n  def self.value\n    File.read(\"vendor/cext/fiddle/LICENSE.txt\").lines.first.chomp\n  end\nend\n");
+    let emit_strict = |extra: &[&str], label: &str| {
+        let output = test.0.join(label);
+        success(Command::new(env!("CARGO_BIN_EXE_roundhouse")).args(["--target", "spinel"]).args(extra)
+            .arg("-o").arg(&output).arg(test.0.join("app")).env("SPINEL", compiler(&test)).output().unwrap());
+        tree_bytes(&output)
+    };
+    let main = emit_strict(&[], "license-main");
+    let package = emit_strict(&["--spinel-package", "fiddle"], "license-package");
+    assert!(main.contains_key(Path::new("vendor/cext/fiddle/LICENSE.txt")));
+    assert!(!main.contains_key(Path::new("vendor/cext/fiddle/spin.toml")));
+    assert_eq!(package, main);
+
+    // 2. Mixed case: the same app ALSO carries fiddle via `carry_extension_gems`. Only fiddle's carried files and
+    //    manifest entry are removed; the app's `vendor/cext/fiddle/LICENSE.txt` stays byte for byte.
+    test.write("app/app/services/probe.rb", "class Probe\n  def self.value\n    require \"fiddle\"\n    [Fiddle.dlopen(nil), File.read(\"vendor/cext/fiddle/LICENSE.txt\").lines.first.chomp]\n  end\nend\n");
+    let main_mixed = emit_strict(&[], "mixed-main");
+    let pkg_mixed = emit_strict(&["--spinel-package", "fiddle"], "mixed-package");
+    assert!(main_mixed.contains_key(Path::new("vendor/cext/fiddle/LICENSE.txt")));
+    assert!(main_mixed.contains_key(Path::new("vendor/cext/fiddle/spin.toml")));
+    assert_eq!(pkg_mixed.get(Path::new("vendor/cext/fiddle/LICENSE.txt")), main_mixed.get(Path::new("vendor/cext/fiddle/LICENSE.txt")));
+    assert!(!pkg_mixed.contains_key(Path::new("vendor/cext/fiddle/spin.toml")));
+    assert!(!pkg_mixed.contains_key(Path::new("vendor/cext/fiddle/fiddle.rb")));
+    let mut expected = uncarried(&main_mixed);
+    expected.insert(PathBuf::from("vendor/cext/fiddle/LICENSE.txt"), main_mixed[Path::new("vendor/cext/fiddle/LICENSE.txt")].clone());
+    assert_eq!(pkg_mixed, expected);
+}

@@ -57,6 +57,11 @@ pub fn apply_method_missing_calls(app: &mut App, registry: &HashMap<ClassId, cra
         let (chain, root) = chain_of(id);
         root == "ActiveSupport::OrderedOptions" && !chain.iter().any(|c| own_update.contains(c))
     };
+    // An ActiveRecord model also answers `ActiveRecord::Base`'s own instance API, which the registry leaves out where a
+    // later pass lowers it (`association(:x).loaded?` to `x_loaded?`).
+    let active_record = |id: &ClassId, method: &str| {
+        registry.get(id).is_some_and(|info| info.active_record_model) && super::core_instance_methods::ACTIVE_RECORD_BASE.contains(&method)
+    };
     let core_of = |id: &ClassId| -> &'static [&'static str] {
         // Not Object's alone for Rails' OrderedOptions, a Hash on the ruby family's tree (Spinel's holds one, and
         // answers only what its own class defines).
@@ -116,6 +121,9 @@ pub fn apply_method_missing_calls(app: &mut App, registry: &HashMap<ClassId, cra
         .map(|c| (c.name.0.as_str().to_string(), c.includes.iter().map(|m| m.0.as_str().trim_start_matches("::").to_string()).collect()))
         .collect();
     let module_answers = |id: &ClassId, method: &str| {
+        if active_record(id, method) {
+            return true;
+        }
         let mut current = Some(id.0.as_str().to_string());
         for _ in 0..32 {
             let Some(name) = current else { break };
@@ -146,9 +154,44 @@ pub fn apply_method_missing_calls(app: &mut App, registry: &HashMap<ClassId, cra
             .find(|candidate| candidate != name && parents.contains_key(candidate))
             .or(Some(parent))
     };
+    // (and those of the modules each includes, which its instances answer ahead of a parent's `method_missing`)
+    let module_methods = |lc: &crate::dialect::LibraryClass| -> Vec<String> {
+        let mut out = Vec::new();
+        // An include's name as written, resolved from the includer's namespace outward (`Roots` in `NS::Child` is
+        // `NS::Roots` when that is declared), a leading `::` from the top.
+        let resolve = |name: &str, from: &str| -> Option<&crate::dialect::LibraryClass> {
+            let modules = || app.library_classes.iter().filter(|c| c.is_module);
+            if let Some(top) = name.strip_prefix("::") {
+                return modules().find(|c| c.name.0.as_str() == top);
+            }
+            let scope: Vec<&str> = from.split("::").collect();
+            (0..=scope.len())
+                .rev()
+                .map(|depth| if depth == 0 { name.to_string() } else { format!("{}::{name}", scope[..depth].join("::")) })
+                .find_map(|candidate| modules().find(|c| c.name.0.as_str() == candidate))
+        };
+        let mut pending: Vec<(String, String)> =
+            lc.includes.iter().map(|m| (m.0.as_str().to_string(), lc.name.0.as_str().to_string())).collect();
+        let mut seen = crate::det::HashSet::default();
+        while let Some((m, from)) = pending.pop() {
+            let Some(module) = resolve(&m, &from) else { continue };
+            if !seen.insert(module.name.clone()) {
+                continue;
+            }
+            out.extend(module.methods.iter().filter(|d| d.receiver == crate::dialect::MethodReceiver::Instance).map(|d| d.name.as_str().to_string()));
+            pending.extend(module.includes.iter().map(|i| (i.0.as_str().to_string(), module.name.0.as_str().to_string())));
+        }
+        out
+    };
     let mut below: HashMap<String, crate::det::HashSet<String>> = HashMap::default();
     for lc in app.library_classes.iter().filter(|c| !c.is_module) {
-        let names: Vec<String> = lc.methods.iter().filter(|m| m.receiver == crate::dialect::MethodReceiver::Instance).map(|m| m.name.as_str().to_string()).collect();
+        let names: Vec<String> = lc
+            .methods
+            .iter()
+            .filter(|m| m.receiver == crate::dialect::MethodReceiver::Instance)
+            .map(|m| m.name.as_str().to_string())
+            .chain(module_methods(lc))
+            .collect();
         let mut current = qualified_parent(lc.name.0.as_str());
         for _ in 0..32 {
             let Some(name) = current else { break };
@@ -156,9 +199,38 @@ pub fn apply_method_missing_calls(app: &mut App, registry: &HashMap<ClassId, cra
             current = qualified_parent(&name);
         }
     }
+    // The classes that include `module`, directly, through a module they include, or through a parent: a receiverless
+    // call in the module's method runs on one of their instances.
+    let includers_of = |module: &ClassId| -> Vec<ClassId> {
+        let reaches = |class: &ClassId| {
+            let mut current = Some(class);
+            for _ in 0..32 {
+                let Some(id) = current else { break };
+                let Some(info) = registry.get(id) else { break };
+                let mut pending: Vec<&ClassId> = info.includes.iter().collect();
+                let mut seen: crate::det::HashSet<&ClassId> = crate::det::HashSet::default();
+                while let Some(m) = pending.pop() {
+                    if m == module {
+                        return true;
+                    }
+                    if seen.insert(m) {
+                        pending.extend(registry.get(m).into_iter().flat_map(|inc| inc.includes.iter()));
+                    }
+                }
+                current = info.parent.as_ref();
+            }
+            false
+        };
+        let mut out: Vec<ClassId> = registry.iter().filter(|(id, info)| !info.is_module && reaches(id)).map(|(id, _)| id.clone()).collect();
+        out.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        out
+    };
     for lc in &mut app.library_classes {
         let owner = lc.name.clone();
-        let own_missing = answers_missing(&owner);
+        // A module's `self` is an includer: a receiverless call is a miss only if no includer answers it, and with no
+        // includer known it is left as written, where Ruby's own dispatch decides.
+        let includers = if lc.is_module && answers_missing(&owner) { includers_of(&owner) } else { Vec::new() };
+        let own_missing = answers_missing(&owner) && (!lc.is_module || !includers.is_empty());
         let subclasses_define = below.get(owner.0.as_str()).cloned().unwrap_or_default();
         for m in lc.methods.iter_mut().filter(|m| m.receiver == crate::dialect::MethodReceiver::Instance) {
             // Not inside `method_missing` itself, where an unanswered name is the one it was asked.
@@ -168,7 +240,7 @@ pub fn apply_method_missing_calls(app: &mut App, registry: &HashMap<ClassId, cra
             let mut locals: Vec<Symbol> = m.params.iter().map(|p| p.name.clone()).collect();
             // (a name a subclass defines is no miss: treated as the locals are, left as written)
             locals.extend(subclasses_define.iter().map(|n| Symbol::from(n.as_str())));
-            rewrite(&mut m.body, &owner, own_missing, &locals, true, registry, &answers_missing, &core_of, &module_answers, &private_missing);
+            rewrite(&mut m.body, &owner, own_missing, &locals, &includers, true, registry, &answers_missing, &core_of, &module_answers, &private_missing);
         }
     }
     // A block a class-body call hands over (`uid do request.params[options.uid_field] end`, replayed and instance_eval'd
@@ -183,8 +255,37 @@ pub fn apply_method_missing_calls(app: &mut App, registry: &HashMap<ClassId, cra
         }
     }
     // Every other body reaches such a class through a receiver (`auth.provider` on OmniAuth's AuthHash in a model).
+    // A direct call on the model in its class body is class-side. Preserve its
+    // selector for the pass that claims the declaration (including writers).
+    // The children can still contain ordinary instance dispatch.
+    let resolver = app.const_resolver.for_sources(&app.sources);
+    let mut model_statements = crate::det::HashSet::default();
+    for model in &app.models {
+        for item in &model.body {
+            if let crate::dialect::ModelBodyItem::Unknown { expr, .. } = item
+                && !expr.span.is_synthetic()
+                && let ExprNode::Send { recv: Some(r), .. } = &*expr.node
+                && match &*r.node {
+                    ExprNode::SelfRef => true,
+                    ExprNode::Const { path } => resolver.namespace(r.span, path) == Some(&model.name),
+                    _ => false,
+                }
+            {
+                model_statements.insert(expr.span);
+            }
+        }
+    }
     let nobody = ClassId(Symbol::from(""));
-    crate::lower::for_each_emit_body(app, &mut |body| rewrite(body, &nobody, false, &[], true, registry, &answers_missing, &core_of, &module_answers, &private_missing));
+    let mut instance_calls = |body: &mut Expr| {
+        rewrite(body, &nobody, false, &[], &[], true, registry, &answers_missing, &core_of, &module_answers, &private_missing)
+    };
+    crate::lower::for_each_emit_body(app, &mut |body| {
+        if model_statements.contains(&body.span) {
+            body.node.for_each_child_mut(&mut instance_calls);
+        } else {
+            instance_calls(body);
+        }
+    });
 }
 
 fn rewrite(
@@ -192,6 +293,7 @@ fn rewrite(
     owner: &ClassId,
     own_missing: bool,
     locals: &[Symbol],
+    includers: &[ClassId],
     typed: bool,
     registry: &HashMap<ClassId, crate::analyze::ClassInfo>,
     answers_missing: &dyn Fn(&ClassId) -> bool,
@@ -199,7 +301,7 @@ fn rewrite(
     module_answers: &dyn Fn(&ClassId, &str) -> bool,
     private_missing: &crate::det::HashSet<String>,
 ) {
-    e.node.for_each_child_mut(&mut |c| rewrite(c, owner, own_missing, locals, typed, registry, answers_missing, core_of, module_answers, private_missing));
+    e.node.for_each_child_mut(&mut |c| rewrite(c, owner, own_missing, locals, includers, typed, registry, answers_missing, core_of, module_answers, private_missing));
     // Typed too where `typed` (the analysis answers a call no method takes with `method_missing`'s type), but not on a
     // receiver spelled as a class object (`Errors.new`, `self.class.new`): `Ty::Class` alone does not tell it from an instance.
     let instance_read = |r: &Expr| {
@@ -230,6 +332,16 @@ fn rewrite(
         || module_answers(&class, method.as_str())
         || (recv.is_none() && super::core_instance_methods::KERNEL_PRIVATE.contains(&method.as_str()))
     {
+        return;
+    }
+    // In a module, a name an includer answers (its column reader, its own `def`) is no miss.
+    let answered_by = |id: &ClassId| {
+        core_of(id).contains(&method.as_str())
+            || module_answers(id, method.as_str())
+            || crate::analyze::diagnostics::method_registered_on(registry, Some(&Ty::Class { id: id.clone(), args: vec![].into() }), method)
+            || registry.get(id).is_some_and(|info| info.attributes.fields.contains_key(method))
+    };
+    if recv.is_none() && includers.iter().any(answered_by) {
         return;
     }
     let private = recv.is_some() && private_missing.contains(class.0.as_str());

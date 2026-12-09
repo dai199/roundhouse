@@ -14,9 +14,41 @@ mod data_record_siblings;
 mod scratch;
 #[path = "support/emit_and_run.rs"]
 mod emit_and_run;
+#[path = "emit_and_run/session_read_untyped.rs"]
+mod session_read_untyped;
 #[path = "support/native_http.rs"]
 #[allow(dead_code)]
 mod native_http;
+#[path = "emit_and_run/namespaced_form_partial.rs"]
+mod namespaced_form_partial;
+#[path = "emit_and_run/url_helper_protocol.rs"]
+mod url_helper_protocol;
+#[path = "emit_and_run/url_option_presence.rs"]
+mod url_option_presence;
+#[path = "emit_and_run/guessed_private_method.rs"]
+mod guessed_private_method;
+#[path = "emit_and_run/literal_send_untyped.rs"]
+mod literal_send_untyped;
+#[path = "emit_and_run/duration_defined_units.rs"]
+mod duration_defined_units;
+#[path = "emit_and_run/form_field_attribute_order.rs"]
+mod form_field_attribute_order;
+#[path = "emit_and_run/nullable_column_to_s.rs"]
+mod nullable_column_to_s;
+#[path = "emit_and_run/find_or_create_block_before_hook.rs"]
+mod find_or_create_block_before_hook;
+#[path = "emit_and_run/eager_load_conditions.rs"]
+mod eager_load_conditions;
+#[path = "emit_and_run/zeitwerk_eager_gem.rs"]
+mod zeitwerk_eager_gem;
+#[path = "emit_and_run/lobsters_boot_calls.rs"]
+mod lobsters_boot_calls;
+#[path = "emit_and_run/multi_json.rs"]
+mod multi_json;
+#[path = "emit_and_run/active_model_serializer_08.rs"]
+mod active_model_serializer_08;
+#[path = "emit_and_run/respond_to_core_class.rs"]
+mod respond_to_core_class;
 #[path = "emit_and_run/deep_stringify_keys.rs"]
 mod deep_stringify_keys;
 #[path = "emit_and_run/fixture_explicit_id.rs"]
@@ -51,6 +83,14 @@ mod form_builder_fields;
 #[path = "emit_and_run/time_zone_tzinfo.rs"]
 mod time_zone_tzinfo;
 
+#[path = "support/singleton_url_options_app.rs"]
+mod singleton_url_options_app;
+#[path = "emit_and_run/singleton_url_options.rs"]
+mod singleton_url_options;
+#[path = "support/layout_controller_name_app.rs"]
+mod layout_controller_name_app;
+#[path = "emit_and_run/layout_controller_name.rs"]
+mod layout_controller_name;
 #[path = "emit_and_run/current_page.rs"]
 mod current_page;
 #[path = "emit_and_run/strict_json_render_escape.rs"]
@@ -65,6 +105,10 @@ mod time_tag;
 mod attribute_name_escape;
 #[path = "emit_and_run/multiparameter_params.rs"]
 mod multiparameter_params;
+#[path = "support/format_variant_to_param_app.rs"]
+mod format_variant_to_param_app;
+#[path = "emit_and_run/format_variant_to_param.rs"]
+mod format_variant_to_param;
 #[path = "emit_and_run/session_options_key.rs"]
 mod session_options_key;
 #[path = "emit_and_run/httpdate_from_now.rs"]
@@ -105,8 +149,16 @@ mod dispatcher_json_contract;
 mod dispatcher_json;
 #[path = "emit_and_run/preloader_runtime.rs"]
 mod preloader_runtime;
+#[path = "support/previewer_open_tempfile_app.rs"]
+mod previewer_open_tempfile_app;
+#[path = "emit_and_run/previewer_open_tempfile.rs"]
+mod previewer_open_tempfile;
 #[path = "emit_and_run/framework_surface_rest.rs"]
 mod framework_surface_rest;
+#[path = "support/time_current_zone_app.rs"]
+mod time_current_zone_app;
+#[path = "emit_and_run/time_current_zone.rs"]
+mod time_current_zone;
 #[path = "emit_and_run/date_calendar_duration.rs"]
 mod date_calendar_duration;
 #[path = "emit_and_run/interval_columns.rs"]
@@ -115,8 +167,12 @@ mod interval_columns;
 mod branch_local_join;
 #[path = "emit_and_run/utc_zone_time.rs"]
 mod utc_zone_time;
+#[path = "emit_and_run/model_body_unknown_call.rs"]
+mod model_body_unknown_call;
 #[path = "emit_and_run/rspec_specs.rs"]
 mod rspec_specs;
+#[path = "emit_and_run/mocha_app_answers.rs"]
+mod mocha_app_answers;
 #[path = "support/after_initialize_boot.rs"]
 mod after_initialize_boot_contract;
 #[path = "emit_and_run/after_initialize.rs"]
@@ -127,6 +183,10 @@ mod discard;
 mod callback_abort;
 #[path = "emit_and_run/dirty_clear_restore.rs"]
 mod dirty_clear_restore;
+#[path = "support/dirty_will_change.rs"]
+mod dirty_will_change_contract;
+#[path = "emit_and_run/dirty_will_change.rs"]
+mod dirty_will_change;
 #[path = "emit_and_run/partial_writes.rs"]
 mod partial_writes;
 #[path = "emit_and_run/will_save_change_to_attribute.rs"]
@@ -167,6 +227,8 @@ mod metal_subclass;
 mod association_reflection;
 #[path = "emit_and_run/human_attribute_name_dynamic.rs"]
 mod human_attribute_name_dynamic;
+#[path = "emit_and_run/params_symbol_key_nul.rs"]
+mod params_symbol_key_nul;
 #[path = "emit_and_run/boot_with_options.rs"]
 mod boot_with_options;
 #[path = "support/class_param_or_assign.rs"]
@@ -227,6 +289,10 @@ mod mutable_literals;
 mod auto_source_gem_contract;
 #[path = "emit_and_run/auto_source_gem.rs"]
 mod auto_source_gem;
+#[path = "support/gem_autoload_helper.rs"]
+mod gem_autoload_helper_contract;
+#[path = "emit_and_run/gem_autoload_helper.rs"]
+mod gem_autoload_helper;
 #[path = "support/gem_method_require.rs"]
 mod gem_method_require_contract;
 #[path = "emit_and_run/gem_method_require.rs"]
@@ -247,6 +313,8 @@ mod temporal_index_assign;
 mod file_mtime_time;
 #[path = "support/class_attribute.rs"]
 mod class_attribute;
+#[path = "support/service_params_class.rs"]
+mod service_params_class;
 #[path = "emit_and_run/gem_routes.rs"]
 mod gem_routes;
 #[path = "emit_and_run/route_request_guards.rs"]
@@ -269,6 +337,14 @@ mod array_excluding;
 mod array_excluding_runs;
 #[path = "emit_and_run/integer_query_find_by.rs"]
 mod integer_query_find_by;
+#[path = "emit_and_run/interpolated_constantize.rs"]
+mod interpolated_constantize;
+#[path = "support/interpolated_constantize_app.rs"]
+mod interpolated_constantize_app;
+#[path = "support/built_predicate_send_app.rs"]
+mod built_predicate_send_app;
+#[path = "emit_and_run/built_predicate_send.rs"]
+mod built_predicate_send;
 #[path = "emit_and_run/time_zone_default.rs"]
 mod time_zone_default;
 #[path = "emit_and_run/view_presence_url_encode.rs"]
@@ -299,6 +375,8 @@ mod controller_sibling_classes;
 mod i18n_locales;
 #[path = "emit_and_run/i18n_runtime.rs"]
 mod i18n_runtime;
+#[path = "emit_and_run/i18n_explicit_in_view.rs"]
+mod i18n_explicit_in_view;
 #[path = "emit_and_run/helper_translate.rs"]
 mod helper_translate;
 #[path = "emit_and_run/helper_escape.rs"]
@@ -315,8 +393,12 @@ mod assert_recognizes;
 mod assert_routing;
 #[path = "emit_and_run/class_new_constants.rs"]
 mod class_new_constants;
+#[path = "emit_and_run/missing_class_method.rs"]
+mod missing_class_method;
 #[path = "emit_and_run/i18n_subtree.rs"]
 mod i18n_subtree;
+#[path = "emit_and_run/i18n_subtree_json.rs"]
+mod i18n_subtree_json;
 #[path = "emit_and_run/i18n_values.rs"]
 mod i18n_values;
 #[path = "emit_and_run/i18n_locale_tag.rs"]
@@ -353,6 +435,10 @@ mod erb_template_contract;
 mod bare_permit_contract;
 #[path = "support/data_paths.rs"]
 mod data_paths_contract;
+#[path = "support/rfc822_zone_app.rs"]
+mod rfc822_zone_app;
+#[path = "emit_and_run/rfc822_zone.rs"]
+mod rfc822_zone;
 #[path = "support/eager_load_filter.rs"]
 mod eager_load_filter_contract;
 #[path = "emit_and_run/data_paths.rs"]
@@ -426,6 +512,18 @@ mod cable_stop_all_streams;
 mod cable_stop_all_streams_replacement;
 #[path = "emit_and_run/cable_broadcast_json.rs"]
 mod cable_broadcast_json;
+#[path = "support/encrypted_session_cookie.rs"]
+mod encrypted_session_cookie_contract;
+#[path = "emit_and_run/encrypted_session_cookie.rs"]
+mod encrypted_session_cookie;
+#[path = "support/select_pairs_required_app.rs"]
+mod select_pairs_required_app;
+#[path = "emit_and_run/select_pairs_required.rs"]
+mod select_pairs_required;
+#[path = "support/each_with_index.rs"]
+mod each_with_index_contract;
+#[path = "emit_and_run/each_with_index.rs"]
+mod each_with_index;
 #[path = "support/index_with.rs"]
 mod index_with_contract;
 #[path = "emit_and_run/index_with.rs"]
@@ -446,10 +544,26 @@ mod io_process_constants;
 mod backticks_contract;
 #[path = "emit_and_run/backticks.rs"]
 mod backticks;
+#[path = "support/string_setbyte.rs"]
+mod string_setbyte_contract;
+#[path = "emit_and_run/string_setbyte.rs"]
+mod string_setbyte;
+#[path = "support/string_remove.rs"]
+mod string_remove;
+#[path = "emit_and_run/string_remove.rs"]
+mod string_remove_runs;
 #[path = "support/json_params.rs"]
 mod json_params_contract;
 #[path = "emit_and_run/json_params.rs"]
 mod json_params;
+#[path = "emit_and_run/current_attribute_defaults.rs"]
+mod current_attribute_defaults;
+#[path = "emit_and_run/raw_post_body.rs"]
+mod raw_post_body;
+#[path = "emit_and_run/scoped_new_form.rs"]
+mod scoped_new_form;
+#[path = "emit_and_run/sti_form_route.rs"]
+mod sti_form_route;
 #[path = "support/class_side_default.rs"]
 mod class_side_default_contract;
 #[path = "emit_and_run/class_side_default.rs"]
@@ -482,6 +596,10 @@ mod render_to_string_partial_ivar;
 mod active_support_extensions;
 #[path = "emit_and_run/array_pluck_union.rs"]
 mod array_pluck_union;
+#[path = "support/route_redirect_location_app.rs"]
+mod route_redirect_location_app;
+#[path = "emit_and_run/route_redirect_location.rs"]
+mod route_redirect_location;
 #[path = "emit_and_run/routing_redirect_host.rs"]
 mod routing_redirect_host;
 #[path = "emit_and_run/time_find_zone.rs"]
@@ -536,14 +654,30 @@ mod concern_guarded_filter;
 mod before_action_return;
 #[path = "emit_and_run/sti_global_id.rs"]
 mod sti_global_id;
+#[path = "support/sqlite3_batch_transaction.rs"]
+mod sqlite3_batch_transaction_contract;
+#[path = "emit_and_run/sqlite3_batch_transaction.rs"]
+mod sqlite3_batch_transaction;
 #[path = "emit_and_run/global_id_app.rs"]
 mod global_id_app;
+#[path = "support/bind_record_id_app.rs"]
+mod bind_record_id_app;
+#[path = "emit_and_run/bind_record_id.rs"]
+mod bind_record_id;
 #[path = "support/campfire_caches.rs"]
 mod campfire_caches_contract;
 #[path = "emit_and_run/campfire_caches.rs"]
 mod campfire_caches;
 #[path = "emit_and_run/action_text_markdown.rs"]
 mod action_text_markdown;
+#[path = "emit_and_run/nested_class_requires_its_namespace.rs"]
+mod nested_class_requires_its_namespace;
+#[path = "emit_and_run/runtime_namespace_declarations.rs"]
+mod runtime_namespace_declarations;
+#[path = "emit_and_run/nested_include_require_top.rs"]
+mod nested_include_require_top;
+#[path = "emit_and_run/nested_include_after_constants.rs"]
+mod nested_include_after_constants;
 #[path = "emit_and_run/ordinalize.rs"]
 mod ordinalize;
 #[path = "emit_and_run/float_round_digits.rs"]
@@ -552,6 +686,8 @@ mod float_round_digits;
 mod autoload_once_paths;
 #[path = "emit_and_run/config_require_relative.rs"]
 mod config_require_relative;
+#[path = "emit_and_run/active_storage_current.rs"]
+mod active_storage_current;
 #[path = "emit_and_run/defined_const_fold.rs"]
 mod defined_const_fold;
 #[path = "emit_and_run/job_payload.rs"]
@@ -562,6 +698,10 @@ mod job_keywords;
 mod sidekiq_adapter;
 #[path = "emit_and_run/sidekiq_retry_on.rs"]
 mod sidekiq_retry_on;
+#[path = "emit_and_run/sidekiq_native_push.rs"]
+mod sidekiq_native_push;
+#[path = "emit_and_run/sidekiq_native_run.rs"]
+mod sidekiq_native_run;
 #[path = "emit_and_run/silent_lowerings.rs"]
 mod silent_lowerings;
 #[path = "emit_and_run/validates_options.rs"]
@@ -626,6 +766,8 @@ mod hash_fetch_one_arg;
 mod numericality_unknown_option;
 #[path = "emit_and_run/belongs_to_nil_writer.rs"]
 mod belongs_to_nil_writer;
+#[path = "emit_and_run/model_defined_guard.rs"]
+mod model_defined_guard;
 #[path = "emit_and_run/inclusion_duration_literals.rs"]
 mod inclusion_duration_literals;
 #[path = "emit_and_run/validates_constant_splat.rs"]
@@ -644,6 +786,8 @@ mod constant_arithmetic_bounds;
 mod validates_symbol_or_conditions;
 #[path = "emit_and_run/stdlib_uri_make_regexp.rs"]
 mod stdlib_uri_make_regexp;
+#[path = "emit_and_run/kernel_uri.rs"]
+mod kernel_uri;
 #[path = "emit_and_run/validates_inclusion_hash_constants.rs"]
 mod validates_inclusion_hash_constants;
 
@@ -2347,8 +2491,8 @@ fn localized_form_labels_and_submit_text() {
 const FORM_ERROR_CLASSES: &str = r#"a = Article.new(title: "", body: "long enough body")
 a.valid?
 html = Views::Articles.form(a)
-raise html unless html.include?("id=\"article_title\" class=\"block shadow-sm rounded-md border px-3 py-2 mt-2 w-full border-red-400 focus:outline-red-600\"")
-raise html unless html.include?("rows=\"4\" class=\"block shadow-sm rounded-md border px-3 py-2 mt-2 w-full border-gray-400 focus:outline-blue-600\">")
+raise html unless html.include?("<input class=\"block shadow-sm rounded-md border px-3 py-2 mt-2 w-full border-red-400 focus:outline-red-600\" type=\"text\" value=\"\" name=\"article[title]\" id=\"article_title\" />")
+raise html unless html.include?("<textarea rows=\"4\" class=\"block shadow-sm rounded-md border px-3 py-2 mt-2 w-full border-gray-400 focus:outline-blue-600\" name=\"article[body]\" id=\"article_body\">")
 "#;
 
 #[test]
@@ -2377,10 +2521,11 @@ const FIELD_WITH_ERRORS: &str = r#"a = Article.new(title: "", body: "long enough
 a.valid?
 html = Views::Articles.form(a)
 raise html unless html.include?("<div class=\"field_with_errors\"><label for=\"article_title\">Title</label></div>")
-raise html unless html.include?("<input name=\"article[title]\" type=\"hidden\" value=\"0\"><div class=\"field_with_errors\"><input type=\"checkbox\" value=\"1\" name=\"article[title]\" id=\"article_title\"></div>")
-raise html unless html.include?("<div class=\"field_with_errors\"><input type=\"text\" name=\"article[title]\" id=\"article_title\"")
+raise html unless html.include?("<input name=\"article[title]\" type=\"hidden\" value=\"0\" /><div class=\"field_with_errors\"><input type=\"checkbox\" value=\"1\" name=\"article[title]\" id=\"article_title\" /></div>")
+raise html unless html.include?("<div class=\"field_with_errors\"><input class=\"")
+raise html unless html.include?(" type=\"text\" value=\"\" name=\"article[title]\" id=\"article_title\" /></div>")
 raise html unless html.include?("<label for=\"article_body\">Body</label>\n")
-raise html unless html.include?("<textarea name=\"article[body]\"")
+raise html unless html.include?(" name=\"article[body]\" id=\"article_body\">\n")
 raise html if html.include?("<div class=\"field_with_errors\"><textarea")
 clean = Views::Articles.form(Article.new(title: "t", body: "long enough body"))
 raise clean if clean.include?("field_with_errors")
@@ -4032,6 +4177,66 @@ fn class_configuration_shares_a_name_with_an_instance_method() {
     assert!(run.stdout.contains("class and instance configuration names passed"));
 }
 
+/// Under the Rack stack the session is committed above the gems'
+/// middleware (`Main.commit_session`), so the dispatch below it has
+/// nothing to encode: a request encodes its session when it is restored
+/// and when it is committed, twice, and sets the cookie it set before: on
+/// a first visit that mints a CSRF token, and not when the browser sends
+/// the session back unchanged. The CGI entry, with no commit above it,
+/// still encodes after the action and sets the cookie itself.
+#[test]
+fn a_request_through_the_rack_stack_encodes_its_session_twice() {
+    emit_and_run::real_blog()
+        .run_ruby(r##"
+require "rack"
+require "rack/mock"
+%w[nio websocket/driver].each { |feature| $LOADED_FEATURES << "#{feature}.rb" }
+module NIO; end
+module WebSocket; end
+builder = Rack::Builder.new
+builder.instance_eval(File.read("config.ru"), "config.ru")
+client = Rack::MockRequest.new(builder.to_app)
+check = ->(cond, what) { raise "FAILED: #{what}" unless cond }
+encoded = 0
+ActionDispatch::CookieStore.singleton_class.prepend(Module.new { define_method(:payload) { |session| encoded += 1; super(session) } })
+name = Rails.application.session_cookie_key
+session_cookie = lambda do |response|
+  Array(response.headers["set-cookie"]).flat_map { |line| line.split("\n") }.find { |line| line.start_with?("#{name}=") }
+end
+
+# A first visit to a page with a form: the session gains a CSRF token and is set.
+first = client.get("/articles/new")
+check.(first.status == 200, "GET /articles/new answers #{first.status}")
+set = session_cookie.(first)
+check.(!set.nil? && set.include?("HttpOnly"), "a first visit sets the session cookie: #{first.headers["set-cookie"].inspect}")
+check.(encoded == 2, "a first visit encodes the session #{encoded} times, want 2 (restored, committed)")
+
+# The browser sends it back: nothing changes, nothing is set.
+encoded = 0
+again = client.get("/articles/new", "HTTP_COOKIE" => set.split(";").first)
+check.(again.status == 200, "the second GET answers #{again.status}")
+check.(session_cookie.(again).nil?, "an unchanged session is not set again: #{again.headers["set-cookie"].inspect}")
+check.(encoded == 2, "an unchanged session is encoded #{encoded} times, want 2")
+
+# A response that does not touch the session, with no cookie: none is set.
+encoded = 0
+missing = client.get("/no-such-page")
+check.(missing.status == 404 && session_cookie.(missing).nil?, "a 404 sets no session: #{missing.status} #{missing.headers["set-cookie"].inspect}")
+check.(encoded == 2, "a 404 encodes the session #{encoded} times, want 2")
+
+# The CGI entry has no commit above it: there the dispatch still encodes
+# the session after the action and sets the cookie itself.
+encoded = 0
+out = StringIO.new
+Main.run({ "REQUEST_METHOD" => "GET", "PATH_INFO" => "/articles/new", "QUERY_STRING" => "" }, StringIO.new(""), out)
+check.(out.string.start_with?("Status: 200"), "the CGI entry answers #{out.string[0, 60].inspect}")
+check.(out.string.include?("Set-Cookie: #{name}="), "the CGI entry sets the session cookie: #{out.string[0, 400].inspect}")
+check.(encoded == 2, "the CGI entry encodes the session #{encoded} times, want 2 (restored, after the action)")
+puts "session encodings contract passed"
+"##)
+        .assert_passes();
+}
+
 #[test]
 fn finite_concern_class_configuration_runs_without_replaying_rails() {
     for (overlay, assertions) in [
@@ -4042,6 +4247,59 @@ fn finite_concern_class_configuration_runs_without_replaying_rails() {
         run.assert_passes();
         assert!(run.stdout.contains("finite class configuration contract passed"));
     }
+}
+
+/// The headers of a response reach Rack from the controller's header store
+/// itself, not through a Hash filled from it entry by entry: the store is
+/// not walked by index, and the response carries the names and values it
+/// carried, in the order they were written.
+#[test]
+fn the_dispatcher_hands_on_the_header_store_without_copying_it() {
+    emit_and_run::real_blog()
+        .run_ruby(r##"
+require "rack"
+require "rack/mock"
+%w[nio websocket/driver].each { |feature| $LOADED_FEATURES << "#{feature}.rb" }
+module NIO; end
+module WebSocket; end
+builder = Rack::Builder.new
+builder.instance_eval(File.read("config.ru"), "config.ru")
+client = Rack::MockRequest.new(builder.to_app)
+check = ->(cond, what) { raise "FAILED: #{what}" unless cond }
+walked = 0
+handed = nil
+Main.singleton_class.prepend(Module.new {
+  define_method(:rack_response) { |env, answer| handed = answer[5]; super(env, answer) }
+})
+stores = []
+ActionController::Base.prepend(Module.new {
+  define_method(:headers) { store = super(); stores << store; store }
+})
+ActionController::HeaderStore.prepend(Module.new {
+  define_method(:key_at) { |i|
+    walked += 1 if caller_locations(1, 1).first.path.end_with?("/main.rb")
+    super(i)
+  }
+})
+defaults = { "x-frame-options" => "SAMEORIGIN", "x-xss-protection" => "0", "x-content-type-options" => "nosniff",
+             "x-permitted-cross-domain-policies" => "none", "referrer-policy" => "strict-origin-when-cross-origin" }
+["/articles/new", "/no-such-page"].each do |path|
+  walked = 0
+  handed = nil
+  stores.clear
+  response = client.get(path)
+  check.(response.status == (path == "/articles/new" ? 200 : 404), "#{path} answers #{response.status}")
+  next unless response.status == 200
+  defaults.each { |name, value| check.(response.headers[name] == value, "#{path}: #{name} is #{response.headers[name].inspect}") }
+  names = response.headers.keys
+  check.(names.first == "content-type", "#{path}: the first header is #{names.first.inspect}")
+  check.((names & defaults.keys) == defaults.keys, "#{path}: the default headers come in the order #{(names & defaults.keys).inspect}")
+  check.(walked == 0, "#{path}: the dispatcher walked the header store by index #{walked} times")
+  check.(stores.any? { |store| store.equal?(handed) }, "#{path}: Main.rack_response is handed a #{handed.class} that is not the controller's header store")
+end
+puts "header store contract passed"
+"##)
+        .assert_passes();
 }
 
 /// `Dry::Struct` classes construct, coerce and refuse as dry-struct does,
@@ -4058,6 +4316,59 @@ fn dry_struct_classes_run_lowered() {
     assert!(run.stdout.contains("dry-struct contract passed"));
     assert!(run.stdout.contains("dry-struct stamp contract passed"));
     assert!(run.stdout.contains("dry-struct clock contract passed"));
+}
+
+/// A cookie the response sets carries `Secure` when the request came over
+/// https (`HTTPS`, or the first `X-Forwarded-Proto`), and that is all the
+/// Rack response reads the scheme for: a response that sets no cookie does
+/// not ask the env for it.
+#[test]
+fn the_rack_response_reads_the_scheme_only_to_flag_a_cookie() {
+    emit_and_run::real_blog()
+        .run_ruby(r##"
+require "rack"
+require "rack/mock"
+%w[nio websocket/driver].each { |feature| $LOADED_FEATURES << "#{feature}.rb" }
+module NIO; end
+module WebSocket; end
+builder = Rack::Builder.new
+builder.instance_eval(File.read("config.ru"), "config.ru")
+check = ->(cond, what) { raise "FAILED: #{what}" unless cond }
+asked = Hash.new(0)
+spy = Class.new(Hash) {
+  define_method(:[]) { |key| asked[key] += 1 if key == "HTTPS"; super(key) }
+  define_method(:fetch) { |key, *rest, &blk| asked[key] += 1 if key == "HTTP_X_FORWARDED_PROTO"; super(key, *rest, &blk) }
+}
+env_of = ->(pairs) { spy.new.merge!({ "REQUEST_METHOD" => "GET" }).merge!(pairs) }
+answer = ->(cookies, secure = {}, samesite = {}) { [200, "body", "text/html; charset=utf-8", nil, cookies, { "X-Test" => "1" }, secure, samesite, {}, {}] }
+
+# No cookie to set: the answer is the same response, and the scheme is not read.
+status, headers, body = Main.rack_response(env_of.({ "HTTP_X_FORWARDED_PROTO" => "https" }), answer.({}))
+check.(status == 200 && body == ["body"] && headers["x-test"] == "1" && headers["content-type"] == "text/html; charset=utf-8", "the response is #{[status, headers, body].inspect}")
+check.(!headers.key?("set-cookie"), "no cookie is set: #{headers.inspect}")
+check.(asked.empty?, "a response that sets no cookie asked the env for #{asked.keys.inspect}")
+
+# A cookie to set: Secure exactly when the request is https, as before.
+line = ->(pairs, *flags) { Main.rack_response(env_of.(pairs), answer.({ "k" => "v" }, *flags))[1]["set-cookie"] }
+plain = ["k=v; Path=/; HttpOnly; SameSite=Lax"]
+secure = ["k=v; Path=/; HttpOnly; SameSite=Lax; Secure"]
+{ {} => plain, { "HTTPS" => "on" } => secure, { "HTTPS" => "off" } => plain, { "HTTPS" => "ON" } => plain,
+  { "HTTP_X_FORWARDED_PROTO" => "https" } => secure, { "HTTP_X_FORWARDED_PROTO" => "HTTPS, http" } => secure,
+  { "HTTP_X_FORWARDED_PROTO" => " https ,http" } => secure, { "HTTP_X_FORWARDED_PROTO" => "http, https" } => plain,
+  { "HTTP_X_FORWARDED_PROTO" => "" } => plain, { "HTTP_X_FORWARDED_PROTO" => "http" } => plain,
+  { "HTTPS" => "on", "HTTP_X_FORWARDED_PROTO" => "http" } => secure }.each do |pairs, want|
+  asked.clear
+  check.(line.(pairs) == want, "#{pairs.inspect} sets #{line.(pairs).inspect}, want #{want.inspect}")
+  check.(asked["HTTPS"] > 0, "#{pairs.inspect}: a response that sets a cookie reads the scheme")
+end
+# The flags that do not depend on the scheme still hold without it.
+check.(line.({}, { "k" => true }) == secure, "a cookie the app flagged secure: #{line.({}, { "k" => true }).inspect}")
+check.(line.({}, {}, { "k" => "None" }) == ["k=v; Path=/; HttpOnly; SameSite=None; Secure"], "SameSite=None is Secure: #{line.({}, {}, { "k" => "None" }).inspect}")
+cleared = Main.rack_response(env_of.({ "HTTPS" => "on" }), answer.({ "gone" => nil }))[1]["set-cookie"]
+check.(cleared == ["gone=; Path=/; Max-Age=0"], "a cleared cookie: #{cleared.inspect}")
+puts "cookie scheme contract passed"
+"##)
+        .assert_passes();
 }
 
 /// Oj under `Oj.mimic_JSON` + `Oj.optimize_rails` (the initializer a Rails
@@ -4894,6 +5205,175 @@ fn jwt_is_refused_off_ruby_and_jruby() {
             .map(|(path, _)| path.clone())
             .collect();
         assert!(hits.is_empty(), "{target:?} emitted a JWT reference in {hits:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[path = "support/webauthn_lib.rs"]
+mod webauthn_lib;
+use webauthn_lib::WEBAUTHN_LIB;
+
+/// WebAuthn runs as the real gem on Ruby: the options' JSON is the gem's,
+/// a registration and an assertion from the gem's software authenticator
+/// verify, and a stale challenge or a sign count that went backwards
+/// raises its own `WebAuthn::Error`. The relying party is the one the
+/// initializer's `WebAuthn.configure` block sets, which the boot program runs.
+#[test]
+fn webauthn_runs_as_the_real_gem_on_ruby() {
+    let run = emit_and_run::real_blog()
+        .write("lib/passkeys.rb", WEBAUTHN_LIB)
+        .write(
+            "config/initializers/webauthn.rb",
+            "WebAuthn.configure do |config|\n  config.allowed_origins = [ENV.fetch(\"WEBAUTHN_ORIGIN\", \"https://example.com\")]\n  config.rp_name = \"Example\"\n  config.rp_id = \"example.com\"\nend\n",
+        )
+        .run_ruby(
+            r#"require "webauthn/fake_client"
+client = WebAuthn::FakeClient.new("https://example.com")
+challenge, json = Passkeys.registration_request(WebAuthn.generate_user_id, ["old-id"])
+raise json.inspect unless json[:rp] == { name: "Example", id: "example.com" }
+raise json.inspect unless json[:excludeCredentials] == [{ type: "public-key", id: "old-id" }]
+raise json.inspect unless json[:authenticatorSelection] == { userVerification: "preferred", residentKey: "preferred" }
+attestation = client.create(challenge: challenge)
+id, public_key, count = Passkeys.register(attestation, challenge)
+raise "registered #{id.inspect}" unless id == attestation["id"] && count == 0
+stale, _json = Passkeys.registration_request("other", [])
+raise "stale challenge" unless Passkeys.register(client.create(challenge: challenge), stale) == "WebAuthn::ChallengeVerificationError"
+challenge, json = Passkeys.sign_in_request([id])
+raise json.inspect unless json[:allowCredentials] == [{ type: "public-key", id: id }] && json[:rpId] == "example.com"
+raise "sign in" unless Passkeys.sign_in(client.get(challenge: challenge, sign_count: 5), challenge, public_key, count) == 5
+raise "replay" unless Passkeys.sign_in(client.get(challenge: challenge, sign_count: 2), challenge, public_key, 5) == "WebAuthn::SignCountVerificationError""#,
+        );
+    run.assert_passes();
+    let gemfile = std::fs::read_to_string(run.emitted.join("Gemfile")).expect("Gemfile");
+    assert!(gemfile.contains("gem \"webauthn\""), "Gemfile does not declare webauthn:\n{gemfile}");
+}
+
+/// An app that names WebAuthn only in its initializer still loads the gem:
+/// the boot program is the app's code, so the Gemfile declares webauthn and
+/// the carried `WebAuthn.configure` runs against it.
+#[test]
+fn webauthn_named_only_by_the_initializer_loads_the_gem_on_ruby() {
+    let run = emit_and_run::real_blog()
+        .write(
+            "config/initializers/webauthn.rb",
+            "WebAuthn.configure do |config|\n  config.allowed_origins = [\"https://example.com\"]\n  config.rp_id = \"example.com\"\nend\n",
+        )
+        .run_ruby(r#"raise WebAuthn.configuration.rp_id.inspect unless WebAuthn.configuration.rp_id == "example.com""#);
+    run.assert_passes();
+    let gemfile = std::fs::read_to_string(run.emitted.join("Gemfile")).expect("Gemfile");
+    assert!(gemfile.contains("gem \"webauthn\""), "Gemfile does not declare webauthn:\n{gemfile}");
+}
+
+/// `WebAuthn.configure`'s block parameter is the gem's `WebAuthn::Configuration`, so the block reads settings off that
+/// class: one it lacks is a check error rather than an unknown receiver's send that only Spinel's compile would refuse.
+#[test]
+fn a_webauthn_setting_the_configuration_lacks_is_a_check_error() {
+    let dir = std::env::temp_dir().join(format!("rh-webauthn-config-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in [
+        ("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"posts\", force: :cascade do |t|\n    t.string \"title\"\n  end\nend\n"),
+        ("config/routes.rb", "Rails.application.routes.draw do\nend\n"),
+        (
+            "config/initializers/webauthn.rb",
+            "WebAuthn.configure do |config|\n  config.rp_id = \"example.com\"\n  config.allowed_origins = [config.relying_party_origin]\nend\n",
+        ),
+        ("app/models/post.rb", "class Post < ApplicationRecord\nend\n"),
+    ] {
+        let full = dir.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+    // What `roundhouse check` reports: the analyzer's diagnostics, the initializers' statements among them.
+    let mut app = roundhouse::ingest::ingest_app(&dir).expect("ingest");
+    roundhouse::analyze::Analyzer::for_source(&app).analyze(&mut app);
+    let errors: Vec<String> = roundhouse::analyze::diagnose(&app)
+        .into_iter()
+        .filter(|d| d.severity == roundhouse::analyze::Severity::Error)
+        .map(|d| d.message)
+        .collect();
+    assert!(errors.iter().any(|e| e.contains("relying_party_origin")), "{errors:#?}");
+    assert!(!errors.iter().any(|e| e.contains("rp_id")), "{errors:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// WebAuthn compiles clean on Ruby, JRuby and Spinel. Spinel's tree swaps
+/// the raising façade for the spinel-webauthn package and declares it in
+/// the manifest; each other target refuses each reference.
+#[test]
+fn webauthn_is_refused_off_ruby_jruby_and_spinel() {
+    let dir = std::env::temp_dir().join(format!("rh-webauthn-targets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in [
+        (
+            "db/schema.rb",
+            "ActiveRecord::Schema.define do\n  create_table \"posts\", force: :cascade do |t|\n    t.string \"title\"\n  end\nend\n",
+        ),
+        ("config/routes.rb", "Rails.application.routes.draw do\n  get \"/posts\", to: \"posts#index\"\nend\n"),
+        (
+            "config/initializers/webauthn.rb",
+            "WebAuthn.configure do |config|\n  config.allowed_origins = [\"https://example.com\"]\n  config.rp_name = \"Example\"\n  config.rp_id = \"example.com\"\nend\n",
+        ),
+        ("app/models/post.rb", "class Post < ApplicationRecord\nend\n"),
+        ("app/models/passkeys.rb", WEBAUTHN_LIB),
+        (
+            "app/controllers/posts_controller.rb",
+            "class PostsController < ApplicationController\n  def index\n    \
+             options = Passkeys.sign_in_options([\"id\"])\n    \
+             render json: options.as_json.merge(hints: [\"client-device\"])\n  \
+             rescue WebAuthn::Error => e\n    \
+             render json: { error: e.message }, status: :unprocessable_entity\n  end\nend\n",
+        ),
+    ] {
+        let full = dir.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+    let mut app = roundhouse::ingest::ingest_app(&dir).expect("ingest");
+    let lower_diags = roundhouse::session::analyze_and_lower(&mut app);
+    assert!(
+        lower_diags.iter().all(|d| d.severity != roundhouse::diagnostic::Severity::Error),
+        "check is not clean: {lower_diags:?}"
+    );
+    for target in [roundhouse::project::BuildTarget::Ruby, roundhouse::project::BuildTarget::Jruby] {
+        let (errors, files) = oj_target_errors_and_text(&app, &dir, target);
+        assert!(!errors.iter().any(|e| e.contains("WebAuthn")), "{target:?} refused a gem it ships:\n{}", errors.join("\n"));
+        let gemfile = files.get("Gemfile").map(String::as_str).unwrap_or("");
+        assert!(gemfile.contains("gem \"webauthn\""), "{target:?} Gemfile:\n{gemfile}");
+    }
+    let (errors, files) = oj_target_errors_and_text(&app, &dir, roundhouse::project::BuildTarget::Spinel);
+    assert!(!errors.iter().any(|e| e.contains("WebAuthn")), "Spinel refused a gem its spin package ships:\n{}", errors.join("\n"));
+    let facade = files.get("runtime/webauthn_facade.rb").map(String::as_str).unwrap_or("");
+    assert!(facade.contains("require \"webauthn\"") && !facade.contains("GemFacade"), "{facade}");
+    let manifest = files.get("spin.toml").map(String::as_str).unwrap_or("");
+    assert!(manifest.contains("webauthn = { git = \"https://github.com/sology/spinel-webauthn\""), "{manifest}");
+    let configured: Vec<_> = files.iter().filter(|(path, text)| path.ends_with(".rb") && text.contains("WebAuthn.configure")).map(|(path, _)| path.clone()).collect();
+    assert!(!configured.is_empty(), "Spinel's tree does not run the initializer's WebAuthn.configure");
+    for target in [
+        roundhouse::project::BuildTarget::Roda,
+        roundhouse::project::BuildTarget::Python,
+        roundhouse::project::BuildTarget::Crystal,
+        roundhouse::project::BuildTarget::Typescript,
+        roundhouse::project::BuildTarget::Rust,
+        roundhouse::project::BuildTarget::Go,
+        roundhouse::project::BuildTarget::Elixir,
+        roundhouse::project::BuildTarget::CSharp,
+        roundhouse::project::BuildTarget::Kotlin,
+        roundhouse::project::BuildTarget::Swift,
+    ] {
+        let (errors, files) = oj_target_errors_and_text(&app, &dir, target);
+        for site in ["`WebAuthn::Credential`", "`WebAuthn::Error`"] {
+            assert!(
+                errors.iter().any(|e| e.contains(site) && e.contains("only the ruby, jruby and spinel trees ship")),
+                "{target:?} did not refuse {site}:\n{}",
+                errors.join("\n")
+            );
+        }
+        let hits: Vec<_> = files
+            .iter()
+            .filter(|(path, text)| !path.ends_with(".map") && path.contains("passkeys") && text.contains("WebAuthn"))
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert!(hits.is_empty(), "{target:?} emitted a WebAuthn reference in {hits:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -6405,9 +6885,9 @@ raise Labels.short_prefix unless Labels.short_prefix == "S-short" && Labels.long
 
 /// Since Ruby 3.2 a positional Struct also takes keywords, by member name,
 /// which the emitted positional constructor would bind to its first
-/// member: refused. A block defining its own `initialize` is not read as
-/// the class at all: its `super` reaches the Struct parent in Ruby, which
-/// the synthesized class does not have.
+/// member: refused. A block defining its own `initialize` decides what
+/// `new` takes: its `super` reaches the Struct parent, which the struct's
+/// base class stands for (`struct_block_splat_initialize.rs`).
 #[test]
 fn a_positional_struct_constant_refuses_keyword_construction() {
     let errors = emit_and_run::real_blog()
@@ -6437,13 +6917,17 @@ fn a_positional_struct_constant_refuses_keyword_construction() {
         .check_errors();
     assert!(!errors.iter().any(|e| e.contains("Struct keyword construction")), "{errors:?}");
 
-    let errors = emit_and_run::real_blog()
-        .write(
+    let own = || {
+        emit_and_run::real_blog().write(
             "app/services/phone_check.rb",
             "class PhoneCheck\n  Normalized = Struct.new(:number, :valid) do\n    def initialize(number:, valid:)\n      super(number, valid)\n    end\n  end\n\n  def self.call(raw)\n    Normalized.new(number: raw, valid: true)\n  end\nend\n",
         )
-        .check_errors();
-    assert!(!errors.is_empty(), "a Struct block with its own initialize checked clean");
+    };
+    let errors = own().check_errors();
+    assert!(errors.is_empty(), "{errors:?}");
+    own()
+        .run_ruby("n = PhoneCheck.call(\"555\")\nraise [n.number, n.valid].inspect unless [n.number, n.valid] == [\"555\", true]")
+        .assert_passes();
 }
 
 /// The same loop in a concern's `included do class << self … end` is the
@@ -7417,7 +7901,7 @@ async fn record_json_is_rails_serializable_hash() {
             _ => server.get(path).await,
         };
         assert_eq!(response.status_code(), 200, "{method} {path}");
-        assert_eq!(response.header("content-type"), "application/json", "{method} {path}");
+        assert_eq!(response.header("content-type"), "application/json; charset=utf-8", "{method} {path}");
         assert_eq!(response.text(), want, "{method} {path}");
     }
 }
@@ -9704,6 +10188,8 @@ require_relative "app/controllers/calendar_entries_controller"
 entry = CalendarEntry.create!(due_on: Date.new(2024, 1, 31), observed_at: Time.utc(2024, 1, 31, 23, 47, 19, 123456))
 controller = CalendarEntriesController.new
 controller.params = {"id" => entry.id.to_s}
+# The action has only a json template: Rails 406s an html request for it.
+controller.request_format = :json
 controller.process_action(:show)
 expected = '{"due_on":"2024-01-31","observed_at":"2024-01-31T23:47:19.123Z","due":"2024-01-31"}'
 raise controller.body.inspect unless controller.body == expected
@@ -9713,6 +10199,44 @@ controller.process_action(:fresh)
 expected = '{"due_on":null,"observed_at":null,"due":null}'
 raise controller.body.inspect unless controller.body == expected
 puts "jbuilder Date JSON is the ISO date or null"
+"#)
+        .assert_passes();
+}
+
+/// `json.merge!` of a Hash the controller builds, on real-blog: the
+/// template only knows its value when it runs, so its pairs are written
+/// then, after a check that refuses what Rails 8.1.4 + jbuilder 2.15.1
+/// do not answer as one pair per entry (here, nil). Rails answers
+/// `{"id":1,"words":3,"region":"north"}` for the first request.
+#[test]
+fn jbuilder_merge_of_a_controller_hash_runs_on_real_blog() {
+    emit_and_run::real_blog()
+        .write(
+            "app/controllers/article_stats_controller.rb",
+            "class ArticleStatsController < ApplicationController\n  def show\n    @article = Article.find(params[:id])\n    @stats = params[:empty] ? nil : { \"words\" => @article.body.split.size, region: \"north\" }\n  end\nend\n",
+        )
+        .write("app/views/article_stats/show.json.jbuilder", "json.id @article.id\njson.merge!(@stats)\n")
+        .edit("config/routes.rb", "  resources :articles do", "  resources :article_stats, only: [:show]\n  resources :articles do")
+        .run_ruby(r#"
+require_relative "app/controllers/article_stats_controller"
+article = Article.create!(title: "Stats", body: "three words here")
+controller = ArticleStatsController.new
+controller.params = {"id" => article.id.to_s}
+controller.request_format = :json
+controller.process_action(:show)
+expected = %({"id":#{article.id},"words":3,"region":"north"})
+raise controller.body.inspect unless controller.body == expected
+controller = ArticleStatsController.new
+controller.params = {"id" => article.id.to_s, "empty" => "1"}
+controller.request_format = :json
+refused = begin
+  controller.process_action(:show)
+  "rendered #{controller.body.inspect}"
+rescue RuntimeError => e
+  e.message
+end
+raise refused.inspect unless refused.include?("merge! not supported") && refused.include?("nil")
+puts "jbuilder merge of a controller Hash is checked when it runs"
 "#)
         .assert_passes();
 }
@@ -16318,8 +16842,22 @@ end
 
 #[path = "emit_and_run/pagy.rs"]
 mod pagy;
+#[path = "emit_and_run/pagy9.rs"]
+mod pagy9;
+#[path = "support/preload_scope_order_app.rs"]
+mod preload_scope_order_app;
+#[path = "emit_and_run/preload_scope_order.rs"]
+mod preload_scope_order;
+#[path = "emit_and_run/yield_partial_render.rs"]
+mod yield_partial_render;
 #[path = "emit_and_run/string_bytes.rs"]
 mod string_bytes;
+#[path = "emit_and_run/class_body_unknown_call.rs"]
+mod class_body_unknown_call;
+#[path = "emit_and_run/string_to_d.rs"]
+mod string_to_d;
+#[path = "emit_and_run/current_delegate_method.rs"]
+mod current_delegate_method;
 
 /// A Slim view is ingested rather than skipped, so `check` going quiet on
 /// it is a claim the emitted page renders. Swap the blog's index for a
@@ -20861,6 +21399,24 @@ mod ipaddr_include;
 mod pp_require;
 #[path = "emit_and_run/weakref_observable.rs"]
 mod weakref_observable;
+#[path = "emit_and_run/core_exceptions.rs"]
+mod core_exceptions;
+#[path = "emit_and_run/rbconfig_config.rs"]
+mod rbconfig_config;
+#[path = "emit_and_run/process_modules.rs"]
+mod process_modules;
+#[path = "emit_and_run/network_constants.rs"]
+mod network_constants;
+#[path = "emit_and_run/logger_severity.rs"]
+mod logger_severity;
+#[path = "emit_and_run/gem_nested_core_constant.rs"]
+mod gem_nested_core_constant;
+#[path = "emit_and_run/bigdecimal_bn_classes.rs"]
+mod bigdecimal_bn_classes;
+#[path = "emit_and_run/module_reflection.rs"]
+mod module_reflection;
+#[path = "emit_and_run/gem_class_eval_mixins.rs"]
+mod gem_class_eval_mixins;
 #[path = "emit_and_run/hash_subclass_include.rs"]
 mod hash_subclass_include;
 #[path = "emit_and_run/module_query_class_unions.rs"]
@@ -20885,6 +21441,16 @@ mod reset_counters;
 mod console_only_definitions;
 #[path = "emit_and_run/open_classes.rs"]
 mod open_classes;
+#[path = "emit_and_run/class_arg_specialize.rs"]
+mod class_arg_specialize;
+#[path = "emit_and_run/scope_hash_tail.rs"]
+mod scope_hash_tail;
+#[path = "emit_and_run/core_subclass_dispatch.rs"]
+mod core_subclass_dispatch;
+#[path = "emit_and_run/paren_call_beside_local.rs"]
+mod paren_call_beside_local;
+#[path = "emit_and_run/string_prepend.rs"]
+mod string_prepend;
 #[path = "emit_and_run/parameterized_mailer.rs"]
 mod parameterized_mailer;
 #[path = "emit_and_run/change_table_migrations.rs"]
@@ -20911,8 +21477,16 @@ mod jbuilder_dynamic_partial_test;
 mod nil_operand;
 #[path = "emit_and_run/descendant_ivar.rs"]
 mod descendant_ivar;
+#[path = "emit_and_run/spin_test_missing_file.rs"]
+mod spin_test_missing_file;
+#[path = "support/importmap_nonce_app.rs"]
+mod importmap_nonce_app;
+#[path = "emit_and_run/importmap_nonce.rs"]
+mod importmap_nonce;
 #[path = "emit_and_run/initializer_top_level_def.rs"]
 mod initializer_top_level_def;
+#[path = "emit_and_run/initializer_nested_class.rs"]
+mod initializer_nested_class;
 #[path = "emit_and_run/unknown_gem_namespace.rs"]
 mod unknown_gem_namespace;
 #[path = "emit_and_run/record_rebinding.rs"]
@@ -20929,6 +21503,8 @@ mod bigdecimal_clamp;
 mod partial_binop;
 #[path = "emit_and_run/union_block_params.rs"]
 mod union_block_params;
+#[path = "emit_and_run/tuple_element_param.rs"]
+mod tuple_element_param;
 #[path = "emit_and_run/format_once.rs"]
 mod format_once;
 #[path = "emit_and_run/condition_lambda_record.rs"]
@@ -21167,6 +21743,10 @@ mod concern_define_loop_contract;
 mod concern_define_loop;
 #[path = "emit_and_run/mutated_loop_constant.rs"]
 mod mutated_loop_constant;
+#[path = "emit_and_run/qualified_loop_constant.rs"]
+mod qualified_loop_constant;
+#[path = "support/qualified_loop_app.rs"]
+mod qualified_loop_app;
 #[path = "support/solid_queue_worker.rs"]
 mod solid_queue_worker_contract;
 #[path = "emit_and_run/solid_queue_surface.rs"]
@@ -21253,6 +21833,10 @@ mod concern_with_options;
 #[path = "emit_and_run/content_tag_block.rs"]
 mod content_tag_block;
 
+#[path = "support/helper_returned_tags_app.rs"]
+mod helper_returned_tags_app;
+#[path = "emit_and_run/helper_returned_tags.rs"]
+mod helper_returned_tags;
 #[path = "support/html_safe_method_owner.rs"]
 mod html_safe_method_owner;
 
@@ -21272,6 +21856,18 @@ fn an_html_safe_method_is_trusted_by_its_owner_on_spinel() {
     html_safe_method_owner::app().run_spinel(&html_safe_method_owner::render_script()).assert_passes();
 }
 
+#[path = "support/redirect_back_host_app.rs"]
+mod redirect_back_host_app;
+#[path = "emit_and_run/redirect_back_host.rs"]
+mod redirect_back_host;
+#[path = "support/scopeless_form_fields_app.rs"]
+mod scopeless_form_fields_app;
+#[path = "emit_and_run/scopeless_form_fields.rs"]
+mod scopeless_form_fields;
+#[path = "support/helper_super_tag_app.rs"]
+mod helper_super_tag_app;
+#[path = "emit_and_run/helper_super_tag.rs"]
+mod helper_super_tag;
 #[path = "support/content_tag_options.rs"]
 mod content_tag_options;
 
@@ -21668,17 +22264,23 @@ fn simple_format_renders_as_rails_on_spinel() {
         .assert_passes();
 }
 
-/// The default `sanitize: true` runs Rails' HTML sanitizer, which isn't
-/// modeled: refused with the reason, as is a `sanitize:` that isn't a
-/// literal `false` or `nil`.
+/// The default `sanitize: true` runs the app's `sanitize` first (`ingest::simple_format_sanitize`), so each literal
+/// form checks clean; a `sanitize:` that isn't a literal is refused with the reason.
 #[test]
-fn simple_format_that_sanitizes_is_refused() {
+fn simple_format_sanitizes_a_literal_form_and_refuses_a_computed_one() {
     for markup in [
         "<%= simple_format(\"a\") %>\n",
         "<%= simple_format(\"a\", class: \"k\") %>\n",
         "<%= simple_format(\"a\", {}, sanitize: true) %>\n",
         "<%= simple_format(\"a\", {}, wrapper_tag: :div) %>\n",
+    ] {
+        let errors = html_safe_method_owner::app().write("app/views/probes/show.html.erb", markup).check_errors();
+        assert!(!errors.iter().any(|e| e.contains("simple_format")), "{markup}: {errors:?}");
+    }
+    // A computed `sanitize:`, and html options Rails evaluates before it sanitizes, which could change the text first.
+    for markup in [
         "<%= simple_format(\"a\", {}, sanitize: @article.nil?) %>\n",
+        "<%= simple_format(\"a\", { class: @article.title }) %>\n",
     ] {
         let errors = html_safe_method_owner::app().write("app/views/probes/show.html.erb", markup).check_errors();
         let refused: Vec<_> = errors.iter().filter(|e| e.contains("simple_format")).collect();
@@ -21835,7 +22437,7 @@ fn a_base_controllers_pure_helper_method_with_an_override_is_refused() {
 /// does, so its `simple_format` doesn't fail another target's build.
 #[test]
 fn simple_format_in_an_unreachable_template_is_a_warning() {
-    let overlay = || emit_and_run::real_blog().write("app/views/articles/orphan.html.erb", "<%= simple_format(\"a\") %>\n");
+    let overlay = || emit_and_run::real_blog().write("app/views/articles/orphan.html.erb", "<%= simple_format(\"a\", {}, sanitize: @article.nil?) %>\n");
     let (_, errors) = overlay().emit(roundhouse::project::BuildTarget::Typescript);
     assert!(!errors.iter().any(|e| e.contains("simple_format")), "{errors:?}");
     let (_, errors) = overlay()
@@ -22191,6 +22793,18 @@ mod loaded_begin;
 mod class_eval_definer_call;
 #[path = "emit_and_run/custom_form_builder.rs"]
 mod custom_form_builder;
+#[path = "emit_and_run/controller_name_constantize.rs"]
+mod controller_name_constantize;
+#[path = "emit_and_run/class_macro_keyword_rest.rs"]
+mod class_macro_keyword_rest;
+#[path = "emit_and_run/nested_form_child.rs"]
+mod nested_form_child;
+#[path = "emit_and_run/implicit_namespace_include.rs"]
+mod implicit_namespace_include;
+#[path = "emit_and_run/maybe_ruby_boot.rs"]
+mod maybe_ruby_boot;
+#[path = "emit_and_run/rails_settings_cached.rs"]
+mod rails_settings_cached;
 #[path = "emit_and_run/simple_form.rs"]
 mod simple_form;
 #[path = "emit_and_run/classvar_block_initializers.rs"]
@@ -22201,6 +22815,32 @@ mod concern_class_settings;
 mod load_time_constants;
 #[path = "emit_and_run/doorkeeper.rs"]
 mod doorkeeper;
+#[path = "emit_and_run/message_bus.rs"]
+mod message_bus;
+#[path = "emit_and_run/content_security_policy.rs"]
+mod content_security_policy;
+#[path = "emit_and_run/find_or_create_variable_block.rs"]
+mod find_or_create_variable_block;
+#[path = "emit_and_run/lowered_sends.rs"]
+mod lowered_sends;
+#[path = "emit_and_run/own_try.rs"]
+mod own_try;
+#[path = "emit_and_run/attr_reader_splat_constant.rs"]
+mod attr_reader_splat_constant;
+#[path = "emit_and_run/load_time_callee_requires.rs"]
+mod load_time_callee_requires;
+#[path = "emit_and_run/library_parameterize.rs"]
+mod library_parameterize;
+#[path = "emit_and_run/included_alias.rs"]
+mod included_alias;
+#[path = "emit_and_run/simple_format_sanitize.rs"]
+mod simple_format_sanitize;
+#[path = "emit_and_run/cookie_rotation.rs"]
+mod cookie_rotation;
+#[path = "emit_and_run/render_layout_choice.rs"]
+mod render_layout_choice;
+#[path = "emit_and_run/route_protocol.rs"]
+mod route_protocol;
 #[path = "emit_and_run/render_object.rs"]
 mod render_object;
 #[path = "support/ordered_options_app.rs"]
@@ -22257,6 +22897,12 @@ mod has_many_writer;
 mod association_scopes;
 #[path = "emit_and_run/association_relation_calls.rs"]
 mod association_relation_calls;
+#[path = "emit_and_run/concern_association_includers.rs"]
+mod concern_association_includers;
+#[path = "emit_and_run/concern_super_includers.rs"]
+mod concern_super_includers;
+#[path = "emit_and_run/concern_includer_definitions.rs"]
+mod concern_includer_definitions;
 #[path = "emit_and_run/polymorphic_belongs_to_scope.rs"]
 mod polymorphic_belongs_to_scope;
 #[path = "emit_and_run/belongs_to_scope_join.rs"]
@@ -22277,6 +22923,10 @@ mod view_statement_helper_call;
 mod helper_view_context;
 #[path = "emit_and_run/view_keyword_splat.rs"]
 mod view_keyword_splat;
+#[path = "support/keyword_splat_beside_keywords.rs"]
+mod keyword_splat_beside_keywords_contract;
+#[path = "emit_and_run/keyword_splat_beside_keywords.rs"]
+mod keyword_splat_beside_keywords;
 #[path = "emit_and_run/link_to_app_helper_path.rs"]
 mod link_to_app_helper_path;
 #[path = "emit_and_run/partial_object_as.rs"]
@@ -22376,8 +23026,12 @@ mod errors_copy;
 
 #[path = "emit_and_run/errors_computed_field.rs"]
 mod errors_computed_field;
+#[path = "support/aasm_gem.rs"]
+mod aasm_gem;
 #[path = "emit_and_run/aasm_source.rs"]
 mod aasm_source;
+#[path = "emit_and_run/aasm_generated_methods.rs"]
+mod aasm_generated_methods;
 #[path = "emit_and_run/runtime_registered_callbacks.rs"]
 mod runtime_registered_callbacks;
 #[path = "emit_and_run/reopened_alias.rs"]
@@ -22388,12 +23042,24 @@ mod reopened_alias;
 mod array_as_json_elements;
 #[path = "emit_and_run/association_named_ivars.rs"]
 mod association_named_ivars;
+#[path = "emit_and_run/attr_reader_splat_list.rs"]
+mod attr_reader_splat_list;
 #[path = "emit_and_run/class_body_macro_loop.rs"]
 mod class_body_macro_loop;
 #[path = "emit_and_run/class_body_singleton_loop.rs"]
 mod class_body_singleton_loop;
 #[path = "emit_and_run/class_new_self_subclass.rs"]
 mod class_new_self_subclass;
+#[path = "emit_and_run/computed_include_before_extend.rs"]
+mod computed_include_before_extend;
+#[path = "emit_and_run/computed_include_beside_reopen.rs"]
+mod computed_include_beside_reopen;
+#[path = "emit_and_run/model_constant_reads_arel_table.rs"]
+mod model_constant_reads_arel_table;
+#[path = "emit_and_run/model_thread_mattr_accessor.rs"]
+mod model_thread_mattr_accessor;
+#[path = "emit_and_run/module_body_registry_block.rs"]
+mod module_body_registry_block;
 #[path = "emit_and_run/module_body_statements.rs"]
 mod module_body_statements;
 #[path = "emit_and_run/on_load_hook_body.rs"]
@@ -22404,6 +23070,10 @@ mod refinement_scope;
 mod safe_buffer_plus_nil;
 #[path = "emit_and_run/safe_navigation_on_false.rs"]
 mod safe_navigation_on_false;
+#[path = "emit_and_run/singleton_include_only_module.rs"]
+mod singleton_include_only_module;
+#[path = "emit_and_run/superseded_macro_association.rs"]
+mod superseded_macro_association;
 #[path = "emit_and_run/symbol_key_reads.rs"]
 mod symbol_key_reads;
 #[path = "emit_and_run/unsaved_id_present.rs"]
@@ -22449,6 +23119,52 @@ mod emitted_model_methods;
 mod association_load_seats_inverse;
 #[path = "emit_and_run/relation_predicate_blocks.rs"]
 mod relation_predicate_blocks;
+
+// Fork specs: routes.
+#[path = "emit_and_run/route_default_url_options_app.rs"]
+mod route_default_url_options_app;
+#[path = "emit_and_run/route_default_url_options_test_body.rs"]
+mod route_default_url_options_test_body;
+#[path = "emit_and_run/route_fewer_positionals_url_options.rs"]
+mod route_fewer_positionals_url_options;
+#[path = "emit_and_run/route_helper_options_hash.rs"]
+mod route_helper_options_hash;
+#[path = "emit_and_run/route_keyword_params_in_tests.rs"]
+mod route_keyword_params_in_tests;
+#[path = "emit_and_run/route_positional_path_order.rs"]
+mod route_positional_path_order;
+#[path = "emit_and_run/route_scope_requirement_constant.rs"]
+mod route_scope_requirement_constant;
+#[path = "emit_and_run/route_scope_requirement_runtime_constant.rs"]
+mod route_scope_requirement_runtime_constant;
+#[path = "emit_and_run/routing_assertion_recognized_request.rs"]
+mod routing_assertion_recognized_request;
+
+// Fork specs: test framework.
+#[path = "emit_and_run/assert_difference_value.rs"]
+mod assert_difference_value;
+#[path = "emit_and_run/assertion_counts.rs"]
+mod assertion_counts;
+#[path = "emit_and_run/concern_defined_tests.rs"]
+mod concern_defined_tests;
+#[path = "emit_and_run/deprecation_assertions.rs"]
+mod deprecation_assertions;
+#[path = "emit_and_run/enqueued_jobs_with.rs"]
+mod enqueued_jobs_with;
+#[path = "emit_and_run/execution_context_per_test.rs"]
+mod execution_context_per_test;
+#[path = "emit_and_run/included_setup_block_self.rs"]
+mod included_setup_block_self;
+#[path = "emit_and_run/private_lifecycle_hooks.rs"]
+mod private_lifecycle_hooks;
+#[path = "emit_and_run/test_case_load_hooks.rs"]
+mod test_case_load_hooks;
+#[path = "emit_and_run/test_class_statement_between_constants.rs"]
+mod test_class_statement_between_constants;
+#[path = "emit_and_run/test_file_shared_class_once.rs"]
+mod test_file_shared_class_once;
+#[path = "emit_and_run/test_file_struct_constant.rs"]
+mod test_file_struct_constant;
 
 // Fork specs: relation queries.
 #[path = "emit_and_run/connection_to_sql_node.rs"]
@@ -22501,6 +23217,17 @@ mod record_toggle;
 mod reload_leaves_clone_cache;
 #[path = "emit_and_run/save_touch_false.rs"]
 mod save_touch_false;
+#[path = "emit_and_run/delegated_type_methods.rs"]
+mod delegated_type_methods;
+#[path = "emit_and_run/direct_route_records.rs"]
+mod direct_route_records;
+#[path = "emit_and_run/direct_route_model_calls.rs"]
+mod direct_route_model_calls;
+
+#[path = "emit_and_run/after_initialize_require_class.rs"]
+mod after_initialize_require_class;
+#[path = "emit_and_run/model_value_class_blocks.rs"]
+mod model_value_class_blocks;
 
 // Fork specs: controller tests.
 #[path = "emit_and_run/app_headers_hash_keys.rs"]
@@ -22551,3 +23278,513 @@ mod tag_helper_singleton_include;
 mod translation_helper_test_include;
 #[path = "emit_and_run/view_url_for_hash.rs"]
 mod view_url_for_hash;
+#[path = "emit_and_run/class_side_multi_column_pluck.rs"]
+mod class_side_multi_column_pluck;
+#[path = "emit_and_run/has_many_inverse_of_foreign_key.rs"]
+mod has_many_inverse_of_foreign_key;
+#[path = "emit_and_run/errors_messages_unlowered.rs"]
+mod errors_messages_unlowered;
+#[path = "emit_and_run/belongs_to_unsaved_target_valid.rs"]
+mod belongs_to_unsaved_target_valid;
+#[path = "emit_and_run/string_starts_with_alias.rs"]
+mod string_starts_with_alias;
+#[path = "emit_and_run/duration_name_on_object.rs"]
+mod duration_name_on_object;
+#[path = "emit_and_run/update_in_argument_position.rs"]
+mod update_in_argument_position;
+#[path = "emit_and_run/indifferent_hash_in_plain_class.rs"]
+mod indifferent_hash_in_plain_class;
+#[path = "emit_and_run/test_file_class_body.rs"]
+mod test_file_class_body;
+#[path = "emit_and_run/test_class_dropped_statement.rs"]
+mod test_class_dropped_statement;
+#[path = "emit_and_run/route_helper_scalar_call.rs"]
+mod route_helper_scalar_call;
+
+// Fork specs: validations.
+#[path = "emit_and_run/key_named_validator_listed.rs"]
+mod key_named_validator_listed;
+#[path = "emit_and_run/presence_reads_delegated_column.rs"]
+mod presence_reads_delegated_column;
+#[path = "emit_and_run/sti_subclass_validators_listed.rs"]
+mod sti_subclass_validators_listed;
+#[path = "emit_and_run/validates_on_context_constant.rs"]
+mod validates_on_context_constant;
+#[path = "emit_and_run/validates_with_built_once_listed.rs"]
+mod validates_with_built_once_listed;
+#[path = "emit_and_run/validates_with_class_option.rs"]
+mod validates_with_class_option;
+#[path = "emit_and_run/validation_custom_context.rs"]
+mod validation_custom_context;
+#[path = "emit_and_run/validation_message_number_helper.rs"]
+mod validation_message_number_helper;
+#[path = "emit_and_run/validation_reads_singleton_reader.rs"]
+mod validation_reads_singleton_reader;
+
+// Fork specs: nested attributes.
+#[path = "emit_and_run/has_one_autosave_validates.rs"]
+mod has_one_autosave_validates;
+#[path = "emit_and_run/nested_built_child_errors.rs"]
+mod nested_built_child_errors;
+#[path = "emit_and_run/nested_validate_new_children.rs"]
+mod nested_validate_new_children;
+
+// Fork specs: attribute types.
+#[path = "emit_and_run/decimal_before_type_cast.rs"]
+mod decimal_before_type_cast;
+#[path = "emit_and_run/declared_type_read_after_save.rs"]
+mod declared_type_read_after_save;
+#[path = "support/json_changed_in_place_app.rs"]
+mod json_changed_in_place_app;
+#[path = "emit_and_run/json_changed_in_place.rs"]
+mod json_changed_in_place;
+#[path = "support/json_update_columns_app.rs"]
+mod json_update_columns_app;
+#[path = "emit_and_run/json_update_columns.rs"]
+mod json_update_columns;
+#[path = "support/extension_gem_package_app.rs"]
+mod extension_gem_package_app;
+#[path = "emit_and_run/extension_gem_package.rs"]
+mod extension_gem_package;
+#[path = "support/json_held_values_app.rs"]
+mod json_held_values_app;
+#[path = "emit_and_run/json_held_values.rs"]
+mod json_held_values;
+
+// Concern shapes: an `included do` block's class/instance attributes.
+#[path = "emit_and_run/concern_included_cattr.rs"]
+mod concern_included_cattr;
+#[path = "emit_and_run/struct_block_definers.rs"]
+mod struct_block_definers;
+#[path = "emit_and_run/struct_block_splat_initialize.rs"]
+mod struct_block_splat_initialize;
+#[path = "emit_and_run/concern_class_methods_body_calls.rs"]
+mod concern_class_methods_body_calls;
+#[path = "emit_and_run/base_with_connection.rs"]
+mod base_with_connection;
+#[path = "emit_and_run/concern_class_attribute_subclass_calls.rs"]
+mod concern_class_attribute_subclass_calls;
+#[path = "emit_and_run/concern_class_attribute_private.rs"]
+mod concern_class_attribute_private;
+
+// Concern shapes: model callbacks declared in a concern's included block.
+#[path = "emit_and_run/concern_model_callbacks.rs"]
+mod concern_model_callbacks;
+
+// Concern shapes: a prepended concern.
+#[path = "emit_and_run/concern_prepended.rs"]
+mod concern_prepended;
+
+// Concern shapes: a plain module's included hook class_eval'ing an include.
+#[path = "emit_and_run/concern_class_eval_include.rs"]
+mod concern_class_eval_include;
+
+// Concern shapes: `concerning :Topic do … end` in a model body.
+#[path = "emit_and_run/concerning_block.rs"]
+mod concerning_block;
+
+// Concern shapes: a concern's accessors and validations on a plain
+// Active Model class.
+#[path = "emit_and_run/concern_plain_includer.rs"]
+mod concern_plain_includer;
+
+// Concern shapes: a namespaced prepend by its relative name.
+#[path = "emit_and_run/concern_prepended_namespaced.rs"]
+mod concern_prepended_namespaced;
+
+// A module defining `method_missing`: its receiverless reads are the includer's.
+#[path = "emit_and_run/module_method_missing_includer.rs"]
+mod module_method_missing_includer;
+// Declarations: a rooted class or module name inside a module.
+#[path = "emit_and_run/rooted_class_declarations.rs"]
+mod rooted_class_declarations;
+// A model whose include defines `method_missing`: ActiveRecord's own methods still answer.
+#[path = "emit_and_run/model_method_missing_active_record.rs"]
+mod model_method_missing_active_record;
+#[path = "emit_and_run/token_for_string_key.rs"]
+mod token_for_string_key;
+#[path = "emit_and_run/integer_times_enumerator.rs"]
+mod integer_times_enumerator;
+#[path = "emit_and_run/own_namespace_association.rs"]
+mod own_namespace_association;
+#[path = "emit_and_run/rooted_class_name.rs"]
+mod rooted_class_name;
+#[path = "emit_and_run/unreachable_partials.rs"]
+mod unreachable_partials;
+#[path = "emit_and_run/mixed_in_constants.rs"]
+mod mixed_in_constants;
+#[path = "emit_and_run/struct_predicate_members.rs"]
+mod struct_predicate_members;
+#[path = "emit_and_run/params_compact_blank.rs"]
+mod params_compact_blank;
+#[path = "emit_and_run/computed_partial_render.rs"]
+mod computed_partial_render;
+#[path = "emit_and_run/view_raise_statement.rs"]
+mod view_raise_statement;
+#[path = "emit_and_run/params_string_filter_scalars.rs"]
+mod params_string_filter_scalars;
+#[path = "emit_and_run/hidden_field_autocomplete.rs"]
+mod hidden_field_autocomplete;
+#[path = "emit_and_run/record_as_json_in_literal.rs"]
+mod record_as_json_in_literal;
+#[path = "emit_and_run/empty_base_list_override.rs"]
+mod empty_base_list_override;
+#[path = "emit_and_run/relation_argument.rs"]
+mod relation_argument;
+#[path = "support/relation_block_select.rs"]
+mod relation_block_select_contract;
+#[path = "emit_and_run/relation_block_select.rs"]
+mod relation_block_select;
+#[path = "emit_and_run/params_permit_key_args.rs"]
+mod params_permit_key_args;
+#[path = "emit_and_run/params_permit_splat_keys.rs"]
+mod params_permit_splat_keys;
+#[path = "emit_and_run/current_set.rs"]
+mod current_set;
+
+/// A class macro's `Class.new(base).tap { it.class_eval(&block) }` named by
+/// `const_set` is the class a `class Name < Base` with the call's block as
+/// its body makes: on main a `def` in the block was a nested def, refused
+/// and replaced by a raise.
+#[test]
+fn a_class_a_macro_makes_from_its_block_runs() {
+    let errors = service_params_class::overlay().check_errors();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let run = service_params_class::overlay().run_ruby(service_params_class::ASSERTIONS);
+    run.assert_passes();
+    assert!(run.stdout.contains("service params contract passed"));
+}
+
+/// A class the macro makes and never names, or a local it rebinds before
+/// `const_set`, leaves the call reported: the block is not dropped
+/// unread, and the constant is not taken for a class the local no longer
+/// holds.
+#[test]
+fn a_class_a_macro_does_not_name_is_reported() {
+    let base = "class Maker\n  def self.make(&block)\n    k = Class.new(Maker, &block)\n  end\n\n  def self.rebind(&block)\n    k = Class.new(Maker, &block)\n    k = Maker\n    const_set(\"Made\", k)\n  end\nend\n";
+    for call in ["  make { raise \"expected\" }\n", "  rebind do\n    def x = 1\n  end\n"] {
+        let errors = emit_and_run::empty_app()
+            .write("app/models/maker.rb", base)
+            .write("app/models/user_of_maker.rb", &format!("class UserOfMaker < Maker\n{call}end\n"))
+            .check_errors();
+        assert!(errors.iter().any(|e| e.contains("this call does not expand")), "{call}: {errors:#?}");
+    }
+}
+
+/// A name the macro computes from a value known only when it runs leaves
+/// the call reported, not expanded under a guessed name.
+#[test]
+fn a_class_a_macro_names_at_run_time_is_reported() {
+    let errors = service_params_class::overlay()
+        .edit("app/models/list_service.rb", "  params :filter\n", "  params ENV.fetch(\"X\", \"y\").to_sym\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("`params` defines methods this call does not expand")), "{errors:#?}");
+}
+
+/// discourse's `UserActionManager`: `%i[post topic].each { |type|
+/// class_eval(<<~RUBY) }` defines class methods whose bodies name a model.
+/// The string's `def`s are parsed apart from the file, so their offsets
+/// are no source position; a constant in them is read as written rather
+/// than looked up at a position it does not stand at, which reported
+/// `UserAction` as unsupported.
+#[test]
+fn a_class_eval_string_loop_s_methods_read_their_constants() {
+    let errors = class_eval_loop_overlay().check_errors();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let run = class_eval_loop_overlay().run_ruby(CLASS_EVAL_LOOP_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("class_eval loop passed"));
+}
+
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn a_class_eval_string_loop_s_methods_read_their_constants_on_spinel() {
+    let run = class_eval_loop_overlay().run_spinel_with_db(CLASS_EVAL_LOOP_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("class_eval loop passed"));
+}
+
+const CLASS_EVAL_LOOP_SCRIPT: &str = "got = [UserActionManager.post_created(1), UserActionManager.topic_created(2)]\nraise got.inspect unless got == [[\"logged post 1\"], [\"logged topic 2\"]]\nputs \"class_eval loop passed\"\n";
+
+fn class_eval_loop_overlay() -> emit_and_run::Overlay {
+    emit_and_run::empty_app()
+        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n")
+        .write("app/models/user_action.rb", "class UserAction < ApplicationRecord\n  def self.log_action!(row)\n    \"logged #{row}\"\n  end\nend\n")
+        .write("app/models/user_action_manager.rb", "class UserActionManager\n  %i[post topic].each { |type| class_eval(<<~RUBY) }\n      def self.#{type}_created(*args)\n        #{type}_rows(*args).map { |row| UserAction.log_action!(row) }\n      end\n    RUBY\n\n  def self.post_rows(x)\n    [\"post #{x}\"]\n  end\n\n  def self.topic_rows(x)\n    [\"topic #{x}\"]\n  end\nend\n")
+        .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"user_actions\", force: :cascade do |t|\n    t.string \"name\"\n  end\nend\n")
+}
+
+/// discourse's `JsonApiKit::Name`: `Data.define(:value) { include Name }`.
+/// Ruby runs the block on the new class, so the module is the Data class's
+/// include, its methods (`with` among the reads, `super` through a nested
+/// mixin) the record's. Before, an include beside a `def` refused the
+/// whole file, and a block holding only the include stayed an opaque
+/// constant another class could not name.
+#[test]
+fn a_data_define_block_s_include_is_the_data_class_s() {
+    let errors = data_include_overlay().check_errors();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let run = data_include_overlay().run_ruby(DATA_INCLUDE_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("data include passed"));
+}
+
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn a_data_define_block_s_include_is_the_data_class_s_on_spinel() {
+    let run = data_include_overlay().run_spinel(DATA_INCLUDE_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("data include passed"));
+}
+
+const DATA_INCLUDE_SCRIPT: &str = "m = Kit::Name::Member.new(value: \"a\")\nraise m.to_s unless m.to_s == \"a\"\nc = m.convert { |v| v.upcase }\nraise c.inspect unless c.value == \"A\" && c.is_a?(Kit::Name::Member)\nf = Kit::Name::Field.new(value: \"x\", type: \"t\")\ng = f.convert { |v| v + \"!\" }\nraise g.inspect unless g.value == \"x!\" && g.type == \"t!\"\nnames = Kit::Names.all\nraise names.inspect unless names == [\"tt\", \"Y\"]\npair = Kit::Pair.new(value: 1)\nraise pair.tag unless pair.tag == \"a\" && pair.label == \"l\"\nputs \"data include passed\"\n";
+
+fn data_include_overlay() -> emit_and_run::Overlay {
+    emit_and_run::empty_app()
+        .write("app/models/kit/name.rb", "module Kit\n  module Name\n    def convert = with(value: yield(value))\n\n    def convert_type = self\n\n    def to_s = value\n  end\nend\n")
+        .write("app/models/kit/name/resource_scope.rb", "module Kit\n  module Name\n    module ResourceScope\n      include Name\n\n      def convert(&) = super.convert_type(&)\n\n      def convert_type = with(type: yield(type))\n    end\n  end\nend\n")
+        .write("app/models/kit/name/member.rb", "module Kit\n  module Name\n    Member = Data.define(:value) { include Name }\n  end\nend\n")
+        .write("app/models/kit/name/field.rb", "module Kit\n  module Name\n    Field = Data.define(:value, :type) { include Name::ResourceScope }\n  end\nend\n")
+        .write("app/models/kit/name/type.rb", "module Kit\n  module Name\n    Type =\n      Data.define(:value) do\n        include Name\n\n        def convert_type(&) = convert(&)\n      end\n  end\nend\n")
+        .write("app/models/kit/tags.rb", "module Kit\n  module TagA\n    def tag = \"a\"\n  end\n\n  module TagB\n    def tag = \"b\"\n  end\n\n  Pair = Data.define(:value) do\n    def label = \"l\"\n\n    include TagA, TagB\n  end\nend\n")
+        .write("app/models/kit/names.rb", "module Kit\n  class Names\n    def self.all\n      [Kit::Name::Field.new(value: \"f\", type: \"t\").convert { |v| v * 2 }.type, Kit::Name::Type.new(value: \"y\").convert_type { |v| v.upcase }.value]\n    end\n  end\nend\n")
+}
+
+
+/// An app file's top-level `Foo.prepend(Bar)` beside `module Bar`: Ruby runs
+/// Module#prepend as the file loads. It was dropped from the emitted tree
+/// with no diagnostic; it is now the class's own `prepend Bar`. A target the
+/// program does not declare is reported.
+#[test]
+fn an_app_file_s_top_level_prepend_runs() {
+    let errors = top_level_prepend_app().check_errors();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let run = top_level_prepend_app().run_ruby(TOP_LEVEL_PREPEND_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("app prepend passed"));
+    let errors = emit_and_run::empty_app()
+        .write("app/models/bar.rb", "module Bar\n  def hi = \"bar\"\nend\n\nNowhere.prepend(Bar)\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("`Nowhere` is no class or module the program declares")), "{errors:#?}");
+}
+
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn an_app_file_s_top_level_prepend_runs_on_spinel() {
+    let run = top_level_prepend_app().run_spinel(TOP_LEVEL_PREPEND_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("app prepend passed"));
+}
+
+const TOP_LEVEL_PREPEND_SCRIPT: &str = "got = [Greeter.new.hi, Greeter.new.respond_to?(:wave)]\nraise got.inspect unless got == [[\"greeter\", \"loud\"], true]\nputs \"app prepend passed\"\n";
+
+fn top_level_prepend_app() -> emit_and_run::Overlay {
+    emit_and_run::empty_app()
+        .write("app/models/greeter.rb", "class Greeter\n  def hi = [\"greeter\"]\nend\n")
+        .write("app/models/loud.rb", "module Loud\n  def hi = super + [\"loud\"]\nend\n\nGreeter.prepend(Loud)\n")
+        .write("app/models/waving.rb", "module Waving\n  def wave = true\nend\n\nGreeter.include(Waving)\n")
+}
+
+/// responders' `ActionController::Responder` reads Rails' own renderer constants: the formats Rails renders itself
+/// and the LoadError it raises for another.
+#[test]
+fn rails_renderer_constants_answer_as_rails_does() {
+    let run = renderer_constants_app().run_ruby(RENDERER_CONSTANTS_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("renderer constants passed"));
+}
+
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn rails_renderer_constants_answer_as_rails_does_on_spinel() {
+    let run = renderer_constants_app().run_spinel(RENDERER_CONSTANTS_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("renderer constants passed"));
+}
+
+const RENDERER_CONSTANTS_SCRIPT: &str = "got = RendererProbe.report\nraise got.inspect unless got == [true, true, true, false, \"No renderer defined for format: csv\"]\nputs \"renderer constants passed\"\n";
+
+fn renderer_constants_app() -> emit_and_run::Overlay {
+    emit_and_run::empty_app().write(
+        "app/models/renderer_probe.rb",
+        "class RendererProbe\n  def self.report\n    raise ActionController::MissingRenderer.new(:csv)\n  rescue LoadError => e\n    renderers = ActionController::Renderers::RENDERERS\n    [renderers.include?(:json), renderers.include?(:js), renderers.include?(:xml), renderers.include?(:csv), e.message]\n  end\nend\n",
+    )
+}
+
+/// What a gem's Rack middleware asks of Rack and Rails at a request's end (message_bus's): rack's env key constants,
+/// the connection handler's `clear_active_connections!`, and `defined?` of the `ActiveRecord::Base` method Rails 7.2
+/// moved to the handler, which Rails 8.1 answers nil.
+#[test]
+fn a_middleware_s_rack_and_connection_calls_answer_as_rails_does() {
+    let run = middleware_calls_app().run_ruby(MIDDLEWARE_CALLS_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("middleware calls passed"));
+}
+
+/// The replay cache a fiber turned on goes off at `clear_active_connections!`, with no lease held, as Rails'
+/// `disable_query_cache!` turns each pool's off.
+#[test]
+fn clearing_active_connections_turns_the_query_cache_off() {
+    let script = "Db.query_cache_begin\nraise \"cache off\" unless Db.query_cache_enabled?\nActiveRecord::Base.connection_handler.clear_active_connections!(:all)\nraise \"cache still on\" if Db.query_cache_enabled?\nputs \"query cache cleared\"\n";
+    let run = middleware_calls_app().run_ruby(script);
+    run.assert_passes();
+    assert!(run.stdout.contains("query cache cleared"));
+}
+
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn a_middleware_s_rack_and_connection_calls_answer_as_rails_does_on_spinel() {
+    let run = middleware_calls_app().run_spinel(MIDDLEWARE_CALLS_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("middleware calls passed"));
+}
+
+const MIDDLEWARE_CALLS_SCRIPT: &str = "got = ConnectionProbe.report\nraise got.inspect unless got == [\"rack.session.options\", \"rack.input\", nil, :handler]\nputs \"middleware calls passed\"\n";
+
+fn middleware_calls_app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog().write(
+        "app/models/connection_probe.rb",
+        "class ConnectionProbe\n  def self.report\n    [Rack::RACK_SESSION_OPTIONS, Rack::RACK_INPUT, ActiveRecord::Base.connection_handler.clear_active_connections!(:all), released]\n  end\n\n  def self.released\n    if defined? ActiveRecord::Base.connection_handler\n      ActiveRecord::Base.connection_handler.clear_active_connections!(:all)\n      :handler\n    elsif defined? ActiveRecord::Base.clear_active_connections!\n      ActiveRecord::Base.clear_active_connections!\n      :base\n    end\n  end\nend\n",
+    )
+}
+
+/// `defined?(ActiveRecord::Base.clear_active_connections!)` folds to nil only for Rails' own `ActiveRecord`: in a
+/// namespace with an `ActiveRecord` of its own that defines the method, Ruby answers "method".
+#[test]
+fn a_removed_rails_method_s_defined_keeps_a_lexically_shadowed_head() {
+    let run = emit_and_run::real_blog()
+        .write(
+            "app/models/wrapper.rb",
+            "module Wrapper\n  module ActiveRecord\n    class Base\n      def self.clear_active_connections!\n        :own\n      end\n    end\n  end\n\n  class Probe\n    def self.check\n      [defined?(ActiveRecord::Base.clear_active_connections!), defined?(::ActiveRecord::Base.clear_active_connections!)]\n    end\n  end\nend\n",
+        )
+        .run_ruby("got = Wrapper::Probe.check\nraise got.inspect unless got == [\"method\", nil]\nputs \"shadowed head passed\"\n");
+    run.assert_passes();
+    assert!(run.stdout.contains("shadowed head passed"));
+}
+
+/// A `require` of a name built at run time loads nothing in the Spinel tree and is reported there; a call of the app's
+/// own `load(name)` is that method, and is not.
+#[test]
+fn only_kernel_s_require_of_a_built_name_is_reported_on_spinel() {
+    let errors = |body: &str| {
+        emit_and_run::real_blog()
+            .write("app/models/loader.rb", &format!("class Loader\n{body}end\n"))
+            .emit(roundhouse::project::BuildTarget::Spinel)
+            .1
+    };
+    let built = errors("  def self.backend(name)\n    require \"loader/#{name}\"\n  end\n");
+    assert!(built.iter().any(|e| e.contains("require of a name built at run time")), "{built:#?}");
+    let own = errors("  def self.load(name)\n    name.to_s\n  end\n\n  def self.fetch(name)\n    load(name)\n  end\n");
+    assert!(!own.iter().any(|e| e.contains("require of a name built at run time")), "{own:#?}");
+}
+#[path = "emit_and_run/url_class_side_options.rs"]
+mod url_class_side_options;
+#[path = "emit_and_run/enumerable_many.rs"]
+mod enumerable_many;
+#[path = "emit_and_run/validate_blocks.rs"]
+mod validate_blocks;
+#[path = "emit_and_run/serialize_coder.rs"]
+mod serialize_coder;
+#[path = "support/nested_record_form_app.rs"]
+mod nested_record_form_app;
+#[path = "emit_and_run/nested_record_form.rs"]
+mod nested_record_form;
+#[path = "support/erb_util_json_escape.rs"]
+mod erb_util_json_escape;
+#[path = "emit_and_run/erb_util_json_escape.rs"]
+mod erb_util_json_escape_runs;
+#[path = "support/sitemap_generator.rs"]
+mod sitemap_generator_contract;
+#[path = "emit_and_run/sitemap_generator.rs"]
+mod sitemap_generator;
+#[path = "support/loaded_first.rs"]
+mod loaded_first_contract;
+#[path = "emit_and_run/loaded_first.rs"]
+mod loaded_first;
+#[path = "support/batches_order.rs"]
+mod batches_order_contract;
+#[path = "emit_and_run/batches_order.rs"]
+mod batches_order;
+#[path = "support/command_argument_parens_app.rs"]
+mod command_argument_parens_app;
+#[path = "emit_and_run/command_argument_parens.rs"]
+mod command_argument_parens;
+#[path = "support/application_message_verifier.rs"]
+mod application_message_verifier;
+#[path = "emit_and_run/application_message_verifier.rs"]
+mod application_message_verifier_runs;
+#[path = "support/typed_store_rails.rs"]
+mod typed_store_rails_contract;
+#[path = "emit_and_run/typed_store_rails.rs"]
+mod typed_store_rails;
+#[path = "support/serialize_coder_where.rs"]
+mod serialize_coder_where_contract;
+#[path = "emit_and_run/serialize_coder_where.rs"]
+mod serialize_coder_where;
+
+#[test]
+fn model_classes_sort_by_their_model_name() {
+    emit_and_run::real_blog()
+        .run_ruby(concat!(
+            "raise unless [Comment, Article].sort_by(&:model_name).map(&:name) == [\"Article\", \"Comment\"]\n",
+            "raise unless (Article.model_name <=> \"Article\") == 0\n",
+        ))
+        .assert_passes();
+}
+#[path = "support/form_field_empty_value_app.rs"]
+mod form_field_empty_value_app;
+#[path = "support/record_clone_app.rs"]
+mod record_clone_app;
+#[path = "emit_and_run/record_clone.rs"]
+mod record_clone;
+#[path = "emit_and_run/form_field_empty_value.rs"]
+mod form_field_empty_value;
+#[path = "support/form_field_reader_app.rs"]
+mod form_field_reader_app;
+#[path = "emit_and_run/form_field_reader.rs"]
+mod form_field_reader;
+#[path = "support/template_iteration_app.rs"]
+mod template_iteration_app;
+#[path = "emit_and_run/template_iteration.rs"]
+mod template_iteration;
+#[path = "support/new_record_nil_id_app.rs"]
+mod new_record_nil_id_app;
+#[path = "emit_and_run/new_record_nil_id.rs"]
+mod new_record_nil_id;
+#[path = "support/insert_all_check.rs"]
+mod insert_all_check_contract;
+#[path = "emit_and_run/insert_all_check.rs"]
+mod insert_all_check;
+
+#[test]
+fn a_root_with_controller_and_action_keywords_answers_slash() {
+    emit_and_run::real_blog()
+        .edit(
+            "config/routes.rb",
+            "  root \"articles#index\"\n",
+            "  root controller: :articles, action: :index\n",
+        )
+        .run_ruby(
+            r##"require "rack"
+require "rack/mock"
+builder = Rack::Builder.new
+builder.instance_eval(File.read("config.ru"), "config.ru")
+response = Rack::MockRequest.new(builder.to_app).get("/")
+raise "GET /: #{response.status} #{response.body[0, 200].inspect}" unless response.status == 200 && response.body.include?("Articles")
+raise "root_path: #{RouteHelpers.root_path.inspect}" unless RouteHelpers.root_path == "/"
+"##,
+        )
+        .assert_passes();
+}
+#[path = "support/setter_assignment_value_app.rs"]
+mod setter_assignment_value_app;
+#[path = "emit_and_run/setter_assignment_value.rs"]
+mod setter_assignment_value;
+#[path = "support/required_ignored_lib_file.rs"]
+mod required_ignored_lib_file_contract;
+#[path = "emit_and_run/required_ignored_lib_file.rs"]
+mod required_ignored_lib_file;
+#[path = "support/const_class_eval_defs.rs"]
+mod const_class_eval_defs_contract;
+#[path = "emit_and_run/const_class_eval_defs.rs"]
+mod const_class_eval_defs;

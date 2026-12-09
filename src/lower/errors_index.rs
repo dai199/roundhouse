@@ -462,6 +462,7 @@ fn details_filter(span: crate::span::Span, owner: Option<Expr>, method: &str, fi
             rest_param: None,
             params: vec![Symbol::from("error")],
             block_param: None,
+            block_locals: Vec::new(),
             body,
             block_style: crate::expr::BlockStyle::Brace,
         },

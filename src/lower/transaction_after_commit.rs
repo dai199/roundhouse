@@ -81,6 +81,7 @@ fn rewrite_node(expr: &mut Expr) {
             params: Vec::new(),
             rest_param: None,
             block_param: None,
+            block_locals: Vec::new(),
             body: work_body,
             block_style: BlockStyle::Brace,
         },

@@ -228,9 +228,15 @@ pub(super) fn push_validate_method(
                     // The writer keeps the record only on the Ruby family
                     // (`emit::ruby::library::apply_belongs_to_autosave`), and a
                     // strict target's polymorphic reader may be a stub that
-                    // raises: there the key pair stays the check.
+                    // raises: there the key pair stays the check. A plain
+                    // association's unsaved record leaves its key unset too,
+                    // so there the Ruby family asks the reader alone.
                     let source = if !*polymorphic {
-                        PresenceSource::KeyAndReader
+                        if runtime_relation == super::RuntimeRelation::Present && held.is_none() {
+                            PresenceSource::ReaderOnly
+                        } else {
+                            PresenceSource::KeyAndReader
+                        }
                     } else if polymorphic_targets.is_empty()
                         || runtime_relation != super::RuntimeRelation::Present
                     {
@@ -577,6 +583,49 @@ fn push_active_model_validation_surface(methods: &mut Vec<MethodDef>, model: &Mo
             block_param: None,
         });
     }
+    // Rails' `validate!`: `valid? || raise ActiveModel::ValidationError`, whose message joins the full messages.
+    // Not a `def self.validate!`: the instance method is what Rails defines, and the class-side one leaves it.
+    let defines_instance = |name: &str| {
+        model.body.iter().any(|item| matches!(
+            item,
+            crate::dialect::ModelBodyItem::Method { method, .. }
+                if method.name.as_str() == name && method.receiver == MethodReceiver::Instance
+        ))
+    };
+    if !defines_instance("validate!") {
+        let send = |recv: Option<Expr>, method: &str, args: Vec<Expr>| {
+            Expr::new(span, ExprNode::Send { recv, method: Symbol::from(method), args, block: None, parenthesized: true })
+        };
+        let lit_str = |s: &str| Expr::new(span, ExprNode::Lit { value: Literal::Str { value: s.to_string() } });
+        let message = send(Some(lit_str("Validation failed: ")), "+", vec![send(Some(send(None, "errors", vec![])), "join", vec![lit_str(", ")])]);
+        let error = send(
+            Some(Expr::new(span, ExprNode::Const { path: vec![Symbol::from(""), Symbol::from("ActiveModel"), Symbol::from("ValidationError")] })),
+            "new",
+            vec![message, Expr::new(span, ExprNode::SelfRef)],
+        );
+        let body = Expr::new(span, ExprNode::If {
+            cond: send(None, "valid?", vec![]),
+            then_branch: Expr::new(span, ExprNode::Lit { value: Literal::Bool { value: true } }),
+            else_branch: send(None, "raise", vec![error]),
+        });
+        methods.push(MethodDef {
+            visibility: crate::dialect::MethodVisibility::Public,
+            unsupported_formals: None,
+            has_anonymous_block: false,
+            name_span: crate::span::Span::synthetic(),
+            name: Symbol::from("validate!"),
+            receiver: MethodReceiver::Instance,
+            params: Vec::new(),
+            body,
+            signature: Some(fn_sig(vec![], Ty::Bool)),
+            effects: EffectSet::default(),
+            enclosing_class: Some(model.name.0.clone()),
+            kind: AccessorKind::Method,
+            is_async: false,
+            mutates_self: true,
+            block_param: None,
+        });
+    }
     if !defines("errors") {
         methods.push(MethodDef {
             visibility: crate::dialect::MethodVisibility::Public,
@@ -693,6 +742,7 @@ fn error_messages_for_body(span: Span, errors_readers: ErrorsReaders, message: &
             rest_param: None,
             params: vec![Symbol::from("e")],
             block_param: None,
+            block_locals: Vec::new(),
             body: picked,
             block_style: crate::expr::BlockStyle::Brace,
         },
@@ -1013,6 +1063,10 @@ fn inline_uniqueness_check(
 enum PresenceSource {
     /// The key column's unset state, then the association reader.
     KeyAndReader,
+    /// The reader alone, where the writer keeps the record it is given
+    /// (the Ruby family): an unsaved one has no key yet, and the reader
+    /// already answers nil for an unset key.
+    ReaderOnly,
     /// The reader, for a polymorphic association: its writer keeps an
     /// unsaved record under the runtime's 0 key, so the key cannot decide
     /// whether the record is there — the reader can, because it holds
@@ -1029,9 +1083,10 @@ enum PresenceSource {
 
 /// `if @fk.nil? || @fk == 0 || <assoc>.nil?` — a required `belongs_to`'s
 /// presence check, `"<Assoc> must exist"` (type `:blank`, as Rails adds
-/// it for `message: :required`). The reader is what Rails validates, so
-/// assigning the record itself makes the check pass before either side is
-/// saved, and a key pair naming no row makes it fail. For a polymorphic
+/// it for `message: :required`); `if <assoc>.nil?` alone where the writer
+/// keeps the record (`PresenceSource::ReaderOnly`). The reader is what
+/// Rails validates, so assigning the record itself makes the check pass
+/// before either side is saved, and a key pair naming no row makes it fail. For a polymorphic
 /// association the reader is also what picks the class — from the row's
 /// `<assoc>_type` column — so the check never names one.
 fn inline_belongs_to_check(
@@ -1079,6 +1134,7 @@ fn inline_belongs_to_check(
     let missing = send(reader, "nil?", vec![]);
     let cond = match source {
         PresenceSource::KeyAndReader => bool_op(BoolOpKind::Or, unset, missing),
+        PresenceSource::ReaderOnly => missing,
         // `<assoc>.nil? && (<unset> || @<type>.nil? || [<classes>].include?(@<type>))`
         PresenceSource::Reader { type_column, classes } => {
             let names = Expr::new(
@@ -1516,6 +1572,7 @@ fn inline_set_call_check(msgs: Messages, attr: &Symbol, set: &Expr, exclusion: b
                 rest_param: None,
                 params: vec![elem],
                 block_param: None,
+                block_locals: Vec::new(),
                 body: test,
                 block_style: crate::expr::BlockStyle::Brace,
             },
