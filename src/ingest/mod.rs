@@ -72,6 +72,7 @@ mod action_cable_config;
 mod recurring_commands;
 mod session_config;
 pub(crate) mod database_ownership;
+pub(crate) mod store_accessor;
 pub(crate) mod database_yml;
 pub mod sidekiq_yml;
 pub mod cable_yml;
@@ -125,6 +126,13 @@ pub(crate) use file_program::{normalize_source, resolve_gem_require};
 pub(crate) fn source_gems_mount() -> &'static str {
     source_gems::MOUNT
 }
+
+/// A plain Ruby local/method name (`deleted_at`, `_tag`): what a macro's Symbol argument must be before it is spliced into a template.
+fn is_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
 mod glob_autoload;
 pub mod channel_callbacks;
 mod active_model_attributes;
@@ -133,6 +141,7 @@ pub mod delegate;
 mod acts_as_tenant;
 mod acts_as_votable;
 mod discard;
+mod to_param_macro;
 mod model_callbacks;
 mod model_delegate;
 pub mod thread_mattr;

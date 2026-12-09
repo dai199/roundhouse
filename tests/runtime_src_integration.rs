@@ -1480,7 +1480,19 @@ fn every_runtime_method_body_concretely_typed() {
     // owner is the frame below it, so no owner list is kept. The frames
     // and the values read from them are untyped (+26 in
     // active_support_ext.rb).
-    const CEILING: usize = 1151;
+    // MEASURED 1156 on `index_with` over an untyped receiver (1151):
+    // `ActiveSupport.index_with` takes any list, keys each element `each`
+    // yields and stores the block's answer, all untyped as in `index_by`
+    // beside it (+5 in active_support_ext.rb, all in the new method).
+    // MEASURED 1160 on an Arel value in `update_all`'s Hash (1156):
+    // each untyped value is tested for an Arel node and, when it is one,
+    // written as its SQL (+4 in active_record/relation.rb, all in
+    // `update_all`). The ceiling is the measure.
+    // MEASURED 1159 on quoting a copied column in `update_all` (1160): the
+    // `Arel::Attribute` arm reads the value once, as its String, where the
+    // shared node arm read it untyped (-1 in active_record/relation.rb).
+    // The ceiling is the measure.
+    const CEILING: usize = 1159;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

@@ -169,6 +169,8 @@ mod branch_local_join;
 mod utc_zone_time;
 #[path = "emit_and_run/model_body_unknown_call.rs"]
 mod model_body_unknown_call;
+#[path = "emit_and_run/store_accessor.rs"]
+mod store_accessor;
 #[path = "emit_and_run/rspec_specs.rs"]
 mod rspec_specs;
 #[path = "emit_and_run/mocha_app_answers.rs"]
@@ -189,12 +191,20 @@ mod dirty_will_change_contract;
 mod dirty_will_change;
 #[path = "emit_and_run/partial_writes.rs"]
 mod partial_writes;
+#[path = "support/dirty_changes_applied.rs"]
+mod dirty_changes_applied_contract;
+#[path = "emit_and_run/dirty_changes_applied.rs"]
+mod dirty_changes_applied;
 #[path = "emit_and_run/will_save_change_to_attribute.rs"]
 mod will_save_change_to_attribute;
 #[path = "emit_and_run/pundit_source.rs"]
 mod pundit_source;
 #[path = "emit_and_run/constantize_by_name.rs"]
 mod constantize_by_name;
+#[path = "support/dirty_reload.rs"]
+mod dirty_reload_contract;
+#[path = "emit_and_run/dirty_reload.rs"]
+mod dirty_reload;
 #[path = "emit_and_run/ancestry_source.rs"]
 mod ancestry_source;
 #[path = "emit_and_run/acts_as_follower_source.rs"]
@@ -660,6 +670,10 @@ mod sti_global_id;
 mod sqlite3_batch_transaction_contract;
 #[path = "emit_and_run/sqlite3_batch_transaction.rs"]
 mod sqlite3_batch_transaction;
+#[path = "support/update_all_sql_literal.rs"]
+mod update_all_sql_literal_contract;
+#[path = "emit_and_run/update_all_sql_literal.rs"]
+mod update_all_sql_literal;
 #[path = "emit_and_run/global_id_app.rs"]
 mod global_id_app;
 #[path = "support/bind_record_id_app.rs"]
@@ -21435,6 +21449,8 @@ mod value_seq_order;
 mod typescript_error_class;
 #[path = "emit_and_run/class_macros.rs"]
 mod class_macros;
+#[path = "emit_and_run/class_macro_locals.rs"]
+mod class_macro_locals;
 #[path = "emit_and_run/accessor_override.rs"]
 mod accessor_override;
 #[path = "emit_and_run/reset_counters.rs"]
@@ -23786,10 +23802,16 @@ mod setter_assignment_value;
 mod required_ignored_lib_file_contract;
 #[path = "emit_and_run/required_ignored_lib_file.rs"]
 mod required_ignored_lib_file;
+#[path = "emit_and_run/redirect_to_param_record.rs"]
+mod redirect_to_param_record;
+#[path = "emit_and_run/to_param_macro.rs"]
+mod to_param_macro;
 #[path = "support/const_class_eval_defs.rs"]
 mod const_class_eval_defs_contract;
 #[path = "emit_and_run/const_class_eval_defs.rs"]
 mod const_class_eval_defs;
+#[path = "emit_and_run/spaceship_as_integer.rs"]
+mod spaceship_as_integer;
 #[path = "emit_and_run/previously_was_unchanged_column.rs"]
 mod previously_was_unchanged_column;
 #[path = "support/route_param_suffix_app.rs"]
@@ -23836,3 +23858,5 @@ mod as_json_keyword_call;
 mod filter_ivar_type_app;
 #[path = "emit_and_run/filter_ivar_type.rs"]
 mod filter_ivar_type;
+#[path = "emit_and_run/ractor_shareable.rs"]
+mod ractor_shareable;

@@ -358,6 +358,10 @@ mod action_text_sanitize;
 mod sqlite3_batch_transaction_contract;
 #[path = "spinel_toolchain/sqlite3_batch_transaction.rs"]
 mod sqlite3_batch_transaction;
+#[path = "support/update_all_sql_literal.rs"]
+mod update_all_sql_literal_contract;
+#[path = "spinel_toolchain/update_all_sql_literal.rs"]
+mod update_all_sql_literal;
 #[path = "support/campfire_caches.rs"]
 mod campfire_caches_contract;
 #[path = "spinel_toolchain/campfire_caches.rs"]
@@ -1106,10 +1110,18 @@ mod dirty_will_change;
 mod keyword_splat_beside_keywords_contract;
 #[path = "spinel_toolchain/keyword_splat_beside_keywords.rs"]
 mod keyword_splat_beside_keywords;
+#[path = "support/dirty_changes_applied.rs"]
+mod dirty_changes_applied_contract;
+#[path = "spinel_toolchain/dirty_changes_applied.rs"]
+mod dirty_changes_applied;
 #[path = "support/forwarding_spinel_native.rs"]
 mod forwarding_spinel_native;
 #[path = "spinel_toolchain/forwarding_spinel_native.rs"]
 mod forwarding_spinel_native_tests;
+#[path = "support/dirty_reload.rs"]
+mod dirty_reload_contract;
+#[path = "spinel_toolchain/dirty_reload.rs"]
+mod dirty_reload;
 #[path = "spinel_toolchain/view_url_request_host.rs"]
 mod view_url_request_host;
 #[path = "support/form_field_empty_value_app.rs"]

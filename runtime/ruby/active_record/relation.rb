@@ -3251,15 +3251,28 @@ module ActiveRecord
     end
 
     # `update_all(...)` — bulk UPDATE scoped by the accumulated WHEREs.
-    # Hash form (`update_all(user_id: 3)`) escapes values; String form
-    # (`update_all("hits = hits + 1")`) is trusted verbatim, same as
-    # Rails. Returns the affected-row count.
+    # Hash form (`update_all(user_id: 3)`) escapes values, except an Arel
+    # node, which is SQL as Rails' `_substitute_values` keeps it (an
+    # `Arel.sql` fragment in parentheses, as its Grouping writes it, and a
+    # column with its table and name each quoted, as the target is);
+    # String form (`update_all("hits = hits + 1")`) is trusted verbatim,
+    # same as Rails. Returns the affected-row count.
     def update_all(updates)
       return 0 if @null
       set_sql = if updates.is_a?(Hash)
         parts = []
         updates.each do |key, val|
-          parts.push("#{key} = #{@model._written_sql(key, val)}")
+          written = if val.is_a?(Arel::Nodes::SqlLiteral)
+            "(#{val})"
+          elsif val.is_a?(Arel::Attribute)
+            column = val.to_s.split(".", 2)
+            "#{ActiveRecord.adapter.quote_column_name(column[0])}.#{ActiveRecord.adapter.quote_column_name(column[1])}"
+          elsif val.is_a?(Arel::Nodes::Node)
+            val.to_s
+          else
+            @model._written_sql(key, val)
+          end
+          parts.push("#{key} = #{written}")
         end
         parts.join(", ")
       else

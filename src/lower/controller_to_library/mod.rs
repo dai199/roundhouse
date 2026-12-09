@@ -278,7 +278,7 @@ pub struct LowerControllerOptions<'a> {
     /// Whether to synthesize the full format-dispatch breadth.
     pub format_breadth: FormatBreadth,
     /// Per route helper, which positional segments are id-shaped —
-    /// `crate::lower::routes::helper_id_segments`. Empty (the default)
+    /// `crate::lower::routes::ruby_family_helper_id_segments`. Empty (the default)
     /// means the record→`.id` projection stays purely shape-directed,
     /// which is what it was before the table existed.
     pub route_id_segments: Option<&'a crate::det::HashMap<String, Vec<bool>>>,
@@ -888,27 +888,30 @@ fn collect_attr_accessor_methods(controller: &Controller) -> Vec<MethodDef> {
 /// The `alias_method :new, :old` pairs in a controller's class body, in
 /// declaration order, as `(new, old)`.
 fn alias_method_pairs(controller: &Controller) -> Vec<(Symbol, Symbol)> {
+    alias_methods(controller).map(|(new_name, old_name, _)| (new_name, old_name)).collect()
+}
+
+/// [`alias_method_pairs`] with the span of each statement (`alias_method`,
+/// or the `alias` keyword, which ingest records as one).
+pub(crate) fn alias_methods(controller: &Controller) -> impl Iterator<Item = (Symbol, Symbol, crate::span::Span)> + '_ {
     use crate::expr::Literal;
     let sym = |e: &Expr| match &*e.node {
         ExprNode::Lit { value: Literal::Sym { value } } => Some(value.clone()),
+        ExprNode::Lit { value: Literal::Str { value } } => Some(Symbol::from(value.as_str())),
         _ => None,
     };
-    controller
-        .body
-        .iter()
-        .filter_map(|item| {
-            let ControllerBodyItem::Unknown { expr, .. } = item else { return None };
-            let ExprNode::Send { recv: None, method, args, .. } = &*expr.node else {
-                return None;
-            };
-            if method.as_str() != "alias_method" {
-                return None;
-            }
-            let new_name = sym(args.first()?)?;
-            let old_name = sym(args.get(1)?)?;
-            Some((new_name, old_name))
-        })
-        .collect()
+    controller.body.iter().filter_map(move |item| {
+        let ControllerBodyItem::Unknown { expr, .. } = item else { return None };
+        let ExprNode::Send { recv: None, method, args, .. } = &*expr.node else {
+            return None;
+        };
+        if method.as_str() != "alias_method" {
+            return None;
+        }
+        let new_name = sym(args.first()?)?;
+        let old_name = sym(args.get(1)?)?;
+        Some((new_name, old_name, expr.span))
+    })
 }
 
 fn apply_alias_methods(controller: &Controller, methods: &mut Vec<MethodDef>) {
@@ -3903,9 +3906,9 @@ fn lower_action_body(
     };
 
     // `location: @ivar` in render/head →
-    // `RouteHelpers.<x>_path(@x.id)`, matching the documented Rails
+    // `RouteHelpers.<x>_path(@x.id)` (`@x` whole for a model with its own `to_param`), matching the documented Rails
     // polymorphic location form without runtime class dispatch.
-    let with_response_location = rewrite_response_location_kwarg(&with_render);
+    let with_response_location = rewrite_response_location_kwarg(&with_render, route_id_segments);
     let with_response_location = inertia::encode_inertia_values(&with_response_location);
     let with_nested_params = self::params::rewrite_nested_lookups(
         &with_response_location, params_privs, params_specs,
