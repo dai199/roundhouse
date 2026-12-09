@@ -147,15 +147,11 @@ fn requires_relation_receiver(method: &str) -> bool {
         || is_dynamic_finder(method)
 }
 
-/// A calculation over a column (`count(:col)`, `maximum(:id)`, `sum(:votes)`): the hydrated rows answer none of them as
-/// Rails does (`Array#count(obj)` counts equal elements, `Array#sum` adds the records), so the relation stays.
+/// A calculation over a column (`count(:col)`, `maximum(:id)`, `sum(:votes)`, the column a literal or not): the hydrated
+/// rows answer none of them as Rails does (`Array#count(obj)` counts equal elements, `Array#sum` adds the records), so
+/// the relation stays.
 fn is_column_calculation(method: &str, args: &[Expr]) -> bool {
-    let column = matches!(args, [a] if matches!(&*a.node, ExprNode::Lit { value: crate::expr::Literal::Sym { .. } | crate::expr::Literal::Str { .. } }));
-    match method {
-        "maximum" | "minimum" => args.len() == 1,
-        "count" | "count_of" | "sum" => column,
-        _ => false,
-    }
+    matches!(method, "maximum" | "minimum" | "count" | "count_of" | "sum") && args.len() == 1
 }
 
 /// `find(id)` / `find(ids)`, the primary-key finder, is a finder in the
@@ -616,6 +612,7 @@ fn collect_relation_refined_names(
         if let ExprNode::Ivar { name } | ExprNode::Var { name, .. } = r.node.as_ref() {
             if requires_relation_receiver(method.as_str())
                 || (block.is_none() && is_id_finder(method.as_str(), args))
+                || (block.is_none() && is_column_calculation(method.as_str(), args))
             {
                 out.always.insert(name.clone());
             } else if scopes.contains(method) {

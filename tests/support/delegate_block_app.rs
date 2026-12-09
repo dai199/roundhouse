@@ -14,6 +14,10 @@ pub fn app() -> emit_and_run::Overlay {
             "class Bag\n  include Enumerable\n\n  delegate :any?, :count, to: :@items\n\n  def initialize(items)\n    @items = items\n  end\n\n  def each\n    @items.each { |i| yield i * 10 }\n  end\nend\n",
         )
         .write(
+            "app/models/tally.rb",
+            "class Tally\n  include Enumerable\n\n  delegate :count, to: :@items\n\n  def initialize(items)\n    @items = items\n  end\n\n  def each\n    @items.each { |i| yield i }\n  end\n\n  def twos\n    count(2)\n  end\nend\n",
+        )
+        .write(
             TEST,
             r#"require "test_helper"
 
@@ -24,6 +28,7 @@ class BagTest < ActiveSupport::TestCase
     assert_equal true, bag.any? { |i| i > 2 }
     assert_equal 2, bag.count { |i| i > 1 }
     assert_equal 3, bag.count
+    assert_equal 2, Tally.new([2, 2, 3]).twos
   end
 end
 "#,

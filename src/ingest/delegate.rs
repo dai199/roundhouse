@@ -452,7 +452,11 @@ pub(super) fn expand_delegates(
     nil_errors: bool,
 ) -> Vec<MethodDef> {
     let mut called_with_args = names_called_with_arguments(methods, additional_method_bodies);
+    // Not over the class's own calls: one with arguments (`count(2)`) keeps the forwarder its arity gives.
     for name in implicit_block {
+        if called_with_args.get(*name).is_some_and(|calls| calls.positional_arities.iter().any(|n| *n > 0)) {
+            continue;
+        }
         let calls = called_with_args.entry(name.to_string()).or_default();
         calls.positional_arities.insert(0);
         calls.has_block = true;

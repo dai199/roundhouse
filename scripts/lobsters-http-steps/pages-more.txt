@@ -1,4 +1,5 @@
-# pages the other step files do not visit (logged in as the test user, an admin and moderator)
+# pages the other step files do not visit, as the fake_data test user (an admin and a moderator)
+#! login test@example.com
 # The domain, message, category, hat and tag names below are one fake_data DB's; another needs its own.
 # Not /hats/1/edit: Rails answers it 500 on that DB, and the Spinel build crashes on it, which ends the replay.
 GET /page/2

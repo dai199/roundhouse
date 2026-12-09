@@ -17,7 +17,7 @@ pub fn app() -> emit_and_run::Overlay {
         .edit(
             "app/models/comment.rb",
             "  belongs_to :article\n",
-            "  belongs_to :article\n\n  def self.named_twos\n    where(body: \"two\").count(:commenter)\n  end\n\n  def self.last_two_id\n    where(body: \"two\").maximum(:id)\n  end\n",
+            "  belongs_to :article\n\n  def self.named_twos\n    where(body: \"two\").count(:commenter)\n  end\n\n  def self.last_two_id\n    where(body: \"two\").maximum(:id)\n  end\n\n  def self.named_by(column)\n    where(body: \"two\").count(column)\n  end\n\n  def self.named_held\n    q = where(body: \"two\")\n    q.count(:commenter)\n  end\n",
         )
         .write(
             TEST,
@@ -43,6 +43,8 @@ class CountColumnTest < ActiveSupport::TestCase
     assert_equal 3, Comment.distinct.count(:commenter)
     assert_equal 4, Comment.named_twos + 1
     assert_equal Comment.order(:id).last.id, Comment.last_two_id
+    assert_equal 3, Comment.named_by(:commenter)
+    assert_equal 3, Comment.named_held
   end
 end
 "#,
