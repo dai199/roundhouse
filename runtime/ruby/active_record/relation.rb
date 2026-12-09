@@ -2801,6 +2801,20 @@ module ActiveRecord
       rows.length == 0 ? 0 : rows[0]["n"].to_i
     end
 
+    # `count(:col)` / `count("distinct user_id")`: Rails' COUNT over that column, which skips NULLs. Not `count`'s optional
+    # argument: a call is resolved by its arity on Spinel. A word is a column of this table; anything else is SQL, as
+    # Rails' `aggregate_column` reads a name no attribute has.
+    def count_of(column)
+      raise NotImplementedError, "count(#{column.inspect}) on a grouped relation" unless @groups.empty?
+      return 0 if @null
+      name = column.to_s
+      raw = name.match?(/[^A-Za-z0-9_]/)
+      term = raw ? name : aggregate_column(name)
+      dist = @distinct && !raw ? "DISTINCT " : ""
+      rows = ActiveRecord.adapter.select_rows(append_join_where("#{cte_prefix}SELECT COUNT(#{dist}#{term}) AS n FROM #{from_source}"))
+      rows.length == 0 ? 0 : rows[0]["n"].to_i
+    end
+
     # `sum(:col)` / `sum("<sql expr>")` — SQL SUM over the relation.
     # Returns Float: both corpus consumers are float arithmetic
     # (lobsters' hotness math); an Integer-column caller would want

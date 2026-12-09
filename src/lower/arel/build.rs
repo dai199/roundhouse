@@ -173,7 +173,8 @@ pub fn try_build_arel_with_assocs(
 
     let op = match method.as_str() {
         "all" => Some(ArelOp::Select(build_all(&table_ref))),
-        "count" => Some(ArelOp::Select(build_count(&table_ref))),
+        // Not with a column: Rails counts that column's non-NULL values, which the runtime's `count_of` does.
+        "count" if args.is_empty() => Some(ArelOp::Select(build_count(&table_ref))),
         "where" => build_where_kwargs(args, table, &table_ref).map(ArelOp::Select),
         "find_by" => build_find_by_kwargs(args, table, &table_ref).map(ArelOp::Select),
         "exists?" => build_exists_kwargs(args, table, &table_ref).map(ArelOp::Select),
