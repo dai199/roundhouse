@@ -3607,13 +3607,16 @@ impl Analyzer {
             // below. Borrowed from `action_bodies` so we do not clone
             // every ancestor filter-target tree per controller per round.
             let mut chained_bodies: HashMap<Symbol, &Expr> = HashMap::default();
-            for (_, ancestor) in ancestors.iter().rev() {
+            let mut chained_owners: HashMap<Symbol, &ClassId> = HashMap::default();
+            for (aid, ancestor) in ancestors.iter().rev() {
                 for (name, body) in &ancestor.action_bodies {
                     chained_bodies.insert(name.clone(), body);
+                    chained_owners.insert(name.clone(), aid);
                 }
             }
             for (name, body) in &meta.action_bodies {
                 chained_bodies.insert(name.clone(), body);
+                chained_owners.insert(name.clone(), &ctrl_name);
             }
 
             // `self.class` in an inherited / mixed-in method is the
@@ -3637,6 +3640,13 @@ impl Analyzer {
                     extract_ivar_assignments_in(body, &mut ivars, &env);
                     ivars.retain(|_, v| !v.is_open());
                     if ivars.is_empty() {
+                        // A round that retypes the RHS open re-harvests nothing; skipping would leave the ancestor's `@leafable` where this class reads `@section`.
+                        if let (Some(owner), Some(prev)) =
+                            (chained_owners.get(name), chained_bindings.get_mut(name))
+                        {
+                            let from = ivar_set::IvarNameEnv { self_class: Some(*owner), ..env };
+                            ivar_set::carry_reflected_sets(body, &from, &env, prev);
+                        }
                         continue;
                     }
                     // An override calling `super` keeps the overridden
