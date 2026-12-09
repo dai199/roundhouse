@@ -386,7 +386,7 @@ module ActionDispatch
         return nil unless format_ok
       end
       params = {}
-      params["format"] = format unless format.empty? || format_suffix_taken(pattern_parts, format)
+      params["format"] = format unless format.empty? || format_suffix_taken(pattern_parts, path_parts, format)
       i = 0
       while i < pattern_parts.length
         pp = pattern_parts[i]
@@ -413,7 +413,7 @@ module ActionDispatch
             name = name[0, name.length - ext.length - 1].to_s
             if seg.end_with?("." + ext) && seg.length > ext.length + 1
               seg = seg[0, seg.length - ext.length - 1].to_s
-            elsif format != ext
+            elsif format != ext || i != pattern_parts.length - 1
               return nil
             end
           end
@@ -764,15 +764,13 @@ module ActionDispatch
       +""
     end
 
-    # Does a `:name.ext` segment take the peeled extension as its own literal, so it is no `format`?
-    def self.format_suffix_taken(pattern_parts, format)
-      i = 0
-      while i < pattern_parts.length
-        part = pattern_parts[i].to_s
-        return true if part.start_with?(":") && param_suffix(part) == format
-        i += 1
-      end
-      false
+    # Does the last segment's `:name.ext` take the peeled extension as its literal, so it is no `format`? Not when the
+    # path still ends in the literal itself (`/pics/bea.png.png`): the extension is then the format.
+    def self.format_suffix_taken(pattern_parts, path_parts, format)
+      return false if pattern_parts.length == 0 || path_parts.length == 0
+      part = pattern_parts[pattern_parts.length - 1].to_s
+      return false unless part.start_with?(":") && param_suffix(part) == format
+      !path_parts[path_parts.length - 1].to_s.end_with?("." + format)
     end
 
     def self.param_prefix_length(segment)
