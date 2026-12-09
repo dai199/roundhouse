@@ -250,6 +250,8 @@ pub(super) fn ingest_model_with_enum_constants(
         for splice in &hook_files {
             hook_parses.push(super::load_hooks::parse_hook_file(&splice.file, &splice.text));
         }
+        // The body's own statements, which a `Struct.new(*KEYS)` among them reads.
+        let enclosing = class.body().map(flatten_statements).unwrap_or_default();
         let mut walk: Vec<WalkStmt<'_>> = Vec::with_capacity(stmts.len());
         for (at, statement) in stmts.into_iter().enumerate() {
             // A settled load-only conditional: the include its branch is, or nothing.
@@ -591,7 +593,7 @@ pub(super) fn ingest_model_with_enum_constants(
             // `X = Data.define(:a) do … end` and its `Struct.new` twin
             // declare a class, which the same library pass registers. A
             // `JSON` one shadows bare `JSON`, as a nested `class JSON` does.
-            if !spliced && super::library_class::model_value_class(stmt, &owner, file) {
+            if !spliced && super::library_class::model_value_class(stmt, &enclosing, &owner, file) {
                 let name = stmt.as_constant_write_node().map(|w| Symbol::from(constant_id_str(&w.name())));
                 body_json_shadow |=
                     name.is_some_and(|name| crate::lower::serialize::const_path_shadows_bare_json(&[name], owner.0.as_str()));

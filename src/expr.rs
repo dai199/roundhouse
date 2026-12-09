@@ -337,6 +337,11 @@ pub enum IrHint {
     StringBuilderResult,
     /// On a string `Lit` ingested from `+"literal"` (an unfrozen copy).
     MutableStringLiteral,
+    /// On a `Lambda` ingested from a lambda passed as a block (`&->(row) { … }`,
+    /// `&lambda { |row| … }`). A lambda keeps its arity: unlike a block, it does
+    /// not splat one yielded Array across its parameters, so the analyzer
+    /// binds them positionally. Emitters ignore it.
+    StrictLambdaBlock,
 }
 
 /// The core typed λ-calculus. Ruby's ~80 AST node kinds collapse into ~15 here;

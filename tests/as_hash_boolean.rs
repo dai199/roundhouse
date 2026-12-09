@@ -34,9 +34,8 @@ fn key_conversions_ground_by_the_receiver_keys() {
 }
 
 #[test]
-fn a_deep_conversion_over_nested_hashes_is_left_alone() {
-    let out = emit("{ a: { b: 1 } }.deep_symbolize_keys");
-    assert!(out.ends_with(".deep_symbolize_keys"), "{out}");
+fn a_deep_conversion_over_nested_hashes_walks_them_in_the_runtime() {
+    assert_eq!(emit("{ a: { b: 1 } }.deep_symbolize_keys"), "ActiveSupport.deep_symbolize_keys({ a: { b: 1 } })");
 }
 
 #[test]
