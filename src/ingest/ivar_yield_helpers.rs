@@ -125,7 +125,7 @@ fn assigns(e: &Expr, local: &Symbol) -> bool {
 
 fn leaves_early(e: &Expr) -> bool {
     match &*e.node {
-        ExprNode::Next { .. } | ExprNode::Break { .. } | ExprNode::Return { .. } => true,
+        ExprNode::Next { .. } | ExprNode::Break { .. } | ExprNode::Return { .. } | ExprNode::Redo => true,
         ExprNode::Lambda { .. } => false,
         _ => {
             let mut found = false;

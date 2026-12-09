@@ -47,3 +47,9 @@ fn an_argument_the_block_reassigns_is_not_spliced() {
     let out = emitted_view("<% name = \"Cy\" %><% as_viewer name do %><% name = \"Di\" %><p><%= @viewer %></p><% end %>\n");
     assert!(!out.contains("viewer = name"), "{out}");
 }
+
+#[test]
+fn a_block_that_redoes_is_not_spliced() {
+    let out = emitted_view("<% as_viewer \"Bob\" do %><% redo if false %><p>x</p><% end %>\n");
+    assert!(!out.contains("viewer = \"Bob\""), "{out}");
+}

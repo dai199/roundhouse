@@ -3160,7 +3160,6 @@ fn collect_rescue_handlers(
     format_breadth: FormatBreadth,
 ) -> Vec<RescueHandler> {
     let mut out: Vec<RescueHandler> = Vec::new();
-    let mut declared: Vec<(Vec<Expr>, Expr, Option<(Expr, bool)>)> = Vec::new();
     // ancestor_chain is already ordered from the furthest ancestor.
     // Inherited declarations precede subclass declarations; last wins.
     let mut chain = ancestor_chain(controller, all_controllers);
@@ -3277,51 +3276,12 @@ fn collect_rescue_handlers(
             // reached spinel as a bare `respond_to` in every controller
             // (upstream lobsters: 41 refusals from three handlers).
             let body = unwrap_respond_to_with_format_dispatch(&body, format_breadth);
-            let plain_body = body.clone();
-            let guard = guard.map(|(i, holds)| (&guards[i], holds));
-            let body = match guard {
-                None => body,
-                Some((cond, holds)) => {
-                    let reraise = Expr::new(
-                        span,
-                        ExprNode::Send {
-                            recv: None,
-                            method: Symbol::from("raise"),
-                            args: vec![Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: exc.clone() })],
-                            block: None,
-                            parenthesized: false,
-                        },
-                    );
-                    // Not a bare re-raise: a `rescue` clause does not fall through, so an earlier declared handler must answer here.
-                    // Not from `out`'s bodies: each carries its own fallback, and nesting those grows with every declaration.
-                    let fallback = declared.iter().fold(reraise, |rest, (classes, handler, guard): &(Vec<Expr>, Expr, Option<(Expr, bool)>)| {
-                        let caught = classes.iter().map(|c| Expr::new(span, ExprNode::Send {
-                            recv: Some(Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: exc.clone() })),
-                            method: Symbol::from("is_a?"),
-                            args: vec![c.clone()],
-                            block: None,
-                            parenthesized: true,
-                        })).reduce(|l, r| Expr::new(span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: crate::expr::BoolOpSurface::Symbol, left: l, right: r }));
-                        let active = guard.as_ref().map(|(c, holds)| if *holds {
-                            c.clone()
-                        } else {
-                            Expr::new(span, ExprNode::Send { recv: Some(c.clone()), method: Symbol::from("!"), args: vec![], block: None, parenthesized: false })
-                        });
-                        let cond = match (caught, active) {
-                            (Some(caught), Some(active)) => Some(Expr::new(span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::And, surface: crate::expr::BoolOpSurface::Symbol, left: caught, right: active })),
-                            (caught, _) => caught,
-                        };
-                        match cond {
-                            Some(cond) => Expr::new(span, ExprNode::If { cond, then_branch: handler.clone(), else_branch: rest }),
-                            None => rest,
-                        }
-                    });
-                    let (then_branch, else_branch) = if holds { (body.clone(), fallback) } else { (fallback, body.clone()) };
-                    Expr::new(span, ExprNode::If { cond: cond.clone(), then_branch, else_branch })
-                }
-            };
-            declared.push((class_args.to_vec(), plain_body, guard.map(|(c, h)| (c.clone(), h))));
-            out.push(RescueHandler { classes: class_args.to_vec(), body });
+            let active = guard.map(|(i, holds)| (&guards[i], holds)).map(|(cond, holds)| if holds {
+                cond.clone()
+            } else {
+                Expr::new(span, ExprNode::Send { recv: Some(cond.clone()), method: Symbol::from("!"), args: vec![], block: None, parenthesized: false })
+            });
+            out.push(RescueHandler { classes: class_args.to_vec(), body, active });
         }
     }
     out
@@ -3343,7 +3303,7 @@ fn rails_env_guard(cond: &Expr) -> Option<Expr> {
     if !on_env || !args.is_empty() || name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
         return None;
     }
-    if matches!(name, "development" | "production" | "test" | "staging") {
+    if matches!(name, "development" | "production" | "test" | "staging" | "local") {
         return Some(cond.clone());
     }
     let span = inner.span;
