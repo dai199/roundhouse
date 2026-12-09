@@ -461,6 +461,39 @@ def contract_14_capture(s)
   nil
 end
 
+def contract_15_query_cache_in_flight(s)
+  # ── Query cache: a read in flight ──
+  # `ActiveRecord::Base.uncached` ends the cache for its block and starts
+  # it again after. A read the cache answers, already being stepped,
+  # keeps its rows across both (#2441).
+  sql = "SELECT id FROM " + s + "widgets ORDER BY id"
+  total = contract_count(s, "widgets", "1 = 1")
+  Db.query_cache_begin
+  h = Db.prepare(sql)
+  while Db.step?(h)
+  end
+  Db.finalize(h)
+  h = Db.prepare(sql)
+  check("a cached read's first row", Db.step?(h))
+  check_int("a cached read's first id", 1, Db.column_int(h, 0))
+  Db.query_cache_end
+  check("the read steps on after query_cache_end", Db.step?(h))
+  check_int("its next id after query_cache_end", 2, Db.column_int(h, 0))
+  Db.query_cache_begin
+  n = 2
+  while Db.step?(h)
+    n += 1
+  end
+  check_int("the read finishes after query_cache_begin", total, n)
+  Db.finalize(h)
+  h = Db.prepare(sql)
+  check("a read after query_cache_begin again", Db.step?(h))
+  check_int("its first id", 1, Db.column_int(h, 0))
+  Db.finalize(h)
+  Db.query_cache_end
+  nil
+end
+
 def run_contract_cases(s)
   contract_01_tables(s)
   contract_02_inline_writes(s)
@@ -476,5 +509,6 @@ def run_contract_cases(s)
   contract_12_ar_flat(s)
   contract_13_ar_nested(s)
   contract_14_capture(s)
+  contract_15_query_cache_in_flight(s)
   nil
 end

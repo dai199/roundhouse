@@ -253,8 +253,13 @@ pub struct ViewLowerCtx<'a> {
     nilable_scalar_reads: std::rc::Rc<crate::det::HashSet<String>>,
     html_safe_methods: std::rc::Rc<HtmlSafeMarks>,
     model_singulars: std::rc::Rc<crate::det::HashSet<String>>,
+    model_lineage: std::rc::Rc<crate::det::HashMap<String, Vec<String>>>,
     slug_models: std::rc::Rc<crate::det::HashSet<String>>,
+    sti_route_stems: std::rc::Rc<crate::det::HashMap<String, Vec<String>>>,
     bool_readers: std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
+    int_readers: std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
+    scalar_columns: std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
+    kept_empty_columns: std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
     time_columns: std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
     store_readers:
         std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
@@ -283,6 +288,9 @@ pub struct ViewLowerCtx<'a> {
     /// Helper methods that are a thin wrapper around a BUILDER-YIELDING
     /// form helper (see [`form_wrapper_helpers`]).
     form_wrappers: std::rc::Rc<crate::det::HashMap<String, FormWrapperHelper>>,
+    builder_overrides: std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
+    hidden_autocomplete: bool,
+    nested_attributes: std::rc::Rc<crate::det::HashMap<(String, String), bool>>,
     /// See the ViewCtx field of the same name. Off unless the emitter
     /// opts in with [`ViewLowerCtx::observe_form_with_entry`].
     form_with_entry: bool,
@@ -343,6 +351,8 @@ impl<'a> ViewLowerCtx<'a> {
                     .map(|m| app.model_param_key(m.name.0.as_str()))
                     .collect(),
             ),
+            model_lineage: std::rc::Rc::new(model_lineage(app)),
+            sti_route_stems: std::rc::Rc::new(crate::lower::tag_builder::sti_route_stems(app)),
             slug_models: std::rc::Rc::new(
                 app.models
                     .iter()
@@ -357,9 +367,12 @@ impl<'a> ViewLowerCtx<'a> {
                     .collect(),
             ),
             bool_readers: std::rc::Rc::new(bool_reader_names(app)),
+            int_readers: std::rc::Rc::new(int_reader_names(app)),
+            scalar_columns: std::rc::Rc::new(scalar_column_names(app)),
+            kept_empty_columns: std::rc::Rc::new(kept_empty_column_names(app)),
             time_columns: std::rc::Rc::new(time_column_names(app)),
             store_readers: std::rc::Rc::new(store_reader_names(app)),
-            partial_form_bindings: partial_form_bindings(&app.views),
+            partial_form_bindings: partial_form_bindings(&app.views, &app.library_classes),
             i18n: std::rc::Rc::new(crate::i18n::FormI18n::of(app)),
             route_helper_names: std::rc::Rc::new(
                 route_helpers.iter().map(|(n, _)| n.clone()).collect(),
@@ -375,10 +388,13 @@ impl<'a> ViewLowerCtx<'a> {
                     .collect(),
             ),
             route_helper_arity: std::rc::Rc::new(route_helpers.into_iter().collect()),
-            strict_locals: std::rc::Rc::new(strict_locals_by_key(&app.views)),
+            strict_locals: std::rc::Rc::new(strict_locals_by_key(&app.views, &app.library_classes)),
             yielding_partials: std::rc::Rc::new(yielding),
             collection_element_locals: std::rc::Rc::new(element_locals),
             form_wrappers: std::rc::Rc::new(form_wrapper_helpers(app)),
+            builder_overrides: std::rc::Rc::new(crate::lower::view::form_builder_overrides(app)),
+            hidden_autocomplete: app.hidden_field_autocomplete,
+            nested_attributes: std::rc::Rc::new(crate::lower::view::nested_attribute_associations(app)),
             form_with_entry: false,
         }
     }
@@ -624,7 +640,8 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
     let form_binding = (is_partial)
         .then(|| view_key.as_ref().and_then(|k| lx.partial_form_bindings.get(k)))
         .flatten();
-    if let Some(binding) = form_binding {
+    // A builder that overrides a stock field is the caller's object, which the partial takes.
+    if let Some(binding) = form_binding.filter(|b| b.builder.is_none()) {
         extra_params.retain(|k| k != &binding.form_local);
     }
     // An extra is a positional param, and a positional param cannot have
@@ -747,7 +764,7 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
     // callers bind provided keyword locals by name, omitted ones default.
     // Not the declared form local of a bound partial: its `f.*` calls inline at compile time, and a caller has no builder to pass.
     let strict_without_form = view.strict_locals.as_ref().map(|sl| {
-        sl.iter().filter(|p| form_binding.is_none_or(|b| p.name.as_str() != b.form_local)).cloned().collect::<Vec<Param>>()
+        sl.iter().filter(|p| form_binding.is_none_or(|b| b.builder.is_some() || p.name.as_str() != b.form_local)).cloned().collect::<Vec<Param>>()
     });
     if let Some(sl) = strict_without_form.as_ref().filter(|sl| is_partial && !sl.is_empty()) {
         use crate::ty::{FnTy, Param as TyParam, ParamKind, Ty};
@@ -874,6 +891,7 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
 
     let (ivar_models, nilable_ivar_models) = view_ivar_models(app, &view.name, &ivar_locals);
     let mut ctx = ViewCtx {
+        in_kept_block: false,
         locals,
         ivar_params,
         assigned_locals: Vec::new(),
@@ -891,8 +909,13 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
         nilable_scalar_reads: lx.nilable_scalar_reads.clone(),
         html_safe_methods: lx.html_safe_methods.clone(),
         model_singulars: lx.model_singulars.clone(),
+        model_lineage: lx.model_lineage.clone(),
         slug_models: lx.slug_models.clone(),
+        sti_route_stems: lx.sti_route_stems.clone(),
         bool_readers: lx.bool_readers.clone(),
+        int_readers: lx.int_readers.clone(),
+        scalar_columns: lx.scalar_columns.clone(),
+        kept_empty_columns: lx.kept_empty_columns.clone(),
         time_columns: lx.time_columns.clone(),
         store_readers: lx.store_readers.clone(),
         route_helper_names: lx.route_helper_names.clone(),
@@ -902,6 +925,9 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
         i18n: lx.i18n.clone(),
         route_helper_arity: lx.route_helper_arity.clone(),
         form_wrappers: lx.form_wrappers.clone(),
+        builder_overrides: lx.builder_overrides.clone(),
+        hidden_autocomplete: lx.hidden_autocomplete,
+        nested_attributes: lx.nested_attributes.clone(),
         form_with_entry: lx.form_with_entry,
         model_param_keys: lx.model_param_keys.clone(),
         stylesheets: app.stylesheets.clone(),
@@ -957,16 +983,25 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
             &record_var,
         );
         rewritten = fold_defined_form_local(&rewritten, &binding.form_local);
+        let overridden = binding.builder.as_ref().and_then(|b| ctx.builder_overrides.get(b)).cloned().unwrap_or_default();
+        let builder = (!overridden.is_empty()).then(|| binding.builder.as_ref().map(|b| {
+            Expr::new(Span::synthetic(), ExprNode::Const { path: b.split("::").map(Symbol::from).collect() })
+        })).flatten();
         ctx.form_records.push(FormBuilderBinding {
             form_param: binding.form_local.clone(),
-            model_name: binding.model_name.clone(),
+            model_name: binding.model_class.as_ref().and_then(|class| ctx.model_param_keys.get(class)).cloned()
+                .unwrap_or_else(|| binding.model_name.clone()),
             model_class: ctx.record_classes.get(&binding.record_local).cloned()
                 .or_else(|| ctx.i18n.model_class(&binding.model_name).map(str::to_owned)),
             record_var: record_var.clone(),
             form_method_var: form_method_var.clone(),
             id_prefix: binding.id_prefix.clone(),
             recordless: false,
+            overridden: overridden.clone(),
+            builder: builder.clone(),
+            child_counters: Default::default(),
         });
+
         let record_ref = Expr::new(
             Span::synthetic(),
             ExprNode::Var { id: VarId(0), name: record_var },
@@ -996,8 +1031,12 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
 
     let mut body_stmts: Vec<Expr> = Vec::new();
     body_stmts.push(assign_accumulator_string_new(&ctx.accumulator));
+    // The runtime's hidden inputs (the CSRF token, `_method`, `button_to`'s) follow the app, as the inline ones below do.
+    if ctx.hidden_autocomplete {
+        body_stmts.push(accumulator_append_call(view_helpers_call("keep_hidden_autocomplete", Vec::new()), &ctx));
+    }
     body_stmts.extend(prelude);
-    body_stmts.extend(walk_body(&rewritten, &ctx));
+    body_stmts.extend(walk_counting(&rewritten, &ctx));
     body_stmts.push(accumulator_result_ref(&ctx.accumulator));
 
     let mut body = seq(body_stmts);
@@ -1044,6 +1083,7 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
         parent_span: Default::default(),
         includes: Vec::new(),
         include_spans: Vec::new(),
+        include_statements: Vec::new(),
         methods: vec![method],
         nullable_columns: Vec::new(),
         origin: None,
@@ -1179,6 +1219,12 @@ pub fn insert_db_stub(
         Symbol::from("adapter_name"),
         fn_sig(vec![], Ty::Str),
     );
+    // A connection handle's pool slot, and the pair its statements run
+    // between (connection.rb).
+    db_info.class_methods.insert(Symbol::from("connection_slot"), fn_sig(vec![(Symbol::from("base"), Ty::Bool)], Ty::Int));
+    db_info.class_methods.insert(Symbol::from("enter_slot"), fn_sig(vec![(Symbol::from("slot"), Ty::Int), (Symbol::from("base"), Ty::Bool)], Ty::Nil));
+    db_info.class_methods.insert(Symbol::from("hold_slot"), fn_sig(vec![(Symbol::from("slot"), Ty::Int), (Symbol::from("base"), Ty::Bool)], Ty::Nil));
+    db_info.class_methods.insert(Symbol::from("leave_slot"), fn_sig(vec![], Ty::Nil));
     // A write that returns rows (`INSERT … RETURNING`): a statement
     // handle, read as `prepare`'s is.
     db_info.class_methods.insert(
@@ -1216,6 +1262,27 @@ pub fn insert_db_stub(
     );
     db_info.class_methods.insert(
         Symbol::from("prepare"),
+        fn_sig(vec![(Symbol::from("sql"), Ty::Str)], Ty::Int),
+    );
+    // A nullable text bind on a prepared statement (1-based), nil binding
+    // NULL: `RawConnection#exec_params` binds each `$n` param this way
+    // (#2168), as runtime/ruby/db.rbs declares it.
+    db_info.class_methods.insert(
+        Symbol::from("bind_text_opt"),
+        fn_sig(
+            vec![
+                (Symbol::from("stmt"), Ty::Int),
+                (Symbol::from("i"), Ty::Int),
+                (Symbol::from("value"), Ty::Union { variants: vec![Ty::Str, Ty::Nil].into() }),
+            ],
+            Ty::Nil,
+        ),
+    );
+    // `prepare` past the statement and query caches, for SQL the caller
+    // wrote (`RawConnection#exec_params`, #2168), as runtime/ruby/db.rbs
+    // declares it.
+    db_info.class_methods.insert(
+        Symbol::from("prepare_uncached"),
         fn_sig(vec![(Symbol::from("sql"), Ty::Str)], Ty::Int),
     );
     db_info.class_methods.insert(
@@ -1481,18 +1548,20 @@ pub fn insert_db_stub(
             Ty::Bool,
         ),
     );
-    digest_info.class_methods.insert(
-        Symbol::from("pbkdf2_sha256"),
-        fn_sig(
-            vec![
-                (Symbol::from("secret"), Ty::Str),
-                (Symbol::from("salt"), Ty::Str),
-                (Symbol::from("iters"), Ty::Int),
-                (Symbol::from("dklen"), Ty::Int),
-            ],
-            Ty::Str,
-        ),
-    );
+    for name in ["pbkdf2_sha256", "pbkdf2_sha1"] {
+        digest_info.class_methods.insert(
+            Symbol::from(name),
+            fn_sig(
+                vec![
+                    (Symbol::from("secret"), Ty::Str),
+                    (Symbol::from("salt"), Ty::Str),
+                    (Symbol::from("iters"), Ty::Int),
+                    (Symbol::from("dklen"), Ty::Int),
+                ],
+                Ty::Str,
+            ),
+        );
+    }
     // AES-256-GCM, the encrypted cookie jar's cipher: encrypt answers the
     // ciphertext followed by the tag, decrypt the plaintext or "".
     let bytes = |n: &str| (Symbol::from(n), Ty::Str);
@@ -1614,6 +1683,7 @@ pub(crate) fn insert_framework_stubs(
     let any_hash = Ty::Hash { key: std::sync::Arc::new(Ty::Sym), value: std::sync::Arc::new(Ty::Untyped) };
     let html_helpers = [
         "turbo_stream_from",
+        "pagy_url_for",
         "link_to",
         "button_to",
         "html_escape",
@@ -1719,6 +1789,10 @@ pub(crate) fn insert_framework_stubs(
         fn_sig(vec![], Ty::Str),
     );
     vh.class_methods.insert(
+        Symbol::from("csrf_token_hidden_input_for"),
+        fn_sig(vec![(Symbol::from("action"), Ty::Str), (Symbol::from("method"), Ty::Str)], Ty::Str),
+    );
+    vh.class_methods.insert(
         Symbol::from("method_override_input"),
         fn_sig(vec![(Symbol::from("method"), Ty::Sym)], Ty::Str),
     );
@@ -1730,6 +1804,14 @@ pub(crate) fn insert_framework_stubs(
     // directly without per-column casts.
     vh.class_methods.insert(
         Symbol::from("optional_value_attr"),
+        fn_sig(
+            vec![(Symbol::from("value"), Ty::Untyped)],
+            Ty::Str,
+        ),
+    );
+    // `value_attr(value: untyped) -> String`: `optional_value_attr` that keeps a `""`.
+    vh.class_methods.insert(
+        Symbol::from("value_attr"),
         fn_sig(
             vec![(Symbol::from("value"), Ty::Untyped)],
             Ty::Str,
@@ -2384,15 +2466,55 @@ pub(crate) struct PartialFormBinding {
     pub(crate) form_local: String,
     pub(crate) record_local: String,
     pub(crate) model_name: String,
+    /// The defining form's typed model, whose param_key names the fields
+    /// over the record local's name (`bot: @bot` holding a User is
+    /// `user[name]` in Rails).
+    pub(crate) model_class: Option<String>,
     /// The defining `form_with`'s `namespace:` — a partial's fields
     /// belong to that form, so they carry its id prefix too.
     pub(crate) id_prefix: String,
+    /// The defining form's `builder:` class, which the partial builds again when it overrides a stock field.
+    pub(crate) builder: Option<String>,
+    /// The defining form's options with a literal value, which Rails hands the builder (`layout: :horizontal`).
+    pub(crate) builder_options: Vec<(Symbol, Literal)>,
 }
 
 pub(crate) fn partial_form_bindings(
     views: &[View],
+    library_classes: &[crate::dialect::LibraryClass],
 ) -> crate::det::HashMap<ViewKey, PartialFormBinding> {
+    partial_form_bindings_and_conflicts(views, library_classes).0
+}
+
+/// Not left silent: an unbound partial's builder calls and its callers' `f: f` name a local nothing defines.
+pub(crate) fn conflicting_partial_form_bindings(app: &crate::App) -> Vec<crate::diagnostic::Diagnostic> {
+    let (_, poisoned) = partial_form_bindings_and_conflicts(&app.views, &app.library_classes);
+    let stems = PartialStems::of(&app.views);
+    let mut out = Vec::new();
+    for view in &app.views {
+        let Some(key) = view_key_of(view, &stems) else { continue };
+        if !poisoned.contains(&key) {
+            continue;
+        }
+        let mut diagnostic = crate::lower::residue_diagnostic(
+            "view_to_library",
+            "partial-form-binding",
+            view.body.span,
+            "every render handing the partial a form builder must name the same record and form",
+            format!("partial `{}` is handed form builders that bind it differently; its builder calls cannot be lowered", view.name.as_str()),
+        );
+        diagnostic.severity = crate::diagnostic::Severity::Error;
+        out.push(diagnostic);
+    }
+    out
+}
+
+fn partial_form_bindings_and_conflicts(
+    views: &[View],
+    library_classes: &[crate::dialect::LibraryClass],
+) -> (crate::det::HashMap<ViewKey, PartialFormBinding>, crate::det::HashSet<ViewKey>) {
     use crate::det::{HashMap, HashSet};
+    let overrides = crate::lower::view::form_builder_overrides_in(library_classes);
 
     // A "simple reference" — the shapes a form's record expr and a
     // locals value can share (`@story`, a bare local).
@@ -2425,6 +2547,7 @@ pub(crate) fn partial_form_bindings(
         form_param: &str,
         record_refs: &HashSet<String>,
         id_prefix: &str,
+        form: &FormScope,
         stems: &PartialStems,
         out: &mut Vec<(ViewKey, PartialFormBinding)>,
     ) {
@@ -2512,15 +2635,22 @@ pub(crate) fn partial_form_bindings(
                     if let (Some(p), Some(form_local), Some(record_local)) =
                         (partial, form_local, record_local)
                     {
-                        if let Some(key) = partial_name_to_key_from(&p, own_dir, stems) {
-                            let model_name = record_local.clone();
+                        // `ingest::form_partial_record`'s local is no model's name: the form's record names it.
+                        let model_name = if record_local.starts_with("__") { form.model_name.clone() } else { Some(record_local.clone()) };
+                        if let Some(key) = partial_name_to_key_from(&p, own_dir, stems)
+                            && let Some(model_name) = model_name
+                        {
                             out.push((
                                 key,
                                 PartialFormBinding {
                                     form_local,
                                     record_local,
                                     model_name,
+                                    model_class: form.model_class.clone(),
                                     id_prefix: id_prefix.to_string(),
+                                    builder: form.builder.clone(),
+                                    // Not a stock builder's options: only an overriding builder is rebuilt from them, and they would split equal bindings.
+                                    builder_options: if form.builder.is_some() { form.options.clone() } else { Vec::new() },
                                 },
                             ));
                         }
@@ -2529,8 +2659,18 @@ pub(crate) fn partial_form_bindings(
             }
         }
         e.node.for_each_child(&mut |c| {
-            render_edges(c, own_dir, form_param, record_refs, id_prefix, stems, out)
+            render_edges(c, own_dir, form_param, record_refs, id_prefix, form, stems, out)
         });
+    }
+
+    /// What a form scope hands the partials it renders beside its builder.
+    struct FormScope {
+        model_name: Option<String>,
+        /// The typed model's class, unless an explicit `scope:` names the fields.
+        model_class: Option<String>,
+        scoped: bool,
+        builder: Option<String>,
+        options: Vec<(Symbol, Literal)>,
     }
 
     /// Find `form_with ... do |f|` scopes and collect their render
@@ -2539,6 +2679,7 @@ pub(crate) fn partial_form_bindings(
         e: &Expr,
         own_dir: Option<&str>,
         stems: &PartialStems,
+        overrides: &crate::det::HashMap<String, crate::det::HashSet<String>>,
         out: &mut Vec<(ViewKey, PartialFormBinding)>,
     ) {
         if let ExprNode::Send { recv: None, method, args, block: Some(block), .. } = &*e.node {
@@ -2549,6 +2690,7 @@ pub(crate) fn partial_form_bindings(
                     if let Some(form_param) = params.first().filter(|_| extra_params.is_empty()) {
                         let mut record_refs: HashSet<String> = HashSet::default();
                         let mut id_prefix = String::new();
+                        let mut scope = FormScope { model_name: None, model_class: None, scoped: false, builder: None, options: Vec::new() };
                         for arg in args {
                             if let ExprNode::Hash { entries, .. } = &*arg.node {
                                 for (k, v) in entries {
@@ -2557,10 +2699,45 @@ pub(crate) fn partial_form_bindings(
                                     else {
                                         continue;
                                     };
+                                    if key.as_str() != "builder"
+                                        && let ExprNode::Lit { value } = &*v.node
+                                    {
+                                        scope.options.push((key.clone(), value.clone()));
+                                    }
                                     match key.as_str() {
                                         "model" => {
-                                            if let Some(r) = simple_ref(v) {
+                                            // Rails' prefix is the model's `param_key`, not the reference's name (`@edit_user` → `user`).
+                                            // `model: [account, article]` names the fields after its last element, as Rails does.
+                                            let named = match &*v.node {
+                                                ExprNode::Array { elements, .. } => elements.last().unwrap_or(v),
+                                                _ => v,
+                                            };
+                                            if scope.model_name.is_none()
+                                                && let Some(crate::ty::Ty::Class { id, .. }) = named.ty.as_ref().map(|t| t.peel_nilable())
+                                            {
+                                                scope.model_name = Some(crate::naming::snake_case(&id.0.as_str().replace("::", "")));
+                                            }
+                                            if !scope.scoped
+                                                && let Some(crate::ty::Ty::Class { id, .. }) = named.ty.as_ref().map(|t| t.peel_nilable())
+                                            {
+                                                scope.model_class = Some(id.0.as_str().to_owned());
+                                            }
+                                            if let Some(r) = simple_ref(named) {
                                                 record_refs.insert(r);
+                                            }
+                                        }
+                                        "scope" => {
+                                            if let Some(s) = self::form_with::str_or_sym_literal(v) {
+                                                scope.model_name = Some(s);
+                                                scope.model_class = None;
+                                                scope.scoped = true;
+                                            }
+                                        }
+                                        "builder" => {
+                                            // Only a builder that overrides a stock field: the partial then takes the object itself.
+                                            if let ExprNode::Const { path } = &*v.node {
+                                                let name = path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+                                                scope.builder = overrides.contains_key(&name).then_some(name);
                                             }
                                         }
                                         "namespace" => {
@@ -2581,6 +2758,7 @@ pub(crate) fn partial_form_bindings(
                             form_param.as_str(),
                             &record_refs,
                             &id_prefix,
+                            &scope,
                             stems,
                             out,
                         );
@@ -2588,7 +2766,7 @@ pub(crate) fn partial_form_bindings(
                 }
             }
         }
-        e.node.for_each_child(&mut |c| seed_scopes(c, own_dir, stems, out));
+        e.node.for_each_child(&mut |c| seed_scopes(c, own_dir, stems, overrides, out));
     }
 
     let stems = PartialStems::of(views);
@@ -2596,7 +2774,7 @@ pub(crate) fn partial_form_bindings(
     for v in views {
         let (dir, _) = split_view_name(v.name.as_str());
         let own = (!dir.is_empty()).then_some(dir);
-        seed_scopes(&v.body, own, &stems, &mut edges);
+        seed_scopes(&v.body, own, &stems, &overrides, &mut edges);
     }
 
     let mut out: HashMap<ViewKey, PartialFormBinding> = HashMap::default();
@@ -2638,6 +2816,7 @@ pub(crate) fn partial_form_bindings(
                     &binding.form_local,
                     &refs,
                     &binding.id_prefix,
+                    &FormScope { model_name: Some(binding.model_name.clone()), model_class: binding.model_class.clone(), scoped: false, builder: binding.builder.clone(), options: binding.builder_options.clone() },
                     &stems,
                     &mut next,
                 );
@@ -2645,7 +2824,7 @@ pub(crate) fn partial_form_bindings(
         }
         pending = next;
     }
-    out
+    (out, poisoned)
 }
 
 pub(crate) fn render_locals_keys(
@@ -2661,9 +2840,79 @@ pub(crate) fn render_locals_keys(
     fn scan(
         e: &Expr,
         own_dir: Option<&str>,
+        // View directories a CONTROLLER's bare partial name is looked up
+        // in, own first then each ancestor's, and the partials that exist.
+        lookup_dirs: &[String],
+        existing: &crate::det::HashSet<(String, String)>,
         stems: &PartialStems,
         acc: &mut crate::det::HashMap<(String, String), std::collections::BTreeSet<String>>,
     ) {
+        // `render turbo_stream: turbo_stream.update("flash", partial:
+        // "flash", locals: {…})` — the builder's option hash is a
+        // `render partial:` in everything but spelling, and the locals
+        // it names are the partial's interface just the same. The bare
+        // name resolves against `own_dir`, which a controller scan
+        // supplies as the controller's view directory.
+        if let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*e.node {
+            let builder = match &*recv.node {
+                ExprNode::Send { recv: None, method, args, block: None, .. } => {
+                    method.as_str() == "turbo_stream" && args.is_empty()
+                }
+                ExprNode::Var { name, .. } => name.as_str() == "turbo_stream",
+                _ => false,
+            };
+            if builder
+                && matches!(
+                    method.as_str(),
+                    "append" | "prepend" | "replace" | "update" | "before" | "after"
+                )
+            {
+                for a in args.iter() {
+                    let ExprNode::Hash { entries, .. } = &*a.node else { continue };
+                    let mut partial: Option<String> = None;
+                    let mut keys: Vec<String> = Vec::new();
+                    for (k, v) in entries {
+                        let ExprNode::Lit { value: Literal::Sym { value: key } } = &*k.node else {
+                            continue;
+                        };
+                        match (key.as_str(), &*v.node) {
+                            ("partial", ExprNode::Lit { value: Literal::Str { value } }) => {
+                                partial = Some(value.clone());
+                            }
+                            ("locals", ExprNode::Hash { entries: le, .. }) => {
+                                for (lk, _) in le {
+                                    if let ExprNode::Lit { value: Literal::Sym { value } } = &*lk.node {
+                                        keys.push(value.as_str().to_string());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(p) = partial {
+                        let resolved = match p.rsplit_once('/') {
+                            Some((d, n)) => Some((d.to_string(), n.to_string())),
+                            None => lookup_dirs
+                                .iter()
+                                .find(|d| {
+                                    existing.contains(&(
+                                        camelize_path(&snake_case(d)),
+                                        p.trim_start_matches('_').to_string(),
+                                    ))
+                                })
+                                .or(lookup_dirs.first())
+                                .cloned()
+                                .or_else(|| own_dir.map(str::to_string))
+                                .map(|d| (d, p.clone())),
+                        };
+                        if let Some((d, n)) = resolved {
+                            let key = stems.key(&camelize_path(&snake_case(&d)), &n);
+                            acc.entry(key).or_default().extend(keys);
+                        }
+                    }
+                }
+            }
+        }
         if let ExprNode::Send { recv: None, method, args, .. } = &*e.node {
             if (method.as_str() == "render" || method.as_str() == "render_to_string")
                 && !args.is_empty()
@@ -2763,30 +3012,58 @@ pub(crate) fn render_locals_keys(
                 }
             }
         }
-        e.node.for_each_child(&mut |c| scan(c, own_dir, stems, acc));
+        e.node.for_each_child(&mut |c| scan(c, own_dir, lookup_dirs, existing, stems, acc));
     }
 
     let stems = PartialStems::of(views);
+    let existing: crate::det::HashSet<(String, String)> = views
+        .iter()
+        .filter_map(|v| {
+            let (dir, base) = split_view_name(v.name.as_str());
+            (!dir.is_empty() && base.starts_with('_')).then(|| {
+                (camelize_path(&snake_case(dir)), base.trim_start_matches('_').to_string())
+            })
+        })
+        .collect();
     for v in views {
         let (dir, _) = split_view_name(v.name.as_str());
         let own = (!dir.is_empty()).then_some(dir);
-        scan(&v.body, own, &stems, &mut acc);
+        let dirs: Vec<String> = own.map(str::to_string).into_iter().collect();
+        scan(&v.body, own, &dirs, &existing, &stems, &mut acc);
     }
+    // A controller's BARE partial name in a turbo_stream builder is looked
+    // up in its own view directory, then each ancestor's, as Rails does.
     for c in controllers {
+        let mut dirs: Vec<String> = Vec::new();
+        let mut cur = Some(c);
+        let mut hops = 0;
+        while let Some(ctrl) = cur {
+            if let Some(stem) = ctrl.name.0.as_str().strip_suffix("Controller") {
+                if !stem.is_empty() {
+                    dirs.push(crate::naming::underscore(stem));
+                }
+            }
+            hops += 1;
+            cur = ctrl
+                .parent
+                .as_ref()
+                .and_then(|p| controllers.iter().find(|o| &o.name == p))
+                .filter(|_| hops < 8);
+        }
         for a in c.actions() {
-            scan(&a.body, None, &stems, &mut acc);
+            scan(&a.body, None, &dirs, &existing, &stems, &mut acc);
         }
     }
     for lc in library_classes {
         for m in &lc.methods {
-            scan(&m.body, None, &stems, &mut acc);
+            scan(&m.body, None, &[], &existing, &stems, &mut acc);
         }
     }
     // A form-builder local is NOT interface: the bound partial inlines
     // every `f.*` call at compile time, so neither the nil-default
     // param nor the call-site arg should exist (the arg would be a
     // NameError — no FormBuilder object is ever constructed).
-    for (key, binding) in partial_form_bindings(views) {
+    for (key, binding) in partial_form_bindings(views, library_classes).into_iter().filter(|(_, b)| b.builder.is_none()) {
         if let Some(set) = acc.get_mut(&key) {
             set.remove(&binding.form_local);
         }
@@ -3019,7 +3296,7 @@ pub(crate) fn partial_call_contracts(
     let (collection_locals, _) = collection_element_locals_from_views(views, &stems);
     let ivar_records = ivar_record_partials(views, controllers, library_classes);
     let request_context = request_context_views(views);
-    let form_bindings = partial_form_bindings(views);
+    let form_bindings = partial_form_bindings(views, library_classes);
     let mut out = crate::det::HashMap::default();
     for view in views {
         let (dir, base) = split_view_name(view.name.as_str());
@@ -3034,7 +3311,7 @@ pub(crate) fn partial_call_contracts(
         let spelled = (module, base.trim_start_matches('_').to_string());
         // Strict locals declare the whole contract: the first local is
         // the positional record, the rest are keywords.
-        let form_local = form_bindings.get(&key).map(|b| b.form_local.as_str());
+        let form_local = form_bindings.get(&key).filter(|b| b.builder.is_none()).map(|b| b.form_local.as_str());
         if let Some(sl) = view.strict_locals.as_ref().filter(|sl| sl.iter().any(|p| Some(p.name.as_str()) != form_local)) {
             // Not the declared form local: the def drops it (`strict_without_form`), so a caller passing it would hand over an unknown keyword.
             let declared: Vec<String> = sl
@@ -3496,9 +3773,11 @@ pub(super) fn partial_extras_map(
     // Mirror the def site's bound-form-local drop (the defined?-extras
     // channel re-adds it here otherwise, and the call site would pass
     // an arg the def no longer has).
-    for (key, binding) in partial_form_bindings(&app.views) {
+    for (key, binding) in partial_form_bindings(&app.views, &app.library_classes) {
         if let Some(extras) = out.get_mut(&key) {
-            extras.retain(|k| k != &binding.form_local);
+            if binding.builder.is_none() {
+                extras.retain(|k| k != &binding.form_local);
+            }
         }
     }
     out
@@ -3572,6 +3851,18 @@ fn view_key_of(v: &View, stems: &PartialStems) -> Option<ViewKey> {
 /// Whether a template in `dir` is a layout: anything in `layouts/`, and a
 /// template (not a partial) further down, which `layout "admin/narrow"`
 /// or a namespaced controller's `layouts/admin/reports` names.
+/// Whether an html layout reads `action_name` (passed it by `layout_wrap_expr_with`), so the dispatcher must set it.
+pub(crate) fn layout_reads_action_name(views: &[View]) -> bool {
+    let request_context = request_context_views(views);
+    views.iter().any(|v| {
+        let (dir, base) = split_view_name(v.name.as_str());
+        v.format.as_str() == "html"
+            && is_layout_dir(dir, base.starts_with('_'))
+            && !base.starts_with('_')
+            && (view_uses_bare_name(&v.body, "action_name") || request_context.contains(v.name.as_str()))
+    })
+}
+
 pub(crate) fn is_layout_dir(dir: &str, is_partial: bool) -> bool {
     dir == "layouts" || (!is_partial && dir.starts_with("layouts/"))
 }
@@ -3635,6 +3926,30 @@ pub(crate) fn layout_wrap_expr_with(
     }
     args.push(flash_slot("notice"));
     args.push(flash_slot("alert"));
+    // The extras `collect_extra_params` gives the layout's def, in its order. Not the action's literal names, as an
+    // action's own view gets them: a layout also wraps a render from a filter or an inherited action.
+    let request_context = request_context_views(&app.views).contains(layout.name.as_str());
+    let controller_send = |name: &str| {
+        Expr::new(
+            span,
+            ExprNode::Send {
+                recv: Some(Expr::new(span, ExprNode::SelfRef)),
+                method: Symbol::from(name),
+                args: vec![],
+                block: None,
+                parenthesized: true,
+            },
+        )
+    };
+    if request_context || view_uses_bare_name(&layout.body, "action_name") {
+        args.push(controller_send("action_name"));
+    }
+    if request_context || view_uses_bare_name(&layout.body, "controller_name") {
+        args.push(controller_send("controller_name"));
+    }
+    if request_context || view_uses_url_options_hash(&layout.body) {
+        args.push(ivar(&Symbol::from("path_parameters")));
+    }
     let path = std::iter::once("Views").chain(key.0.split("::")).map(Symbol::from).collect();
     Some(Expr::new(
         span,
@@ -4089,14 +4404,14 @@ pub(crate) fn dynamic_partial_pools(
 /// look up whether the target declares strict locals, which closure
 /// ivars to suppress, and which names it binds by keyword. Consumers
 /// skip index 0 (the positional record) when binding keywords.
-fn strict_locals_by_key(views: &[View]) -> crate::det::HashMap<ViewKey, Vec<Param>> {
+fn strict_locals_by_key(views: &[View], library_classes: &[crate::dialect::LibraryClass]) -> crate::det::HashMap<ViewKey, Vec<Param>> {
     let stems = PartialStems::of(views);
-    let bindings = partial_form_bindings(views);
+    let bindings = partial_form_bindings(views, library_classes);
     let mut out = crate::det::HashMap::default();
     for v in views {
         let Some(sl) = v.strict_locals.as_ref() else { continue };
         let Some(key) = view_key_of(v, &stems) else { continue };
-        let form_local = bindings.get(&key).map(|b| b.form_local.as_str());
+        let form_local = bindings.get(&key).filter(|b| b.builder.is_none()).map(|b| b.form_local.as_str());
         let declared: Vec<_> = sl.iter().filter(|p| Some(p.name.as_str()) != form_local).cloned().collect();
         // Not an empty contract: the definition skips strict lowering for one, and a caller reading it as strict would bind nothing.
         if !declared.is_empty() {
@@ -4796,7 +5111,7 @@ pub(super) fn rewrite_ivars_to_locals(expr: &Expr, locals: &IvarLocals) -> Expr 
                 .collect(),
             kwargs: *kwargs,
         },
-        ExprNode::Lambda { rest_param, extra_params, params, block_param, body, block_style } => ExprNode::Lambda { rest_param: rest_param.clone(),
+        ExprNode::Lambda { rest_param, extra_params, params, block_param, block_locals, body, block_style } => ExprNode::Lambda { rest_param: rest_param.clone(),
             // A default (`|label = @page_title|`) reads the view local too.
             extra_params: extra_params
                 .iter()
@@ -4808,6 +5123,7 @@ pub(super) fn rewrite_ivars_to_locals(expr: &Expr, locals: &IvarLocals) -> Expr 
                 .collect(),
             params: params.clone(),
             block_param: block_param.clone(),
+            block_locals: block_locals.clone(),
             body: r(body),
             block_style: *block_style,
         },
@@ -5208,6 +5524,26 @@ pub(super) struct FormBuilderBinding {
     /// A `scope:` form with no record (`form_for :filter, url: ...`): its
     /// fields are named under the scope but read no attributes.
     pub(super) recordless: bool,
+    /// The stock fields the form's own builder defines again, which run on it rather than inline.
+    pub(super) overridden: crate::det::HashSet<String>,
+    /// The form's `builder:` class when it overrides a stock field, which a `fields_for` inside builds again.
+    pub(super) builder: Option<Expr>,
+    /// Rails' `nested_child_index` counters of this builder, one per has_many its `fields_for` calls count over.
+    pub(super) child_counters: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+/// The builder scope's walked body after its child counters start at -1: declared before the scope's first statement,
+/// not at the first `fields_for`, which a branch may skip.
+pub(super) fn walk_counting(body: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
+    let walked = walk_body(body, &ctx.inlined());
+    let Some(binding) = ctx.form_records.last() else { return walked };
+    let counters = binding.child_counters.borrow();
+    let mut out: Vec<Expr> = counters.iter().map(|name| Expr::new(Span::synthetic(), ExprNode::Assign {
+        target: LValue::Var { id: VarId(0), name: Symbol::from(name.as_str()) },
+        value: Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Int { value: -1 } }),
+    })).collect();
+    out.extend(walked);
+    out
 }
 
 impl FormBuilderBinding {
@@ -5274,6 +5610,8 @@ fn sanitize_object_name(name: &str) -> String {
 #[derive(Clone)]
 #[allow(dead_code)] // arg_name + resource_dir read in follow-on slices.
 pub(super) struct ViewCtx {
+    /// The body walked is a block the emitted view keeps as a block, so its `next` and `break` stay its own.
+    pub(super) in_kept_block: bool,
     pub(super) locals: Vec<String>,
     /// The `locals` that are only a closure ivar under its local name
     /// (`@post` threaded in as `post`), not a local Rails binds: the
@@ -5344,6 +5682,12 @@ pub(super) struct ViewCtx {
     /// runtime `url_for`, whose `is_a?`-dispatch shape is
     /// CRuby-overlay-only.
     pub(super) model_singulars: std::rc::Rc<crate::det::HashSet<String>>,
+    /// Each class's own model and model superclasses, as their param
+    /// keys (`Rooms::Open` → `["room"]`; `Billing::Article` →
+    /// `["billing_article"]`, so a `billing_article` local matches it and
+    /// a bare `article` does not). A form's record local names a route
+    /// for a record only when the record IS that model.
+    pub(super) model_lineage: std::rc::Rc<crate::det::HashMap<String, Vec<String>>>,
     /// Snake-singular names of models that OVERRIDE `to_param`
     /// (lobsters' Story→short_id, Domain→domain). The form-action
     /// member arm passes `record.to_param` for these — Rails fills
@@ -5351,11 +5695,23 @@ pub(super) struct ViewCtx {
     /// param is String-typed. Non-slug models pass `record.id`
     /// (Integer param) so strict targets keep a typed scalar.
     pub(super) slug_models: std::rc::Rc<crate::det::HashSet<String>>,
+    /// STI base → subclass route stems (`tag_builder::sti_route_stems`).
+    pub(super) sti_route_stems: std::rc::Rc<crate::det::HashMap<String, Vec<String>>>,
     /// Per-model bool-reader names (`bool_reader_names`): Boolean
     /// columns + bool typed_store attrs. `f.check_box` grounds its
     /// checked state through these (typed ternary instead of the
     /// runtime `checked_box_attr` seam).
     pub(super) bool_readers:
+        std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
+    /// Per-model integer readers (`int_reader_names`): a check box compares their value as Rails does, by `to_i`.
+    pub(super) int_readers:
+        std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
+    /// Per-model schema columns holding one value (`scalar_column_names`): a multiple select compares them as Rails'
+    /// `Array(value)` does, whole.
+    pub(super) scalar_columns:
+        std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
+    /// Per-model string columns whose `""` Rails holds too (`kept_empty_column_names`): a field writes it as `value=""`.
+    pub(super) kept_empty_columns:
         std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
     /// Per-model datetime and date columns (`time_column_names`), whose
     /// stored text `form.datetime_local_field` formats.
@@ -5410,6 +5766,12 @@ pub(super) struct ViewCtx {
     /// to the wrapped call so the form-builder macro-inline can see
     /// both halves at once.
     pub(super) form_wrappers: std::rc::Rc<crate::det::HashMap<String, FormWrapperHelper>>,
+    /// The stock fields an app builder defines again ([`crate::lower::view::form_builder_overrides`]).
+    pub(super) builder_overrides: std::rc::Rc<crate::det::HashMap<String, crate::det::HashSet<String>>>,
+    /// `App::hidden_field_autocomplete`: every hidden input carries Rails' `autocomplete="off"`.
+    pub(super) hidden_autocomplete: bool,
+    /// `crate::lower::view::nested_attribute_associations`: (model, association) → whether it is a collection.
+    pub(super) nested_attributes: std::rc::Rc<crate::det::HashMap<(String, String), bool>>,
     /// Begin each `form_with` expansion with the
     /// `ActionView::Base.new.form_with` entry (Ruby family only — see
     /// `form_with::form_with_entry`).
@@ -6029,6 +6391,95 @@ fn bool_reader_names(
     out
 }
 
+/// Per-model string columns whose `""` is the value Rails holds too: a nullable one, or one with a default. A NOT
+/// NULL column with no default holds `""` here where a new record holds nil in Rails, so its `""` stays unsure.
+fn kept_empty_column_names(
+    app: &App,
+) -> crate::det::HashMap<String, crate::det::HashSet<String>> {
+    let mut out = crate::det::HashMap::default();
+    for m in &app.models {
+        let mut set = crate::det::HashSet::default();
+        if let Some(table) = app.schema.tables.get(&m.table.0) {
+            for col in &table.columns {
+                if matches!(col.col_type, crate::schema::ColumnType::String { .. } | crate::schema::ColumnType::Text)
+                    && (col.nullable || col.default.is_some())
+                {
+                    set.insert(col.name.as_str().to_string());
+                }
+            }
+        }
+        for method in m.methods().filter(|method| method.receiver == crate::dialect::MethodReceiver::Instance) {
+            set.remove(method.name.as_str());
+        }
+        out.insert(m.name.0.as_str().to_owned(), set);
+    }
+    inherit_model_readers(app, &mut out);
+    out
+}
+
+/// Per-model schema columns that hold one value (not `json`/`jsonb`, which may hold a list), keyed like
+/// `bool_reader_names`.
+fn scalar_column_names(
+    app: &App,
+) -> crate::det::HashMap<String, crate::det::HashSet<String>> {
+    let mut out = crate::det::HashMap::default();
+    for m in &app.models {
+        let mut set = crate::det::HashSet::default();
+        if let Some(table) = app.schema.tables.get(&m.table.0) {
+            for col in &table.columns {
+                if !matches!(col.col_type, crate::schema::ColumnType::Json | crate::schema::ColumnType::Jsonb) {
+                    set.insert(col.name.as_str().to_string());
+                }
+            }
+        }
+        // A serialized column, or one the model reads through a method of its own, may answer a list.
+        for decl in crate::lower::serialize::serialize_decls(m) {
+            set.remove(decl.column.as_str());
+        }
+        for decl in crate::lower::serialize::coded_serialize_decls(m) {
+            set.remove(decl.column.as_str());
+        }
+        for method in m.methods() {
+            set.remove(method.name.as_str());
+        }
+        out.insert(m.name.0.as_str().to_owned(), set);
+    }
+    inherit_model_readers(app, &mut out);
+    out
+}
+
+/// Per-model integer columns and attributes, keyed like `bool_reader_names`.
+fn int_reader_names(
+    app: &App,
+) -> crate::det::HashMap<String, crate::det::HashSet<String>> {
+    let mut out = crate::det::HashMap::default();
+    for m in &app.models {
+        let mut set = crate::det::HashSet::default();
+        if let Some(table) = app.schema.tables.get(&m.table.0) {
+            for col in &table.columns {
+                if matches!(col.col_type, crate::schema::ColumnType::Integer | crate::schema::ColumnType::BigInt) {
+                    set.insert(col.name.as_str().to_string());
+                }
+            }
+        }
+        for (_store, attrs) in crate::lower::typed_store::typed_store_decls(&m.body) {
+            for a in attrs {
+                if !a.is_array && matches!(a.decl_ty.as_str(), "integer" | "big_integer") {
+                    set.insert(a.name.as_str().to_string());
+                }
+            }
+        }
+        for (name, ty) in crate::lower::model_to_library::attribute_api_decls(&m.body) {
+            if ty.as_ref().is_some_and(|ty| matches!(ty.as_str(), "integer" | "big_integer")) {
+                set.insert(name.as_str().to_string());
+            }
+        }
+        out.insert(m.name.0.as_str().to_owned(), set);
+    }
+    inherit_model_readers(app, &mut out);
+    out
+}
+
 /// Per-model datetime/timestamp and date columns, keyed like
 /// `bool_reader_names`.
 fn time_column_names(
@@ -6071,6 +6522,23 @@ fn store_reader_names(
         for (name, _ty) in crate::lower::model_to_library::attribute_api_decls(&m.body) {
             set.insert(name.as_str().to_string());
         }
+        // Rails' field reads `public_send(field)`: a public hand-written reader callable with no argument, or a delegated one, answers too.
+        for item in &m.body {
+            match item {
+                crate::dialect::ModelBodyItem::Method { method, .. }
+                    if method.receiver == crate::dialect::MethodReceiver::Instance
+                        && method.unsupported_formals.is_none()
+                        && method.params.iter().all(|p| (p.default.is_some() || p.rest) && !p.forwarding)
+                        && method.visibility == crate::dialect::MethodVisibility::Public =>
+                {
+                    set.insert(method.name.as_str().to_string());
+                }
+                crate::dialect::ModelBodyItem::Unknown { expr, .. } => {
+                    set.extend(delegated_reader_names(expr));
+                }
+                _ => {}
+            }
+        }
         // A real column of the same name wins — the indexer knows it,
         // and the indexer is what applies the column's cast.
         if let Some(table) = app.schema.tables.get(&m.table.0) {
@@ -6082,6 +6550,25 @@ fn store_reader_names(
     }
     inherit_model_readers(app, &mut out);
     out
+}
+
+/// `delegate :a, :b, to: :x` → `a`, `b`. A `prefix:` renames them, so it names none here.
+fn delegated_reader_names(expr: &Expr) -> Vec<String> {
+    let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node else { return Vec::new() };
+    if method.as_str() != "delegate" {
+        return Vec::new();
+    }
+    let Some(ExprNode::Hash { entries, .. }) = args.last().map(|a| &*a.node) else { return Vec::new() };
+    let has = |key: &str| entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == key));
+    if !has("to") || has("prefix") || has("private") {
+        return Vec::new();
+    }
+    args.iter()
+        .filter_map(|a| match &*a.node {
+            ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn inherit_model_readers(app: &App, readers: &mut crate::det::HashMap<String, crate::det::HashSet<String>>) {
@@ -6248,7 +6735,7 @@ impl ViewCtx {
             .contains_key(&(self.resource_dir.clone(), Symbol::from(n)))
     }
     pub(super) fn with_locals(&self, more: impl IntoIterator<Item = String>) -> Self {
-        let mut next = self.clone();
+        let mut next = self.inlined();
         for n in more {
             next.shadow_flash(&n);
             next.ivar_params.retain(|x| x != &n);
@@ -6258,6 +6745,11 @@ impl ViewCtx {
             }
         }
         next
+    }
+
+    /// This scope for a block body inlined into the view, where a `next` or `break` would leave an enclosing block.
+    pub(super) fn inlined(&self) -> Self {
+        ViewCtx { in_kept_block: false, ..self.clone() }
     }
 
     /// This scope from `stmt` on, when it assigns a local named as one of
@@ -6424,7 +6916,7 @@ pub(crate) fn view_helpers_call(method: &str, args: Vec<Expr>) -> Expr {
 /// `ActionView::ViewHelpers.url_for_path(RouteHelpers.<stem>_path(args))`
 /// — the grounding for bare `<x>_url` helpers in ERB views.
 /// `url_for_path` is the shared URL seam used by jbuilder too: Ruby-family
-/// views preserve `Rails.application.domain` overrides and normalize the
+/// views take the request's host (not an app's `Rails.application.domain`) and normalize the
 /// scheme's standard port, while strict targets keep the path because
 /// their views have no request context. Shared by ERB helper rewriting,
 /// the form-action resolver, and the URL-position classifier.
@@ -6657,6 +7149,7 @@ mod tests {
             rest_param: None,
             params: params.iter().map(|p| Symbol::from(*p)).collect(),
             block_param: None,
+            block_locals: Vec::new(),
             body,
             block_style: crate::expr::BlockStyle::Do,
         });
@@ -6805,4 +7298,24 @@ pub(crate) fn view_context_helpers(app: &crate::App) -> crate::det::HashSet<Stri
         }
     }
     out
+}
+
+/// See [`ViewCtx::model_lineage`]. Walks each class and its
+/// superclasses through [`App::class_parents`], which files
+/// `Rooms::Open < Room` among the library classes (its parent being no
+/// `ApplicationRecord`), keeping the ones that are models.
+fn model_lineage(app: &crate::App) -> crate::det::HashMap<String, Vec<String>> {
+    let parents = app.class_parents();
+    let models: crate::det::HashSet<&str> = app.models.iter().map(|m| m.name.0.as_str()).collect();
+    parents
+        .keys()
+        .map(|name| {
+            let lineage = std::iter::once(*name)
+                .chain(crate::app::class_ancestors(&parents, name))
+                .filter(|class| models.contains(class))
+                .map(|class| app.model_param_key(class))
+                .collect();
+            (name.to_string(), lineage)
+        })
+        .collect()
 }

@@ -154,6 +154,10 @@ type PartialMap = crate::det::HashMap<
     (String, String),
     crate::lower::view_to_library::PartialCallContract,
 >;
+thread_local! {
+    static LAYOUT_READS_ACTION_NAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 type ViewIvarMap =
     crate::det::HashMap<(String, String), crate::lower::view_to_library::ViewArgs>;
 
@@ -371,6 +375,9 @@ pub fn lower_controllers_with_arel_views_assocs_and_routes(
     // so the render rewrite passes `@<name>` for each (matching the view's
     // generated parameter list). See view_to_library::action_view_ivar_map.
     let view_ivars = crate::lower::view_to_library::action_view_ivar_map(views, controllers, models);
+    // Not in `view_ivars`, which holds action views only: a layout reading `action_name` needs the dispatcher to set it
+    // for every action, whichever layout wraps the render.
+    LAYOUT_READS_ACTION_NAME.with(|c| c.set(crate::lower::view_to_library::layout_reads_action_name(views)));
     // Controller-side partial renders (`render partial: "commentbox",
     // locals: {…}`) bind against the partial's def-site parameter order.
     let partials: PartialMap =
@@ -648,6 +655,7 @@ pub fn lower_controllers_with_arel_views_assocs_and_routes(
             parent_span: controller.parent_span,
             includes: Vec::new(),
             include_spans: Vec::new(),
+            include_statements: Vec::new(),
             methods,
             nullable_columns: Vec::new(),
             origin: None,
@@ -733,6 +741,7 @@ pub fn lower_controller_to_library_class(controller: &Controller) -> LibraryClas
         parent_span: controller.parent_span,
         includes: Vec::new(),
         include_spans: Vec::new(),
+        include_statements: Vec::new(),
         methods,
         nullable_columns: Vec::new(),
         origin: None,
@@ -1092,7 +1101,7 @@ fn subclass_template_hooks(
                         parenthesized: true,
                     },
                 );
-                rewrites::rewrite_render_to_views(&render, Some(&module), &[], view_ivars, partials, &template, true, false, &[], overlaid(controller, controllers))
+                rewrites::rewrite_render_to_views(&render, Some(&module), &[], view_ivars, partials, &template, true, false, &[], overlaid(controller, controllers), &[])
             };
             methods.push(MethodDef {
                 visibility: crate::dialect::MethodVisibility::Public,
@@ -1465,6 +1474,8 @@ fn build_methods(
                 /*is_public=*/ false, params_specs, assocs, &[], view_ivars, partials,
                 format_breadth, &shadows, route_id_segments, false, false, None, None, &[],
                 /*preserve_named_layout=*/ true, overlaid(controller, all_controllers),
+                &descendant_method_names(controller, all_controllers),
+                &ancestor_view_modules(controller, all_controllers),
             ).0
         });
         // Template lowering can introduce a read of self.action_name.
@@ -1485,6 +1496,7 @@ fn build_methods(
             &wraps,
             reads,
             &missing,
+            controller.csp_header,
         );
         // Assembly adds expressions after action lowering. Route-helper
         // rewriting is idempotent and must still cover the final dispatcher;
@@ -2229,6 +2241,17 @@ fn build_filter_preamble(
         }
         Some(f)
     };
+    // Rails' `forgery_protection_strategy` is a class attribute: the last `protect_from_forgery` up the chain sets
+    // it for the one callback, wherever that callback sits; the implicit default is `:exception`.
+    let forgery_strategy = chain
+        .iter()
+        .copied()
+        .chain(std::iter::once(controller))
+        .flat_map(|c| c.filters())
+        .filter_map(|f| f.forgery_strategy.as_ref())
+        .last()
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_default();
     let push_call = |f: &Filter, preamble: &mut Vec<PreambleStmt>| {
         let Some(f) = narrow(f) else { return };
         let f = &f;
@@ -2238,7 +2261,17 @@ fn build_filter_preamble(
             // answers 422 on a forged request — so the chain halts
             // after it.
             if f.target.as_str() == VERIFY_AUTHENTICITY_TOKEN {
-                preamble.push(PreambleStmt::Call { filter: f.clone(), halt_check: true });
+                let handler = match forgery_strategy.as_str() {
+                    "null_session" => Some("verify_authenticity_token_or_null_session"),
+                    "reset_session" => Some("verify_authenticity_token_or_reset_session"),
+                    _ => None,
+                };
+                let filter = match handler {
+                    Some(name) => Filter { target: Symbol::from(name), ..f.clone() },
+                    None => f.clone(),
+                };
+                // (a halt check on every handler: the strict targets' null session still answers 422)
+                preamble.push(PreambleStmt::Call { filter, halt_check: true });
             }
             return;
         };
@@ -2275,9 +2308,7 @@ fn build_filter_preamble(
     // `verify_authenticity_token` lives on the shared Base. An
     // ActionController::API parent is still skipped. Emitted tests keep
     // `allow_forgery_protection = false`, as Rails' test.rb does.
-    // Residual: `:null_session` / `:reset_session` still run this same
-    // 422 handler — those strategies are not modeled as empty-session
-    // pass-throughs.
+    // `:null_session` / `:reset_session` swap the handler in `push_call`.
     const IMPLICIT_DEFAULT: bool = true;
     let root_parent = chain.first().copied().unwrap_or(controller).parent.as_ref();
     let redeclared = chain.iter().copied().chain(std::iter::once(controller)).any(|c| {
@@ -2324,6 +2355,15 @@ fn build_filter_preamble(
                         && filter_is_spliceable(filter, own_privs)
                     {
                         continue; // inlined into action bodies upstream
+                    }
+                    // Rails re-registers the one forgery callback where it is declared again, so an earlier one goes.
+                    if filter.target.as_str() == VERIFY_AUTHENTICITY_TOKEN {
+                        let is_forgery = |p: &PreambleStmt| {
+                            matches!(p, PreambleStmt::Call { filter, .. }
+                                if FORGERY_HANDLERS.contains(&filter.target.as_str()))
+                        };
+                        preamble.retain(|p| !is_forgery(p));
+                        prepends.retain(|p| !is_forgery(p));
                     }
                     push_call(filter, if filter.prepend { &mut prepends } else { &mut preamble });
                 }
@@ -2406,6 +2446,13 @@ fn build_filter_preamble(
     (preamble, wraps)
 }
 
+/// The forgery check's handlers, one per `protect_from_forgery with:` strategy.
+const FORGERY_HANDLERS: [&str; 3] = [
+    VERIFY_AUTHENTICITY_TOKEN,
+    "verify_authenticity_token_or_null_session",
+    "verify_authenticity_token_or_reset_session",
+];
+
 /// The filter ActionController::Base registers on itself under Rails'
 /// `default_protect_from_forgery` — see `build_filter_preamble`.
 fn default_forgery_protection() -> Filter {
@@ -2427,6 +2474,7 @@ fn default_forgery_protection() -> Filter {
         only_present: false,
         block: None,
         prepend: false,
+        forgery_strategy: None,
     }
 }
 
@@ -2699,6 +2747,28 @@ fn inheritor_view_modules(controller: &Controller, all: &[Controller]) -> Vec<St
         .collect()
 }
 
+/// The view modules Rails' partial lookup falls back through: each
+/// ancestor controller's view directory, nearest first
+/// (`ApplicationController` is `Application`).
+fn ancestor_view_modules(controller: &Controller, all: &[Controller]) -> Vec<String> {
+    ancestor_chain(controller, all)
+        .iter()
+        .rev()
+        .filter_map(|c| c.name.0.as_str().strip_suffix("Controller"))
+        .filter(|stem| !stem.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every method name a controller below this one defines (its own or a concern's): an inherited action
+/// calling one of these by name runs that subclass's definition on the subclass's routes.
+fn descendant_method_names(controller: &Controller, all: &[Controller]) -> crate::det::HashSet<Symbol> {
+    all.iter()
+        .filter(|c| ancestor_chain(c, all).iter().any(|p| p.name == controller.name))
+        .flat_map(|c| c.actions().map(|a| a.name.clone()))
+        .collect()
+}
+
 /// Whether the controller has `route_param_recall::OVERLAY`, its own or inherited.
 fn overlaid(controller: &Controller, all: &[Controller]) -> bool {
     let name = crate::lower::route_param_recall::OVERLAY;
@@ -2751,7 +2821,7 @@ fn reads_action_name(
             // diagnostics; inspecting its binding must not report them.
             let (bound, _) = crate::emit::diagnostics::scope(|| rewrite_render_to_views(
                 e, views_module_name(c).as_deref(), &[], view_ivars, partials,
-                "", false, false, &[], false,
+                "", false, false, &[], false, &ancestor_view_modules(c, all),
             ));
             reads(&bound)
         }
@@ -2768,6 +2838,7 @@ fn reads_action_name(
         .is_some_and(|call| !call.only.is_empty() || !call.except.is_empty());
     dispatched.iter().any(|e| reads(e))
         || scoped_layout
+        || LAYOUT_READS_ACTION_NAME.with(|c| c.get())
         || chain.iter().any(|c| {
             c.actions().any(|a| {
                 reads(&a.body) || renders_partial(&a.body) || renders_with_action_name(c, &a.body)
@@ -2814,7 +2885,7 @@ mod action_name_probe_tests {
         let action = controller.actions().next().expect("index action");
         let (_, actual) = crate::emit::diagnostics::scope(|| {
             rewrite_render_to_views(&action.body, Some("Probes"), &[], &views,
-                &partials, "index", true, false, &[], false)
+                &partials, "index", true, false, &[], false, &[])
         });
         assert_eq!(actual.len(), 1, "actual lowering diagnostics: {actual:?}");
         assert!(matches!(&actual[0].kind,
@@ -3017,6 +3088,9 @@ fn insert_baseline_controller_methods(info: &mut crate::analyze::ClassInfo) {
     info.instance_methods
         .entry(Symbol::from("verify_authenticity_token"))
         .or_insert_with(|| fn_sig(vec![], Ty::Nil));
+    for handler in ["verify_authenticity_token_or_null_session", "verify_authenticity_token_or_reset_session"] {
+        info.instance_methods.entry(Symbol::from(handler)).or_insert_with(|| fn_sig(vec![], Ty::Nil));
+    }
     info.instance_methods
         .entry(Symbol::from("verified_request?"))
         .or_insert_with(|| fn_sig(vec![], Ty::Bool));
@@ -3310,6 +3384,7 @@ fn action_to_method(
         can_respond_within(&a.body, &resolve, &mut std::collections::BTreeSet::new())
     };
     let inheritor_modules = inheritor_view_modules(controller, all_controllers_for_params);
+    let ancestor_modules = ancestor_view_modules(controller, all_controllers_for_params);
     let chain: Vec<&Controller> = std::iter::once(controller).chain(ancestor_chain(controller, all_controllers_for_params).into_iter().rev()).collect();
     let responder_expr = chain.iter().find_map(|c| {
         c.body.iter().find_map(|item| {
@@ -3368,6 +3443,8 @@ fn action_to_method(
         &inheritor_modules,
         /*preserve_named_layout=*/ false,
         overlaid(controller, all_controllers_for_params),
+        &descendant_method_names(controller, all_controllers_for_params),
+        &ancestor_modules,
     );
     if let Some(tail) = deferred_tail {
         deferred_out.insert(a.name.clone(), tail);
@@ -3388,17 +3465,14 @@ fn action_to_method(
     //   - Other private actions default to Nil; refine when a
     //     forcing fixture surfaces.
     // Routing redirects override `same_host_location` so an author-written
-    // external location is allowed, and `absolute_redirect_location` so
-    // a route `redirect("/path")` stays a path (Rails does not join a
-    // host there). The only caller is the inherited runtime
+    // external location is allowed. The only caller is the inherited runtime
     // `redirect_to`, which app call-site inference never sees, so the
     // parameter would stay `Untyped`. Kotlin, C#, and Swift then emit
     // `Any?` / `object?` against Base's `(String) -> String` and the
     // override does not compile. The contract is the same String the
     // runtime signature declares.
     let host_policy = controller.name.0.as_str() == crate::ingest::routes::REDIRECT_CONTROLLER
-        && (a.name.as_str() == "same_host_location"
-            || a.name.as_str() == "absolute_redirect_location");
+        && a.name.as_str() == "same_host_location";
     let ret_ty = if host_policy {
         Ty::Str
     } else if a.name.as_str() == crate::lower::route_param_recall::OVERLAY {
@@ -3613,6 +3687,11 @@ fn lower_action_body(
     inheritor_modules: &[String],
     preserve_named_layout: bool,
     overlaid: bool,
+    // Method names a subclass redefines (`descendant_method_names`).
+    overridden_below: &crate::det::HashSet<Symbol>,
+    // The Views modules of this controller's ancestors, nearest first,
+    // where a bare partial name is looked up after its own.
+    ancestor_modules: &[String],
 ) -> (Expr, Option<Expr>) {
     // BEFORE everything else: this turns a helper the permit recognizer
     // could not read into one that yields the params class, so every
@@ -3635,7 +3714,16 @@ fn lower_action_body(
         }
         None => body.clone(),
     };
-    let unwrapped = unwrap_respond_to_with_format_dispatch(body, format_breadth);
+    let unwrapped = crate::lower::controller::body::unwrap_respond_to_for_action(
+        body,
+        format_breadth,
+        crate::lower::controller::body::ActionFormats {
+            action: is_public.then_some(action_name),
+            variants,
+            html_template: view_ivars
+                .contains_key(&(views_module_name(controller).unwrap_or_default(), action_name.to_string())),
+        },
+    );
     // `is_public` gates the SYNTHESIS — a private helper's caller does
     // the rendering, so nothing is appended to its body — and nothing
     // else. The render REWRITE runs on both: a private helper that
@@ -3698,10 +3786,12 @@ fn lower_action_body(
         // Two reasons to want that: the tail is about to move to the
         // dispatcher because something else (a subclass past `super`) may
         // respond, or a private helper in this body already has.
-        synthesize_deferred_implicit_render(&unwrapped, action_name, variants, any_template_exists, html_exists)
+        synthesize_deferred_implicit_render(
+            &unwrapped, action_name, variants, any_template_exists, html_exists, format_breadth.negotiates,
+        )
     } else {
         crate::lower::controller::body::synthesize_implicit_render_with_html(
-            &unwrapped, action_name, variants, any_template_exists, html_exists,
+            &unwrapped, action_name, variants, any_template_exists, html_exists, format_breadth.negotiates,
         )
     };
     let module_name = views_module_name(controller);
@@ -3718,6 +3808,7 @@ fn lower_action_body(
             preserve_named_layout,
             inheritor_modules,
             overlaid,
+            ancestor_modules,
         )
     };
 
@@ -3776,6 +3867,16 @@ fn lower_action_body(
     let mut filtered = crate::lower::params_permit::filtered_permit_helpers(privs);
     filtered.extend(crate::lower::params_permit::filtered_permit_helpers(params_privs));
     crate::lower::params_permit::stringify_filtered_helper_reads(&mut lowered, &filtered);
+    // A helper the class defines itself is judged by its own body: an override answering a plain Hash shadows an
+    // ancestor's permit, so only the inherited helpers this class does not define come from `params_privs`.
+    let mut permitted = crate::lower::params_permit::permitted_helpers(privs);
+    let inherited: Vec<Action> =
+        params_privs.iter().filter(|a| !privs.iter().any(|p| p.name == a.name)).cloned().collect();
+    permitted.extend(crate::lower::params_permit::permitted_helpers(&inherited));
+    // And a subclass that redefines one runs this body with its own: `allowed_attrs.fetch("title")` in an inherited
+    // action reads the subclass's Hash, so only a helper no subclass redefines counts.
+    permitted.retain(|name| !overridden_below.contains(name));
+    crate::lower::params_permit::symbolize_permitted_helper_reads(&mut lowered, &permitted);
     if !defer_implicit_render {
         return (lowered, None);
     }
@@ -3841,9 +3942,10 @@ fn flatten_seqs(expr: &Expr) -> Expr {
                 args: args.iter().map(flatten).collect(),
                 block: block.as_ref().map(flatten),
             },
-            ExprNode::Lambda { rest_param, extra_params, params, block_param, body, block_style } => ExprNode::Lambda { rest_param: rest_param.clone(), extra_params: extra_params.clone(),
+            ExprNode::Lambda { rest_param, extra_params, params, block_param, block_locals, body, block_style } => ExprNode::Lambda { rest_param: rest_param.clone(), extra_params: extra_params.clone(),
                 params: params.clone(),
                 block_param: block_param.clone(),
+                block_locals: block_locals.clone(),
                 body: flatten(body),
                 block_style: *block_style,
             },

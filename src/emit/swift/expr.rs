@@ -1210,6 +1210,7 @@ pub fn emit_expr(e: &Expr) -> String {
 fn try_string_builder(e: &Expr) -> Option<String> {
     match e.hint().as_ref()? {
         crate::expr::IrHint::MutableStringLiteral => None, // emitted as the plain literal
+        crate::expr::IrHint::StrictLambdaBlock => None,
         crate::expr::IrHint::StringBuilderInit => {
             if let ExprNode::Assign { target: LValue::Var { name, .. }, .. } = &*e.node {
                 let n = camel(name.as_str());
@@ -3569,6 +3570,7 @@ mod nil_or_narrowing_tests {
                 rest_param: None,
                 extra_params: vec![],
                 block_param: None,
+                block_locals: Vec::new(),
                 body: call(optional_str("vary"), "empty?"),
                 block_style: Default::default(),
             },

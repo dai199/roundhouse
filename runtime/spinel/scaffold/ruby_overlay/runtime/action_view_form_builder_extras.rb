@@ -78,7 +78,7 @@ module ActionView
       # logout/expire-cache forms diverge from the Rails render and
       # their POSTs would fail verification.
       "<form action=\"#{html_escape(url_for(url))}\" accept-charset=\"UTF-8\" method=\"post\"#{attrs}>" \
-        "#{csrf_token_hidden_input}#{body}</form>"
+        "#{csrf_token_hidden_input_for(url_for(url).to_s, "post")}#{body}</form>"
     end
 
     # `<option value="0">No e-mails</option>…` from `[[label, value],

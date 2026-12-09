@@ -11,10 +11,19 @@ module ActionController
     def self.mint: () -> String
     def self.unmask: (String encoded) -> String
     def self.decode: (String encoded) -> String
+    def self.secret_bytes: (String encoded) -> String
     def self.xor: (String a, String b) -> String
     def self.hmac_global: (String raw) -> String
+    def self.masked_for: (String action, String method) -> String
+    def self.valid_for?: (String given, String expected_b64, String path, String method) -> bool
+    def self.hmac_form: (String raw, String path, String method) -> String
+    def self.action_path: (String action) -> String
+    def self.scheme_end: (String path) -> Integer
+    def self.chomp_slash: (String path) -> String
   end
 
   def self.masked_authenticity_token: () -> String
+  def self.masked_authenticity_token_for: (String action, String method) -> String
+  def self.csrf_per_form_valid?: (String given, String expected, String path, String method) -> bool
   def self.csrf_token_valid?: (String given, String expected) -> bool
 end

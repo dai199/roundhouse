@@ -48,7 +48,7 @@
 //!
 //! ```text
 //! render json: opengraph
-//! render plain: opengraph.as_json_str, content_type: "application/json"
+//! render plain: opengraph.as_json_str, content_type: "application/json; charset=utf-8"
 //! ```
 //!
 //! — which the controller rewrite already lowers on every target, with
@@ -724,7 +724,11 @@ fn rewrite_render_json(e: &Expr, written: &HashSet<ClassId>, variants: &HashSet<
             with_ty(
                 Expr::new(
                     value.span,
-                    ExprNode::Lit { value: Literal::Str { value: "application/json".to_string() } },
+                    ExprNode::Lit {
+                        value: Literal::Str {
+                            value: crate::lower::controller_to_library::rewrites::JSON_RESPONSE_TYPE.to_string(),
+                        },
+                    },
                 ),
                 Ty::Str,
             ),
@@ -811,6 +815,7 @@ fn collection_text_named(value: &Expr, id: &ClassId, name: &str) -> Expr {
             rest_param: None,
             params: vec![item],
             block_param: None,
+            block_locals: Vec::new(),
             body: writer_call_named(item_ref, name),
             block_style: crate::expr::BlockStyle::Brace,
         },

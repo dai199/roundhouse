@@ -58,6 +58,19 @@ fn emit_cond(cond: &Expr) -> String {
     }
 }
 
+// Not the branch's value as the statement-form `if`'s: an `if` with no `else` is `()`, so a value there (a method's
+// answer, `reset_session`'s session) does not type; its `;` discards it. Not after a `;` or a block's `}`, where the
+// extra one is rustc's `redundant_semicolons` warning.
+fn discard_value(branch: &Expr, text: String) -> String {
+    // (nor a branch that leaves, a raise's `panic!` or a return, whose `!` any type takes)
+    let diverges = matches!(&*branch.node, ExprNode::Raise { .. } | ExprNode::Return { .. })
+        || text.trim_start().starts_with("panic!(");
+    let valued = !diverges
+        && branch.ty.as_ref().is_some_and(|t| !matches!(t, crate::ty::Ty::Nil | crate::ty::Ty::Var { .. }));
+    let trimmed = text.trim_end();
+    if valued && !trimmed.ends_with(';') && !trimmed.ends_with('}') { format!("{trimmed};") } else { text }
+}
+
 pub(super) fn emit_if(cond: &Expr, then_branch: &Expr, else_branch: &Expr) -> String {
     // Ruby `cond ? a : b` and `if cond; a; else b; end` both lower to
     // `ExprNode::If`. The lowerer also produces this shape for the
@@ -109,7 +122,7 @@ pub(super) fn emit_if(cond: &Expr, then_branch: &Expr, else_branch: &Expr) -> St
         if answers_option_value(then_branch) {
             return format!("if {cond_s} {{ {then_wrapped} }} else {{ None }}");
         }
-        return format!("if {cond_s} {{ {then_wrapped} }}");
+        return format!("if {cond_s} {{ {} }}", discard_value(then_branch, then_wrapped));
     }
     // `STMT unless COND` lowers to `If { cond, then: Nil, else: STMT }`
     // — emit as the negated single-branch form so the Nil-vs-Assign
@@ -128,7 +141,7 @@ pub(super) fn emit_if(cond: &Expr, then_branch: &Expr, else_branch: &Expr) -> St
         if answers_option_value(else_branch) {
             return format!("if !({cond_s}) {{ {else_wrapped} }} else {{ None }}");
         }
-        return format!("if !({cond_s}) {{ {else_wrapped} }}");
+        return format!("if !({cond_s}) {{ {} }}", discard_value(else_branch, else_wrapped));
     }
     // Per-branch DECLARED_VARS scope: each branch's body is a separate
     // Rust scope, so a `let json = X` in one branch doesn't carry the

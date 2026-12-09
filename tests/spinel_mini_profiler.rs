@@ -109,6 +109,23 @@ raise "initializer not applied" unless res.body.include?("data-horizontal-positi
 raise "script not before </body>" unless res.body.include?("></script>\n</body>")
 raise "cache-control" unless res.headers["Cache-Control"] == "must-revalidate, private, max-age=0"
 
+# Rails' CSP middleware draws the nonce into the header; the gem reads that request's nonce for the panel.
+req = mp_request("GET", "/csp", "", "")
+res = Tep::Response.new
+RequestHooks.request_begin(req, res)
+res.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'nonce-c3R5bGU='; script-src 'self' 'nonce-Q3s+/9w=='"
+res.body = "<html><body><p>hi</p></body></html>"
+RequestHooks.request_end(req, res)
+raise "no nonce: #{res.body}" unless res.body.include?("<script async nonce=\"Q3s+/9w==\" type=\"text/javascript\" id=\"mini-profiler\"")
+
+req = mp_request("GET", "/csp-tab", "", "")
+res = Tep::Response.new
+RequestHooks.request_begin(req, res)
+res.headers["Content-Security-Policy"] = "default-src 'none'; Script-Src\t'nonce-VGFi'"
+res.body = "<html><body><p>hi</p></body></html>"
+RequestHooks.request_end(req, res)
+raise "no tab nonce: #{res.body}" unless res.body.include?("<script async nonce=\"VGFi\" type=\"text/javascript\" id=\"mini-profiler\"")
+
 req = mp_request("POST", "/mini-profiler-resources/results", "", "")
 req.raw_body = "id=" + id + "&popup=1"
 req.req_headers["x-requested-with"] = "XMLHttpRequest"

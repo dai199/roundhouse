@@ -933,6 +933,7 @@ pub(crate) fn button_to_wrapper_markup(
     // Remaining entries become `<button>` attributes.
     let button_opts = opts_entries;
 
+    let token_input = super::form_with::csrf_token_input_for(&url_expr, &method_expr);
     let mut parts: Vec<InterpPart> = Vec::new();
     // <form action="<href>" method="post" class="<form_class>">
     parts.push(InterpPart::Text {
@@ -965,7 +966,7 @@ pub(crate) fn button_to_wrapper_markup(
     let suffix = vec![
         InterpPart::Text { value: "</button>".to_string() },
         // CSRF authenticity_token hidden input.
-        InterpPart::Expr { expr: view_helpers_call("csrf_token_hidden_input", Vec::new()) },
+        InterpPart::Expr { expr: token_input },
         InterpPart::Text { value: "</form>".to_string() },
     ];
     (parts, suffix)

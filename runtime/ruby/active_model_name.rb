@@ -21,6 +21,10 @@ module ActiveModel
       @name
     end
 
+    def <=>(other)
+      @name <=> other.to_s
+    end
+
     def human(options = {})
       @human
     end

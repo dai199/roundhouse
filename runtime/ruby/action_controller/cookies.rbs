@@ -24,6 +24,7 @@ module ActionController
     @flag_secure: Hash[String, String]
     @flag_expires: Hash[String, String]
     @deleted: Hash[String, String]
+    @discard: bool
 
     def self.parse_header: (String header) -> Hash[String, String]
     def self.unescape_component: (String s) -> String
@@ -52,6 +53,7 @@ module ActionController
     def record_expires: (String | Symbol key, ::Time at) -> String
     def deleted?: (String | Symbol key) -> bool
     def pending: () -> Hash[String, String]
+    def discard_writes: () -> ActionController::CookieJar
     def to_h: () -> Hash[String, String]
     def to_hash: () -> Hash[String, String]
     def each: () { (String, String) -> void } -> ActionController::CookieJar
@@ -66,6 +68,7 @@ module ActionController
     def []: (String | Symbol key) -> untyped
     def []=: (String | Symbol key, untyped value) -> untyped
     def permanent: () -> ActionController::SignedCookieJar
+    def rotated_json: (String raw, String purpose) -> String
     def delete: (String | Symbol key, ?Hash[Symbol, untyped] options) -> String
   end
 
@@ -80,6 +83,7 @@ module ActionController
     def []: (String | Symbol key) -> untyped
     def []=: (String | Symbol key, untyped value) -> untyped
     def permanent: () -> ActionController::EncryptedCookieJar
+    def rotated_json: (String raw, String purpose) -> String
     def delete: (String | Symbol key) -> String
     def self.value_of: (untyped value) -> untyped
     def self.parse: (String json) -> untyped

@@ -9,6 +9,7 @@ module ActiveModel
     def initialize: (String name, String human, String element, String singular, String plural, Symbol i18n_key) -> void
     def name: () -> String
     def to_s: () -> String
+    def <=>: (ActiveModel::Name | String other) -> Integer
     def human: (?Hash[Symbol, untyped] options) -> String
     def element: () -> String
     def singular: () -> String

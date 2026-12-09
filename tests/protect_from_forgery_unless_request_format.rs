@@ -53,15 +53,17 @@ controller.process_action(:show)
 raise "json request: #{controller.body.inspect} status=#{controller.status}" unless controller.body == "{\"ok\":true}" && controller.status == 200
 
 # An html POST: the lambda must answer false, so the forgery check
-# actually runs (and, with no authenticity token, blocks the action) --
-# proving the rewrite did not just make the guard permanently skip.
+# actually runs -- a bare protect_from_forgery is :null_session, so the
+# action runs on an emptied session -- proving the rewrite did not just
+# make the guard permanently skip.
 ActionController::Base.allow_forgery_protection = true
 blocked = WidgetsController.new
 blocked.params = {}
 blocked.request_format = :html
 blocked.request_method = "POST"
+blocked.session[:user_id] = "7"
 blocked.process_action(:show)
-raise "html POST should be blocked by the forgery check: status=#{blocked.status} body=#{blocked.body.inspect}" unless blocked.status == 422
+raise "html POST should run on a null session: status=#{blocked.status} session=#{blocked.session[:user_id].inspect}" unless blocked.status == 200 && blocked.session[:user_id].nil?
 ActionController::Base.allow_forgery_protection = false
 puts "protect_from_forgery unless request.format.json? passed"
 "#,

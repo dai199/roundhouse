@@ -345,6 +345,7 @@ pub(crate) fn rewrite_node(
                         rest_param: None,
                         params: vec![item],
                         block_param: None,
+                        block_locals: Vec::new(),
                         body: each,
                         block_style: crate::expr::BlockStyle::Brace,
                     },

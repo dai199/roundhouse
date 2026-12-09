@@ -593,6 +593,7 @@ fn lower_assert_throws(span: Span, tag: &Expr, block: Option<&Expr>) -> Option<E
                 ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                     params: vec![],
                     block_param: None,
+                    block_locals: Vec::new(),
                     body: caught_body,
                     block_style: crate::expr::BlockStyle::Do,
                 },

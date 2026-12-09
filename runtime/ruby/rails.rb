@@ -69,6 +69,12 @@ module Rails
     AppPath.new("public")
   end
 
+  # Empty, not ported: a gem's command (mission_control-jobs' `Authentication`) only needs its superclass to load.
+  module Command
+    class Base
+    end
+  end
+
   # Plain value object, no Pathname subclassing (the runtime stays
   # statically resolvable).
   # Not ActiveSupport's gem-path rewriting: a silenced frame never shows it, and only a `:noise` reading would.
@@ -507,22 +513,23 @@ module Rails
   # corpus is `Rails.logger.error "..."` (campfire: 7 sites, all
   # rescue-path reports); the lazy block form has no caller and an
   # optional block is its own hazard on the strict targets.
+  # Not a required message: Ruby's Logger takes none (lobsters' seeds write a bare `Rails.logger.debug`).
   class Logger
-    def info(message)
+    def info(message = nil)
       Rails.log_line("[rails] INFO " + message.to_s)
     end
 
-    def error(message)
+    def error(message = nil)
       Rails.log_line("[rails] ERROR " + message.to_s)
     end
 
-    def warn(message)
+    def warn(message = nil)
       Rails.log_line("[rails] WARN " + message.to_s)
     end
 
-    def debug(message); end
+    def debug(message = nil); end
 
-    def fatal(message)
+    def fatal(message = nil)
       Rails.log_line("[rails] FATAL " + message.to_s)
     end
   end
@@ -664,23 +671,34 @@ module Rails
       key.nil? ? "" : key
     end
 
+    # `Rails.application.message_verifier(name)`: one verifier per name,
+    # kept for the process. Its key is the application key generator's
+    # (`key_generator(secret_key_base).generate_key(name)`: PBKDF2-SHA256,
+    # 1,000 iterations, 64 bytes), which `derive_key` computes and caches.
+    # A constant rather than an ivar, because `Rails.application` answers a
+    # fresh Application each call.
+    MESSAGE_VERIFIERS = {}
+
+    def message_verifier(verifier_name)
+      salt = verifier_name.to_s
+      return MESSAGE_VERIFIERS[salt] if MESSAGE_VERIFIERS.key?(salt)
+      verifier = ActiveSupport::MessageVerifier.new(ActionController::MessageVerifier.derive_key(secret_key_base, salt))
+      MESSAGE_VERIFIERS[salt] = verifier
+      verifier
+    end
+
     # Host for the absolute (`_url`) route helpers, which the view
-    # lowerer grounds as `"http://#{Rails.application.domain}#{…_path}"`.
+    # lowerer grounds as `"#{Rails.application.request_url_protocol}#{Rails.application.request_url_host}#{…_path}"`.
     #
     # A FRAMEWORK DEFAULT, exactly like `session_cookie_key` above, not a
     # stub for un-ingested config: Rails always has a host to build an
-    # absolute URL from — it takes the REQUEST's. This reader existed
-    # nowhere until now, because the only app in the corpus that reaches
-    # the interpolation is lobsters, which happens to define
-    # `Rails.application.domain` itself via `class << Rails.application`.
-    # Every other app NameError'd at render on its first `_url` helper —
-    # campfire's sign-in page, on `form_with url: session_url`.
+    # absolute URL from — it takes the REQUEST's (`url_options`).
     #
-    # An app that DOES define it still wins: its `Rails::Application`
-    # reopen is required after this file, same override path
-    # `session_cookie_key` documents. So lobsters keeps its canonical
-    # host and everyone else gets the request's.
-    def domain
+    # Not named `domain`: lobsters defines `Rails.application.domain` itself
+    # (`class << Rails.application`), and its reopen loads after this file,
+    # so its canonical host overrode the request's on every view `_url` —
+    # where Rails' `url_for` never reads it.
+    def request_url_host
       req = ActionController::Current.request
       req.nil? ? "localhost" : req.host
     end
@@ -689,7 +707,7 @@ module Rails
     # Rails' `url_for` takes it (`request.protocol`), so an app behind a
     # TLS-terminating proxy renders `https://` links on its https pages.
     # With no request in scope (a job, a mailer) Rails' default is http.
-    def protocol
+    def request_url_protocol
       req = ActionController::Current.request
       req.nil? ? "http://" : req.protocol
     end
@@ -816,6 +834,30 @@ module Rails
       nil
     end
 
+    # `config.content_security_policy_nonce_generator`: none unless an initializer sets one, when ingest overrides
+    # these on the app's reopen with the lambda's body.
+    def content_security_policy_nonce_generator?
+      false
+    end
+
+    def content_security_policy_nonce_generated(request)
+      ""
+    end
+
+    # The request's nonce for the view helpers, which have no request of their own: nil outside one, or without a
+    # generator, as Rails' `request&.content_security_policy_nonce` is.
+    def content_security_policy_nonce_current
+      # Not the request first: a tree that serves no request (a helper unit) loads no `ActionController::Current`.
+      return nil unless content_security_policy_nonce_generator?
+      req = ActionController::Current.request
+      req.nil? ? nil : req.content_security_policy_nonce
+    end
+
+    # Rails' DEFAULT_NONCE_DIRECTIVES, where the app names none.
+    def content_security_policy_nonce_directives
+      ["script-src", "style-src"]
+    end
+
     # `Rails.application.importmap`. Paths are already `/assets/…`
     # from ingest; `to_json` ignores the resolver. The string is the
     # pretty script body the layout embeds, because a CSP hash of a
@@ -940,6 +982,10 @@ module Rails
       @action_controller
     end
 
+    def action_dispatch
+      ActionDispatchOptions.new
+    end
+
     # `config.session_options`, what `config.session_store` was given: the cookie's name alone, as ingest lifts no
     # other option (`path:`, `domain:`, `secure:` are not read, and a cookie a gem scopes by them takes none).
     def session_options
@@ -950,6 +996,21 @@ module Rails
     # list is the one ingest lifts from the app's `config.filter_parameters`.
     def filter_parameters
       Rails.application.config_filter_parameters
+    end
+  end
+
+  # The salts are Rails' defaults: the cookie jars derive with these, whatever an app assigns to them.
+  class ActionDispatchOptions
+    def cookies_rotations
+      ActiveSupport::Messages::RotationConfiguration.shared
+    end
+
+    def signed_cookie_salt
+      ActionController::MessageVerifier::SIGNED_COOKIE_SALT
+    end
+
+    def authenticated_encrypted_cookie_salt
+      ActionController::MessageEncryptor::SALT
     end
   end
 

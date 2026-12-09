@@ -251,7 +251,8 @@ pub(super) const FRAMEWORK_ROOTS: &[&str] = &[
 ];
 
 /// A module or class an initializer defines at the top level, kept
-/// when the app's own code names it and nothing else defines it.
+/// when the app's own code names it and nothing else defines it, and
+/// the classes nested in it (`SiteSettings::Hosts`) with it.
 ///
 /// Rails runs every initializer at boot, so a constant defined there
 /// is as live as one in `app/`. Lobsters' `telebugs.rb` is the shape:
@@ -273,14 +274,23 @@ pub(super) const FRAMEWORK_ROOTS: &[&str] = &[
 /// Bundler loads the gem before Rails runs the initializer, so the class
 /// holds both, and a method both define is the initializer's. The emit
 /// writes the openings into one file, the gem's first.
+///
+/// A `Const.class_eval do … end` of `def`s on such a name
+/// (`library_class::class_eval_openings`) is the same opening and is kept
+/// the same way, as a module when the gem declares one. Its statement is
+/// returned, so the initializer ledger stops reporting it as having no
+/// effect; one on any other name is left on the ledger. One inside a
+/// `to_prepare` block comes after every initializer's top-level openings,
+/// where Rails runs it, a `config.to_prepare` one after a reloader's.
 fn keep_initializer_defined(
     app: &mut App,
     dir: &Path,
     sources: &[crate::span::SourceFile],
     gem_mounts: &[PathBuf],
     candidates: Vec<LibraryClass>,
+    class_evals: Vec<((String, u32), super::library_class::ClassEvalOpening)>,
     callback_constants: &std::collections::HashSet<String>,
-) {
+) -> Vec<(String, u32)> {
     const CORE: &[&str] = &[
         "Object", "BasicObject", "Kernel", "Module", "Class", "Comparable",
         "Enumerable", "Integer", "Float", "Numeric", "String", "Symbol",
@@ -294,7 +304,7 @@ fn keep_initializer_defined(
         // A carried after_initialize body runs at boot, so what it names is live.
         callback_constants.contains(name) || sources.iter().any(|f| {
             let rel = f.path.strip_prefix(root).unwrap_or(&f.path).trim_start_matches('/');
-            if !(rel.starts_with("app/") || rel.starts_with("lib/") || rel == "config/puma.rb") {
+            if !(rel.starts_with("app/") || rel.starts_with("lib/") || rel == "config/puma.rb" || rel == "config/sitemap.rb") {
                 return false;
             }
             // In Ruby, a comment or a string naming it is not a reference.
@@ -318,46 +328,213 @@ fn keep_initializer_defined(
     let from_gem = |lc: &LibraryClass| {
         opening_file(lc, sources).is_some_and(|file| gem_mounts.iter().any(|mount| Path::new(file).starts_with(mount)))
     };
-    let gem_declared: HashSet<String> =
-        app.library_classes.iter().filter(|c| from_gem(c)).map(|c| c.name.0.as_str().to_string()).collect();
-    for lc in candidates {
-        let name = lc.name.0.as_str().to_string();
-        if gem_declared.contains(&name) {
-            app.library_classes.push(lc);
+    let gem_declared: HashMap<String, bool> =
+        app.library_classes.iter().filter(|c| from_gem(c)).map(|c| (c.name.0.as_str().to_string(), c.is_module)).collect();
+    // The names a gem's class or module defines in itself or in a gem
+    // superclass or included module: their constants and nested classes,
+    // the gem's or an initializer reopen's. A block reading one of them
+    // bare reads the top level's in Ruby, which the kept opening, looking
+    // through its ancestors, would not.
+    let gem_owns_itself = |owner: &str, name: &str| {
+        let nested = format!("{owner}::{name}");
+        let reopens = candidates.iter().filter(|c| gem_declared.contains_key(c.name.0.as_str()));
+        app.library_classes.iter().filter(|c| from_gem(c)).chain(reopens).any(|c| {
+            (c.name.0.as_str() == owner && c.constants.iter().any(|(n, _)| n.as_str() == name))
+                || c.name.0.as_str() == nested
+        })
+    };
+    // Every name the gem declares, with the namespaces its nested names
+    // open: a class holding only a nested module is no opening of its own.
+    let gem_namespaces: crate::det::HashSet<String> = gem_declared
+        .keys()
+        .flat_map(|name| name.match_indices("::").map(|(at, _)| name[..at].to_string()).chain([name.clone()]))
+        .collect();
+    let gem_owned = |owner: &str, name: &str| {
+        let mut pending = vec![owner.to_string()];
+        let mut seen: crate::det::HashSet<String> = crate::det::HashSet::default();
+        while let Some(current) = pending.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            if gem_owns_itself(&current, name) {
+                return true;
+            }
+            for opening in app.library_classes.iter().filter(|c| from_gem(c) && c.name.0.as_str() == current) {
+                for ancestor in opening.parent.iter().chain(&opening.includes) {
+                    // A bare ancestor is looked up from the opening's namespaces outward.
+                    let written = ancestor.0.as_str().trim_start_matches("::");
+                    let mut scopes: Vec<&str> = current.match_indices("::").map(|(at, _)| &current[..at]).collect();
+                    scopes.reverse();
+                    let found = if ancestor.0.as_str().starts_with("::") {
+                        None
+                    } else {
+                        scopes.iter().map(|scope| format!("{scope}::{written}")).find(|n| gem_namespaces.contains(n))
+                    };
+                    pending.push(found.unwrap_or_else(|| written.to_string()));
+                }
+            }
+        }
+        false
+    };
+    // Where each kept reopen of a gem's name runs: its initializer, which
+    // Rails runs in sorted order, and its place in that file. A later one
+    // stands over an earlier one, a `class_eval` block or not.
+    let at = |lc: &LibraryClass| {
+        lc.source_span().and_then(|span| {
+            let file = sources.get((span.file.0 as usize).checked_sub(1)?)?;
+            Some((super::sources::relative_path(&file.path), span.start))
+        })
+    };
+    // A `to_prepare` block runs after every initializer file, so its
+    // openings sort after every top-level one, and a `config.to_prepare`
+    // block's after a `reloader.to_prepare` block's (`Phase`'s order).
+    let mut gem_reopens: Vec<((super::view_paths::Phase, Option<(String, u32)>), LibraryClass)> = Vec::new();
+    let mut taken = Vec::new();
+    // What the kept blocks' methods read: a helper the initializer defines
+    // for them is live, whether or not the app names it.
+    let mut read_by_kept: crate::det::HashSet<String> = crate::det::HashSet::default();
+    for (statement, eval) in class_evals {
+        let mut lc = eval.opening;
+        let Some(&is_module) = gem_declared.get(lc.name.0.as_str()) else { continue };
+        if eval.bare_constants.iter().any(|name| gem_owned(lc.name.0.as_str(), name)) {
             continue;
         }
-        if name.contains("::")
-            || FRAMEWORK_ROOTS.contains(&name.as_str())
-            || CORE.contains(&name.as_str())
-            || app.library_classes.iter().any(|c| c.name == lc.name)
-            || app.models.iter().any(|m| m.name == lc.name)
-            || app.controllers.iter().any(|c| c.name == lc.name)
-            || !referenced(&name)
-        {
-            continue;
-        }
-        app.library_classes.push(lc);
+        lc.is_module = is_module;
+        read_by_kept.extend(eval.bare_constants);
+        read_by_kept.extend(eval.rooted_constants);
+        gem_reopens.push(((eval.phase, Some(statement.clone())), lc));
+        taken.push(statement);
     }
+    let mut rest = Vec::new();
+    for lc in candidates {
+        if gem_declared.contains_key(lc.name.0.as_str()) {
+            // Kept whatever the app names, so what it reads is live too.
+            read_by_kept.extend(opening_constant_reads(&lc, sources));
+            gem_reopens.push(((super::view_paths::Phase::Boot, at(&lc)), lc));
+        } else {
+            rest.push(lc);
+        }
+    }
+    // A reopen whose place is unknown (one holding only nested classes)
+    // goes first, in its order: the sort is stable.
+    gem_reopens.sort_by(|(a, _), (b, _)| a.cmp(b));
+    app.library_classes.extend(gem_reopens.into_iter().map(|(_, lc)| lc));
+    let initializer_roots = initializer_declared_roots(sources, root);
+    let eligible: Vec<LibraryClass> = rest
+        .into_iter()
+        .filter(|lc| {
+            let name = lc.name.0.as_str();
+            let owned = |n: &str| {
+                app.library_classes.iter().any(|c| c.name.0.as_str() == n)
+                    || app.models.iter().any(|m| m.name.0.as_str() == n)
+                    || app.controllers.iter().any(|c| c.name.0.as_str() == n)
+            };
+            if FRAMEWORK_ROOTS.contains(&name) || CORE.contains(&name) || owned(name) {
+                return false;
+            }
+            // A nested name is the initializer's only under a root it opens itself (`module SiteSettings`): under a
+            // gem's (`module WebPush::PersistentRequest`) or the app's own namespace it is a reopen of theirs.
+            let prefixes: Vec<&str> = name.match_indices("::").map(|(at, _)| &name[..at]).collect();
+            prefixes.first().is_none_or(|root| {
+                initializer_roots.contains(*root) && !CORE.contains(root) && !FRAMEWORK_ROOTS.contains(root)
+            }) && !prefixes.iter().any(|p| owned(p))
+        })
+        .collect();
+    // A kept definition's methods can call another the initializer
+    // defines (`LabelHelper.tag` calling `TagSource.tag`): what each kept
+    // one reads is live too, until nothing more is.
+    let mut kept = vec![false; eligible.len()];
+    loop {
+        let mut grew = false;
+        for (at, lc) in eligible.iter().enumerate() {
+            let name = lc.name.0.as_str();
+            // A nested class loads with its root namespace's initializer, so it is live when the root is.
+            let live = |n: &str| referenced(n) || read_by_kept.contains(n);
+            let root = name.split("::").next().unwrap_or(name);
+            if kept[at] || !(live(name) || (root != name && live(root))) {
+                continue;
+            }
+            kept[at] = true;
+            grew = true;
+            read_by_kept.extend(opening_constant_reads(lc, sources));
+            // A kept nested class needs the namespaces it sits in, whose constants its bare reads find.
+            read_by_kept.extend(name.match_indices("::").map(|(at, _)| name[..at].to_string()));
+        }
+        if !grew {
+            break;
+        }
+    }
+    app.library_classes.extend(eligible.into_iter().zip(kept).filter(|(_, kept)| *kept).map(|(lc, _)| lc));
+    taken
 }
 
-/// The first of an opening's spans that points at a source.
-fn opening_span(lc: &LibraryClass) -> Option<crate::span::Span> {
-    std::iter::once(lc.parent_span)
-        .chain(lc.include_spans.iter().copied())
-        .chain(lc.constants.iter().map(|(_, v)| v.span))
-        // A method's name before its body: an `attr_reader`'s reader has
-        // a synthesized body but the name it was written with.
-        .chain(lc.methods.iter().map(|m| m.name_span))
-        .chain(lc.methods.iter().map(|m| m.body.span))
-        // A body that only sets a class-level variable (`@configured = true`).
-        .chain(lc.class_ivar_initializers.iter().map(|e| e.span))
-        .chain(lc.unknown_calls.iter().map(|c| c.span))
-        .find(|s| !s.is_synthetic())
+/// The top-level modules and classes an initializer opens by a bare or rooted name (`module SiteSettings`,
+/// `module ::SiteSettings`), not through a path
+/// (`module WebPush::PersistentRequest` opens `WebPush`'s, which something else defines).
+fn initializer_declared_roots(sources: &[crate::span::SourceFile], root: &str) -> crate::det::HashSet<String> {
+    let mut out = crate::det::HashSet::default();
+    for f in sources {
+        let rel = f.path.strip_prefix(root).unwrap_or(&f.path).trim_start_matches('/');
+        if !(rel.starts_with("config/initializers/") && rel.ends_with(".rb")) {
+            continue;
+        }
+        let parsed = super::prism::parse_silent(f.text.as_bytes());
+        let Some(program) = parsed.node().as_program_node() else { continue };
+        for stmt in program.statements().body().iter() {
+            let path = if let Some(m) = stmt.as_module_node() {
+                m.constant_path()
+            } else if let Some(c) = stmt.as_class_node() {
+                c.constant_path()
+            } else {
+                continue;
+            };
+            if let Some(read) = path.as_constant_read_node() {
+                out.insert(super::util::constant_id_str(&read.name()).to_string());
+            } else if let Some(rooted) = path.as_constant_path_node().filter(|p| p.parent().is_none())
+                && let Some(name) = rooted.name()
+            {
+                out.insert(super::util::constant_id_str(&name).to_string());
+            }
+        }
+    }
+    out
 }
 
-/// The file an opening was read from.
+/// The constants an opening reads, bare or rooted: its superclass and the
+/// modules it includes, which Ruby resolves when the opening runs, and,
+/// from their source text, its methods' bodies and parameter defaults,
+/// its constants' values, its class ivars' initializers and the
+/// body-level calls it keeps as written (`extend TagSource`).
+fn opening_constant_reads(lc: &LibraryClass, sources: &[crate::span::SourceFile]) -> Vec<String> {
+    let mut out: Vec<String> = lc.parent.iter().chain(&lc.includes).map(|named| named.0.as_str().trim_start_matches("::").to_string()).collect();
+    let spans = lc
+        .methods
+        .iter()
+        .flat_map(|method| {
+            std::iter::once(method.body.span).chain(method.params.iter().filter_map(|p| p.default.as_ref().map(|d| d.span)))
+        })
+        .chain(lc.constants.iter().map(|(_, value)| value.span))
+        .chain(lc.class_ivar_initializers.iter().map(|value| value.span))
+        // A body-level call the opening keeps as written, such as
+        // `extend TagSource`, reads its arguments when the class loads.
+        .chain(lc.unknown_calls.iter().map(|call| call.span));
+    for span in spans {
+        if span.is_synthetic() {
+            continue;
+        }
+        let Some(file) = (span.file.0 as usize).checked_sub(1).and_then(|at| sources.get(at)) else { continue };
+        let Some(text) = file.text.get(span.start as usize..span.end as usize) else { continue };
+        let parsed = ruby_prism::parse(text.as_bytes());
+        let (bare, rooted) = super::library_class::constant_reads(&parsed.node());
+        out.extend(bare);
+        out.extend(rooted);
+    }
+    out
+}
+
+/// The file an opening was read from (`LibraryClass::source_span`).
 fn opening_file<'s>(lc: &LibraryClass, sources: &'s [crate::span::SourceFile]) -> Option<&'s str> {
-    let span = opening_span(lc)?;
+    let span = lc.source_span()?;
     sources.get((span.file.0 as usize).checked_sub(1)?).map(|f| f.path.as_str())
 }
 
@@ -692,11 +869,19 @@ pub fn ingest_app_with_vfs<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult
                 continue;
             }
         };
-        let more: Vec<String> = super::auto_source_gems::candidates(&app, vfs, dir)
-            .into_iter()
-            .filter(|g| !auto.contains(g))
-            .collect();
+        let (more, extensions) = super::auto_source_gems::candidates_with_extensions(&app, vfs, dir);
+        let more: Vec<String> = more.into_iter().filter(|g| !auto.contains(g)).collect();
         if more.is_empty() || auto.len() >= 32 {
+            if let Some(lock) = app.gem_lock.as_ref() {
+                let roots = crate::i18n::gems::gem_roots(vfs, dir);
+                for gem in &extensions {
+                    let Some(version) = lock.version_of(gem) else { continue };
+                    if let Some(installed) = crate::i18n::gems::installed_gem(vfs, &roots, gem, version) {
+                        super::extension_gem_surface::read(vfs, &installed, gem, &mut app.gem_boundary);
+                    }
+                }
+            }
+            app.extension_gems = extensions;
             app.auto_source_gems = auto.into_iter().filter(|g| app.gem_lock.as_ref().is_some_and(|l| l.source.contains(g))).collect();
             super::recurring_commands::apply(&mut app, vfs, dir)?;
             add_route_guards(&mut app);
@@ -749,9 +934,12 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     // The queue's records: on solid_queue the compiler runs the jobs, but the records Rails keeps of them are
     // solid_queue's own models, read from its installed source over a separate or primary queue schema.
     // Not every app on solid_queue: only one whose code (or a gem it carries) names solid_queue's classes reads its records.
+    // The file the test environment's primary names with `schema_dump:`, resolved once for the
+    // queue check below and the schema read; a form that isn't read is refused.
+    let named_schema = super::database_yml::named_schema(vfs, dir);
     let solid_queue_models = (effective_queue_adapter(vfs, dir).as_deref() == Some("solid_queue")
         && names_solid_queue(vfs, dir, &source_gems)
-        && (vfs.exists(&dir.join("db/queue_schema.rb")) || primary_schema_has_queue(vfs, dir)))
+        && (vfs.exists(&dir.join("db/queue_schema.rb")) || primary_schema_has_queue(vfs, dir, named_schema.primary.as_ref())))
         .then(|| super::source_gems::framework_models(vfs, dir, lock.as_ref(), "solid_queue"))
         .flatten();
     let solid_queue_root = solid_queue_models.as_ref().and_then(|gem| gem.mount.strip_prefix(dir).ok().map(|m| m.join("app")));
@@ -760,6 +948,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     let mut auto_sourced: Vec<String> = Vec::new();
     for gem in auto_source_gems {
         if let Ok(mut resolved) = super::source_gems::resolve(vfs, dir, lock.as_ref(), std::slice::from_ref(gem)) {
+            resolved.iter_mut().for_each(|g| g.spinel_only = true);
             source_gems.append(&mut resolved);
             auto_sourced.push(gem.clone());
         }
@@ -783,6 +972,18 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     validate_additional_test_paths(vfs, dir, &additional_test_paths)?;
     let mut roots = app_roots(vfs, dir, &path_gems);
     roots.extend(solid_queue_root.clone());
+    super::define_method_loop::prepare(vfs, &roots.iter().map(|root| dir.join(root)).chain(engine_config_libs.iter().cloned()).collect::<Vec<_>>());
+    // The app's inflections come first: everything after this that
+    // turns `:leaves` into a class name or `Leaf` into a table name
+    // consults them, the autoload paths below included. A missing
+    // initializer leaves Rails' defaults.
+    crate::naming::install_app_inflections(ingest_inflections(vfs, dir));
+    // Before any pass reads the app: a file at the autoload path of a constant a source gem defines never loads.
+    let hidden_vfs = super::gem_shadowed_files::HiddenVfs {
+        inner: vfs,
+        hidden: super::gem_shadowed_files::shadowed(vfs, dir, &roots, &source_gems),
+    };
+    let vfs = &hidden_vfs;
     let lib_ignores: Vec<String> = vfs
         .read(&dir.join("config/application.rb"))
         .ok()
@@ -815,23 +1016,19 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     let stacked_application_uses = stack.application_taken;
     let middleware_loops = stack.loops;
     let env_writes_by_class = stack.env_writes_by_class;
-    (app.gem_middlewares, app.gem_middleware_blocks, app.rack_env_writes, app.gem_middleware_refusals) =
-        (stack.classes, stack.blocks, stack.env_writes, stack.diags);
+    (app.gem_middlewares, app.gem_middleware_blocks, app.rack_env_writes, app.app_outermost_middlewares, app.gem_middleware_refusals) =
+        (stack.classes, stack.blocks, stack.env_writes, stack.outermost, stack.diags);
     // `enum` columns declared inside a concern's `included do`, keyed by
     // the module. Local rather than a field on `App`: they exist only
     // until the splice folds them into each including model's own
     // `enums` table, and nothing downstream reads them by module.
     let mut concern_enums: Vec<(crate::ident::ClassId, Vec<ConcernEnumDecl>)> = Vec::new();
 
-    // The app's inflections come first: everything after this that
-    // turns `:leaves` into a class name or `Leaf` into a table name
-    // consults them. A missing initializer leaves Rails' defaults.
-    crate::naming::install_app_inflections(ingest_inflections(vfs, dir));
-
     // The lockfile is not a source: it never enters the analysis. It
     // is carried so the census and the unknown-gem attribution can
     // read it beside the diagnostics.
     let lock_path = dir.join("Gemfile.lock");
+    super::library_class::set_actionview_major(None);
     if vfs.exists(&lock_path) {
         if let Ok(text) = vfs.read_to_string(&lock_path) {
             let mut lock = crate::gems::Lockfile::parse(&text);
@@ -840,8 +1037,31 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             }
             lock.source = app.extensions.source_gems.clone();
             lock.source.extend(auto_sourced.iter().cloned());
+            // A Rails engine the app depends on (a gem that depends on railties, rails-settings-cached): requiring it
+            // loads Rails, which no emitted tree carries, so it reads as a `rails_dependent` fact would say.
+            for gem in &lock.dependencies {
+                let sourced = lock.version_of(gem).is_some_and(|v| {
+                    let dir = format!("{gem}-{v}");
+                    source_gems.iter().any(|g| g.mount.file_name().is_some_and(|n| n == dir.as_str()))
+                });
+                if crate::gems::fate_of(gem) == crate::gems::GemFate::Unknown
+                    && !sourced
+                    && !lock.source.contains(gem)
+                    && !lock.is_in_repo(gem)
+                    && !app.extensions.is_rails_dependent(gem)
+                    && lock.reaches(gem, "railties")
+                {
+                    app.extensions.rails_dependent.push(crate::extensions::RailsDependentGem {
+                        gem: gem.clone(),
+                        why: "it depends on railties".to_string(),
+                        inferred: true,
+                    });
+                }
+            }
             app.gem_lock = Some(lock);
             if let Some(lock) = &app.gem_lock {
+                let version = lock.specs.iter().find(|(n, _)| n == "actionview").or_else(|| lock.specs.iter().find(|(n, _)| n == "rails"));
+                super::library_class::set_actionview_major(version.and_then(|(_, v)| v.split('.').next()?.parse().ok()));
                 app.gem_boundary = super::rbi::load_gem_boundary(vfs, dir, lock, &app.extensions);
             }
         }
@@ -858,15 +1078,89 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
         app.assume_ssl_envs = envs;
     }
 
+    // `db/migrate*/*.rb`, in filename order across every migrate directory.
+    // A long-lived app sometimes splits old migrations into `db/migrate-YYYY`
+    // siblings of `db/migrate` (Procore's `db/migrate-2010` … `db/migrate-2023`).
+    // Sorted by filename alone (not full path) since Rails' timestamp prefix is
+    // what makes the order chronological; the directory a file happens to live
+    // in does not.
+    let mut migrate_dirs: Vec<PathBuf> = Vec::new();
+    let default_migrate_dir = dir.join("db/migrate");
+    if vfs.is_dir(&default_migrate_dir) {
+        migrate_dirs.push(default_migrate_dir);
+    }
+    let db_dir = dir.join("db");
+    if vfs.is_dir(&db_dir) {
+        for entry in vfs.read_dir(&db_dir)? {
+            let is_sibling_migrate_dir = vfs.is_dir(&entry)
+                && entry
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("migrate-"));
+            if is_sibling_migrate_dir {
+                migrate_dirs.push(entry);
+            }
+        }
+    }
+    let mut migration_files: Vec<PathBuf> = Vec::new();
+    for migrate_dir in &migrate_dirs {
+        migration_files.extend(read_rb_files(vfs, migrate_dir)?);
+    }
+    migration_files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    // Each migration as `rails db:migrate` runs it, whatever the schema
+    // source below: an emitted app's `db:migrate` applies the ones a
+    // database has not seen. Folded into a scratch schema of their own, so
+    // one the fold cannot follow is recorded as not renderable rather than
+    // failing an app whose schema.rb never needed it.
+    let mut migration_sources: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    for entry in migration_files {
+        let Some(source) = read_or_ledger(vfs, &entry)? else { continue };
+        migration_sources.push((entry, source));
+    }
+    {
+        let mut scratch = super::schema::MigrationFold::default();
+        for (entry, source) in &migration_sources {
+            app.migrations.push(super::schema::record_migration(
+                source,
+                &entry.display().to_string(),
+                &mut scratch,
+            ));
+        }
+    }
+
     let schema_path = dir.join("db/schema.rb");
     let structure_path = dir.join("db/structure.sql");
     let expression_dialect = schema_expression_dialect(vfs, dir);
-    if vfs.exists(&schema_path) {
+    let mut schema_file = None;
+    // A refused `schema_dump:` leaves the schema empty.
+    if let Some(named) = &named_schema.primary {
+        if let Ok((path, sql)) = named
+            && let Some(source) = read_or_ledger(vfs, path)?
+        {
+            let file = path.display().to_string();
+            let schema = if *sql {
+                ingest_structure_sql(&source, &file)
+            } else {
+                ingest_schema_with_generated_expression_dialect(&source, &file, expression_dialect)
+            };
+            if let Some(schema) = unwrap_or_record(schema)? {
+                app.schema = schema;
+                schema_file = (!*sql).then(|| path.strip_prefix(dir).unwrap_or(path).to_string_lossy().into_owned());
+            }
+        }
+    } else if vfs.exists(&schema_path) {
         if let Some(source) = read_or_ledger(vfs, &schema_path)? {
             if let Some(schema) =
                 unwrap_or_record(ingest_schema_with_generated_expression_dialect(&source, &schema_path.display().to_string(), expression_dialect))?
             {
                 app.schema = schema;
+                schema_file = Some("db/schema.rb".to_string());
+            }
+            // Rails records the migrations up to `define(version: ...)` as
+            // applied when it loads schema.rb; newer ones stay pending
+            let loaded = schema_rb_version(&source);
+            for m in &mut app.migrations {
+                m.in_schema = matches!((loaded, m.version.parse::<u128>()), (Some(v), Ok(mv)) if mv <= v);
             }
         }
     } else if vfs.exists(&structure_path) {
@@ -881,63 +1175,46 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             ))? {
                 app.schema = schema;
             }
+            // structure.sql ends with the versions it was dumped at
+            // (`INSERT INTO "schema_migrations" (version) VALUES (...)`)
+            let dumped = structure_sql_versions(&String::from_utf8_lossy(&source));
+            for m in &mut app.migrations {
+                m.in_schema = dumped.contains(&m.version);
+            }
         }
     } else {
         // No schema.rb or structure.sql (never migrated locally,
         // gitignored, or a migrations-only app) — recover the same
-        // column facts by folding every `db/migrate*/*.rb` in
-        // filename order across every migrate directory. A long-lived
-        // app sometimes splits old migrations into `db/migrate-YYYY`
-        // siblings of `db/migrate` (Procore's `db/migrate-2010` …
-        // `db/migrate-2023`); folding only `db/migrate` would silently
-        // miss every table those older migrations created. Sorted by
-        // filename alone (not full path) since Rails' timestamp prefix
-        // is what makes the order chronological — the directory a file
-        // happens to live in isn't. schema.rb / structure.sql stay
-        // canonical when either exists: they're the already-folded form.
-        let mut migrate_dirs: Vec<PathBuf> = Vec::new();
-        let default_migrate_dir = dir.join("db/migrate");
-        if vfs.is_dir(&default_migrate_dir) {
-            migrate_dirs.push(default_migrate_dir);
-        }
-        let db_dir = dir.join("db");
-        if vfs.is_dir(&db_dir) {
-            for entry in vfs.read_dir(&db_dir)? {
-                let is_sibling_migrate_dir = vfs.is_dir(&entry)
-                    && entry
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("migrate-"));
-                if is_sibling_migrate_dir {
-                    migrate_dirs.push(entry);
-                }
-            }
-        }
+        // column facts by folding every migration (above: every
+        // migrate directory, in filename order). schema.rb /
+        // structure.sql stay canonical when either exists: they're the
+        // already-folded form.
         if !migrate_dirs.is_empty() {
-            let mut files: Vec<PathBuf> = Vec::new();
-            for migrate_dir in &migrate_dirs {
-                files.extend(read_rb_files(vfs, migrate_dir)?);
-            }
-            files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
             let mut schema = crate::schema::Schema::default();
-            for entry in files {
-                let Some(source) = read_or_ledger(vfs, &entry)? else { continue };
+            for (entry, source) in &migration_sources {
                 unwrap_or_record(ingest_migration_with_generated_expression_dialect(
-                    &source,
+                    source,
                     &entry.display().to_string(),
                     &mut schema,
                     expression_dialect,
                 ))?;
             }
             app.schema = schema;
+            // the fold is every migration's end state
+            for m in &mut app.migrations {
+                m.in_schema = true;
+            }
         }
     }
     app.schema.expression_dialect = expression_dialect;
     // Not its own database: the runtime opens only the primary, so solid_queue's tables join it.
+    // Only a file read and joined here drops its "not carried" warning.
+    let mut queue_joined = false;
     if solid_queue_root.is_some() && vfs.exists(&dir.join("db/queue_schema.rb")) {
         let queue_schema = dir.join("db/queue_schema.rb");
         if let Some(source) = read_or_ledger(vfs, &queue_schema)? {
             if let Some(queue) = unwrap_or_record(ingest_schema_with_generated_expression_dialect(&source, &queue_schema.display().to_string(), expression_dialect))? {
+                queue_joined = true;
                 for (name, table) in queue.tables {
                     app.schema.tables.entry(name).or_insert(table);
                 }
@@ -992,7 +1269,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     let mut model_bases = super::library_class::ModelBases::new();
     // A model subclass's own validations, placed once every class is read.
     let mut sti_validations = Vec::new();
-    let mut base_pairs: Vec<(String, String)> = Vec::new();
+    let mut base_pairs: Vec<super::library_class::BasePair> = Vec::new();
     for root in &roots {
         let models_dir = dir.join(root).join("models");
         if !vfs.is_dir(&models_dir) {
@@ -1039,7 +1316,6 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     for (module, prefix) in isolated_prefixes {
         table_prefixes.entry(module).or_insert(prefix);
     }
-    let base_prefixes = super::model::inherited_table_prefixes(&class_prefixes, &base_pairs);
     // What runs at boot, before models load and routes are drawn: a
     // constant an initializer appends to, replaces or reassigns has that
     // value when a validation or a constraint reads it, not the input's.
@@ -1050,8 +1326,32 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
         }
     }
     enum_constants.finish();
+    model_bases.resolve_abstract_bases(&enum_constants, &mut base_pairs);
+    let base_prefixes = super::model::inherited_table_prefixes(&class_prefixes, &base_pairs);
     model_bases.close_over(&base_pairs);
     model_bases.close_over_tableless();
+    for root in &roots {
+        let models_dir = dir.join(root).join("models");
+        if !vfs.is_dir(&models_dir) {
+            continue;
+        }
+        for entry in read_rb_files(vfs, &models_dir)? {
+            let Ok(source) = vfs.read(&entry) else { continue };
+            model_bases.record_concrete(&source, &entry.display().to_string());
+        }
+    }
+    for sub in support_roots(vfs, dir, &roots, &path_gems, &lib_ignores) {
+        let support_dir = dir.join(sub.as_str());
+        if !vfs.is_dir(&support_dir) {
+            continue;
+        }
+        let Ok(entries) = read_rb_files(vfs, &support_dir) else { continue };
+        for entry in entries {
+            let Ok(source) = vfs.read(&entry) else { continue };
+            model_bases.record_concrete(&source, &entry.display().to_string());
+        }
+    }
+    model_bases.close_over_concrete();
     // The `ActiveSupport.on_load` blocks `config/initializers` registers for a
     // name a model fires with `run_load_hooks` run inside that model's class
     // body, so they are read before the models (`ingest::load_hooks`), and
@@ -1093,7 +1393,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                                 ));
                             }
                             if let Some(classes) = nested {
-                                let nested = nested_under(&outer, classes);
+                                let nested = nested_under(&source, &outer, classes);
                                 let scan =
                                     ingest_concern_model_items_with_constants(
                                         &source, &path_str, &enum_constants,
@@ -1218,8 +1518,26 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
         let Ok(entries) = read_rb_files(vfs, &support_dir) else { continue };
         support_batches.push((sub, support_dir, entries));
     }
+    let mut app_files: Vec<PathBuf> = boot_required.clone();
+    for root in &roots {
+        let root = dir.join(root);
+        let Ok(entries) = read_rb_files(vfs, &root) else { continue };
+        app_files.extend(entries.into_iter().filter(|entry| {
+            !entry.strip_prefix(&root).is_ok_and(|rel| {
+                rel.components().next().is_some_and(|c| c.as_os_str() == "assets" || c.as_os_str() == "javascript")
+            })
+        }));
+    }
+    for (_, _, entries) in &support_batches {
+        app_files.extend(entries.iter().filter(|entry| !ignored_lib_file(entry)).cloned());
+    }
+    let required_lib_files = required_ignored_lib_files(vfs, dir, app_files, &ignored_lib_file);
     // Last, so a file a support root already reached is ingested once.
-    support_batches.push((String::new(), dir.to_path_buf(), boot_required.clone()));
+    support_batches.push((
+        String::new(),
+        dir.to_path_buf(),
+        boot_required.iter().chain(&required_lib_files).cloned().collect(),
+    ));
     let mut held_aliases: Vec<super::inherited_alias::Held> = Vec::new();
     for (sub, support_dir, entries) in support_batches {
         let sub = sub.as_str();
@@ -1248,9 +1566,10 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             // So is a gem's own ActiveModel class (`include
             // ActiveModel::Validations` with no superclass): no runtime
             // port defines the module to include, and the gem's
-            // validations compile as a model's do. An app `lib/` class
-            // keeps `lower::active_model_model`'s treatment (it may reopen
-            // a framework class).
+            // validations compile as a model's do, and so do an app `lib/`
+            // class's of its own (maybe's `Money`); one under a framework
+            // namespace keeps `lower::active_model_model`'s treatment (it
+            // may reopen a framework class).
             //
             // Only an explicit `Model` classification routes this way.
             // `None` — a file with no class, a bare module — stays a
@@ -1258,6 +1577,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             // directory itself is the app saying what the file is.
             if super::library_class::has_active_record_base(&source, &model_bases)
                 || (gem_libs.iter().any(|lib| entry.starts_with(lib)) && super::library_class::is_tableless_active_model(&source))
+                || (sub == "lib" && super::library_class::is_app_tableless_active_model(&source))
             {
                 match ingest_model_with_enum_constants(
                     &source, &path_str, &app.schema, &table_prefixes, &base_prefixes, &enum_constants,
@@ -1270,11 +1590,13 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                         // A gem's file runs more than its declaration when
                         // it loads: a require written below the class runs
                         // after it (`file_program`), a model's file as any.
-                        if gem_libs.iter().any(|lib| entry.starts_with(lib)) {
+                        // An app `lib/` model file (maybe's `Money`) keeps
+                        // the declarations beside it too.
+                        if gem_libs.iter().any(|lib| entry.starts_with(lib)) || sub == "lib" {
                             let mut carried: crate::det::HashSet<String> = Default::default();
                             carried.insert(outer.0.as_str().to_string());
                             if let Ok(nested) = ingest_nested_library_classes(&source, &path_str, outer.0.as_str()) {
-                                carried.extend(nested_under(&outer, nested).iter().map(|c| c.name.0.as_str().to_string()));
+                                carried.extend(nested_under(&source, &outer, nested).iter().map(|c| c.name.0.as_str().to_string()));
                             }
                             // A declaration beside the model (`Helpers`
                             // beside `Node` in `module Tessera`) is the
@@ -1343,7 +1665,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                             ));
                         }
                         if let Ok(classes) = nested {
-                            let nested = nested_under(&outer, classes);
+                            let nested = nested_under(&source, &outer, classes);
                             let scan =
                                 ingest_concern_model_items_with_constants(
                                     &source, &path_str, &enum_constants,
@@ -1362,6 +1684,9 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                             app.library_classes.extend(nested);
                         }
                         super::on_load_reopen::ingest_on_load_reopens(&source, &path_str, &mut app);
+                        // A concern declared beside the model carries its `included do` filters, as a library file's does.
+                        let beside: crate::det::HashSet<crate::ident::ClassId> = beside_names.iter().cloned().collect();
+                        record_concern_filters(&mut app, ingest_concern_filters(&source, &path_str), |id| beside.contains(id));
                         continue;
                     }
                     Ok(None) => {}
@@ -1594,6 +1919,8 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     // not abort ingest.
     // Rails' ParamsWrapper default (see `App::wrap_parameters_by_default`).
     app.wrap_parameters_by_default = read_wrap_parameters_by_default(vfs, dir);
+    // Not for an app with no `config/application.rb`: the runtime's defaults are `load_defaults` 8.1's.
+    app.hidden_field_autocomplete = vfs.exists(&dir.join("config/application.rb")) && !read_remove_hidden_field_autocomplete(vfs, dir);
     app.active_job_retry_jitter = read_active_job_retry_jitter(vfs, dir);
     // The ActiveJob queue adapter (see `App::queue_adapter`).
     app.queue_adapter = read_queue_adapter(vfs, dir);
@@ -1685,6 +2012,12 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                 if let Ok(mut synth) = crate::runtime_src::parse_methods(&method) {
                     methods.append(&mut synth);
                 }
+            }
+            let path = dir.join("config/initializers/content_security_policy.rb").display().to_string();
+            if let Some(nonce) = content_security_policy_nonce_methods(&init, &path)
+                && let Ok(mut synth) = crate::runtime_src::parse_methods(&nonce)
+            {
+                methods.append(&mut synth);
             }
         }
         // The forgery check's verification strategy (Rails main's
@@ -2152,6 +2485,10 @@ end
     // kept or dropped after every app file is read (see
     // `keep_initializer_defined`).
     let mut initializer_defined: Vec<LibraryClass> = Vec::new();
+    // An initializer's top-level (or `to_prepare`) `Const.class_eval do … end` of `def`s,
+    // by the statement it is (path, start): kept or left on the ledger
+    // with `initializer_defined` (see `keep_initializer_defined`).
+    let mut class_eval_openings: Vec<((String, u32), super::library_class::ClassEvalOpening)> = Vec::new();
     let mut rate_limit_stores = Vec::new();
     // `ActionController::Base.prepend_view_path …`, applied with the class
     // bodies' own once every class is read (see `view_paths`).
@@ -2209,6 +2546,10 @@ end
                         }
                     }
                 }
+                if let Ok(openings) = super::library_class::class_eval_openings(&bytes, &path_str) {
+                    let relative = super::sources::relative_path(&path_str);
+                    class_eval_openings.extend(openings.into_iter().map(|opening| ((relative.clone(), opening.start), opening)));
+                }
                 rate_limit_stores.extend(super::rate_limit::initializer_stores(&bytes, &path_str));
                 app.module_mixins.extend(mixins);
                 view_path_ops.extend(super::view_paths::extract_initializer_view_paths(&bytes, &path_str));
@@ -2236,6 +2577,8 @@ end
         let configurations = super::database_yml::database_configurations(&text, file);
         app.databases = configurations.databases;
         app.database_refusals.extend(configurations.refusals);
+        let joined = queue_joined.then_some("db/queue_schema.rb");
+        app.database_refusals.extend(named_schema.refusals(file, joined));
     }
 
     for root in &roots {
@@ -2280,15 +2623,18 @@ end
                     if let Some(classes) =
                         unwrap_or_record(ingest_library_classes(&source, &path_str))?
                     {
-                        app.library_classes.extend(nested_under(&outer, classes));
+                        app.library_classes.extend(nested_under(&source, &outer, classes));
                     }
                     // A concern nested in the controller, here or in a
                     // `cache_controller/versioning.rb` opening, declares
                     // its `included do` filters as one in the concerns
-                    // folder does (the branch below).
+                    // folder does (the branch below). Nested is lexical,
+                    // as for its classes: a rooted `module ::AccessRules`
+                    // in the body is one too.
                     let prefix = format!("{}::", outer.0.as_str());
+                    let inside = super::util::declared_inside(&super::prism::parse_silent(&source).node(), outer.0.as_str());
                     record_concern_filters(&mut app, ingest_concern_filters(&source, &path_str), |id| {
-                        id.0.as_str().starts_with(&prefix)
+                        id.0.as_str().starts_with(&prefix) || inside.contains(id.0.as_str())
                     });
                 } else {
                     // Not a controller file: a module-only concern under
@@ -2469,7 +2815,7 @@ end
                 app.controllers.push(synthesize_redirect_controller(&routes.redirects));
                 // The inherited runtime calls this helper, outside app call-site inference.
                 let signatures = crate::rbs::parse_app_signatures(
-                    "class RoundhouseRedirectsController\n  def same_host_location: (String location) -> String\n  def absolute_redirect_location: (String location) -> String\nend\n",
+                    "class RoundhouseRedirectsController\n  def same_host_location: (String location) -> String\nend\n",
                 ).expect("routing redirect policy signature parses");
                 for (owner, methods) in signatures {
                     app.rbs_signatures.entry(owner).or_default().extend(methods);
@@ -2497,6 +2843,7 @@ end
     );
     let mut walked: Vec<super::view_paths::WalkedRoot> = Vec::new();
     let mut ingested: HashMap<PathBuf, crate::dialect::View> = HashMap::default();
+    let mut lone_segments = Vec::new();
     for root in view_lookup.roots() {
         let views_dir = dir.join(root);
         if !vfs.is_dir(&views_dir) {
@@ -2511,7 +2858,8 @@ end
             continue;
         }
         let mut files = Vec::new();
-        let erb_files = read_erb_files(vfs, &views_dir)?;
+        let (erb_files, lone) = read_view_templates(vfs, &views_dir)?;
+        lone_segments.extend(lone);
         for (erb_path, engine) in erb_files {
             files.push(erb_path.clone());
             if ingested.contains_key(&erb_path) {
@@ -2677,19 +3025,105 @@ end
         }
     }
 
+    // The RSpec files among them: a `*_spec.rb` whose top level is an
+    // example group (a `*_spec.rb` holding a test class is read as
+    // before). When there are any, RSpec's helper files are read once:
+    // what they configure applies to every spec file.
+    let is_spec = |f: &PathBuf| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("_spec.rb"));
+    let mut rspec_files: crate::det::HashSet<PathBuf> = crate::det::HashSet::default();
+    for f in test_files.iter().filter(|f| is_spec(f)) {
+        if let Ok(source) = vfs.read(f) {
+            if super::spec::is_rspec_source(&source) {
+                rspec_files.insert(f.clone());
+            }
+        }
+    }
+    let mut spec_config = super::spec::SpecConfig::default();
+    if !rspec_files.is_empty() {
+        // The helpers the run loads: `.rspec`'s `--require`s, then each spec's own `require`s. RSpec's
+        // configuration is global, so a helper any selected spec loads configures every example.
+        let mut entries: Vec<&'static str> = Vec::new();
+        if let Ok(options) = vfs.read(&dir.join(".rspec")) {
+            let options = String::from_utf8_lossy(&options);
+            // RSpec skips comment lines and reads the rest shell-style: `--require "spec_helper"` names spec_helper.
+            let tokens: Vec<String> = options
+                .lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .flat_map(|l| l.split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'').to_string()).collect::<Vec<_>>())
+                .collect();
+            let mut words = tokens.iter().map(String::as_str);
+            while let Some(word) = words.next() {
+                let required = match word.strip_prefix("--require=") {
+                    Some(name) => Some(name),
+                    None if word == "--require" || word == "-r" => words.next(),
+                    None => None,
+                };
+                if let Some(name) = required.and_then(super::spec::helper_file_name) {
+                    entries.push(name);
+                }
+            }
+        }
+        let mut specs: Vec<&PathBuf> = rspec_files.iter().collect();
+        specs.sort();
+        for f in specs {
+            let Ok(source) = vfs.read(f) else { continue };
+            for line in String::from_utf8_lossy(&source).lines() {
+                let line = line.trim();
+                let Some(rest) = line.strip_prefix("require_relative").or_else(|| line.strip_prefix("require")) else { continue };
+                // The first quoted argument, whatever follows it (`require "rails_helper" # setup`).
+                let rest = rest.trim().trim_start_matches('(');
+                let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else { continue };
+                let Some(required) = rest[1..].split(quote).next() else { continue };
+                if let Some(name) = super::spec::helper_file_name(required) {
+                    entries.push(name);
+                }
+            }
+        }
+        let mut loaded: crate::det::HashSet<&'static str> = crate::det::HashSet::default();
+        let mut support_loaded: crate::det::HashSet<PathBuf> = crate::det::HashSet::default();
+        for entry in entries {
+            load_spec_helper(vfs, dir, entry, &mut spec_config, &mut loaded, &mut support_loaded)?;
+        }
+        // Fixtures RSpec loads from a folder other than `test/fixtures`, which is all the emitted suite loads:
+        // the examples would read other data, so they are left out.
+        for path in std::mem::take(&mut spec_config.fixture_paths) {
+            let folder = path.trim_start_matches("./").trim_end_matches('/');
+            if folder == "test/fixtures" {
+                continue;
+            }
+            let full = dir.join(folder);
+            let holds_fixtures = vfs.is_dir(&full)
+                && vfs.read_dir(&full).is_ok_and(|entries| entries.iter().any(|e| e.to_string_lossy().ends_with(".yml")));
+            if holds_fixtures {
+                spec_config.refuse_all(
+                    &dir.join("spec/rails_helper.rb").display().to_string(),
+                    &format!("`config.fixture_paths` naming `{folder}` (the emitted suite loads `test/fixtures`)"),
+                )?;
+            }
+        }
+        spec_config.finish(&dir.join("spec/rails_helper.rb").display().to_string())?;
+    }
+
     for entry in test_files {
+        // In an app with RSpec files, RSpec runs only `*_spec.rb` files;
+        // the rest of its spec folder (support files, helpers) is read
+        // above or not at all, never as a Minitest file.
+        // Only the files RSpec's loader owns: its helpers and `spec/support`; a Minitest file there is still one.
+        let rspec_owned = entry.strip_prefix(dir).is_ok_and(|rel| {
+            rel == Path::new("spec/spec_helper.rb") || rel == Path::new("spec/rails_helper.rb") || rel.starts_with("spec/support")
+        });
+        if !rspec_files.is_empty() && rspec_owned {
+            continue;
+        }
         let Some(source) = read_or_ledger(vfs, &entry)? else { continue };
-        // An RSpec file in a listed folder (`test_paths: [spec/models]`):
-        // a `*_spec.rb` whose top level is an example group. RSpec loads
-        // its own helper, never `test/test_helper.rb`, so nothing from
-        // that file is spliced into its modules. A `*_spec.rb` holding a
-        // test class is read as before.
-        if entry.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("_spec.rb"))
-            && super::spec::is_rspec_source(&source)
-        {
-            if let Some(tms) =
-                unwrap_or_record(super::spec::ingest_spec_files(&source, &entry.display().to_string()))?
-            {
+        // RSpec loads its own helper, never `test/test_helper.rb`, so
+        // nothing from that file is spliced into a spec's modules.
+        if rspec_files.contains(&entry) {
+            if let Some(tms) = unwrap_or_record(super::spec::ingest_spec_files_with(
+                &source,
+                &entry.display().to_string(),
+                &spec_config,
+            ))? {
                 for mut tm in tms {
                     // Names are unique within one spec file, but two files
                     // can give the same one (`article/comments_spec.rb` and
@@ -2770,6 +3204,14 @@ end
         }
     }
 
+    // `config/sitemap.rb`, which sitemap_generator evaluates as text: compiled into its Interpreter.
+    let sitemap_path = dir.join(super::sitemap_config::CONFIG);
+    if app.gem_lock.as_ref().is_some_and(|l| l.has("sitemap_generator")) && vfs.exists(&sitemap_path) {
+        if let Some(source) = read_to_string_or_ledger(vfs, &sitemap_path)? {
+            super::sitemap_config::ingest(&mut app, &source, &sitemap_path.display().to_string());
+        }
+    }
+
     // `config/importmap.rb` — tiny DSL of `pin` + `pin_all_from`
     // calls. Evaluated at ingest time to build an explicit
     // name→path list; `pin_all_from` expands by walking the
@@ -2811,6 +3253,7 @@ end
     app.vite_manifest = super::vite::read_manifest(vfs, dir);
     let vite_digest = app.vite_manifest.as_ref().map(|m| m.digest.clone());
     app.inertia = super::inertia::load_inertia_config(vfs, dir, vite_digest.as_deref())?;
+    app.pagy = super::pagy::load_settings(vfs, dir)?;
 
     // An engine's initializers run at boot as the host's do, and the boot
     // program takes their top-level constant writes
@@ -2968,12 +3411,23 @@ end
     catalog.load_locales(available, fallbacks, &gem_files, &mut files);
     catalog.available_unknown = available_unknown;
     catalog.field_error_proc = field_error_proc_file(vfs, dir);
+    catalog.escape_js_separators = read_escape_js_separators(vfs, dir);
     catalog.plurals = plural_rules(vfs, dir, app.gem_lock.as_ref(), &catalog);
     catalog.freeze();
     // Shared, not copied, by the analyzer and the lowerings that read it:
     // on a large app the catalog is hundreds of megabytes.
     app.i18n = std::sync::Arc::new(catalog);
     crate::i18n::stamp_models(&mut app);
+    // Now that the locales are known: `show.de.html.erb` is `show`'s text in `de`.
+    // Unset, `available_locales` is every locale I18n's load path names:
+    // the gems' files and Rails' own `en` besides the app's.
+    let implicit = configured.is_none().then(|| {
+        let mut locales = crate::i18n::Catalog::file_locales(&gem_files);
+        locales.push("en".to_string());
+        locales
+    });
+    skip_non_locale_segments(&mut app, &lone_segments, implicit.as_deref())?;
+    super::locale_templates::merge(&mut app, implicit.as_deref());
 
     // `sig/**/*.rbs` — user-authored RBS sidecars for app code the
     // Rails conventions can't fully type on their own. Recursively
@@ -3097,7 +3551,7 @@ end
     enum_constants.validate_consumed_sources(&app, &sources, &observed)?;
     let gem_mounts: Vec<PathBuf> = source_gems.iter().map(|gem| gem.mount.clone()).collect();
     let callback_constants = super::after_initialize::named_constants(&callbacks);
-    keep_initializer_defined(&mut app, dir, &sources, &gem_mounts, initializer_defined, &callback_constants);
+    let class_evals_taken = keep_initializer_defined(&mut app, dir, &sources, &gem_mounts, initializer_defined, class_eval_openings, &callback_constants);
     // `self.queue_adapter =` on ApplicationJob (see `App::queue_adapter`).
     apply_application_job_queue_adapter(&mut app);
     let const_resolver = crate::timings::phase("rubydex: wait", || const_resolver.finish());
@@ -3134,6 +3588,7 @@ end
     let gem_lock = app.gem_lock.clone();
     let mut boot_taken = super::boot_program::build(vfs, dir, &path_gems, &mut app, gem_lock.as_ref(), &app_namespaces, &rate_limit_store_values)?;
     boot_taken.extend(super::engine_config::carry(&mut app, dir));
+    boot_taken.extend(class_evals_taken);
     boot_taken.extend(stacked_application_uses.iter().map(|start| ("config/application.rb".to_string(), *start)));
     super::boot_program::apply_call_sites(&mut app);
     super::initializer_ledger::record(
@@ -3223,13 +3678,23 @@ end
     // A model's `begin include(X) rescue NameError end` becomes its
     // `include`s (or nothing), now that every module of the app is
     // known; before the qualification below, which reads them.
+    // Before the include splices: an opening a top-level mixin made takes its kind from the declaration it reopens.
+    super::top_level_mixins::settle(&mut app);
+    super::platform_guards::mark(&mut app);
     super::guarded_include::splice_guarded_includes(&mut app);
     // Every superclass and mixin, as Rubydex resolved it, before the
     // concern splices and every later consumer look them up by ClassId.
     // A module-nested `class XController < BaseController` names
     // `Ns::BaseController`; `include Avatar` inside `class User` names
     // `User::Avatar`. The passes above leave both as written.
+    for (span, err) in super::library_class::cross_file_data_rebindings(&app, &sources, &const_resolver.for_sources(&sources)) {
+        super::error_site::note(&err, span.start as usize, span.end as usize);
+        record_library_ingest_failure(&mut app, &sources[span.file.0 as usize - 1].path, &err);
+    }
     super::written_names::resolve(&mut app, &sources, &const_resolver.for_sources(&sources));
+    // After the names resolve and before the concern splices copy a module's methods onto its includers: a
+    // library body's `Const.class_eval { def … }` defines on `Const` (#2519).
+    super::const_class_eval::lift(&mut app, &sources, &const_resolver.for_sources(&sources));
     // Before the concern splices: what a `ClassMethods` body's call defines is copied onto the includers with the rest.
     for (owner, span) in super::configured_superclass::expand_load_time_definers(&mut app, &sources) {
         if let Some(carrier) = concern_class_method_spans.iter_mut().find(|c| c.owner == owner) {
@@ -3295,6 +3760,7 @@ end
             }
         }
         super::oj::lower_oj(&mut app, &sources, &initializers)?;
+        super::multi_json::lower_multi_json(&mut app, &sources, &initializers)?;
     }
     super::dry_initializer::drop_type_constants(&mut app, &sources);
     // graphql-ruby object types: analyzer-only field methods, so
@@ -3305,12 +3771,16 @@ end
     super::representable::lower_representable_decorators(&mut app, &sources)?;
     // ActiveModel::Serializer classes, the same way; their controllers'
     // `render json: x, serializer: S` sites call the expansion.
+    // Before the serializers, so a copy's `each_serializer:` is a constant the array rewrite reads.
+    super::class_arg_specialize::specialize(&mut app);
     super::active_model_serializer::lower_active_model_serializers(&mut app, &sources)?;
+    super::active_model_serializer_08::lower(&mut app, &sources)?;
     // After it, not before: `Current`'s own `delegate` reads an
     // ATTRIBUTE's ivar, which that pass has the declarations for. What
     // reaches here is the general shape, whose target is a method.
     super::forwardable::lower_forwardable(&mut app);
-    super::delegate::lower_delegates(&mut app);
+    super::delegate::lower_delegates(&mut app, &const_resolver.for_sources(&sources));
+    super::enumerable_many::add_many(&mut app);
     // `Other.include(M)` written in another body: `Other`'s include,
     // before the concern splices read the includes.
     super::external_include::carry(&mut app);
@@ -3323,6 +3793,7 @@ end
     super::channel_callbacks::lower_channel_callbacks(&mut app);
     super::channel_callbacks::lower_channel_names(&mut app);
     super::on_load_reopen::apply_pending(&mut app);
+    class_methods_includes(&mut app, &mut concern_class_method_spans);
     splice_concerns_into_models(&mut app, &concern_class_method_spans);
     splice_concern_class_methods_into_includers(&mut app, &concern_class_method_spans);
     // After both splices: a concern's `included do self.table_name = compute_…` and the class method it calls are the model's now.
@@ -3401,6 +3872,7 @@ end
     // concern (before the splice carries both to the includer) or on
     // the controller that called it directly.
     super::allow_browser::lower_allow_browser(&mut app);
+    super::controller_csp::expand(&mut app);
     super::rate_limit::lower_rate_limit(&mut app, rate_limit_stores, &const_resolver.for_sources(&sources));
     // The concern that wraps the pagy gem's `pagy` in a bounds check.
     super::pagy::lower_pagy(&mut app)?;
@@ -3408,6 +3880,9 @@ end
     super::impersonates::lower_impersonates(&mut app);
     super::inertia::lower_inertia(&mut app);
     super::vite::lower_vite_tags(&mut app);
+    super::form_partial_record::add(&mut app);
+    super::yield_partials::specialize(&mut app);
+    super::computed_partials::dispatch(&mut app);
     super::current_page::lower_current_page(&mut app);
     super::time_tag::lower_time_tags(&mut app);
     // The real drain, now that every pass re-ingesting synthesized
@@ -3424,6 +3899,8 @@ end
     drop_modelled_included_hooks(&mut app);
     let splice_resolver = const_resolver.for_sources(&app.sources);
     splice_concerns_into_controllers(&mut app, &splice_resolver);
+    // After the splice: each controller's copy of a concern's body names that controller's model.
+    super::controller_name_constants::fold(&mut app);
     // After the splice: a concern's filter reads the key as the controller's own body does.
     crate::lower::primary_key_send::rewrite_guarded(&mut app);
     // After the splice: an action a concern provides is not implicit.
@@ -3503,11 +3980,15 @@ end
     // including declarations contributed by either kind of Concern,
     // and reuses the prepared resolver rather than rebuilding it.
     super::concern_accessors::validate(&mut app, &concern_class_method_spans, &framework_shadow_scopes)?;
+    super::written_names::model_setting_receivers(
+        &mut app.models, &app.const_resolver.for_sources(&app.sources), &model_bases,
+    );
     // After every model and reopen: a model may declare its key anywhere.
     key_composite_tables(&mut app)?;
     // Model-to-database ownership reads every model, concern splice and
     // library module, so it runs once they all exist.
-    super::database_ownership::resolve(&mut app);
+    super::database_ownership::resolve(&mut app, schema_file.as_deref());
+    super::database_ownership::refuse_routing_settings(&mut app, vfs, dir);
     // Not an error: the queue's tables joined the primary at ingest, so solid_queue's record runs there, where the runtime's one connection is.
     if solid_queue_root.is_some() {
         for refusal in &mut app.database_refusals {
@@ -3535,6 +4016,7 @@ end
             .map(|root| dir.join(root)),
     );
     require_roots.extend(boot_required);
+    require_roots.extend(required_lib_files);
     app.app_requires = collect_app_requires(&app.sources, &require_roots);
     // Generated re-ingest labels never register real sources. No later
     // pass may append source-backed FileIds beyond the indexed snapshot.
@@ -3566,6 +4048,8 @@ end
     super::unreached_gem_modules::drop(&mut app, dir);
     super::gem_load_program::carry(&mut app);
     super::interpolated_renders::expand(&mut app);
+    super::simple_format_sanitize::expand(&mut app);
+    super::render_layout_choice::expand(&mut app);
     super::controller_delegates::expand(&mut app);
     super::active_model_super::rewrite(&mut app);
     super::queue_adapter_reader::synthesize(&mut app);
@@ -3576,6 +4060,8 @@ end
     for d in crate::controller_layout::diagnostics(&app.controllers, &app.views) {
         super::prism::push(d);
     }
+    let protocol_calls = crate::analyze::diagnostics::route_protocol_urls(&app);
+    app.routes.diagnostics.extend(protocol_calls);
     // Not beside the hoists: later passes give an included module methods and ancestors (forwardable, carried includes, props bases, the queue adapter reader) or take an inactive branch's away.
     app.included_hoist_conflicts = super::library_class::included_hoist_conflicts(&app.library_classes);
     // Here, once later passes stop giving modules methods: a concern's `to_param` before analysis types it on the model.
@@ -3585,16 +4071,18 @@ end
     // A feature an installed locked gem ships as `lib/<feature>.rb`, whatever the gem's name or namespace.
     let locked_gem_libs: Vec<PathBuf> = {
         let roots = crate::i18n::gems::gem_roots(vfs, dir);
+        // A gem taken from Git is Bundler's checkout of it (`bundler/gems/<repo>-<rev>`), not under `gems/`.
         app.gem_lock
             .iter()
-            .flat_map(|lock| lock.specs.iter())
-            .filter_map(|(name, version)| crate::i18n::gems::installed_gem(vfs, &roots, name, version))
+            .flat_map(|lock| lock.specs.iter().map(move |spec| (lock, spec)))
+            .filter_map(|(lock, (name, version))| crate::i18n::gems::installed_gem_locked(vfs, &roots, lock, name, version))
             .chain(path_gems.iter().cloned())
             .map(|gem| gem.join("lib"))
             .collect()
     };
     let shipped = |feature: &str| locked_gem_libs.iter().any(|lib| vfs.exists(&lib.join(format!("{feature}.rb"))));
-    super::absence_guards::mark(&mut app, &source_gem_code, &shipped);
+    let gem_texts: Vec<String> = source_gems.iter().flat_map(|gem| gem.texts(vfs)).collect();
+    super::absence_guards::mark(&mut app, &source_gem_code, &shipped, &gem_texts);
     // After every pass that changes a controller's methods, the concern
     // splice and the class-body macros above all: the lowering clones
     // from the controller they leave.
@@ -3605,6 +4093,7 @@ end
     let (rake_tasks_source, rake_task_gaps) = super::rake_tasks::ingest(vfs, dir);
     app.rake_tasks_source = rake_tasks_source;
     app.rake_task_gaps = rake_task_gaps;
+    crate::lower::serialize::stamp_singleton_coders(&mut app);
     crate::timings::phase("ingest: compact", || app.compact_units());
     Ok(app)
 }
@@ -4116,7 +4605,8 @@ fn drop_discarded_permits(body: &mut crate::expr::Expr) {
 }
 
 /// Each model's [`crate::dialect::Model::mixin_sends`]: the Dirty spellings the instance methods of the modules it
-/// includes send, through the modules those include.
+/// includes send, through the modules those include, and the ones a library class sends that name one of its
+/// columns (a service object's `run.answered_at_will_change!`).
 fn record_mixin_sends(app: &mut App) {
     use crate::dialect::MethodReceiver;
     use crate::expr::{Expr, ExprNode};
@@ -4138,6 +4628,12 @@ fn record_mixin_sends(app: &mut App) {
             by.entry(&c.name).or_default().push(c);
             by
         });
+    let mut library_sends = crate::det::HashSet::default();
+    for class in &app.library_classes {
+        for method in &class.methods {
+            walk(&method.body, &mut library_sends);
+        }
+    }
     let mut found: Vec<Vec<crate::ident::Symbol>> = Vec::new();
     for model in &app.models {
         let mut pending = crate::analyze::model_includes(model);
@@ -4154,6 +4650,7 @@ fn record_mixin_sends(app: &mut App) {
                 pending.extend(module.includes.iter().cloned());
             }
         }
+        sends.extend(library_sends.iter().filter(|s| names_a_column_of(model, s.as_str())).cloned());
         // Only the names the model's demand reads: the per-column Dirty spellings it synthesizes on demand.
         let mut sends: Vec<_> = sends.into_iter().filter(|s| crate::lower::model_to_library::schema::is_pending_change_spelling(s.as_str())).collect();
         sends.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -4162,6 +4659,15 @@ fn record_mixin_sends(app: &mut App) {
     for (model, sends) in app.models.iter_mut().zip(found) {
         model.mixin_sends = sends;
     }
+}
+
+/// Whether `name` is a per-column Dirty spelling of one of `model`'s columns.
+fn names_a_column_of(model: &crate::dialect::Model, name: &str) -> bool {
+    model.attributes.fields.keys().any(|column| {
+        super::built_send::DIRTY_AFFIXES
+            .iter()
+            .any(|(prefix, suffix)| name.strip_prefix(prefix).and_then(|n| n.strip_suffix(suffix)) == Some(column.as_str()))
+    })
 }
 
 /// Drop every Validation item of each refused `validates` call, as an
@@ -5071,6 +5577,86 @@ pub(super) fn concern_class_method_copy(
 /// copy is unreachable there rather than wrong (nothing calls
 /// `Message::Attachment.create_with_attachment!`). Removing it would
 /// mean rewriting library-class emit for no behavioural gain.
+/// A Concern's `class_methods do include M end` (discourse's `Service::Base`, whose `StepsHelpers` are the DSL every
+/// service calls in its body): M's instance methods become the Concern's class methods, carried onto each includer
+/// as its `class_methods` defs are. A def of the same name in the block wins, as ClassMethods' own does over M's. A
+/// module the program does not define stays the call it was, reported.
+fn class_methods_includes(app: &mut App, carriers: &mut Vec<ConcernClassMethodSpans>) {
+    use crate::dialect::MethodReceiver;
+    use crate::expr::ExprNode;
+    let modules: HashMap<String, Vec<crate::dialect::MethodDef>> = app
+        .library_classes
+        .iter()
+        .filter(|c| c.is_module)
+        .fold(HashMap::default(), |mut acc, c| {
+            acc.entry(c.name.0.as_str().to_string())
+                .or_insert_with(Vec::new)
+                .extend(c.methods.iter().filter(|m| m.receiver == MethodReceiver::Instance).cloned());
+            acc
+        });
+    for lc in app.library_classes.iter_mut().filter(|c| c.is_module) {
+        let mut kept = Vec::new();
+        for call in std::mem::take(&mut lc.unknown_calls) {
+            let ExprNode::Send { args, .. } = &*call.node else { kept.push(call); continue };
+            if call.decisions & crate::expr::CLASS_METHODS_INCLUDE == 0 {
+                kept.push(call);
+                continue;
+            }
+            // Lexically, innermost first: `M` in `module A::B` is `A::B::M`, then `A::M`, then `M`.
+            let resolved: Option<Vec<String>> = args
+                .iter()
+                .map(|arg| {
+                    let ExprNode::Const { path } = &*arg.node else { return None };
+                    let written = path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+                    if path.first().is_some_and(|s| s.as_str().is_empty()) {
+                        return modules.contains_key(&written).then_some(written);
+                    }
+                    let scope: Vec<&str> = lc.name.0.as_str().split("::").collect();
+                    (0..=scope.len()).rev().map(|n| scope[..n].iter().copied().chain(std::iter::once(written.as_str())).collect::<Vec<_>>().join("::")).find(|c| modules.contains_key(c))
+                })
+                .collect();
+            let Some(resolved) = resolved else {
+                super::prism::push(crate::diagnostic::Diagnostic::unsupported(
+                    call.span,
+                    None,
+                    "class_methods include",
+                    "an `include` in `class_methods do` of a module this program does not define is not modeled; its methods are not the includer's class methods".to_string(),
+                ));
+                continue;
+            };
+            let carrier_index = match carriers.iter().position(|c| c.owner == lc.name) {
+                Some(i) => i,
+                None => {
+                    carriers.push(ConcernClassMethodSpans {
+                        owner: lc.name.clone(),
+                        methods: Vec::new(),
+                        bridges: Vec::new(),
+                        has_nested_carrier: false,
+                        concern_extensions: Vec::new(),
+                        concern_calls: Vec::new(),
+                        has_other_extensions: false,
+                        own_singleton: Vec::new(),
+                    });
+                    carriers.len() - 1
+                }
+            };
+            // Ruby's last include is searched first: a later module's method of a name wins over an earlier's.
+            for module in resolved.iter().rev() {
+                for method in &modules[module] {
+                    if lc.methods.iter().any(|m| m.receiver == MethodReceiver::Class && m.name == method.name) {
+                        continue;
+                    }
+                    let mut copy = method.clone();
+                    copy.receiver = MethodReceiver::Class;
+                    carriers[carrier_index].methods.push(copy.name_span);
+                    lc.methods.push(copy);
+                }
+            }
+        }
+        lc.unknown_calls = kept;
+    }
+}
+
 fn splice_concern_class_methods_into_includers(
     app: &mut App,
     carriers: &[ConcernClassMethodSpans],
@@ -5429,22 +6015,35 @@ fn carry_included_block_includes_into_controllers(app: &mut App) {
     }
 
     for controller in &mut app.controllers {
-        let mut seen: HashSet<ClassId> =
-            crate::analyze::controller_includes(controller).into_iter().collect();
+        // Only what an earlier statement included: a module a hook
+        // includes stays where the hook put it, and a later `include` of
+        // it moves nothing.
+        let mut seen: HashSet<ClassId> = HashSet::default();
         for item in &mut controller.body {
             let ControllerBodyItem::Unknown { expr, .. } = item else { continue };
             let ExprNode::Send { recv: None, method, args, .. } = &mut *expr.node else { continue };
             if method.as_str() != "include" {
                 continue;
             }
-            let mut carried = Vec::with_capacity(args.len());
-            for arg in std::mem::take(args) {
+            // `include B, C, Hooked` includes `Hooked` first, then `C`, then
+            // `B`, so the arguments are walked last first: a module the
+            // hook includes goes in ahead of `Hooked` before an explicit
+            // argument left of it is seen. Each argument's piece is its
+            // carried modules, then itself, and the pieces keep the
+            // arguments' order. An explicit argument stays even when a hook
+            // already included it (`include B, C, B, Hooked`), as Ruby moves
+            // nothing for it (#2278).
+            let mut pieces: Vec<Vec<Expr>> = Vec::with_capacity(args.len());
+            for arg in std::mem::take(args).into_iter().rev() {
+                let mut piece = Vec::new();
                 if let Some(id) = id_of(&arg) {
-                    ahead_of(&id, &block_includes, &mut seen, &mut carried);
+                    seen.insert(id.clone());
+                    ahead_of(&id, &block_includes, &mut seen, &mut piece);
                 }
-                carried.push(arg);
+                piece.push(arg);
+                pieces.push(piece);
             }
-            *args = carried;
+            *args = pieces.into_iter().rev().flatten().collect();
         }
     }
 }
@@ -5544,6 +6143,251 @@ fn splice_concern_to_param_into_includers(app: &mut App) {
     }
 }
 
+/// An opening's `include` statements, each the modules it names in the
+/// order written: `include A, B` is one statement of two. The includes of
+/// one statement share its span. An opening without a span per include
+/// (one a lowering built) has each as a statement of its own.
+fn include_statements(lc: &LibraryClass) -> Vec<Vec<crate::ident::ClassId>> {
+    spanned_include_statements(lc).into_iter().map(|(_, group)| group).collect()
+}
+
+/// [`include_statements`], each with its span: a synthetic one where the
+/// opening has no span per include.
+fn spanned_include_statements(lc: &LibraryClass) -> Vec<(crate::span::Span, Vec<crate::ident::ClassId>)> {
+    if lc.include_spans.len() != lc.includes.len() {
+        return lc.includes.iter().map(|m| (crate::span::Span::synthetic(), vec![m.clone()])).collect();
+    }
+    // A record of the statements, where spans alone don't tell them apart (a `class_eval` loop's, #2278); out of step,
+    // it's not read. In step with the spans but not with it, a mutation kept the one and not the other.
+    let ids = (lc.include_statements.len() == lc.includes.len()).then_some(&lc.include_statements);
+    debug_assert!(
+        lc.include_statements.is_empty() || ids.is_some(),
+        "{}: include_statements ({}) out of step with includes ({}) and include_spans",
+        lc.name.0,
+        lc.include_statements.len(),
+        lc.includes.len()
+    );
+    let mut out: Vec<(crate::span::Span, Vec<crate::ident::ClassId>)> = Vec::new();
+    let mut last_id = None;
+    for (i, (module, span)) in lc.includes.iter().zip(&lc.include_spans).enumerate() {
+        let id = ids.map(|ids| ids[i]);
+        match out.last_mut() {
+            Some((last, group)) if last == span && !span.is_synthetic() && id == last_id => group.push(module.clone()),
+            _ => out.push((*span, vec![module.clone()])),
+        }
+        last_id = id;
+    }
+    out
+}
+
+/// Whether a controller's body item is a `prepend` statement.
+fn is_prepend(item: &crate::dialect::ControllerBodyItem) -> bool {
+    matches!(item, crate::dialect::ControllerBodyItem::Unknown { expr, .. }
+        if matches!(&*expr.node, crate::expr::ExprNode::Send { method, .. } if method.as_str() == "prepend"))
+}
+
+/// Where an opening runs `extend ActiveSupport::Concern`, which the
+/// ingest keeps as one of its unmodelled calls.
+fn extends_active_support_concern(lc: &LibraryClass) -> Option<crate::span::Span> {
+    lc.unknown_calls.iter().map(|call| call.span).zip(&lc.unknown_calls).find_map(|(span, call)| {
+        let crate::expr::ExprNode::Send { recv, method, args, block: None, .. } = &*call.node else { return None };
+        // `self.extend` is the same call.
+        if !recv.as_ref().is_none_or(|r| matches!(&*r.node, crate::expr::ExprNode::SelfRef)) {
+            return None;
+        }
+        (method.as_str() == "extend"
+            && args.iter().any(|arg| {
+                matches!(&*arg.node, crate::expr::ExprNode::Const { path }
+                    if path.iter().map(|p| p.as_str()).filter(|p| !p.is_empty()).collect::<Vec<_>>() == ["ActiveSupport", "Concern"])
+            }))
+        .then_some(span)
+    })
+}
+
+/// Ruby's ancestor order for the modules an includer reaches, nearest
+/// first, from each module's `include` statements.
+///
+/// `include X` puts X and its ancestors directly above the includer. A
+/// module of those already there stays where it is, and the ones after
+/// it go below it (`[Plain, AB, B, A]` for `include B; include AB` with
+/// `AB` including `A` and then `B`). A statement naming several modules
+/// includes the last first, so `include A, B` keeps `A` ahead of `B`.
+///
+/// A module that extends `ActiveSupport::Concern` does not include the
+/// concerns it names: it records them, and its includer includes them
+/// first, then the concern itself, which it skips when already there
+/// (`[Conc, AB, A, B]` for the same three as concerns). An `include`
+/// that runs before the module extends `ActiveSupport::Concern` is an
+/// ordinary one, whatever it names.
+struct Ancestry<'a> {
+    statements: &'a HashMap<crate::ident::ClassId, Vec<Vec<crate::ident::ClassId>>>,
+    concerns: &'a crate::det::HashSet<crate::ident::ClassId>,
+    /// Per module, the indexes of its statements that ran before it
+    /// extended `ActiveSupport::Concern`.
+    before_concern: &'a crate::det::HashSet<(crate::ident::ClassId, usize)>,
+    /// Per module, its own ancestors below it and the concerns it defers
+    /// to its includer: the same for every includer, so walked once.
+    expanded: std::cell::RefCell<HashMap<crate::ident::ClassId, std::rc::Rc<Expanded>>>,
+    /// The modules each walk is in the middle of. A cycle of includes is a
+    /// load error in Ruby; a walk that meets one of its own stops there,
+    /// however long a chain without one is.
+    walking: std::cell::RefCell<crate::det::HashSet<(Walk, crate::ident::ClassId)>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Walk {
+    Include,
+    Hook,
+}
+
+impl Ancestry<'_> {
+    /// Runs `body` unless `walk` is already in the middle of `module`.
+    fn guarded<T>(&self, walk: Walk, module: &crate::ident::ClassId, body: impl FnOnce() -> T) -> Option<T> {
+        if !self.walking.borrow_mut().insert((walk, module.clone())) {
+            return None;
+        }
+        let out = body();
+        self.walking.borrow_mut().remove(&(walk, module.clone()));
+        Some(out)
+    }
+}
+
+/// A module's ancestors below it, nearest first, and, for a concern, the
+/// concerns its includer includes ahead of it.
+struct Expanded {
+    own: Vec<crate::ident::ClassId>,
+    dependencies: Vec<crate::ident::ClassId>,
+}
+
+impl Ancestry<'_> {
+    /// Below an includer whose include statements are `statements`, and
+    /// whose superclass's chain already has `inherited`: Ruby leaves a
+    /// module there where it is, and the includer's walk skips it.
+    fn of_statements(
+        &self,
+        statements: &[Vec<crate::ident::ClassId>],
+        inherited: &crate::det::HashSet<crate::ident::ClassId>,
+    ) -> Vec<crate::ident::ClassId> {
+        let mut chain = Vec::new();
+        for statement in statements {
+            for module in statement.iter().rev() {
+                self.include(&mut chain, module, inherited);
+            }
+        }
+        chain
+    }
+
+    /// The modules whose `included` hook runs on an includer whose include
+    /// statements are `statements`, in the order the hooks run: the ones
+    /// they name, each statement last argument first, and the concerns
+    /// those defer to it, each concern's ahead of it in the order it
+    /// recorded them. A concern a plain module includes runs its hook on
+    /// that module. One the includer's chain already has runs none: one
+    /// the superclass's chain has (`inherited`), or one an earlier
+    /// statement put there, through a plain module too.
+    fn hook_order(
+        &self,
+        statements: &[Vec<crate::ident::ClassId>],
+        inherited: &crate::det::HashSet<crate::ident::ClassId>,
+    ) -> Vec<crate::ident::ClassId> {
+        // `chain`: the includer's ancestors so far, which `append_features` checks.
+        fn visit(
+            ancestry: &Ancestry<'_>,
+            module: &crate::ident::ClassId,
+            inherited: &crate::det::HashSet<crate::ident::ClassId>,
+            chain: &mut Vec<crate::ident::ClassId>,
+            out: &mut Vec<crate::ident::ClassId>,
+        ) {
+            if inherited.contains(module) || chain.contains(module) {
+                return;
+            }
+            ancestry.guarded(Walk::Hook, module, || {
+                for dependency in &ancestry.expanded(module).dependencies {
+                    visit(ancestry, dependency, inherited, chain, out);
+                }
+                if !out.contains(module) {
+                    out.push(module.clone());
+                }
+                ancestry.include(chain, module, inherited);
+            });
+        }
+        let mut chain = Vec::new();
+        let mut out = Vec::new();
+        for statement in statements {
+            for module in statement.iter().rev() {
+                visit(self, module, inherited, &mut chain, &mut out);
+            }
+        }
+        out
+    }
+
+    fn expanded(&self, module: &crate::ident::ClassId) -> std::rc::Rc<Expanded> {
+        let cached = self.expanded.borrow().get(module).cloned();
+        if let Some(done) = cached {
+            return done;
+        }
+        let concern = self.concerns.contains(module);
+        let none = crate::det::HashSet::default();
+        let mut own = Vec::new();
+        let mut dependencies = Vec::new();
+        for (at, statement) in self.statements.get(module).into_iter().flatten().enumerate() {
+            let deferred = concern && !self.before_concern.contains(&(module.clone(), at));
+            for nested in statement.iter().rev() {
+                if deferred && self.concerns.contains(nested) {
+                    dependencies.push(nested.clone());
+                } else {
+                    self.include(&mut own, nested, &none);
+                }
+            }
+        }
+        let done = std::rc::Rc::new(Expanded { own, dependencies });
+        self.expanded.borrow_mut().insert(module.clone(), done.clone());
+        done
+    }
+
+    fn include(
+        &self,
+        chain: &mut Vec<crate::ident::ClassId>,
+        module: &crate::ident::ClassId,
+        inherited: &crate::det::HashSet<crate::ident::ClassId>,
+    ) {
+        // A concern its includer has already, through the superclass too,
+        // adds nothing, its dependencies included.
+        if self.concerns.contains(module) && (chain.contains(module) || inherited.contains(module)) {
+            return;
+        }
+        let Some(expanded) = self.guarded(Walk::Include, module, || {
+            let expanded = self.expanded(module);
+            for dependency in &expanded.dependencies {
+                self.include(chain, dependency, inherited);
+            }
+            expanded
+        }) else {
+            return;
+        };
+        let mut at = 0;
+        for ancestor in std::iter::once(module).chain(expanded.own.iter()) {
+            if inherited.contains(ancestor) {
+                continue;
+            }
+            match chain.iter().position(|c| c == ancestor) {
+                // The walk goes on below it, never back up: a module
+                // found above the cursor leaves it where it is.
+                Some(found) => at = at.max(found + 1),
+                None => {
+                    chain.insert(at, ancestor.clone());
+                    at += 1;
+                }
+            }
+        }
+    }
+}
+
+/// `alias_method …`, which the controller splice carries only from a hook that ran on the controller (#2349).
+fn is_alias_method(call: &crate::expr::Expr) -> bool {
+    matches!(&*call.node, crate::expr::ExprNode::Send { recv: None, method, .. } if method.as_str() == "alias_method")
+}
+
 fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::ConstResolver) {
     use crate::dialect::{Action, ControllerBodyItem, MethodReceiver, RenderTarget};
     use crate::ty::{Row, Ty};
@@ -5562,7 +6406,9 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
     let mut module_includes: HashMap<crate::ident::ClassId, Vec<crate::ident::ClassId>> =
         HashMap::default();
     // An `included do … delegate … end` runs in the includer: its forwarders are the controller's (`controller_delegates`).
-    let module_delegates: HashMap<crate::ident::ClassId, Vec<crate::expr::Expr>> = app
+    // So does its `alias_method :to, :from` of two literal symbols (#2349): lowering copies the controller's `from`.
+    // One block's calls keep their source order.
+    let mut module_delegates: HashMap<crate::ident::ClassId, Vec<crate::expr::Expr>> = app
         .concern_model_items
         .iter()
         .map(|(module, items)| {
@@ -5581,6 +6427,11 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
         })
         .filter(|(_, calls)| !calls.is_empty())
         .collect();
+    for (module, aliases) in &app.concern_hook_aliases {
+        let calls = module_delegates.entry(module.clone()).or_default();
+        calls.extend(aliases.iter().cloned());
+        calls.sort_by_key(|call| (call.span.file.0, call.span.start));
+    }
     // A module opened more than once (a source gem's, reopened by the
     // app in `lib/` or an initializer) has every opening's methods, read
     // in load order: Bundler loads the gem before the app's code runs, so
@@ -5591,9 +6442,23 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
     // arm known to run it replaces as any definition does, in one known
     // not to it is left out, and when only running the program answers
     // the earlier definition stays ahead of it.
+    // Each module's `include` statements across its openings, in load
+    // order, and the modules that extend `ActiveSupport::Concern`: what
+    // `Ancestry` needs to put the modules in Ruby's ancestor order.
+    let mut module_statements: HashMap<crate::ident::ClassId, Vec<Vec<crate::ident::ClassId>>> = HashMap::default();
+    let mut concerns: crate::det::HashSet<crate::ident::ClassId> = crate::det::HashSet::default();
+    let mut before_concern: crate::det::HashSet<(crate::ident::ClassId, usize)> = crate::det::HashSet::default();
+    // The instance methods an `included do` defines, per module: the
+    // includer's own, not its ancestor's. Kept apart from the module's own
+    // methods, since an ordinary def of the same name in a later opening is
+    // the module's and leaves the hook's standing on the includer (#2278).
+    let mut hook_methods: HashMap<crate::ident::ClassId, Vec<&crate::dialect::MethodDef>> = HashMap::default();
     let settler = super::settled_conditionals::Settler::of(app, resolver);
     for lc in openings_gem_first(&app.library_classes, &app.sources) {
         let conditional = |m: &crate::dialect::MethodDef| settler.defines(lc, m).is_none();
+        // `self.included do` is the same hook (#2278). `def self.x` in the
+        // hook is the includer's class-side method: not an instance one.
+        let in_hook = |m: &crate::dialect::MethodDef| super::library_concern_items::in_included_hook(lc, m);
         let instance: Vec<&crate::dialect::MethodDef> = lc
             .methods
             .iter()
@@ -5601,20 +6466,120 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             .collect();
         // Within one opening, too, the last definition of a name is the
         // one Ruby keeps; an earlier one is replaced, not an ancestor a
-        // `super` reaches.
-        let opened: Vec<&crate::dialect::MethodDef> = instance
-            .iter()
-            .enumerate()
-            .filter(|&(at, m)| !instance[at + 1..].iter().any(|later| later.name == m.name && !conditional(later)))
-            .map(|(_, m)| *m)
-            .collect();
-        let methods = module_methods.entry(lc.name.clone()).or_default();
-        methods.retain(|m| !opened.iter().any(|o| o.name == m.name && !conditional(o)));
-        methods.extend(opened);
+        // `super` reaches. The hook's defs and the module's own are two
+        // sets of definitions, each read this way.
+        for hooked in [false, true] {
+            let defs: Vec<&crate::dialect::MethodDef> = instance.iter().copied().filter(|m| in_hook(m) == hooked).collect();
+            let opened: Vec<&crate::dialect::MethodDef> = defs
+                .iter()
+                .enumerate()
+                .filter(|&(at, m)| !defs[at + 1..].iter().any(|later| later.name == m.name && !conditional(later)))
+                .map(|(_, m)| *m)
+                .collect();
+            let methods = if hooked { &mut hook_methods } else { &mut module_methods }.entry(lc.name.clone()).or_default();
+            methods.retain(|m| !opened.iter().any(|o| o.name == m.name && !conditional(o)));
+            methods.extend(opened);
+        }
         module_constants.entry(lc.name.clone()).or_default().extend(lc.constants.iter().map(|(n, _)| n.clone()));
         module_includes.entry(lc.name.clone()).or_default().extend(lc.includes.iter().cloned());
+        // An opening read while the module isn't a concern yet: its
+        // statements ahead of its `extend ActiveSupport::Concern`, or all of
+        // them without one, include as plain ones. A statement without a
+        // span is taken to come after it.
+        let extended = extends_active_support_concern(lc);
+        let statements = module_statements.entry(lc.name.clone()).or_default();
+        for (span, group) in spanned_include_statements(lc) {
+            let ahead = extended.is_none_or(|at| span.file == at.file && span.start < at.start);
+            if !concerns.contains(&lc.name) && !span.is_synthetic() && ahead {
+                before_concern.insert((lc.name.clone(), statements.len()));
+            }
+            statements.push(group);
+        }
+        if extended.is_some() {
+            concerns.insert(lc.name.clone());
+        }
     }
     let filter_edges = filter_dependency_edges(app, &module_includes);
+    let ancestry = Ancestry {
+        statements: &module_statements,
+        concerns: &concerns,
+        before_concern: &before_concern,
+        expanded: Default::default(),
+        walking: Default::default(),
+    };
+    // A concern's `prepend_features` does nothing when the class has it
+    // already, through its superclass too; a plain module is prepended again.
+    let not_prepended_again = |groups: Vec<Vec<crate::ident::ClassId>>, inherited: &crate::det::HashSet<crate::ident::ClassId>| {
+        groups
+            .into_iter()
+            .map(|group| group.into_iter().filter(|m| !(concerns.contains(m) && inherited.contains(m))).collect::<Vec<_>>())
+            .filter(|group| !group.is_empty())
+            .collect::<Vec<_>>()
+    };
+    // Each controller's statements across its openings, each with whether
+    // it is a `prepend`, and its superclass, for the modules a child finds
+    // in its superclass's chain.
+    let mut controller_groups: HashMap<crate::ident::ClassId, Vec<(bool, Vec<crate::ident::ClassId>)>> = HashMap::default();
+    let mut controller_parent: HashMap<crate::ident::ClassId, crate::ident::ClassId> = HashMap::default();
+    for controller in &app.controllers {
+        controller_groups
+            .entry(controller.name.clone())
+            .or_default()
+            .extend(crate::analyze::controller_include_statements(controller).into_iter().map(|(at, group)| (is_prepend(&controller.body[at]), group)));
+        if let Some(parent) = &controller.parent {
+            controller_parent.entry(controller.name.clone()).or_insert_with(|| parent.clone());
+        }
+    }
+    // A superclass that isn't a controller (a class in lib/) has its own
+    // includes and superclass, from its openings.
+    for lc in &app.library_classes {
+        if let Some(parent) = &lc.parent {
+            controller_parent.entry(lc.name.clone()).or_insert_with(|| parent.clone());
+        }
+    }
+    // The modules of the superclass's chain, nearest first: each
+    // superclass's own, without what the classes above it already have,
+    // ahead of theirs. And of those, the ones a superclass that isn't a
+    // controller has, whose hooks' forwarders no splice emits there.
+    let inherited_of = |name: &crate::ident::ClassId| {
+        let mut parents: Vec<&crate::ident::ClassId> = Vec::new();
+        let mut parent = controller_parent.get(name);
+        while let Some(p) = parent {
+            if parents.contains(&p) {
+                break;
+            }
+            parents.push(p);
+            parent = controller_parent.get(p);
+        }
+        let mut above: crate::det::HashSet<crate::ident::ClassId> = crate::det::HashSet::default();
+        let mut levels: Vec<Vec<crate::ident::ClassId>> = Vec::new();
+        let mut library: crate::det::HashSet<crate::ident::ClassId> = crate::det::HashSet::default();
+        for p in parents.into_iter().rev() {
+            let groups = controller_groups.get(p);
+            // A controller's prepends go ahead of it and its includes below:
+            // `[M, P, N]` for `prepend M; include N`. A class in lib/ is
+            // read from its includes only.
+            let chain = match groups {
+                Some(groups) => {
+                    let of = |prepend: bool| groups.iter().filter(|(p, _)| *p == prepend).map(|(_, group)| group.clone()).collect::<Vec<_>>();
+                    let mut chain = ancestry.of_statements(&not_prepended_again(of(true), &above), &crate::det::HashSet::default());
+                    for module in ancestry.of_statements(&of(false), &above) {
+                        if !chain.contains(&module) {
+                            chain.push(module);
+                        }
+                    }
+                    chain
+                }
+                None => ancestry.of_statements(module_statements.get(p).map(Vec::as_slice).unwrap_or(&[]), &above),
+            };
+            if groups.is_none() {
+                library.extend(chain.iter().cloned());
+            }
+            above.extend(chain.iter().cloned());
+            levels.push(chain);
+        }
+        (levels.into_iter().rev().flatten().collect::<Vec<_>>(), library)
+    };
 
     // controller -> (spliced method -> the module it came from). Built
     // alongside the splice and stored on the App: the copy is typed
@@ -5644,10 +6609,8 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             continue;
         }
         // Two orders, because Ruby has two. METHOD precedence follows
-        // the ancestor chain — `include A, B` puts A ahead of B, and a
-        // module ahead of what it includes — so the transitive closure
-        // below walks the list as written, dependencies after, and the
-        // first definition of a name wins. FILTER registration is the
+        // the ancestor chain (`Ancestry`): the first definition of a name
+        // in it wins. FILTER registration is the
         // order the `included` hooks fire, which is the reverse: Ruby
         // processes a multi-argument `include` last-argument-first, and
         // ActiveSupport::Concern includes a concern's dependencies
@@ -5657,23 +6620,44 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
         // last; the chain used to list them the other way round.
         // Each module comes with the body index of the `include` that
         // registers it.
-        let filter_order: Vec<(usize, crate::ident::ClassId)> = statements
+        // A `prepend` runs the concern's `prepended do`, not its `included
+        // do`, so its filters are not registered (#2278).
+        let included_statements: Vec<&(usize, Vec<crate::ident::ClassId>)> =
+            statements.iter().filter(|(at, _)| !is_prepend(&controller.body[*at])).collect();
+        let included_groups: Vec<Vec<crate::ident::ClassId>> = included_statements.iter().map(|(_, group)| group.clone()).collect();
+        let filter_order: Vec<(usize, crate::ident::ClassId)> = included_statements
             .iter()
-            .zip(filter_registration_by_statement(&include_groups, &filter_edges))
+            .zip(filter_registration_by_statement(&included_groups, &filter_edges))
             .flat_map(|((at, _), modules)| modules.into_iter().map(move |module| (*at, module)))
             .collect();
-        // Transitive closure, in include order.
-        let mut queue = includes;
-        let mut seen: std::collections::BTreeSet<crate::ident::ClassId> =
-            queue.iter().cloned().collect();
-        let mut qi = 0;
-        while qi < queue.len() {
-            let m = queue[qi].clone();
-            qi += 1;
-            for nested in module_includes.get(&m).into_iter().flatten() {
-                if seen.insert(nested.clone()) {
-                    queue.push(nested.clone());
-                }
+        // Every module the controller reaches, nearest ancestor first:
+        // the prepended ones ahead of the class, then the included, then
+        // what the superclass's chain has already.
+        let (inherited_order, from_library) = inherited_of(&controller.name);
+        let inherited: crate::det::HashSet<crate::ident::ClassId> = inherited_order.iter().cloned().collect();
+        let (prepended, included): (Vec<_>, Vec<_>) = statements.iter().partition(|(at, _)| is_prepend(&controller.body[*at]));
+        let groups = |of: Vec<&(usize, Vec<crate::ident::ClassId>)>| of.into_iter().map(|(_, group)| group.clone()).collect::<Vec<_>>();
+        let (prepended, included) = (groups(prepended), groups(included));
+        // `prepend` puts a plain module ahead of the class even when the
+        // superclass's chain has it already; `include` adds nothing then,
+        // and neither does a concern's `prepend` (#2278).
+        let none = crate::det::HashSet::default();
+        let prepended_here: crate::det::HashSet<crate::ident::ClassId> = prepended.iter().flatten().cloned().collect();
+        let mut queue = ancestry.of_statements(&not_prepended_again(prepended, &inherited), &none);
+        let ahead = queue.len();
+        for module in ancestry.of_statements(&included, &inherited) {
+            if !queue.contains(&module) {
+                queue.push(module);
+            }
+        }
+        // A module the superclass has is found below everything the child
+        // adds, in the superclass's order. It still comes last here, not
+        // left out: the splice flattens each controller, and the calls
+        // are resolved against the controller's own methods.
+        let named: crate::det::HashSet<crate::ident::ClassId> = ancestry.of_statements(&included, &none).into_iter().collect();
+        for module in inherited_order.iter().filter(|m| named.contains(*m)) {
+            if !queue.contains(module) {
+                queue.push(module.clone());
             }
         }
 
@@ -5718,11 +6702,204 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                 }));
             }
         }
-        for module in &queue {
-            for call in module_delegates.get(module).into_iter().flatten() {
+        // `included do` runs in the includer, in hook order: its delegates
+        // go in that order, and the methods it defines are the includer's
+        // own, the last hook's ahead. The rest come in ancestor order.
+        // A `prepend` runs the concern's `prepended do`, not this (#2278).
+        let hooks = ancestry.hook_order(&included, &inherited);
+        let mut hook_order: Vec<&crate::ident::ClassId> = Vec::new();
+        for module in hooks.iter().chain(&queue) {
+            if !hook_order.contains(&module) {
+                hook_order.push(module);
+            }
+        }
+        // The hooks that ran on each module of the chain, in the order they
+        // ran: the ones its own statements run there, as they run on an
+        // includer (`hook_order`). All of a plain module's statements run
+        // there, a concern's only those ahead of its `extend
+        // ActiveSupport::Concern`; the rest it defers to its includer. So a
+        // plain wrapper of a concern that defers another runs both hooks on
+        // itself (#2278). Not the ones that ran on the controller.
+        let hooked: crate::det::HashSet<&crate::ident::ClassId> = hooks.iter().collect();
+        let none = crate::det::HashSet::default();
+        let mut carried: HashMap<&crate::ident::ClassId, Vec<&crate::ident::ClassId>> = HashMap::default();
+        for recipient in &queue {
+            let runs_here: Vec<Vec<crate::ident::ClassId>> = module_statements
+                .get(recipient)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|(at, _)| !concerns.contains(recipient) || before_concern.contains(&(recipient.clone(), *at)))
+                .map(|(_, statement)| statement.clone())
+                .collect();
+            for ran in ancestry.hook_order(&runs_here, &none) {
+                if let Some(module) = queue.iter().find(|m| **m == ran && *m != recipient && !hooked.contains(*m)) {
+                    carried.entry(recipient).or_default().push(module);
+                }
+            }
+        }
+        let is_carried = |module: &crate::ident::ClassId| carried.values().flatten().any(|m| *m == module);
+        // A hook that ran on a module in the chain made its forwarder there:
+        // still found from the controller, below its own hooks'. Spliced
+        // first, farthest first, and on each module in the order its hooks
+        // ran, since the last forwarder stands. A concern no module of the
+        // chain runs keeps its forwarder at its own place.
+        // One the superclass's chain has stays the superclass's.
+        // One a superclass that isn't a controller (a class in lib/) has made
+        // its forwarder there, where no splice emits it: the child that
+        // names the module has it, below everything else, unless a module
+        // this child emits ran its hook, where it goes instead.
+        // Only a carrier this child emits counts: one the superclass's chain
+        // has holds the modules it carries in that chain too, so they stay
+        // out here as on main. Neither rule changes what is emitted: a
+        // forwarder spliced twice comes out as one `def` (a lib/ superclass
+        // including DelegateTwo under a child including its wrapper W3 has
+        // one `label` without them), and a module a skipped carrier holds is
+        // skipped on its own. They keep each forwarder at one place.
+        let carried_here = |module: &crate::ident::ClassId| {
+            carried.iter().any(|(recipient, modules)| !inherited.contains(*recipient) && modules.contains(&module))
+        };
+        let mut wrapped: Vec<&crate::ident::ClassId> =
+            queue.iter().rev().filter(|module| from_library.contains(*module) && !carried_here(module)).collect();
+        // One this controller prepends ran no `included` hook (#2278).
+        for module in queue.iter().rev().filter(|module| !inherited.contains(*module)) {
+            if !hooks.contains(module) && !carried_here(module) && !prepended_here.contains(module) {
+                wrapped.push(module);
+            }
+            wrapped.extend(carried.get(module).into_iter().flatten().copied());
+        }
+        // A hook's `alias_method :to, :from` copies `from` as Ruby finds it when the hook runs on the controller, and
+        // lowering copies the controller's final `from`. They differ where anything after the `include` that ran
+        // the hook defines `from`: a def of the controller's own, or a module a later `include` (or a `prepend`, or
+        // an argument of the same `include`, which Ruby includes first) brings. The alias is left out there, as
+        // before (#2349). So it is where something besides the alias defines `to`: the controller after the
+        // `include` (a def, or its own `alias`, `delegate`, reader or writer), or another hook's or this hook's other
+        // statements, whose order lowering doesn't keep. A hook statement is read only where its form is known
+        // (`hook_statement_definers`); any other may define `to`.
+        // A hook that ran on a module the controller includes (`wrapped`) aliases there: none is carried.
+        let first_include = included_statements.first().map(|(at, _)| *at);
+        let defines = |module: &crate::ident::ClassId, name: &Symbol| {
+            [&module_methods, &hook_methods].iter().any(|methods| methods.get(module).is_some_and(|defs| defs.iter().any(|m| m.name == *name)))
+        };
+        let call_defines = |call: &crate::expr::Expr, name: &Symbol| {
+            let crate::expr::ExprNode::Send { method, args, .. } = &*call.node else { return false };
+            let sym = |arg: &crate::expr::Expr| match &*arg.node {
+                crate::expr::ExprNode::Lit { value: crate::expr::Literal::Sym { value } } => Some(value.clone()),
+                _ => None,
+            };
+            match method.as_str() {
+                // (a `prefix:` names other methods: taken as naming any)
+                "delegate" => args.iter().any(|arg| {
+                    sym(arg).as_ref() == Some(name)
+                        || matches!(&*arg.node, crate::expr::ExprNode::Hash { entries, .. }
+                            if entries.iter().any(|(key, _)| sym(key).is_some_and(|k| k.as_str() == "prefix")))
+                }),
+                "alias_method" | "define_method" => args.first().and_then(sym).as_ref() == Some(name),
+                // (a reader defines `x`, a writer `x=`, an accessor both)
+                "attr_reader" | "attr_writer" | "attr_accessor" => args.iter().filter_map(sym).any(|attr| {
+                    let reader = method.as_str() != "attr_writer" && attr == *name;
+                    let writer = method.as_str() != "attr_reader" && name.as_str().strip_suffix('=') == Some(attr.as_str());
+                    reader || writer
+                }),
+                _ => false,
+            }
+        };
+        let alias_runs_here = |module: &crate::ident::ClassId, call: &crate::expr::Expr| {
+            let crate::expr::ExprNode::Send { method, args, .. } = &*call.node else { return true };
+            if method.as_str() != "alias_method" {
+                return true;
+            }
+            let name = |at: usize| match args.get(at).map(|arg| &*arg.node) {
+                Some(crate::expr::ExprNode::Lit { value: crate::expr::Literal::Sym { value } }) => Some(value.clone()),
+                _ => None,
+            };
+            let (Some(to), Some(from)) = (name(0), name(1)) else { return false };
+            let Some(at) = filter_order.iter().find(|(_, m)| m == module).map(|(at, _)| *at).or(first_include) else { return false };
+            // (a def, or a call that defines one: the keyword `alias` is ingested as `alias_method`)
+            if controller.body[at..].iter().any(|item| match item {
+                ControllerBodyItem::Action { action, .. } => action.name == from || action.name == to,
+                ControllerBodyItem::Unknown { expr, .. } => call_defines(expr, &from) || call_defines(expr, &to),
+                _ => false,
+            }) {
+                return false;
+            }
+            let own_chain = ancestry.of_statements(&[vec![module.clone()]], &inherited);
+            let later = statements.iter().filter(|(stmt_at, _)| *stmt_at > at || is_prepend(&controller.body[*stmt_at]));
+            let same = statements.iter().filter(|(stmt_at, group)| *stmt_at == at && group.contains(module));
+            if later.chain(same).any(|(_, group)| {
+                ancestry.of_statements(&[group.clone()], &inherited).iter().any(|m| !own_chain.contains(m) && defines(m, &from))
+            }) {
+                return false;
+            }
+            // (a hook statement this can't read may define `to`: the alias is left out, as on main)
+            !hooks.iter().any(|other| {
+                hook_methods.get(other).is_some_and(|defs| defs.iter().any(|m| m.name == to))
+                    || module_delegates.get(other).into_iter().flatten().any(|other_call| !std::ptr::eq(other_call, call) && call_defines(other_call, &to))
+                    || app.concern_hook_definers.get(other).into_iter().flatten().any(|(name, at)| {
+                        (at.file, at.start) != (call.span.file, call.span.start) && name.as_ref().is_none_or(|name| *name == to)
+                    })
+            })
+        };
+        for module in wrapped {
+            for call in module_delegates.get(module).into_iter().flatten().filter(|call| !is_alias_method(call)) {
                 methods.push(ControllerBodyItem::Unknown { expr: call.clone(), leading_comments: Vec::new(), leading_blank_line: false });
             }
-            for method in module_methods.get(module).into_iter().flatten() {
+        }
+        // Then the hooks that ran here, in the order they ran.
+        for module in &hooks {
+            for call in module_delegates.get(module).into_iter().flatten().filter(|call| alias_runs_here(module, call)) {
+                methods.push(ControllerBodyItem::Unknown { expr: call.clone(), leading_comments: Vec::new(), leading_blank_line: false });
+            }
+        }
+        // A def a hook made on a module in the chain is that module's: the
+        // module whose statement ran the hook (`carried`) has it, where the
+        // chain has that module, the last hook's first. Ruby finds a
+        // prepended module ahead of the controller's own, hooks' defs
+        // included.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Pick {
+            /// The defs its hook made on the controller.
+            Hooked,
+            /// The module's own defs, not its hook's.
+            Own,
+            /// The defs its hook made on the module ahead of it in `carried`.
+            Carried,
+        }
+        fn in_place<'a>(
+            modules: &'a [crate::ident::ClassId],
+            carried: &HashMap<&'a crate::ident::ClassId, Vec<&'a crate::ident::ClassId>>,
+        ) -> Vec<(&'a crate::ident::ClassId, Pick)> {
+            modules
+                .iter()
+                .flat_map(|module| std::iter::once((module, Pick::Own)).chain(carried.get(module).into_iter().flatten().rev().map(|m| (*m, Pick::Carried))))
+                .collect()
+        }
+        let mut passes = in_place(&queue[..ahead], &carried);
+        passes.extend(hook_order.iter().rev().map(|module| (*module, Pick::Hooked)));
+        passes.extend(in_place(&queue[ahead..], &carried));
+        for (module, pick) in passes {
+            let own = module_methods.get(module).into_iter().flatten();
+            let by_hook = hook_methods.get(module).into_iter().flatten();
+            let picked: Vec<&&crate::dialect::MethodDef> = match pick {
+                Pick::Hooked if hooked.contains(module) => by_hook.collect(),
+                Pick::Hooked => Vec::new(),
+                Pick::Carried => by_hook.collect(),
+                // A hook that ran on a lib/ superclass made its defs there,
+                // ahead of the module's own (#2278).
+                Pick::Own if from_library.contains(module) && !hooked.contains(module) && !is_carried(module) => by_hook.chain(own).collect(),
+                // A module this controller prepends ran no `included` hook
+                // here: a prepend runs its `prepended do` (#2278).
+                Pick::Own if prepended_here.contains(module) && !hooked.contains(module) && !is_carried(module) => own.collect(),
+                // A hook that ran nowhere the chain shows: its defs are read
+                // as the module's, below its own of the same name.
+                Pick::Own if !hooked.contains(module) && !is_carried(module) => {
+                    let own: Vec<_> = own.collect();
+                    let unshadowed: Vec<_> = by_hook.filter(|m| !own.iter().any(|o| o.name == m.name)).collect();
+                    own.into_iter().chain(unshadowed).collect()
+                }
+                Pick::Own => own.collect(),
+            };
+            for method in picked {
                 let renamed;
                 let method: &crate::dialect::MethodDef = if defined.insert(method.name.clone()) {
                     method
@@ -6140,7 +7317,7 @@ fn answers_callback_macro(app: &App, name: &crate::ident::ClassId) -> bool {
     false
 }
 
-fn calls_super(e: &crate::expr::Expr) -> bool {
+pub(super) fn calls_super(e: &crate::expr::Expr) -> bool {
     let mut found = matches!(&*e.node, crate::expr::ExprNode::Super { .. });
     e.node.for_each_child(&mut |c| found |= calls_super(c));
     found
@@ -6350,6 +7527,84 @@ pub(super) fn controller_concern_surfaces(app: &App) -> ControllerConcernSurface
 #[cfg(test)]
 mod controller_concern_surface_tests {
     use super::*;
+
+    /// An app whose `LoopHost` includes through a `class_eval` loop, and
+    /// whose `CarryHost` writes `include CarryA, CarryB` and has
+    /// `CarryExtra` included into it from another module's body.
+    fn include_statements_app() -> crate::App {
+        let tree = [
+            ("db/schema.rb", "ActiveRecord::Schema.define do\nend\n"),
+            ("app/controllers/concerns/loop_a.rb", "module LoopA\n  def label\n    \"loop a\"\n  end\nend\n"),
+            ("app/controllers/concerns/loop_b.rb", "module LoopB\n  def label\n    \"loop b\"\n  end\nend\n"),
+            ("lib/loop_host.rb", "module LoopHost\n  %w[LoopA LoopB].each { |m| class_eval \"include #{m}\" }\n\n  def host\n    \"loop\"\n  end\nend\n"),
+            ("lib/one_statement_host.rb", "module OneStatementHost\n  %w[LoopA].each { |m| class_eval \"include #{m}, LoopB\" }\n\n  def host\n    \"one\"\n  end\nend\n"),
+            ("lib/loop_then_include_host.rb", "module LoopThenIncludeHost\n  %w[LoopA].each { |m| class_eval \"include #{m}\" }\n  include LoopB\n\n  def host\n    \"then\"\n  end\nend\n"),
+            ("app/controllers/concerns/carry_a.rb", "module CarryA\n  def label\n    \"carry a\"\n  end\nend\n"),
+            ("app/controllers/concerns/carry_b.rb", "module CarryB\n  def label\n    \"carry b\"\n  end\nend\n"),
+            ("app/controllers/concerns/carry_extra.rb", "module CarryExtra\n  def extra\n    \"extra\"\n  end\nend\n"),
+            ("lib/carry_host.rb", "module CarryHost\n  include CarryA, CarryB\n\n  def host\n    \"carry\"\n  end\nend\n"),
+            ("lib/carry_wiring.rb", "module CarryWiring\n  CarryHost.include CarryExtra\nend\n"),
+            ("app/controllers/hosts_controller.rb", "class HostsController < ActionController::Base\n  include LoopHost\n  include CarryHost\nend\n"),
+        ]
+        .into_iter()
+        .map(|(path, source)| (std::path::PathBuf::from(path), source.as_bytes().to_vec()))
+        .collect();
+        crate::ingest::ingest_app_from_tree(tree).expect("ingest")
+    }
+
+    fn statements_of(app: &crate::App, name: &str) -> Vec<Vec<String>> {
+        app.library_classes
+            .iter()
+            .filter(|lc| lc.name.0.as_str() == name)
+            .flat_map(include_statements)
+            .map(|group| group.iter().map(|m| m.0.as_str().to_string()).collect())
+            .collect()
+    }
+
+    /// One `include A, B` in a `class_eval` loop's string stays one
+    /// statement (#2211). Ruby 4.0.7: `[OneStatementHost, LoopA, LoopB]`.
+    #[test]
+    fn a_class_eval_string_s_include_of_two_modules_is_one_statement() {
+        let app = include_statements_app();
+        assert_eq!(statements_of(&app, "OneStatementHost"), vec![vec!["LoopA".to_string(), "LoopB".to_string()]]);
+    }
+
+    /// A `class_eval` loop's includes come where the loop stands, ahead of
+    /// an ordinary `include` written after it (#2211). Ruby 4.0.7:
+    /// `[LoopThenIncludeHost, LoopB, LoopA]`.
+    #[test]
+    fn a_class_eval_loop_s_includes_come_before_a_later_include() {
+        let app = include_statements_app();
+        assert_eq!(statements_of(&app, "LoopThenIncludeHost"), vec![vec!["LoopA".to_string()], vec!["LoopB".to_string()]]);
+    }
+
+    /// An include another body adds is a statement of its own, and the
+    /// module's `include A, B` stays one (#2211). Ruby 4.0.7:
+    /// `[CarryHost, CarryExtra, CarryA, CarryB]`.
+    #[test]
+    fn an_include_another_body_adds_keeps_the_module_s_statements() {
+        let app = include_statements_app();
+        assert_eq!(
+            statements_of(&app, "CarryHost"),
+            vec![vec!["CarryA".to_string(), "CarryB".to_string()], vec!["CarryExtra".to_string()]]
+        );
+    }
+
+    /// A walk that meets modules already in the chain goes on below the
+    /// lowest it has met, never back up (#2211). Ruby 4.0.7: `X` including
+    /// `C`, `B`, `A` (ancestors `[X, A, B, C]`), and a class including
+    /// `A`, `B`, then `X`, has `[X, B, A, C]`.
+    #[test]
+    fn an_include_walk_never_moves_its_cursor_back_up() {
+        let id = |name: &str| crate::ident::ClassId(name.into());
+        let names = |chain: Vec<crate::ident::ClassId>| chain.iter().map(|m| m.0.as_str().to_string()).collect::<Vec<_>>();
+        let mut statements: HashMap<crate::ident::ClassId, Vec<Vec<crate::ident::ClassId>>> = HashMap::default();
+        statements.insert(id("X"), vec![vec![id("C")], vec![id("B")], vec![id("A")]]);
+        let concerns = crate::det::HashSet::default();
+        let ancestry = Ancestry { statements: &statements, concerns: &concerns, before_concern: &Default::default(), expanded: Default::default(), walking: Default::default() };
+        let class = [vec![id("A")], vec![id("B")], vec![id("X")]];
+        assert_eq!(names(ancestry.of_statements(&class, &Default::default())), ["X", "B", "A", "C"]);
+    }
 
     #[test]
     fn reopened_concern_filters_keep_include_statement_order() {
@@ -6823,7 +8078,7 @@ fn expr_calls_respond_with(expr: &crate::expr::Expr) -> bool {
 /// methods a `content_security_policy do |p| … end` block calls on its
 /// block parameter to build the policy Rails would send as a response
 /// header.
-const CSP_DIRECTIVES: &[&str] = &[
+pub(super) const CSP_DIRECTIVES: &[&str] = &[
     "base_uri",
     "block_all_mixed_content",
     "child_src",
@@ -8258,6 +9513,7 @@ fn filter_from_send(
                 only_present,
                 block: None,
                 prepend,
+                forgery_strategy: None,
             })
             .collect(),
     )
@@ -8856,7 +10112,7 @@ fn block_filter_from_macro_stmt(stmt: &crate::expr::Expr) -> Option<crate::expr:
     if !super::controller::is_lambda_filter_macro(method.as_str()) {
         return None;
     }
-    let ExprNode::Lambda { params, rest_param, block_param, extra_params, body, block_style } = &*blk.node
+    let ExprNode::Lambda { params, rest_param, block_param, extra_params, block_locals, body, block_style } = &*blk.node
     else {
         return None;
     };
@@ -8959,6 +10215,7 @@ fn block_filter_from_macro_stmt(stmt: &crate::expr::Expr) -> Option<crate::expr:
                     rest_param: None,
                     block_param: None,
                     extra_params: Vec::new(),
+                    block_locals: block_locals.clone(),
                     body,
                     block_style: block_style.clone(),
                 },
@@ -9442,18 +10699,19 @@ fn resolve_polymorphic_targets(app: &mut App) {
 /// The pass repeats so that a source association that is itself a
 /// `through:` gives its resolved class.
 /// An association's class named as Rails' `compute_type` finds it: from
-/// the model's own namespace outward (`belongs_to :job` in
-/// `SolidQueue::ClaimedExecution` is `SolidQueue::Job` when that model
-/// exists, else `Job`). Ingest names the target bare; a rooted
-/// `class_name: "::Job"` stays as written.
+/// the model's own name outward (`has_many :conditions` in `Rule` is
+/// `Rule::Condition` when that model exists; `belongs_to :job` in
+/// `SolidQueue::ClaimedExecution` is `SolidQueue::ClaimedExecution::Job`,
+/// then `SolidQueue::Job`, else `Job`), and one named for its own model
+/// (`belongs_to :article` in `Article`) the top-level class first. Ingest
+/// names the target bare; a rooted `class_name: "::Job"` names `Job`.
 fn resolve_namespaced_targets(app: &mut App) {
     use crate::dialect::{Association, ModelBodyItem};
     let models: crate::det::HashSet<String> = app.models.iter().map(|m| m.name.0.as_str().to_string()).collect();
     for model in &mut app.models {
         let owner = model.name.0.as_str().to_string();
-        let Some((namespace, _)) = owner.rsplit_once("::") else { continue };
         let scopes: Vec<String> = {
-            let parts: Vec<&str> = namespace.split("::").collect();
+            let parts: Vec<&str> = owner.split("::").collect();
             (1..=parts.len()).rev().map(|n| parts[..n].join("::")).collect()
         };
         for item in &mut model.body {
@@ -9466,7 +10724,13 @@ fn resolve_namespaced_targets(app: &mut App) {
                 | Association::HasAndBelongsToMany { target, .. } => target,
             };
             let written = target.0.as_str().to_string();
-            if written.starts_with("::") {
+            if let Some(top) = written.strip_prefix("::") {
+                *target = crate::ident::ClassId(crate::ident::Symbol::from(top));
+                continue;
+            }
+            // Rails' `_klass`: an association named for its own model (`belongs_to :article` in `Article`) tries
+            // the top-level class first.
+            if crate::naming::demodulize(&owner) == written && models.contains(&written) {
                 continue;
             }
             if let Some(found) = scopes.iter().map(|scope| format!("{scope}::{written}")).find(|name| models.contains(name)) {
@@ -9959,20 +11223,63 @@ pub(super) fn read_erb_files<V: Vfs + ?Sized>(
     vfs: &V,
     dir: &Path,
 ) -> IngestResult<Vec<(PathBuf, ViewEngine)>> {
+    Ok(read_view_templates(vfs, dir)?.0)
+}
+
+/// [`read_erb_files`], and the templates among them taken for a lone
+/// segment that may be a locale, which [`skip_non_locale_segments`]
+/// decides once the app's locales are read.
+pub(super) fn read_view_templates<V: Vfs + ?Sized>(
+    vfs: &V,
+    dir: &Path,
+) -> IngestResult<(Vec<(PathBuf, ViewEngine)>, Vec<LoneSegment>)> {
     let mut out = Vec::new();
-    walk_erb(vfs, dir, &mut out)?;
+    let mut lone = Vec::new();
+    walk_erb(vfs, dir, &mut out, &mut lone)?;
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    lone.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok((out, lone))
+}
+
+/// A template whose one segment before its handler is no format the
+/// walker takes but may be a locale (`show.zh-Hans.erb`).
+pub(super) struct LoneSegment {
+    path: PathBuf,
+    handler: String,
+    segment: String,
+}
+
+/// The [`LoneSegment`] templates, once the app's locales are read: one
+/// whose segment no available locale names and is not shaped like one
+/// (`show.foo.erb`, or `show.zh-Hans.erb` without `zh-Hans`) is skipped
+/// as the walker skips a format it does not take, and leaves no view.
+/// `implicit`, with `available_locales` unset, is the locales the gems'
+/// files make available besides the app's.
+pub(super) fn skip_non_locale_segments(app: &mut App, lone: &[LoneSegment], implicit: Option<&[String]>) -> IngestResult<()> {
+    let mut available = app.i18n.locales();
+    available.extend(implicit.unwrap_or_default().iter().cloned());
+    let mut skipped: HashSet<String> = HashSet::default();
+    for t in lone.iter().filter(|t| !super::locale_templates::names_locale(&t.segment, &available)) {
+        record_skipped_view(&t.path, &format!("{} (non-html format)", t.handler))?;
+        skipped.insert(t.path.display().to_string());
+    }
+    if !skipped.is_empty() {
+        let skipped_file = |file| super::sources::path_of(file).is_some_and(|p| skipped.contains(&p));
+        app.views.retain(|v| !skipped_file(v.body.span.file));
+        super::prism::retain(|d| !skipped_file(d.span.file));
+    }
+    Ok(())
 }
 
 fn walk_erb<V: Vfs + ?Sized>(
     vfs: &V,
     dir: &Path,
     out: &mut Vec<(PathBuf, ViewEngine)>,
+    lone: &mut Vec<LoneSegment>,
 ) -> IngestResult<()> {
     for path in vfs.read_dir(dir)? {
         if vfs.is_dir(&path) {
-            walk_erb(vfs, &path, out)?;
+            walk_erb(vfs, &path, out, lone)?;
             continue;
         }
         let ext = path.extension().and_then(|e| e.to_str());
@@ -10051,6 +11358,13 @@ fn walk_erb<V: Vfs + ?Sized>(
                     // not a different engine concern.
                     || matches!(format, Some("rss" | "atom" | "xml" | "xls"))
                 {
+                    out.push((path, engine));
+                } else if let Some(segment) = format.filter(|f| super::locale_templates::lone_segment(f)) {
+                    // `show.de.erb`, `show.zh-Hans.erb`: a lone segment
+                    // that may be a locale, which `locale_templates` reads
+                    // as Rails does once the app's locales are read
+                    // (`skip_non_locale_segments`).
+                    lone.push(LoneSegment { path: path.clone(), handler: e.to_string(), segment: segment.to_string() });
                     out.push((path, engine));
                 } else {
                     record_skipped_view(&path, &format!("{e} (non-html format)"))?;
@@ -10509,7 +11823,7 @@ pub(super) fn append_concern_items(
     keep: impl Fn(&crate::ident::ClassId) -> bool,
 ) -> Vec<(crate::ident::ClassId, Vec<super::library_class::ConcernEnumDecl>)> {
     use super::library_class::ConcernModelScan;
-    let ConcernModelScan { items, enums, guarded, class_attrs, prepended } = scan;
+    let ConcernModelScan { items, enums, guarded, class_attrs, prepended, hook_aliases, hook_definers } = scan;
     // A guarded item's `at` counts the unconditional items before it in
     // its own file; offset it by what earlier files already hold.
     for (id, items) in guarded.into_iter().filter(|(id, _)| keep(id)) {
@@ -10523,6 +11837,12 @@ pub(super) fn append_concern_items(
     }
     for (id, items) in prepended.into_iter().filter(|(id, _)| keep(id)) {
         app.concern_prepended_items.entry(id).or_default().extend(items);
+    }
+    for (id, calls) in hook_aliases.into_iter().filter(|(id, _)| keep(id)) {
+        app.concern_hook_aliases.entry(id).or_default().extend(calls);
+    }
+    for (id, definers) in hook_definers.into_iter().filter(|(id, _)| keep(id)) {
+        app.concern_hook_definers.entry(id).or_default().extend(definers);
     }
     // A reopened module's second `cattr_accessor` seed for a name the
     // first already holds is the same declaration; the first stands.
@@ -10551,12 +11871,28 @@ fn record_library_ingest_failure(app: &mut App, path: &str, err: &IngestError) {
     }
 }
 
+/// The classes of `classes` the file declares in `outer`'s body: named
+/// under it, or written inside it with a rooted name (`class ::Parser`
+/// in a model is top-level, though only this walk reaches it). The
+/// generated base of a kept `class X < Struct.new(...)` is kept with it,
+/// whatever its name.
 fn nested_under(
+    source: &[u8],
     outer: &crate::ident::ClassId,
     classes: Vec<crate::dialect::LibraryClass>,
 ) -> Vec<crate::dialect::LibraryClass> {
     let prefix = format!("{}::", outer.0.as_str());
-    classes.into_iter().filter(|c| c.name.0.as_str().starts_with(&prefix)).collect()
+    let parsed = super::prism::parse_silent(source);
+    let inside = super::util::declared_inside(&parsed.node(), outer.0.as_str());
+    let declared = |name: &str| name.starts_with(&prefix) || inside.contains(name);
+    let struct_owner = |c: &crate::dialect::LibraryClass| match &c.origin {
+        Some(crate::dialect::LibraryClassOrigin::StructSuperclass { owner, .. }) => Some(owner.as_str().to_string()),
+        _ => None,
+    };
+    classes
+        .into_iter()
+        .filter(|c| declared(c.name.0.as_str()) || struct_owner(c).is_some_and(|owner| declared(&owner)))
+        .collect()
 }
 
 /// The support roots to walk for library classes: every `app/*`
@@ -10707,6 +12043,64 @@ fn boot_required_files<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> Vec<PathBuf> {
             }
         }
     }
+    out
+}
+
+/// Files in a directory `config.autoload_lib(ignore:)` names that the
+/// app's own Ruby loads with a literal top-level `require_relative`, or
+/// with `require` through `lib/`, which Rails puts on the load path, and
+/// the files those load in turn, sorted.
+///
+/// Zeitwerk neither autoloads nor eager loads an ignored file, but Ruby
+/// still loads it when a model requires it, so its constants are defined
+/// for the whole process once the model is. A file nothing requires stays
+/// out of the app.
+///
+/// A target must be an existing `.rb` file inside the app, reached
+/// without a symbolic link. A required file outside the ignored
+/// directories is left to the walk that already reads it.
+fn required_ignored_lib_files<V: Vfs + ?Sized>(
+    vfs: &V,
+    dir: &Path,
+    app_files: Vec<PathBuf>,
+    ignored_lib_file: &dyn Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let lib = dir.join("lib");
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut pending = app_files;
+    pending.sort();
+    pending.dedup();
+    while let Some(file) = pending.pop() {
+        let Ok(source) = vfs.read(&file) else { continue };
+        if !source.windows(7).any(|w| w == b"require") {
+            continue;
+        }
+        let parsed = super::prism::parse_silent(&source);
+        let Some(program) = parsed.node().as_program_node() else { continue };
+        for statement in program.statements().body().iter() {
+            let Some((request, relative)) =
+                statement.as_call_node().and_then(|call| super::file_program::literal_require(&call))
+            else {
+                continue;
+            };
+            let base = if relative { file.parent().unwrap_or(dir) } else { lib.as_path() };
+            let Some(mut target) = normalize_engine_library_require(dir, base, &request) else { continue };
+            if target.extension().is_none() {
+                target.set_extension("rb");
+            }
+            if target.extension().is_some_and(|e| e == "rb")
+                && ignored_lib_file(&target)
+                && !out.contains(&target)
+                && vfs.exists(&target)
+                && !vfs.is_dir(&target)
+                && !path_has_symlink_component(vfs, dir, &target)
+            {
+                out.push(target.clone());
+                pending.push(target);
+            }
+        }
+    }
+    out.sort();
     out
 }
 
@@ -12470,8 +13864,9 @@ fn synthesize_redirect_controller(
 
     // Routing redirects do not use ActionController's open-redirect policy.
     // Keep the exception on this controller instead of weakening redirect_to.
+    // (Not the absolute Location as well: Rails' routing Redirect fills in the request's scheme and host too.)
     let policy = super::controller::ingest_controller(
-        b"class RoundhouseRedirectsController < ActionController::Base\nprivate\ndef same_host_location(location)\n  location\nend\ndef absolute_redirect_location(location)\n  location\nend\nend\n",
+        b"class RoundhouseRedirectsController < ActionController::Base\nprivate\ndef same_host_location(location)\n  location\nend\nend\n",
         "<routing-redirect>",
     )
     .expect("routing redirect policy parses")
@@ -12491,6 +13886,7 @@ fn synthesize_redirect_controller(
         body,
         layout: crate::dialect::LayoutDecl::default(),
         sibling_classes: Vec::new(),
+        csp_header: false,
     }
 }
 
@@ -13631,6 +15027,49 @@ pub(crate) fn csp_source_mapping(symbol: &str) -> Option<&'static str> {
     })
 }
 
+/// `config.content_security_policy_nonce_generator = ->(request) { … }` and `config.content_security_policy_nonce_directives
+/// = %w[…]`: the application methods the request's nonce reads (runtime/ruby/rails.rb has Rails' defaults: no generator,
+/// `script-src` and `style-src`). A generator that is not a one-parameter lambda literal, or directives that are not a
+/// literal list of strings, leaves the defaults, as the ledger reports the line.
+pub(super) fn content_security_policy_nonce_methods(source: &[u8], file: &str) -> Option<String> {
+    let mut out = String::new();
+    for (segments, value) in extract_framework_config_assignments(source, file) {
+        match segments.as_slice() {
+            [key] if key == "content_security_policy_nonce_generator" => {
+                let parsed = super::prism::parse_silent(value.as_bytes());
+                let node = parsed.node().as_program_node()?.statements().body().iter().next()?;
+                let (param, body) = if let Some(lambda) = node.as_lambda_node() {
+                    let params = lambda.parameters()?.as_block_parameters_node()?.parameters()?;
+                    let requireds: Vec<_> = params.requireds().iter().collect();
+                    let [param] = requireds.as_slice() else { continue };
+                    let name = super::util::constant_id_str(&param.as_required_parameter_node()?.name()).to_string();
+                    let loc = lambda.body()?.location();
+                    (name, value[loc.start_offset()..loc.end_offset()].to_string())
+                } else {
+                    continue;
+                };
+                out.push_str("def content_security_policy_nonce_generator?\n  true\nend\n");
+                out.push_str(&format!("def content_security_policy_nonce_generated({param})\n  ({body}).to_s\nend\n"));
+            }
+            [key] if key == "content_security_policy_nonce_directives" => {
+                let parsed = super::prism::parse_silent(value.as_bytes());
+                let node = parsed.node().as_program_node()?.statements().body().iter().next()?;
+                let array = node.as_array_node()?;
+                let names: Option<Vec<String>> = array
+                    .elements()
+                    .iter()
+                    .map(|e| e.as_string_node().map(|s| String::from_utf8_lossy(s.unescaped()).into_owned()))
+                    .collect();
+                let Some(names) = names else { continue };
+                let list = names.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ");
+                out.push_str(&format!("def content_security_policy_nonce_directives\n  [{list}]\nend\n"));
+            }
+            _ => {}
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// `config.content_security_policy do |policy| policy.script_src :self end`,
 /// including the `unless ENV["DISABLE_CONTENT_SECURITY_POLICY"]` guard
 /// when the file has one. `None` when the block names no literal source.
@@ -14475,7 +15914,14 @@ pub(super) fn queue_adapter_line(line: &str) -> Option<Option<String>> {
 /// refused, since that text may be the other database's own SQL.
 fn schema_expression_dialect<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> crate::schema::generated::GeneratedExpressionDialect {
     use crate::schema::generated::GeneratedExpressionDialect::{OtherDatabase, Portable, Sqlite};
-    let Ok(text) = vfs.read_to_string(&dir.join("config/database.yml")) else { return Portable };
+    // Not only `database.yml`: an app that ships its configuration as a sample (lobsters' `database.yml.sample`) names
+    // the database it is deployed on there.
+    let Some(text) = ["config/database.yml", "config/database.yml.sample", "config/database.yml.example"]
+        .iter()
+        .find_map(|name| vfs.read_to_string(&dir.join(name)).ok())
+    else {
+        return Portable;
+    };
     let read = super::database_yml::database_configurations(&text, crate::span::FileId(0));
     let sqlite = read.refusals.is_empty()
         && !read.computed_url
@@ -14493,16 +15939,25 @@ fn schema_expression_dialect<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> crate::sch
 
 /// Use the ordinary schema readers for selection too. The normal primary schema
 /// pass remains the owner of its facts and diagnostics, including survey gaps.
-fn primary_schema_has_queue<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool {
-    let Some(path) = ["db/schema.rb", "db/structure.sql"].iter()
-        .map(|name| dir.join(name)).find(|path| vfs.exists(path)) else { return false };
+fn primary_schema_has_queue<V: Vfs + ?Sized>(vfs: &V, dir: &Path, named: Option<&Result<(PathBuf, bool), ()>>) -> bool {
+    // A named file is read in the format it was resolved in (`.rb` alone has no extension).
+    let (path, sql) = match named {
+        Some(Ok((path, sql))) => (path.clone(), *sql),
+        Some(Err(())) => return false,
+        None => {
+            let Some(path) = ["db/schema.rb", "db/structure.sql"].iter()
+                .map(|name| dir.join(name)).find(|path| vfs.exists(path)) else { return false };
+            let sql = path.extension().is_none_or(|ext| ext != "rb");
+            (path, sql)
+        }
+    };
     let Ok(source) = vfs.read(&path) else { return false };
     let marks = (super::survey::mark(), super::prism::mark());
     let file = path.display().to_string();
-    let schema = if path.extension().is_some_and(|ext| ext == "rb") {
-        ingest_schema_with_generated_expression_dialect(&source, &file, schema_expression_dialect(vfs, dir))
-    } else {
+    let schema = if sql {
         ingest_structure_sql(&source, &file)
+    } else {
+        ingest_schema_with_generated_expression_dialect(&source, &file, schema_expression_dialect(vfs, dir))
     };
     let has_queue = schema.is_ok_and(|schema| schema.tables.contains_key(&Symbol::from("solid_queue_jobs")));
     super::survey::rewind(marks.0);
@@ -15041,6 +16496,64 @@ fn read_active_job_retry_jitter<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> f64 {
 /// What a trimmed, non-comment config line sets the app-wide
 /// `wrap_parameters_by_default` to, or `None` when the line says nothing
 /// about it. One definition for the lift and the initializer ledger.
+/// `ActionView::Base.remove_hidden_field_autocomplete`, read as `read_wrap_parameters_by_default` reads its key:
+/// `config.load_defaults` 8.1+ turns it on, and an explicit `config.action_view.remove_hidden_field_autocomplete = …`
+/// (application, production or an initializer, such as the upgrade's `new_framework_defaults_8_1.rb`) wins.
+fn read_remove_hidden_field_autocomplete<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool {
+    // Not a trailing comment's assignment (`config.eager_load = true# config.action_view.… = false`).
+    let code = |line: &str| -> String {
+        let mut quote: Option<char> = None;
+        for (i, c) in line.char_indices() {
+            match (quote, c) {
+                (None, '#') => return line[..i].trim().to_string(),
+                (None, '"' | '\'') => quote = Some(c),
+                (Some(q), c) if c == q => quote = None,
+                _ => {}
+            }
+        }
+        line.trim().to_string()
+    };
+    let code_lines = |bytes: &[u8]| -> Vec<String> {
+        String::from_utf8_lossy(bytes).lines().map(code).filter(|l| !l.is_empty()).collect()
+    };
+    let mut files: Vec<Vec<String>> = Vec::new();
+    let mut on = false;
+    if let Ok(source) = vfs.read(&dir.join("config/application.rb")) {
+        let lines = code_lines(&source);
+        for line in &lines {
+            if let Some(v) = load_defaults_version(line) {
+                on = v >= 8.1;
+            }
+        }
+        files.push(lines);
+    }
+    if let Ok(source) = vfs.read(&dir.join("config/environments/production.rb")) {
+        files.push(code_lines(&source));
+    }
+    let init_dir = dir.join("config/initializers");
+    if vfs.is_dir(&init_dir)
+        && let Ok(paths) = read_rb_files(vfs, &init_dir)
+    {
+        for path in paths {
+            if let Ok(source) = vfs.read(&path) {
+                files.push(code_lines(&source));
+            }
+        }
+    }
+    for line in files.iter().flatten() {
+        if let Some(i) = line.find("action_view.remove_hidden_field_autocomplete") {
+            let rest = line[i..].split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
+            // Not a prefix: `= false if ENV[…]` is set only when its condition holds, which is not known here.
+            match rest.strip_suffix(';').unwrap_or(rest).trim_end() {
+                "true" => on = true,
+                "false" => on = false,
+                _ => {}
+            }
+        }
+    }
+    on
+}
+
 pub(super) fn wrap_parameters_line(line: &str) -> Option<bool> {
     if let Some(i) = line.find("action_controller.wrap_parameters_by_default") {
         let rest = line[i..].split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
@@ -15407,20 +16920,29 @@ fn splice_test_case_setup(tm: &mut TestModule, case_setup: &crate::expr::Expr) {
 /// The qualified one is rewritten to the bare one here rather than by
 /// keeping the module around, so there is exactly one definition of the
 /// value in the emitted file.
-fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass]) {
+pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass]) {
     // Candidate pool: every shared instance method the class does not
     // already define itself (its own definition wins, as Ruby's class
     // body beats an included module).
     let mut pool: Vec<&crate::dialect::MethodDef> = Vec::new();
     for lc in helpers {
-        for m in &lc.methods {
+        for (i, m) in lc.methods.iter().enumerate() {
             if m.receiver != MethodReceiver::Instance {
+                continue;
+            }
+            // Not an earlier definition a later one in the same module body replaces, as Ruby's last `def` does.
+            if lc.methods[i + 1..].iter().any(|later| later.receiver == MethodReceiver::Instance && later.name == m.name) {
                 continue;
             }
             if tm.helpers.iter().any(|h| h.name == m.name) {
                 continue;
             }
             if tm.tests.iter().any(|t| t.name == m.name.as_str()) {
+                continue;
+            }
+            // Not every module's definition of a name: the one that answers first (`helpers` is in lookup order)
+            // is the method, so a call reached through another helper cannot take a later module's.
+            if pool.iter().any(|p| p.name == m.name) {
                 continue;
             }
             pool.push(m);
@@ -15908,6 +17430,165 @@ pub(crate) fn sets_assume_ssl(text: &str) -> bool {
     })
 }
 
+/// The `version:` of schema.rb's `ActiveRecord::Schema[8.1].define(version:
+/// 2026_10_02_110112)`, digits only.
+fn schema_rb_version(source: &[u8]) -> Option<u128> {
+    let text = String::from_utf8_lossy(source);
+    // `define(version: ...)`, or `define version: ...` written by hand
+    let at = text.find(".define")?;
+    let rest = &text[at..];
+    let v = rest.find("version:")?;
+    let digits: String = rest[v + "version:".len()..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '_')
+        .filter(|c| *c != '_')
+        .collect();
+    digits.parse().ok()
+}
+
+/// The versions a structure.sql dump records: the quoted values of its
+/// `INSERT INTO "schema_migrations"` statements only, so a default, another
+/// table's insert or a commented-out insert that happens to read like a
+/// version does not count.
+fn structure_sql_versions(text: &str) -> std::collections::HashSet<String> {
+    let mut versions = std::collections::HashSet::new();
+    for statement in sql_statements(text) {
+        let Some(rest) = strip_prefix_ignore_case(statement.trim_start(), "INSERT INTO") else { continue };
+        let table = rest.split(|c: char| c.is_whitespace() || c == '(').find(|t| !t.is_empty()).unwrap_or("");
+        if table.rsplit('.').next().map(|t| t.trim_matches('"')) != Some("schema_migrations") {
+            continue;
+        }
+        let Some(at) = rest.to_ascii_uppercase().find("VALUES") else { continue };
+        for literal in sql_string_literals(&rest[at..]) {
+            if !literal.is_empty() && literal.chars().all(|c| c.is_ascii_digit()) {
+                versions.insert(literal);
+            }
+        }
+    }
+    versions
+}
+
+fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
+}
+
+/// A SQL script split at the semicolons that end its statements, with `--`
+/// and (nested) `/* */` comments dropped; a semicolon or comment marker
+/// inside a quoted literal or identifier stays part of it.
+fn sql_statements(text: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => {
+                current.push(c);
+                while let Some(d) = chars.next() {
+                    current.push(d);
+                    if d == c {
+                        // a doubled quote is an escaped one
+                        if chars.peek() == Some(&c) {
+                            current.push(chars.next().unwrap());
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            '-' if chars.peek() == Some(&'-') => {
+                for d in chars.by_ref() {
+                    if d == '\n' {
+                        break;
+                    }
+                }
+                current.push('\n');
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut depth = 1;
+                while depth > 0 {
+                    match chars.next() {
+                        Some('/') if chars.peek() == Some(&'*') => {
+                            chars.next();
+                            depth += 1;
+                        }
+                        Some('*') if chars.peek() == Some(&'/') => {
+                            chars.next();
+                            depth -= 1;
+                        }
+                        Some(_) => {}
+                        None => break,
+                    }
+                }
+                current.push(' ');
+            }
+            ';' => statements.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    statements.push(current);
+    statements
+}
+
+/// The contents of the single-quoted literals in a comment-free SQL fragment.
+fn sql_string_literals(fragment: &str) -> Vec<String> {
+    let mut literals = Vec::new();
+    let mut chars = fragment.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\'' {
+            continue;
+        }
+        let mut literal = String::new();
+        while let Some(d) = chars.next() {
+            if d == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    literal.push(chars.next().unwrap());
+                } else {
+                    break;
+                }
+            } else {
+                literal.push(d);
+            }
+        }
+        literals.push(literal);
+    }
+    literals
+}
+
+#[cfg(test)]
+mod structure_sql_version_tests {
+    use super::{schema_rb_version, structure_sql_versions};
+
+    #[test]
+    fn only_the_schema_migrations_insert_counts() {
+        let dump = "CREATE TABLE posts (code varchar DEFAULT '20261102000000');\n\
+            -- '20261103000000'\n\
+            INSERT INTO \"schema_migrations\" (version) VALUES\n('20261101000000'),\n('20261104000000');\n\
+            INSERT INTO public.schema_migrations (version) VALUES ('20261105000000');\n";
+        let mut versions: Vec<String> = structure_sql_versions(dump).into_iter().collect();
+        versions.sort();
+        assert_eq!(versions, ["20261101000000", "20261104000000", "20261105000000"]);
+    }
+
+    #[test]
+    fn a_commented_out_insert_does_not_count() {
+        let dump = "-- INSERT INTO schema_migrations (version) VALUES ('20261102000000');\n\
+            /* INSERT INTO schema_migrations (version) VALUES ('20261103000000'); /* nested */ */\n\
+            INSERT INTO schema_migrations (version) VALUES ('20261101000000'); -- ('20261104000000')\n\
+            INSERT INTO notes (body) VALUES ('; INSERT INTO schema_migrations (version) VALUES (''20261105000000'')');\n";
+        let versions: Vec<String> = structure_sql_versions(dump).into_iter().collect();
+        assert_eq!(versions, ["20261101000000"]);
+    }
+
+    #[test]
+    fn define_reads_with_or_without_parentheses() {
+        assert_eq!(schema_rb_version(b"ActiveRecord::Schema[8.1].define(version: 2026_11_02_000000) do\nend\n"), Some(20261102000000));
+        assert_eq!(schema_rb_version(b"ActiveRecord::Schema[8.1].define version: 2026_11_02_000000 do\nend\n"), Some(20261102000000));
+    }
+}
+
 #[cfg(test)]
 mod locale_tests {
     use super::locale_literal;
@@ -16048,3 +17729,108 @@ fn mime_extension_lookups(app: &mut App) {
     crate::lower::for_each_emit_body(app, &mut rewrite);
 }
 
+
+
+/// One RSpec helper file (`spec/<name>.rb`), once, with what it loads where it loads it: another
+/// helper, and the support files its glob names. A file the configuration needs and cannot read
+/// leaves every example out (`SpecConfig::refuse_all`), since what it registers is unknown.
+fn load_spec_helper<V: Vfs + ?Sized>(
+    vfs: &V,
+    dir: &Path,
+    name: &'static str,
+    config: &mut super::spec::SpecConfig,
+    loaded: &mut crate::det::HashSet<&'static str>,
+    support_loaded: &mut crate::det::HashSet<PathBuf>,
+) -> IngestResult<()> {
+    if !loaded.insert(name) {
+        return Ok(());
+    }
+    let path = dir.join(format!("spec/{name}.rb"));
+    if path_has_symlink_component(vfs, dir, &path) || !vfs.exists(&path) {
+        return Ok(());
+    }
+    let file = path.display().to_string();
+    let Some(source) = read_or_ledger(vfs, &path)? else {
+        return config.refuse_all(&file, "a helper file that could not be read");
+    };
+    config.read_helper(&source, &file, &mut |config, load| match load {
+        super::spec::Load::Helper(other) => {
+            let other = super::spec::helper_file_name(&other).unwrap_or("spec_helper");
+            load_spec_helper(vfs, dir, other, config, loaded, support_loaded)
+        }
+        super::spec::Load::Support(glob) => {
+            let support = dir.join("spec/support");
+            if path_has_symlink_component(vfs, dir, &support) || !vfs.is_dir(&support) {
+                return Ok(());
+            }
+            let mut files = read_test_rb_files(vfs, dir, &support)?;
+            if glob == super::spec::SupportGlob::TopLevel {
+                files.retain(|f| f.parent() == Some(support.as_path()));
+            }
+            files.sort();
+            // Each glob reads what it matches that no earlier load read, as Ruby's `require` does.
+            files.retain(|f| support_loaded.insert(f.clone()));
+            for f in files {
+                match read_or_ledger(vfs, &f)? {
+                    Some(source) => config.read_support(&source, &f.display().to_string())?,
+                    None => config.refuse_all(&f.display().to_string(), "a support file that could not be read")?,
+                }
+            }
+            Ok(())
+        }
+    })
+}
+
+/// What a trimmed, non-comment config line sets
+/// `config.active_support.escape_js_separators_in_json` to, or `None`
+/// when the line says nothing about it. One definition for the lift and
+/// the initializer ledger.
+pub(super) fn escape_js_separators_line(line: &str) -> Option<bool> {
+    let rest = line
+        .strip_prefix("Rails.application.config.active_support.escape_js_separators_in_json")
+        .or_else(|| line.strip_prefix("config.active_support.escape_js_separators_in_json"))?;
+    // The value is `true` or `false`, so a `#` can only start a comment.
+    let rest = rest.split('#').next().unwrap_or("");
+    let value = rest.trim().strip_prefix('=')?.trim();
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// `ActiveSupport::JSON::Encoding.escape_js_separators_in_json`: whether
+/// `to_json` writes U+2028 and U+2029 as ` ` / ` `. On, as
+/// ActiveSupport ships it, unless `config.load_defaults` is 8.1 or later;
+/// an explicit `config.active_support.escape_js_separators_in_json = …`
+/// (application or an initializer) wins over that.
+fn read_escape_js_separators<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool {
+    let code_lines = |bytes: &[u8]| -> Vec<String> {
+        String::from_utf8_lossy(bytes).lines().map(|l| l.trim().to_string()).filter(|l| !l.starts_with('#')).collect()
+    };
+    let mut files: Vec<Vec<String>> = Vec::new();
+    let mut escape = true;
+    if let Ok(source) = vfs.read(&dir.join("config/application.rb")) {
+        let lines = code_lines(&source);
+        for line in &lines {
+            if let Some(v) = load_defaults_version(line) {
+                escape = v < 8.1;
+            }
+        }
+        files.push(lines);
+    }
+    let init_dir = dir.join("config/initializers");
+    if vfs.is_dir(&init_dir) {
+        for path in read_rb_files(vfs, &init_dir).unwrap_or_default() {
+            if let Ok(source) = vfs.read(&path) {
+                files.push(code_lines(&source));
+            }
+        }
+    }
+    for line in files.iter().flatten() {
+        if let Some(v) = escape_js_separators_line(line) {
+            escape = v;
+        }
+    }
+    escape
+}

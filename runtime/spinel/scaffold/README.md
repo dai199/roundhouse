@@ -25,7 +25,8 @@ across an end-to-end MVC + WebSocket stack.
 The destination is a **single deployable binary**: Spinel compiles
 `main.rb` end-to-end into native code, the binary serves production
 HTTP + WebSocket traffic, SQLite-backed persistence survives restarts.
-That round trip now closes — `spinel main.rb -o build/blog` produces a
+That round trip now closes — `spin build` (compile root `bin/blog.rb`,
+which requires `main.rb` and calls `Main.start`) produces a
 binary that serves the Tailwind-styled pages, persists through FFI
 SQLite, and pushes live Turbo Stream updates over `/cable`. The CRuby
 target runs the same lowered output under Puma for development.
@@ -123,7 +124,7 @@ Rack/Puma dependency):
 | `rake assets` | `static/assets/application.css` (empty manifest) + `static/assets/tailwind.css` (Tailwind, ~13.5KB minified) + `static/assets/turbo.min.js` (copied from turbo-rails gem) |
 | `rake dev` | Puma on :3000 via `config.ru` (Rack adapter to `Main.run`); CRuby target only |
 | `rake bench` | wrk-driven benchmark against `/articles` |
-| `make build` | `spinel main.rb -o build/blog` (spinel target; requires `spinel` on PATH) |
+| `make build` | `spin build` → `build/bin/blog`, copied to `build/blog` (spinel target; requires `spin` and `spinel` on PATH) |
 | `make spinel-test` / `make cruby-test` | compile + run the 4 model/controller suites under spinel or CRuby |
 | `make test` / `make lint` | thin wrappers around the corresponding `rake` tasks |
 | `make run` | one-shot CGI smoke (`REQUEST_METHOD=GET PATH_INFO=/articles ruby main.rb`) |
@@ -233,7 +234,7 @@ Turbo clients) is layered on top of that log by `cable.rb`'s
 | View helpers | `link_to`, `button_to`, `dom_id`, `content_for`, `turbo_stream_from`, `truncate`, `pluralize`, `stylesheet_link_tag`, `javascript_importmap_tags`, FormBuilder (label/text_field/text_area/submit) |
 | Layouts | `Views::Layouts.application(body)` consumes `content_for(:title)`, emits importmap referencing Turbo |
 | Broadcasts | Turbo Stream fragments via after-commit hooks; in-memory log for tests + file IPC for dev-server fan-out |
-| Flash | Cookie-based round-trip (signed `flash_notice`, `flash_alert` cookies); render-path clears, redirect-path emits |
+| Flash | Rides in the session cookie as Rails keeps it (`"flash" => {"discard" => [], "flashes" => {...}}`); shown once |
 | Forms | POST/PATCH/DELETE via hidden `_method` field; method override on the dev-server side; full create/update/destroy flow |
 | HTTP entry point | `main.rb` parses CGI, dispatches, writes response with status + headers + body |
 | HTTP server (CRuby) | Puma + Rack adapter (`config.ru`) — terminates HTTP/1.1, lifts requests into CGI shape, calls `Main.run`, parses the response back to a Rack tuple. `Rack::Static` serves `/assets/*` and root icons. |
@@ -348,10 +349,11 @@ from this fixture:
   stream by editing the name in the page, and a `/cable` handshake from
   another site's `Origin`, or with none, is refused with Rails' 404
   (runtime/request_forgery_protection.rb).
-- **Signed, not encrypted, session and flash cookies.** A client can
-  read its session and its flash messages but cannot forge either: a
-  constructed `Cookie: flash_notice=Hello` is not signed and shows
-  nothing.
+- **The session cookie is Rails' encrypted one.** AES-256-GCM under
+  `SECRET_KEY_BASE`, the flash inside it: a client can neither read
+  nor forge its session or its flash messages, and a session cookie
+  Rails wrote with the same secret reads here (and the other way
+  round).
 - **No HTTPS.** No `Secure` flag on cookies; `HttpOnly` is set but
   `SameSite` is not.
 - **No authentication, no authorization.** No user model, no login,
@@ -463,7 +465,8 @@ Things real-blog uses that this fixture *doesn't* reproduce:
   #203, #204, #207, #208, #219, #224, #229, #239), each removing
   a category of inference or codegen mismatch. real-blog now
   spinel-compiles end-to-end with zero C errors.
-- **The compiled binary runs.** `spinel main.rb -o build/blog`
+- **The compiled binary runs.** `spin build` (`bin/blog.rb`, which
+  calls `Main.start`; `main.rb` alone starts no server)
   produces a native binary that serves the blog over HTTP +
   WebSocket (then on the fiber server, today on `Tep::Server::Threaded`):
   GET pages render with

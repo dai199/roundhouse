@@ -115,9 +115,9 @@ module ActiveStorage
   end
 
   module Current
-    self.@url_options: Hash[Symbol, String]?
-    def self.url_options: () -> Hash[Symbol, String]?
-    def self.url_options=: (Hash[Symbol, String]? options) -> Hash[Symbol, String]?
+    def self.url_options: () -> Hash[Symbol, untyped]?
+    def self.url_options=: (Hash[Symbol, untyped]? options) -> Hash[Symbol, untyped]?
+    def self.set: (url_options: Hash[Symbol, untyped]) { () -> untyped } -> untyped
     def self.base_url: () -> String
   end
 
@@ -174,6 +174,12 @@ module ActiveStorage
 
   class Previewer
     def self.poster: (String path) -> String
+
+    private
+
+    def open_tempfile: [T] () { (File) -> T } -> T
+
+    public
 
     class VideoPreviewer < ActiveStorage::Previewer
       def self.preview_timeout: () -> (Integer | Float | nil)
@@ -241,7 +247,7 @@ module ActiveStorage
 
   class Attached
     @record_type: String
-    @record_id: Integer
+    @record_id: Integer?
     @name: String
     # The remembered attachment row: `attachment_id` 0 = nothing attached.
     @row_loaded: bool
@@ -250,9 +256,9 @@ module ActiveStorage
     @variations: Array[ActiveStorage::Variation]
     # The blob that `attach` keeps for a record that is not saved yet.
     @staged: ActiveStorage::Blob?
-    def initialize: (String record_type, Integer record_id, String name, Array[ActiveStorage::Variation] variations) -> void
+    def initialize: (String record_type, Integer? record_id, String name, Array[ActiveStorage::Variation] variations) -> void
     def variations: () -> Array[ActiveStorage::Variation]
-    def record_id: () -> Integer
+    def record_id: () -> Integer?
     def take_staged: () -> ActiveStorage::Blob?
     def load_row: () -> nil
     def _preload_row: (Integer attachment_id, ActiveStorage::Blob? blob) -> nil
@@ -304,12 +310,12 @@ module ActiveStorage
   # `has_many_attached` proxy — always non-nil; `attach_blob` appends.
   class AttachedMany
     @record_type: String
-    @record_id: Integer
+    @record_id: Integer?
     @name: String
     @rows: Array[ActiveStorage::ManyAttachment]
     @rows_loaded: bool
-    def initialize: (String record_type, Integer record_id, String name) -> void
-    def record_id: () -> Integer
+    def initialize: (String record_type, Integer? record_id, String name) -> void
+    def record_id: () -> Integer?
     def attached?: () -> bool
     def attachments: () -> Array[ActiveStorage::ManyAttachment]
     def first: () -> ActiveStorage::ManyAttachment?

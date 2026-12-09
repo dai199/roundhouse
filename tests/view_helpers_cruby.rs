@@ -102,6 +102,7 @@ require_relative "runtime/spinel/scaffold/ruby_overlay/runtime/action_view_form_
 VH = ActionView::ViewHelpers
 # form_tag's CSRF input reads the controller layer, which is not loaded here.
 VH.define_singleton_method(:csrf_token_hidden_input) { "" }
+VH.define_singleton_method(:csrf_token_hidden_input_for) { |_action, _method| "" }
 
 def expect(out, want)
   raise "missing #{want.inspect} in\n  #{out}" unless out.include?(want)

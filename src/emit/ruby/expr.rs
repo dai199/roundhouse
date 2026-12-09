@@ -149,7 +149,7 @@ pub(crate) fn with_futamura_box<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-pub(super) fn in_futamura_box() -> bool {
+pub(crate) fn in_futamura_box() -> bool {
     FUTAMURA_BOX.with(Cell::get)
 }
 
@@ -258,6 +258,13 @@ pub fn emit_expr(e: &Expr) -> String {
             }
         }
     }
+    if let ExprNode::Send { recv: None, method, args, block: None, .. } = &*e.node
+        && args.is_empty()
+        && e.decisions & crate::expr::WRITTEN_EMPTY_PARENS != 0
+        && method.as_str().chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+    {
+        return format!("{method}()");
+    }
     emit_node(&e.node)
 }
 
@@ -349,13 +356,13 @@ fn emit_node(n: &ExprNode) -> String {
         ExprNode::Let { name, value, body, .. } => {
             format!("{name} = {}\n{}", emit_arg(value), emit_expr(body))
         }
-        ExprNode::Lambda { params, rest_param, extra_params, block_param, body, .. } => {
+        ExprNode::Lambda { params, rest_param, extra_params, block_param, block_locals, body, .. } => {
             let mut ps = lambda_params(params, extra_params, rest_param.as_ref());
             if let Some(b) = block_param { ps.push(format!("&{b}")); }
-            if ps.is_empty() {
+            if ps.is_empty() && block_locals.is_empty() {
                 format!("-> {{ {} }}", emit_expr(body))
             } else {
-                format!("->({}) {{ {} }}", ps.join(", "), emit_expr(body))
+                format!("->({}) {{ {} }}", with_block_locals(ps, block_locals), emit_expr(body))
             }
         }
         // `method(:name)` / `recv.method(:name)` — verbatim. Spinel
@@ -632,9 +639,11 @@ fn emit_node(n: &ExprNode) -> String {
         }
         ExprNode::While { cond, body, until_form } => {
             let kw = if *until_form { "until" } else { "while" };
+            // `emit_arg`, as the `if` arm does: a multiple assignment as the condition (`while (a, b = list.pop)`)
+            // parses only in parentheses.
             format!(
                 "{kw} {}\n{}\nend",
-                emit_expr(cond),
+                emit_arg(cond),
                 indent_lines(&emit_expr(body), 1),
             )
         }
@@ -1091,7 +1100,7 @@ fn emit_hash(entries: &[(Expr, Expr)], kwargs: bool) -> String {
                 if is_simple_ident(name) {
                     format!("{name}: {}", emit_arg(v))
                 } else {
-                    format!("{:?}: {}", name, emit_arg(v))
+                    format!("{}: {}", ruby_quoted(name), emit_arg(v))
                 }
             } else {
                 format!("{} => {}", emit_expr(k), emit_arg(v))
@@ -1154,8 +1163,10 @@ pub(super) fn emit_arg(e: &Expr) -> String {
     // the parens keep them one value.
     let binding = matches!(&*e.node, ExprNode::Let { .. });
     // A `raise` takes every argument after it as its own: `raise raise E.new(m), "x"` raises E with "x".
-    let raise = matches!(&*e.node, ExprNode::Raise { .. });
-    if renders_as_trailing_modifier(e) || renders_as_command_with_block(e) || is_multi_seq(e) || multi_assign || binding || raise {
+    // Not only a `raise`: any command (`puts "x"`, `raise "x"` read as a send) does not parse as a hash value, an
+    // array element or one of several arguments (`{ title: raise "boom" }`).
+    let open_ended = renders_open_ended(e);
+    if renders_as_trailing_modifier(e) || renders_as_command_with_block(e) || is_multi_seq(e) || multi_assign || binding || open_ended {
         format!("({})", emit_expr(e))
     } else {
         emit_expr(e)
@@ -1335,7 +1346,7 @@ fn is_indifferent_params(recv: &Expr) -> bool {
 /// misses a Symbol key and an untyped key is then emitted as written.
 fn coerce_str_key(key: &Expr, indifferent: bool) -> String {
     match &*key.node {
-        ExprNode::Lit { value: Literal::Sym { value } } => format!("{:?}", value.as_str()),
+        ExprNode::Lit { value: Literal::Sym { value } } => ruby_quoted(value.as_str()),
         ExprNode::Lit { value: Literal::Str { .. } } => emit_expr(key),
         _ if !indifferent && !matches!(key.ty, Some(Ty::Sym)) => emit_expr(key),
         _ => {
@@ -1351,7 +1362,7 @@ fn coerce_str_key(key: &Expr, indifferent: bool) -> String {
 /// index a nested value whose key type we don't know here.
 fn coerce_str_sym_key(key: &Expr) -> String {
     match &*key.node {
-        ExprNode::Lit { value: Literal::Sym { value } } => format!("{:?}", value.as_str()),
+        ExprNode::Lit { value: Literal::Sym { value } } => ruby_quoted(value.as_str()),
         _ => emit_arg(key),
     }
 }
@@ -1569,7 +1580,9 @@ pub(super) fn emit_send_base(
             // operand needs parens too.
             // A trailing-modifier operand (`(x rescue nil) == true`) would
             // swallow the operator.
+            // Nor an open-ended one (`raise E.new(m) =~ /x/` raises the comparison): it takes the operator in.
             let lhs = if renders_as_trailing_modifier(r)
+                || renders_open_ended(r)
                 || binop_of(r).is_some_and(|o| {
                     binop_prec(o) < prec || (prec == 30 && binop_prec(o) == 30)
                 })
@@ -1578,7 +1591,7 @@ pub(super) fn emit_send_base(
             } else {
                 emit_expr(r)
             };
-            let rhs = if binop_of(&args[0]).is_some_and(|o| binop_prec(o) <= prec) {
+            let rhs = if binop_of(&args[0]).is_some_and(|o| binop_prec(o) <= prec) || renders_open_ended(&args[0]) {
                 format!("({})", args_s[0])
             } else {
                 args_s[0].clone()
@@ -1791,12 +1804,22 @@ fn lambda_params(params: &[Symbol], extra_params: &[crate::dialect::Param], rest
     ps
 }
 
+/// `a, b`, then the block-locals after a `;`: `a, b; key`, or `; key`.
+fn with_block_locals(ps: Vec<String>, block_locals: &[Symbol]) -> String {
+    let params = ps.join(", ");
+    if block_locals.is_empty() {
+        return params;
+    }
+    let locals: Vec<&str> = block_locals.iter().map(|l| l.as_str()).collect();
+    format!("{params}; {}", locals.join(", "))
+}
+
 /// Emit a `Send + block` in plain Ruby form. Honors the Lambda's
 /// `block_style` to pick `{ … }` vs `do … end`. `{ }` emits a single-line
 /// body; `do … end` spans multiple lines when the body has newlines.
 pub(super) fn emit_do_block(base: &str, block: &Expr) -> String {
     use crate::expr::BlockStyle;
-    let ExprNode::Lambda { params, rest_param, extra_params, body, block_style, .. } = &*block.node else {
+    let ExprNode::Lambda { params, rest_param, extra_params, block_locals, body, block_style, .. } = &*block.node else {
         // A non-Lambda block expression is a Proc FORWARD (`&block` —
         // ingest lowers the block-pass arg to a bare Var in the block
         // slot). Rendering it as a literal `{ block }` block made the
@@ -1821,10 +1844,10 @@ pub(super) fn emit_do_block(base: &str, block: &Expr) -> String {
     // `args`, and an emitted module answers a bare name from its own
     // functions when no local binds it.
     let ps = lambda_params(params, extra_params, rest_param.as_ref());
-    let params_str = if ps.is_empty() {
+    let params_str = if ps.is_empty() && block_locals.is_empty() {
         String::new()
     } else {
-        format!(" |{}|", ps.join(", "))
+        format!(" |{}|", with_block_locals(ps, block_locals))
     };
     match block_style {
         BlockStyle::Brace => {
@@ -1863,7 +1886,23 @@ fn paren_multiline(v: String) -> String {
 /// for interpolation: single-quoted source `'#{{number}}'` must not come
 /// out as an interpolating `"#{{number}}"`.
 pub(crate) fn ruby_str_literal(value: &str) -> String {
-    format!("{value:?}").replace("#{", "\\#{").replace("#$", "\\#$").replace("#@", "\\#@")
+    ruby_quoted(value).replace("#{", "\\#{").replace("#$", "\\#$").replace("#@", "\\#@")
+}
+
+/// `value` in Rust's `{:?}` quotes, with a NUL before `0`-`7` written
+/// `\000`: Ruby reads `\0` with up to two more octal digits as one escape.
+pub(crate) fn ruby_quoted(value: &str) -> String {
+    let debug = format!("{value:?}");
+    let mut out = String::with_capacity(debug.len());
+    let mut escape = false;
+    for (i, c) in debug.char_indices() {
+        out.push(c);
+        if escape && c == '0' && debug[i + 1..].starts_with(|d: char| ('0'..='7').contains(&d)) {
+            out.push_str("00");
+        }
+        escape = !escape && c == '\\';
+    }
+    out
 }
 
 /// `:name` when the symbol is a bare identifier (optionally `?`/`!`/`=`
@@ -1874,7 +1913,8 @@ pub(crate) fn ruby_sym_literal(value: &str) -> String {
         "+", "-", "*", "/", "%", "**", "==", "!=", "===", "=~", "!~", "<=>", "<", "<=", ">",
         ">=", "<<", ">>", "&", "|", "^", "~", "!", "+@", "-@", "[]", "[]=", "`",
     ];
-    let ident = value.trim_start_matches(['@', '$']);
+    // One sigil at most: `:$$name` is `$$` followed by `name`.
+    let ident = ["@@", "@", "$"].iter().find_map(|sigil| value.strip_prefix(*sigil)).unwrap_or(value);
     let body = ident.strip_suffix(['?', '!', '=']).unwrap_or(ident);
     let bare = !body.is_empty()
         && !body.starts_with(|c: char| c.is_ascii_digit())
@@ -2339,6 +2379,7 @@ mod tests {
             ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                 params: vec![],
                 block_param: None,
+                block_locals: Vec::new(),
                 body: lit_sym("body"),
                 block_style: Default::default(),
             },
@@ -2352,6 +2393,36 @@ mod tests {
         let arg_position = emit_expr(&send(None, "f", vec![inner]));
         assert!(arg_position.starts_with("f((g :a do"), "got: {arg_position}");
         assert!(arg_position.trim_end().ends_with("end))"), "got: {arg_position}");
+    }
+
+    #[test]
+    fn block_locals_follow_the_parameters_after_a_semicolon() {
+        let lambda = |params: &[&str], block_locals: &[&str]| {
+            Expr::new(
+                Span::default(),
+                ExprNode::Lambda {
+                    extra_params: Vec::new(),
+                    rest_param: None,
+                    params: params.iter().map(|p| Symbol::from(*p)).collect(),
+                    block_param: None,
+                    block_locals: block_locals.iter().map(|l| Symbol::from(*l)).collect(),
+                    body: lit_sym("body"),
+                    block_style: crate::expr::BlockStyle::Brace,
+                },
+            )
+        };
+        let mut each = send(Some(send(None, "items", vec![])), "each_with_index", vec![]);
+        if let ExprNode::Send { block, .. } = &mut *each.node {
+            *block = Some(lambda(&["item", "i"], &["index", "key"]));
+        }
+        assert_eq!(emit_expr(&each), "items.each_with_index { |item, i; index, key| :body }");
+        let mut tap = send(None, "tap", vec![]);
+        if let ExprNode::Send { block, .. } = &mut *tap.node {
+            *block = Some(lambda(&[], &["key"]));
+        }
+        assert_eq!(emit_expr(&tap), "tap { |; key| :body }");
+        assert_eq!(emit_expr(&lambda(&[], &["key"])), "->(; key) { :body }");
+        assert_eq!(emit_expr(&lambda(&["n"], &[])), "->(n) { :body }");
     }
 
     /// Paren-less command-style send (`recv.method arg, ...`).
@@ -2552,6 +2623,25 @@ mod tests {
     }
 
     #[test]
+    fn synthesized_raise_operand_of_a_binary_operator_is_parenthesized() {
+        // An absent constant read as `Raise` in `RUBY_ENGINE =~ /rbx/` (method_source): bare, `raise` takes `=~` in.
+        let raise = Expr::new(Span::default(), ExprNode::Raise { value: lit_str("missing") });
+        assert_eq!(emit_expr(&send(Some(raise), "=~", vec![lit_str("rbx")])), "(raise \"missing\") =~ \"rbx\"");
+    }
+
+    #[test]
+    fn a_command_as_a_hash_value_or_one_of_several_arguments_is_parenthesized() {
+        // `{ title: raise "boom" }` and `foo(1, puts "x")` do not parse: a paren-less call with arguments runs to the end.
+        let mut command = send(None, "raise", vec![lit_str("boom")]);
+        if let ExprNode::Send { parenthesized, .. } = &mut *command.node {
+            *parenthesized = false;
+        }
+        let hash = Expr::new(Span::default(), ExprNode::Hash { entries: vec![(lit_sym("title"), command.clone())], kwargs: false });
+        assert_eq!(emit_expr(&hash), "{ title: (raise \"boom\") }");
+        assert_eq!(emit_expr(&send(None, "foo", vec![lit_str("a"), command])), "foo(\"a\", (raise \"boom\"))");
+    }
+
+    #[test]
     fn same_operator_chain_stays_paren_free() {
         // `a || b || c` — boolean ops are truth-associative, so a same-op
         // chain needs no parens regardless of how the tree nests.
@@ -2582,6 +2672,171 @@ mod tests {
             let emitted = emit_expr(&expr);
             assert_eq!(emitted, want, "source: {src}");
             assert!(ingest(&emitted) == expr, "IR diverged across emit: {src} -> {emitted}");
+        }
+    }
+
+    /// Each source literal, ingested and emitted, is written with exactly
+    /// the given spelling and reads back as the source's value, in our own
+    /// parser and in native Ruby (`value` is the Ruby lambda body that
+    /// shows a value, `v`).
+    fn assert_literals_read_back(rows: &[(&str, &str)], value: &str) {
+        let ingest = |source: &str| {
+            let parsed = ruby_prism::parse(source.as_bytes());
+            let statements = parsed.node().as_program_node().unwrap().statements().as_node();
+            parsed.errors().next().is_none().then(|| crate::ingest::ingest_expr(&statements, "<literals>").unwrap())
+        };
+        let mut wrong = Vec::new();
+        let mut emitted = Vec::new();
+        for (source, spelling) in rows {
+            let expr = ingest(source).unwrap_or_else(|| panic!("invalid Ruby: {source}"));
+            let out = emit_expr(&expr);
+            if out != *spelling {
+                wrong.push(format!("{source} is written {out}, not {spelling}"));
+            }
+            if ingest(&out) != Some(expr) {
+                wrong.push(format!("{source} is written {out}, which reads back as another value"));
+            }
+            emitted.push(out);
+        }
+        let sources: Vec<&str> = rows.iter().map(|(source, _)| *source).collect();
+        let script = format!(
+            "require \"json\"\nshow = ->(v) {{ {value} }}\nsources, emitted = JSON.parse($stdin.read)\n\
+             sources.zip(emitted).each do |s, e|\n  got = begin; show.(eval(e)); rescue SyntaxError => x; x.class.name; end\n  \
+             puts \"#{{s}} is written #{{e}}, which Ruby reads as #{{got.inspect}}\" unless got == show.(eval(s))\nend\n"
+        );
+        let mut child = std::process::Command::new("ruby")
+            .args(["-e", &script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("native Ruby");
+        use std::io::Write as _;
+        child.stdin.take().unwrap().write_all(serde_json::to_string(&(sources, emitted)).unwrap().as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        wrong.extend(String::from_utf8_lossy(&output.stdout).lines().map(str::to_string));
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_nul_before_an_octal_digit_keeps_the_digit() {
+        // Ruby reads `\0` and up to two more octal digits as one escape,
+        // so a NUL written `\0` before `0`-`7` takes the digit with it.
+        // Every other String keeps its spelling.
+        assert_literals_read_back(
+            &[
+                (r#""p\0000""#, r#""p\0000""#),
+                (r#""p\0001""#, r#""p\0001""#),
+                (r#""p\0002""#, r#""p\0002""#),
+                (r#""p\0003""#, r#""p\0003""#),
+                (r#""p\0004""#, r#""p\0004""#),
+                (r#""p\0005""#, r#""p\0005""#),
+                (r#""p\0006""#, r#""p\0006""#),
+                (r#""p\0007""#, r#""p\0007""#),
+                (r#""p\0008""#, r#""p\08""#),
+                (r#""p\0009""#, r#""p\09""#),
+                (r#""p\000a""#, r#""p\0a""#),
+                (r#""p\000""#, r#""p\0""#),
+                (r#""p\000\n1""#, r#""p\0\n1""#),
+                (r#""p\000\u00011""#, r#""p\0\u{1}1""#),
+                (r#""\000\0001""#, r#""\0\0001""#),
+                (r#""\\\0001""#, r#""\\\0001""#),
+                (r#""a\\01""#, r#""a\\01""#),
+                (r#""\0001\#{x}""#, r#""\0001\#{x}""#),
+                (r#""pst""#, r#""pst""#),
+                (r#""A\x007""#, r#""A\0007""#),
+            ],
+            "[v.class, v.encoding.name, v.bytes]",
+        );
+    }
+
+    #[test]
+    fn a_symbol_is_bare_only_with_a_prefix_ruby_reads() {
+        // `:$$name` is `$$` followed by `name`, not a Symbol: only one
+        // `$`, `@` or `@@` may precede a bare name.
+        assert_literals_read_back(
+            &[
+                (r#":"$$name""#, r#":"$$name""#),
+                (r#":"$$name?""#, r#":"$$name?""#),
+                (r#":"@$name""#, r#":"@$name""#),
+                (r#":"$@name""#, r#":"$@name""#),
+                (r#":"@@@name""#, r#":"@@@name""#),
+                (":$name", ":$name"),
+                (":$$", r#":"$$""#),
+                (":$1", r#":"$1""#),
+                (":$-w", r#":"$-w""#),
+                (":@name", ":@name"),
+                (":@@name", ":@@name"),
+                (r#":"@@""#, r#":"@@""#),
+                (":name", ":name"),
+                (":Name", ":Name"),
+                (":name?", ":name?"),
+                (":name!", ":name!"),
+                (":name=", ":name="),
+                (r#":"$name?""#, r#":"$name?""#),
+                (r#":"@name=""#, r#":"@name=""#),
+                (r#":"@@name!""#, r#":"@@name!""#),
+                (":+", ":+"),
+                (":-@", ":-@"),
+                (":[]=", ":[]="),
+                (":<=>", ":<=>"),
+                (":!", ":!"),
+                (r#":"a:b""#, r#":"a:b""#),
+                (r#":"A\0007""#, r#":"A\0007""#),
+                (r#":"A\0008""#, r#":"A\08""#),
+            ],
+            "[v.class, v.to_s.bytes]",
+        );
+    }
+
+    #[test]
+    fn a_quoted_hash_key_keeps_the_digit_after_a_nul() {
+        // A Symbol key written `"…": v` and a String key alike; a NUL before
+        // `8` or at the end keeps main's spelling.
+        assert_literals_read_back(
+            &[
+                (r#"{ "p\0000": 1 }"#, r#"{ "p\0000": 1 }"#),
+                (r#"{ "p\0001": 1 }"#, r#"{ "p\0001": 1 }"#),
+                (r#"{ "p\0002": 1 }"#, r#"{ "p\0002": 1 }"#),
+                (r#"{ "p\0003": 1 }"#, r#"{ "p\0003": 1 }"#),
+                (r#"{ "p\0004": 1 }"#, r#"{ "p\0004": 1 }"#),
+                (r#"{ "p\0005": 1 }"#, r#"{ "p\0005": 1 }"#),
+                (r#"{ "p\0006": 1 }"#, r#"{ "p\0006": 1 }"#),
+                (r#"{ "p\0007": 1 }"#, r#"{ "p\0007": 1 }"#),
+                (r#"{ "p\0008": 1 }"#, r#"{ "p\08": 1 }"#),
+                (r#"{ "p\000": 1 }"#, r#"{ "p\0": 1 }"#),
+                (r#"{ :"p\0001" => 1 }"#, r#"{ "p\0001": 1 }"#),
+                (r#"{ "a-b": 1, name: 2 }"#, r#"{ "a-b": 1, name: 2 }"#),
+                (r#"{ "p\0000" => 1 }"#, r#"{ "p\0000" => 1 }"#),
+                (r#"{ "p\0001" => 1 }"#, r#"{ "p\0001" => 1 }"#),
+                (r#"{ "p\0002" => 1 }"#, r#"{ "p\0002" => 1 }"#),
+                (r#"{ "p\0003" => 1 }"#, r#"{ "p\0003" => 1 }"#),
+                (r#"{ "p\0004" => 1 }"#, r#"{ "p\0004" => 1 }"#),
+                (r#"{ "p\0005" => 1 }"#, r#"{ "p\0005" => 1 }"#),
+                (r#"{ "p\0006" => 1 }"#, r#"{ "p\0006" => 1 }"#),
+                (r#"{ "p\0007" => 1 }"#, r#"{ "p\0007" => 1 }"#),
+                (r#"{ "p\0008" => 1 }"#, r#"{ "p\08" => 1 }"#),
+                (r#"{ "p\000" => 1 }"#, r#"{ "p\0" => 1 }"#),
+            ],
+            "v.map { |k, x| [k.class, k.to_s.bytes, x] }",
+        );
+    }
+
+    #[test]
+    fn a_symbol_key_read_from_a_string_keyed_hash_keeps_the_digit_after_a_nul() {
+        // `params[:"p\0001"]` reads the String key; the spelling is the
+        // String literal's, which the rows above check against Ruby.
+        for (key, want) in [
+            ("p\u{0}0", r#""p\0000""#),
+            ("p\u{0}1", r#""p\0001""#),
+            ("p\u{0}7", r#""p\0007""#),
+            ("p\u{0}8", r#""p\08""#),
+            ("p\u{0}", r#""p\0""#),
+            ("id", r#""id""#),
+        ] {
+            assert_eq!(coerce_str_key(&lit_sym(key), true), want, "{key:?}");
+            assert_eq!(coerce_str_sym_key(&lit_sym(key)), want, "{key:?}");
         }
     }
 }

@@ -126,6 +126,7 @@ pub(super) fn install_before_filter(
         only_present: false,
         block: None,
         prepend,
+        forgery_strategy: None,
     };
     *item = ControllerBodyItem::Filter {
         filter: f,
@@ -156,6 +157,7 @@ pub(super) fn push_after_filter(controller: &mut Controller, target: &str) {
         only_present: false,
         block: None,
         prepend: false,
+        forgery_strategy: None,
     };
     controller.body.insert(
         0,

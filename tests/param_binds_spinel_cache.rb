@@ -33,12 +33,12 @@ Db.with_connection do
 end
 puts "runtime: native snapshot statement ownership passed"
 
-# A write can invalidate a live replay's saved prefix. If its replacement
-# query fails while skipping that prefix, ensure-finalize still owns it.
+# A promoted replay re-runs its SQL past its saved prefix. If that run
+# fails, ensure-finalize still owns the stmt.
 Db.with_connection do
   conn = Db.current_conn
   Db.exec("CREATE TABLE replay_error_rows (id INTEGER PRIMARY KEY, value INTEGER)")
-  Db.exec("INSERT INTO replay_error_rows VALUES (1, 1), (2, 2)")
+  Db.exec("INSERT INTO replay_error_rows VALUES (1, 1), (2, -9223372036854775808)")
   sql = "SELECT abs(value) FROM replay_error_rows ORDER BY id"
   seed = Db.prepare(sql)
   raise "missing replay error seed" if !Db.step?(seed)
@@ -47,7 +47,6 @@ Db.with_connection do
   replay = Db.prepare(sql)
   raise "missing saved replay prefix" if !replay.is_a?(Integer) || !Db.step?(replay)
   expect_int("saved replay prefix", 1, Db.column_int(replay, 0))
-  Db.exec("UPDATE replay_error_rows SET value = -9223372036854775808 WHERE id = 1")
   failed = false
   begin
     Db.step?(replay)
@@ -65,6 +64,46 @@ Db.with_connection do
   Db.exec("DROP TABLE replay_error_rows")
 end
 puts "runtime: failed replay prefix finalizer releases cached ownership passed"
+
+# A write first reads the rest of each partial replay (#2475). If that read
+# fails, the write does not run, and ensure-finalize still owns the stmt.
+Db.with_connection do
+  conn = Db.current_conn
+  Db.exec("CREATE TABLE completion_error_rows (id INTEGER PRIMARY KEY, value INTEGER)")
+  Db.exec("INSERT INTO completion_error_rows VALUES (1, 1), (2, -9223372036854775808)")
+  sql = "SELECT abs(value) FROM completion_error_rows ORDER BY id"
+  seed = Db.prepare(sql)
+  raise "missing completion error seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  replay = Db.prepare(sql)
+  raise "missing completion error prefix" if !replay.is_a?(Integer) || !Db.step?(replay)
+  # Taken before the write: the completion's checkout of the cached stmt
+  # must be back once the replay is finalized.
+  before = native_statement_count(conn)
+  failed = false
+  begin
+    Db.exec("UPDATE completion_error_rows SET value = 3 WHERE id = 1")
+  rescue ActiveRecord::StatementInvalid => error
+    raise error if !error.message.include?("integer overflow")
+    failed = true
+  ensure
+    Db.finalize(replay)
+  end
+  raise "a failed completion was ignored" if !failed
+  # With the cache off the read reaches the statement cache: a checkout
+  # the completion kept would make it prepare a transient (one more stmt).
+  Db.query_cache_end
+  current = Db.prepare(sql)
+  expect_int("failed completion releases cached ownership", before, native_statement_count(conn))
+  Db.finalize(current)
+  Db.query_cache_begin
+  check = Db.prepare("SELECT value FROM completion_error_rows WHERE id = 1")
+  raise "missing completion error check row" if !Db.step?(check)
+  expect_int("a failed completion keeps the write from running", 1, Db.column_int(check, 0))
+  Db.finalize(check)
+  Db.exec("DROP TABLE completion_error_rows")
+end
+puts "runtime: a failed completion stops its write and releases ownership passed"
 
 Db.with_connection do
   conn = Db.current_conn
@@ -174,6 +213,222 @@ module Db
     @slots.nil? ? nil : slot.pools
   end
 end
+
+# A replay past a partial capture keeps the rows its read had when a
+# write ran with the cache off in between (`ActiveRecord::Base.uncached`):
+# ending the cache reads the rest of its result first (#2441).
+Db.exec("CREATE TABLE qc_partial_rows (id INTEGER PRIMARY KEY)")
+Db.exec("INSERT INTO qc_partial_rows VALUES (1), (2), (3)")
+Db.with_connection do
+  rows_sql = "SELECT id FROM qc_partial_rows ORDER BY id"
+  seed = Db.prepare(rows_sql)
+  raise "partial capture seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(rows_sql)
+  raise "partial replay first row" if !Db.step?(h)
+  expect_int("partial replay first id", 1, Db.column_int(h, 0))
+  Db.query_cache_end
+  Db.exec("DELETE FROM qc_partial_rows WHERE id = 2")
+  Db.query_cache_begin
+  raise "partial replay after the write" if !Db.step?(h)
+  expect_int("partial replay keeps the row the write deleted", 2, Db.column_int(h, 0))
+  raise "partial replay last row" if !Db.step?(h)
+  expect_int("partial replay last id", 3, Db.column_int(h, 0))
+  raise "partial replay did not end" if Db.step?(h)
+  Db.finalize(h)
+end
+Db.exec("DROP TABLE qc_partial_rows")
+
+# Past QC_COMPLETE_ROWS, `qc_end` keeps the stmt open after the rows it
+# read ahead, and the replay goes on from it in order.
+Db.exec("CREATE TABLE qc_long_rows (id INTEGER PRIMARY KEY)")
+Db.exec("INSERT INTO qc_long_rows WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300) SELECT x FROM c")
+Db.with_connection do
+  long_sql = "SELECT id FROM qc_long_rows ORDER BY id"
+  seed = Db.prepare(long_sql)
+  raise "long capture seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(long_sql)
+  raise "long replay first row" if !Db.step?(h)
+  Db.query_cache_end
+  Db.query_cache_begin
+  want = 2
+  while Db.step?(h)
+    expect_int("long replay row in order", want, Db.column_int(h, 0))
+    want += 1
+  end
+  expect_int("long replay reads every row once", 301, want)
+  Db.finalize(h)
+end
+
+# A write with the cache off, before the replay needs that open stmt:
+# the rows read ahead still come back, then the replay raises rather
+# than answer rows SQLite does not define (id 299 deleted here).
+Db.with_connection do
+  long_sql = "SELECT id FROM qc_long_rows ORDER BY id"
+  seed = Db.prepare(long_sql)
+  raise "stale capture seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(long_sql)
+  raise "stale replay first row" if !Db.step?(h)
+  Db.query_cache_end
+  Db.exec("DELETE FROM qc_long_rows WHERE id = 299")
+  Db.query_cache_begin
+  last = 1
+  refused = false
+  begin
+    while Db.step?(h)
+      last = Db.column_int(h, 0)
+    end
+  rescue RuntimeError => e
+    refused = e.message.include?("crossed a write")
+  end
+  expect_int("stale replay reads its read-ahead rows", 256, last)
+  raise "stale replay past its read-ahead was not refused" if !refused
+  Db.finalize(h)
+end
+
+# The same for a write `Db.write` never sees: DML stepped through a
+# prepared stmt (as SqliteAdapter.each_row runs it), behind a comment.
+Db.with_connection do
+  long_sql = "SELECT id FROM qc_long_rows ORDER BY id"
+  seed = Db.prepare(long_sql)
+  raise "prepared-write capture seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(long_sql)
+  raise "prepared-write replay first row" if !Db.step?(h)
+  Db.query_cache_end
+  w = Db.prepare_uncached("/* import **/ DELETE FROM qc_long_rows WHERE id = 298 RETURNING id")
+  raise "prepared write ran" if !Db.step?(w)
+  Db.finalize(w)
+  Db.query_cache_begin
+  refused = false
+  begin
+    while Db.step?(h)
+    end
+  rescue RuntimeError => e
+    refused = e.message.include?("crossed a write")
+  end
+  raise "replay past a prepared write was not refused" if !refused
+  Db.finalize(h)
+end
+Db.exec("DROP TABLE qc_long_rows")
+
+# A write is never recorded, so it is never replayed: the second
+# `UPDATE ... RETURNING` runs and answers 2, and the cache end runs
+# nothing (the counter stays 2).
+Db.exec("CREATE TABLE qc_counters (id INTEGER PRIMARY KEY, value INTEGER)")
+Db.exec("INSERT INTO qc_counters VALUES (1, 0)")
+Db.with_connection do
+  bump = "UPDATE qc_counters SET value = value + 1 WHERE id = 1 RETURNING value"
+  w = Db.prepare(bump)
+  raise "first bump" if !Db.step?(w)
+  expect_int("first bump", 1, Db.column_int(w, 0))
+  Db.finalize(w)
+  w = Db.prepare(bump)
+  raise "second bump" if !Db.step?(w)
+  expect_int("a write is run again, not replayed", 2, Db.column_int(w, 0))
+  Db.finalize(w)
+  Db.query_cache_end
+  Db.query_cache_begin
+end
+r = Db.prepare_uncached("SELECT value FROM qc_counters WHERE id = 1")
+raise "counter row" if !Db.step?(r)
+expect_int("the cache end runs no write", 2, Db.column_int(r, 0))
+Db.finalize(r)
+Db.exec("DROP TABLE qc_counters")
+
+# A replay promoted before the cache ends, then a write with the cache
+# off: it refuses rather than step its open SELECT across the write.
+Db.exec("CREATE TABLE qc_promoted_rows (id INTEGER PRIMARY KEY)")
+Db.exec("INSERT INTO qc_promoted_rows VALUES (1), (2), (3)")
+Db.with_connection do
+  sql = "SELECT id FROM qc_promoted_rows ORDER BY id"
+  seed = Db.prepare(sql)
+  raise "promoted seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(sql)
+  raise "promoted replay row 1" if !Db.step?(h)
+  raise "promoted replay row 2" if !Db.step?(h)
+  expect_int("promoted replay row 2", 2, Db.column_int(h, 0))
+  Db.query_cache_end
+  Db.exec("DELETE FROM qc_promoted_rows WHERE id = 3")
+  Db.query_cache_begin
+  refused = false
+  begin
+    Db.step?(h)
+  rescue RuntimeError => e
+    refused = e.message.include?("crossed a write")
+  end
+  raise "a promoted replay crossing a cache-off write was not refused" if !refused
+  Db.finalize(h)
+end
+Db.exec("DROP TABLE qc_promoted_rows")
+
+# The row a replay sits on keeps the value it read when the cache end
+# runs the SQL again (here a query whose run differs each time).
+Db.with_connection do
+  sql = "SELECT abs(random()) % 1000000000 AS v UNION ALL SELECT -1"
+  seed = Db.prepare(sql)
+  raise "random seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(sql)
+  raise "random replay row" if !Db.step?(h)
+  read = Db.column_int(h, 0)
+  Db.query_cache_end
+  expect_int("the row read keeps its value", read, Db.column_int(h, 0))
+  raise "random replay next row" if !Db.step?(h)
+  expect_int("the row after it", -1, Db.column_int(h, 0))
+  Db.query_cache_begin
+  Db.finalize(h)
+end
+
+# A write through a prepared statement (one `Db.exec` does not see) also
+# reads the rest of a partial replay first, with the cache on (#2475).
+Db.exec("CREATE TABLE qc_prepared_write_rows (id INTEGER PRIMARY KEY)")
+Db.exec("INSERT INTO qc_prepared_write_rows VALUES (1), (2), (3)")
+Db.with_connection do
+  sql = "SELECT id FROM qc_prepared_write_rows ORDER BY id"
+  seed = Db.prepare(sql)
+  raise "prepared write seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(sql)
+  raise "prepared write replay prefix" if !Db.step?(h)
+  w = Db.prepare_uncached("DELETE FROM qc_prepared_write_rows WHERE id = 2 RETURNING id")
+  raise "prepared write returned no row" if !Db.step?(w)
+  Db.finalize(w)
+  raise "prepared write replay second" if !Db.step?(h)
+  expect_int("a prepared write keeps the replay's deleted row", 2, Db.column_int(h, 0))
+  raise "prepared write replay last" if !Db.step?(h)
+  expect_int("the replay's last row", 3, Db.column_int(h, 0))
+  raise "prepared write replay has extra rows" if Db.step?(h)
+  Db.finalize(h)
+end
+Db.exec("DROP TABLE qc_prepared_write_rows")
+
+# A completion that raises still turns the cache off. (The row past the
+# saved prefix is one `abs` cannot answer.)
+Db.exec("CREATE TABLE qc_temporary_items (id INTEGER PRIMARY KEY, value INTEGER)")
+Db.exec("INSERT INTO qc_temporary_items VALUES (1, 1), (2, -9223372036854775808)")
+Db.with_connection do
+  sql = "SELECT abs(value) FROM qc_temporary_items ORDER BY id"
+  seed = Db.prepare(sql)
+  raise "failing seed" if !Db.step?(seed)
+  Db.finalize(seed)
+  h = Db.prepare(sql)
+  raise "failing replay row" if !Db.step?(h)
+  failed = false
+  begin
+    Db.query_cache_end
+  rescue StandardError => e
+    failed = true
+  end
+  raise "a failing completion did not raise" if !failed
+  raise "the cache stayed on after a failed completion" if Db.query_cache_enabled?
+  Db.query_cache_begin
+  Db.finalize(h)
+end
+Db.exec("DROP TABLE qc_temporary_items")
 
 Db.close
 before_shutdown = SQL.sqlite3_memory_used

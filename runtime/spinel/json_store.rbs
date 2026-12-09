@@ -1,0 +1,6 @@
+module RoundhouseJsonColumn
+  def self.load_store: (String? serialized) -> ActiveSupport::HashWithIndifferentAccess
+  def self.dump_store: (untyped value) -> String
+  def self.hold_store: (String? serialized, Held? held) -> Held
+  def self.settle_store: (String? serialized, Held? held) -> String?
+end

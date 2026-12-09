@@ -146,7 +146,7 @@ fn a_non_route_helper_is_untouched() {
 /// strip: `host:` IS the host of the URL it asks for.
 ///
 /// campfire's assertion compares a copy-link button — which holds
-/// `"#{Rails.application.protocol}#{Rails.application.domain}#{…_path}"`, the view lowerer's
+/// `"#{Rails.application.request_url_protocol}#{Rails.application.request_url_host}#{…_path}"`, the view lowerer's
 /// grounding of a hostless `_url` — against
 /// `room_at_message_url(@room, msg, host: "once.campfire.test")`.
 /// Dropping the host would leave a bare path on one side of that
@@ -162,7 +162,7 @@ fn a_url_with_a_host_becomes_an_absolute_url() {
     );
     assert!(out.contains("once.campfire.test"), "the host survives:\n{out}");
     assert!(
-        out.contains("Symbol(\"protocol\")"),
+        out.contains("Symbol(\"request_url_protocol\")"),
         "as the AUTHORITY, behind the request's scheme, not a query key:\n{out}"
     );
     assert!(
@@ -211,7 +211,7 @@ fn only_path_on_a_url_calls_the_path_helper() {
 }
 
 /// A hostless `_url` is left exactly as it was — the view lowerer
-/// grounds it with `Rails.application.domain`, and this pass has
+/// grounds it with `Rails.application.request_url_host`, and this pass has
 /// nothing to say about a call that named no host.
 #[test]
 fn a_hostless_url_is_untouched() {

@@ -75,21 +75,21 @@ fn to_completion(script: &str) -> String {
 
 /// Start from `fixtures/real-blog`.
 pub fn real_blog() -> Overlay {
-    Overlay { base: roundhouse::fixtures::real_blog().to_path_buf(), scratch_base: false, edits: Vec::new() }
+    Overlay { base: roundhouse::fixtures::real_blog().to_path_buf(), scratch_base: false, edits: Vec::new(), observe_boot: false }
 }
 
 /// Start from `fixtures/tiny-blog-uuid`: `posts.id` a uuid and
 /// `comments.post_id` a uuid foreign key.
 pub fn tiny_blog_uuid() -> Overlay {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tiny-blog-uuid");
-    Overlay { base, scratch_base: false, edits: Vec::new() }
+    Overlay { base, scratch_base: false, edits: Vec::new(), observe_boot: false }
 }
 
 /// Start from an empty tree and `write` the app file by file, for a
 /// shape the blog cannot be edited into, such as an app with no views.
 pub fn empty_app() -> Overlay {
     let base = scratch_dir();
-    Overlay { base, scratch_base: true, edits: Vec::new() }
+    Overlay { base, scratch_base: true, edits: Vec::new(), observe_boot: false }
 }
 
 pub struct Overlay {
@@ -97,6 +97,8 @@ pub struct Overlay {
     /// `base` is this overlay's own scratch tree, removed once copied.
     scratch_base: bool,
     edits: Vec<Edit>,
+    /// Ingest with what the gems do to the app's classes as the app itself boots (`check`'s observation).
+    observe_boot: bool,
 }
 
 enum Edit {
@@ -106,6 +108,13 @@ enum Edit {
 }
 
 impl Overlay {
+    /// Ingest the app as `roundhouse check` does once its own boot is observed: the bundle the boot runs under is
+    /// `ROUNDHOUSE_BOOT_BUNDLE_PATH`'s, and the observation must answer, or the test fails.
+    pub fn with_observed_boot(mut self) -> Self {
+        self.observe_boot = true;
+        self
+    }
+
     /// Add a file, or replace one outright.
     pub fn write(mut self, path: &str, content: &str) -> Self {
         self.edits.push(Edit::Write { path: path.into(), content: content.as_bytes().to_vec() });
@@ -199,9 +208,21 @@ impl Overlay {
     /// `test/x_test.rb`, so `test_path` is the emitted path.
     pub fn run_spin_test(self, test_path: &str) -> Run {
         let (emitted, errors) = self.emit_tree(BuildTarget::Spinel);
-        let output =
-            Command::new("spin").args(["test", test_path]).current_dir(&emitted).output().expect("spawn spin");
-        Run::new(format!("spin test {test_path}"), emitted, errors, output)
+        // `spin test` answers success for a path it finds no file at, so a test the emit dropped would pass unrun.
+        let flat = Path::new("test").join(Path::new(test_path).file_name().expect("a test file path"));
+        let path = if emitted.join(test_path).is_file() {
+            test_path.to_string()
+        } else {
+            assert!(
+                emitted.join(&flat).is_file(),
+                "`{test_path}` is not in the emitted Spinel tree (nor `{}`), so `spin test` would run nothing: {}",
+                flat.display(),
+                emitted.display()
+            );
+            flat.display().to_string()
+        };
+        let output = Command::new("spin").args(["test", &path]).current_dir(&emitted).output().expect("spawn spin");
+        Run::new(format!("spin test {path}"), emitted, errors, output)
     }
 
     /// Emit, then run `script` against the booted app: `main.rb` is
@@ -264,12 +285,13 @@ impl Overlay {
     fn run_spinel_with_flags(self, script: &str, flags: &[&str]) -> Run {
         // Before the bundle's key: a recorded case and its lookup hash the same script.
         let script = &to_completion(script);
-        if let Some(dir) = bundle::collect_dir() {
+        // Not bundled when the boot is observed: the shared build ingests without the observation.
+        if let Some(dir) = bundle::collect_dir().filter(|_| !self.observe_boot) {
             bundle::record(&dir, &self, script, flags);
             panic!("spinel bundle collect: recorded, not run");
         }
         // Not the bundled run's failure as the test's: another case's added method or route rides in that build, so it is judged again alone.
-        let shared = bundle::run_shared(&self, script, flags).filter(|run| run.success);
+        let shared = if self.observe_boot { None } else { bundle::run_shared(&self, script, flags).filter(|run| run.success) };
         // Nor the bundle's errors as the case's: the group is checked merged, where another case's
         // added method can answer a call this one leaves unresolved. A case with errors of its own
         // runs alone, so its `Run` carries them and the program is its own.
@@ -281,6 +303,34 @@ impl Overlay {
         std::fs::write(emitted.join("contract.rb"), format!("require_relative \"boot\"\n{script}"))
             .expect("write native consumer");
         compile_and_run_contract(emitted, errors, flags).expecting_completion()
+    }
+
+    /// `run_spinel` through the `roundhouse` binary, which boots the app's CRuby tree to observe what a gem does to
+    /// a class it holds in a variable (`observed_shapes`); the library build the other runs take does not. Its
+    /// errors are the binary's: a first build without `--allow-unsupported` lists them, as that flag prints them
+    /// as warnings, and the second writes the tree (the observation is cached by then).
+    #[allow(dead_code)]
+    pub fn run_spinel_observed(self, script: &str) -> Run {
+        let (scratch, source) = self.materialize();
+        let build = |allow: bool, out: &Path| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_roundhouse"));
+            command.args(["--target", "spinel"]);
+            if allow {
+                command.arg("--allow-unsupported");
+            }
+            command.arg(&source).arg("-o").arg(out).output().expect("spawn roundhouse")
+        };
+        let checked = build(false, &scratch.join("checked"));
+        let errors = String::from_utf8_lossy(&checked.stderr)
+            .lines()
+            .filter_map(|l| l.split_once(": error[").map(|(at, rest)| format!("{at}: {}", rest.split_once("]: ").map_or(rest, |(_, msg)| msg))))
+            .collect();
+        let emitted = scratch.join("emitted");
+        let built = build(true, &emitted);
+        assert!(built.status.success(), "roundhouse --target spinel failed:\n{}", String::from_utf8_lossy(&built.stderr));
+        std::fs::write(emitted.join("contract.rb"), format!("require_relative \"boot\"\n{}", to_completion(script)))
+            .expect("write native consumer");
+        compile_and_run_contract(emitted, errors, &[]).expecting_completion()
     }
 
     /// `run_spinel` for a probe that does not need the app: compile only the
@@ -476,6 +526,19 @@ impl Overlay {
                 }
             }
         }
+        // Not another overlay's patches: a test thread may run an observed overlay before this one.
+        roundhouse::observed_shapes::uninstall();
+        if self.observe_boot {
+            let (app, _) = roundhouse::ingest::prism::scope(|| ingest_app(&source));
+            let app = app.expect("ingest the overlaid fixture before observing its boot");
+            let gems = roundhouse::observed_shapes::needed(&app);
+            assert!(!gems.is_empty(), "no gem the app reaches changes a class held in a variable");
+            let dir = source.canonicalize().expect("canonical app dir");
+            let key = roundhouse::observed_shapes::key(&dir);
+            let (patches, refused) = roundhouse::observed_shapes::observe_app(&dir, &gems, &key);
+            assert!(refused.is_empty(), "the observed boot did not answer: {refused:?}");
+            roundhouse::observed_shapes::install(patches.expect("the observed boot's patches apply"));
+        }
 
         (scratch, source)
     }
@@ -518,6 +581,18 @@ impl Overlay {
         diags.into_iter().filter(|d| d.severity == Severity::Warning).collect()
     }
 
+    /// Every diagnostic ingest reports for the overlaid tree, warnings included.
+    #[allow(dead_code)]
+    pub fn ingest_diagnostics(self) -> Vec<Diagnostic> {
+        let (scratch, source) = self.materialize();
+        let (app, diags) = roundhouse::ingest::prism::scope(|| ingest_app(&source));
+        // A failed ingest also reports no warnings: an absence check on them
+        // must not pass for that.
+        app.expect("ingest the overlaid fixture");
+        let _ = std::fs::remove_dir_all(&scratch);
+        diags
+    }
+
     /// The warnings the target-aware lowering reports for `target`
     /// (`session::analyze_and_lower_for`): a construct the target's lowering
     /// doesn't reach, kept a reported gap there.
@@ -545,6 +620,7 @@ impl Overlay {
             roundhouse::session::analyze_and_lower(&mut app)
         };
         let mut found: Vec<_> = ingest_diags.into_iter().chain(diagnose(&app)).chain(lower_diags).collect();
+        roundhouse::analyze::dedup_keyword_refusals(&mut found);
         // As the CLI does: a gem's code the app does not reach is no error of the emitted program.
         roundhouse::source_gem_shake::demote_unreached_gem_errors(&app, &mut found);
         // As the CLI does: what the target's runtime answers is no error of its tree.
@@ -666,6 +742,14 @@ impl Run {
     /// error in the construct under test goes unseen.
     pub fn program_succeeded(&self) -> bool {
         self.success
+    }
+
+    /// A program that runs although `check` reports what it drops: each error names `dropped`, and the
+    /// program ran clean. For a test of what runs beside a construct the output does not carry.
+    #[allow(dead_code)]
+    pub fn assert_runs_reporting(&self, dropped: &str) {
+        assert!(!self.errors.is_empty() && self.errors.iter().all(|e| e.contains(dropped)), "expected only `{dropped}`:\n{}", self.errors.join("\n"));
+        assert!(self.success, "the emitted program failed: `{}` in {}\n=== stdout ===\n{}\n=== stderr ===\n{}", self.command, self.emitted.display(), self.stdout, self.stderr);
     }
 
     /// The whole claim: analysis and emit report no errors AND the emitted
@@ -950,7 +1034,7 @@ pub mod bundle {
     fn build_http(cases: &[&Case]) -> Option<PathBuf> {
         let edits = merged_edits(cases)?;
         let empty = cases[0].base.as_os_str() == EMPTY;
-        let overlay = Overlay { base: if empty { scratch_dir() } else { cases[0].base.clone() }, scratch_base: empty, edits };
+        let overlay = Overlay { base: if empty { scratch_dir() } else { cases[0].base.clone() }, scratch_base: empty, edits, observe_boot: false };
         let (emitted, errors) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| overlay.emit_tree(BuildTarget::Spinel))).ok()?;
         if !errors.is_empty() || spin_build(&emitted).is_err() {
             remove_scratch(&emitted);
@@ -1099,7 +1183,7 @@ pub mod bundle {
         // Not merged blindly: two cases writing one path differently would leave only the last (`merged_edits`).
         let edits = merged_edits(cases)?;
         let empty = cases[0].base.as_os_str() == EMPTY;
-        let overlay = Overlay { base: if empty { scratch_dir() } else { cases[0].base.clone() }, scratch_base: empty, edits };
+        let overlay = Overlay { base: if empty { scratch_dir() } else { cases[0].base.clone() }, scratch_base: empty, edits, observe_boot: false };
         let (emitted, errors) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| overlay.emit_tree(BuildTarget::Spinel))).ok()?;
         if !errors.is_empty() {
             remove_scratch(&emitted);

@@ -716,9 +716,9 @@ fn push_association_names(methods: &mut Vec<MethodDef>, model: &Model) {
 /// `return <value> if new_record? && <owner key absent>`: Rails'
 /// `find_target?` / `null_scope?`, under which a has_one or has_many of
 /// an owner that is a new record without its key doesn't query
-/// (`ForeignAssociation#foreign_key_present?`). The ruby family's new
-/// record holds `id` 0 (its column's default), not nil, so 0 counts as
-/// absent for `id`; a custom key column is absent when nil or empty.
+/// (`ForeignAssociation#foreign_key_present?`). A strict target's new
+/// record holds `id` 0 (the sentinel), so 0 counts as absent for `id`
+/// beside nil; a custom key column is absent when nil or empty.
 fn unsaved_owner_guard(owner_key: &Symbol, value: Expr) -> Expr {
     let key = || Expr::new(Span::synthetic(), ExprNode::Ivar { name: owner_key.clone() });
     let send = |recv: Expr, method: &str, args: Vec<Expr>| {
@@ -1127,6 +1127,7 @@ fn synth_has_many_id_reader(owner: &ClassId, name: &Symbol) -> MethodDef {
                 ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                     params: vec![rec],
                     block_param: None,
+                    block_locals: Vec::new(),
                     body: id_read,
                     block_style: crate::expr::BlockStyle::Brace,
                 },
@@ -2562,6 +2563,7 @@ fn synth_through_sync(
         ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
             params: vec![row.clone()],
             block_param: None,
+            block_locals: Vec::new(),
             body: send(var_ref(row), "destroy", vec![]),
             block_style: crate::expr::BlockStyle::Brace,
         },
@@ -2628,6 +2630,7 @@ fn synth_through_sync(
         ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
             params: vec![target_var],
             block_param: None,
+            block_locals: Vec::new(),
             body: insert_body,
             block_style: crate::expr::BlockStyle::Do,
         },
@@ -2805,6 +2808,7 @@ fn through_join_destroy(
             rest_param: None,
             params: vec![row.clone()],
             block_param: None,
+            block_locals: Vec::new(),
             body: Expr::new(
                 Span::synthetic(),
                 ExprNode::Send {
@@ -2835,6 +2839,7 @@ fn through_join_destroy(
             rest_param: None,
             params: vec![target],
             block_param: None,
+            block_locals: Vec::new(),
             body: rows,
             block_style: crate::expr::BlockStyle::Brace,
         },
@@ -2920,6 +2925,7 @@ pub(super) fn push_dependent_destroy(
                     ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
                         params: vec![Symbol::from("c")],
                         block_param: None,
+                        block_locals: Vec::new(),
                         body: iter_body,
                         block_style: crate::expr::BlockStyle::Brace,
                     },

@@ -741,6 +741,8 @@ fn try_rewrite_compact_blank(
                 key: (**key).clone(),
                 value: (**value).clone(),
             },
+            // The String-keyed Hash an indifferent one runs as (`params.permit(…).to_h.compact_blank`).
+            Some(ty) if let Some(value) = crate::analyze::indifferent::value_of(ty) => Shape::Hash { key: Ty::Str, value: value.clone() },
             _ => {
                 diags.push(unlowered(
                     expr,
@@ -809,6 +811,7 @@ fn try_rewrite_compact_blank(
         ExprNode::Lambda { extra_params: Vec::new(), rest_param: None,
             params,
             block_param: None,
+            block_locals: Vec::new(),
             body: cond_body,
             block_style: Default::default(),
         },

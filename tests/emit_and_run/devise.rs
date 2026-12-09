@@ -211,7 +211,7 @@ fn devise_authenticated_asks_the_warden_proxy_its_engine_stacks() {
         .emit(BuildTarget::Ruby);
     assert!(!errors.iter().any(|e| e.contains("request constraint")), "{errors:#?}");
     let guards = std::fs::read_to_string(tree.join("app/models/roundhouse_route_guards.rb")).expect("guards");
-    assert!(guards.contains("request.env[\"warden\"].send(:authenticate?, scope: :user) && true"), "{guards}");
+    assert!(guards.contains("request.env[\"warden\"].__send__(:authenticate?, scope: :user) && true"), "{guards}");
 }
 
 /// A gem's `Devise.token` (devise-jwt's `Devise.jwt` is written this way) yields a settings object of the gem's own, not `Devise`:
@@ -446,7 +446,7 @@ raise "sign-in page #{status}" unless status == 200
 token = page[/name="authenticity_token" value="([^"]*)"/, 1]
 status, _, failed = req("POST", "/users/sign_in", form.(token, "wrong"))
 raise "wrong password #{status}" unless status == 200
-raise "email kept #{failed}" unless failed.include?(%(name="user[email]" id="user_email" value="a@example.com"))
+raise "email kept #{failed}" unless failed.include?(%(value="a@example.com" name="user[email]" id="user_email"))
 status, headers, = req("POST", "/users/sign_in", form.(token, "secret123"))
 raise "sign in #{status} #{headers.inspect}" unless status == 302 && headers["location"].end_with?("/secret")
 status, = req("GET", "/secret")
@@ -599,7 +599,7 @@ fn a_devise_user_signs_in_over_http_natively() {
     );
     assert_eq!(failed.status, 200, "{}\n{}", failed.body, server.log());
     assert!(failed.body.contains(r#"<form class="new_user" id="new_user" action="/users/sign_in""#), "{}", failed.body);
-    assert!(failed.body.contains(r#"name="user[email]" id="user_email" value="a@example.com""#), "{}", failed.body);
+    assert!(failed.body.contains(r#"value="a@example.com" name="user[email]" id="user_email""#), "{}", failed.body);
     kept(&mut jar, &cookies);
     let form = format!("authenticity_token={}&user%5Bemail%5D=a%40example.com&user%5Bpassword%5D=secret123&commit=Log+in", form_encode(token));
     let cookie = header(&jar);
@@ -876,7 +876,9 @@ raise "edit #{status}" unless status == 200 && edit.include?(%(value="new@exampl
 status, headers, = req("POST", "/users", "_method=put&authenticity_token=#{token_of.(edit)}&user%5Bemail%5D=renamed%40example.com&user%5Bcurrent_password%5D=secret123")
 raise "update #{status} #{headers.inspect}" unless status == 302 && headers["location"] == "http://localhost/"
 raise "renamed" if User.find_by(email: "renamed@example.com").nil?
-status, headers, = req("POST", "/users", "_method=delete&authenticity_token=#{token_of.(edit)}")
+# The cancel button's own token (Rails' per-form tokens): its form follows "Cancel my account", the edit form's is PUT's.
+cancel_token = URI.encode_www_form_component(edit[edit.index("Cancel my account")..][/name="authenticity_token" value="([^"]*)"/, 1])
+status, headers, = req("POST", "/users", "_method=delete&authenticity_token=#{cancel_token}")
 raise "cancel #{status} #{headers.inspect}" unless status == 302 && headers["location"] == "http://localhost/" && User.count == 0
 status, = req("GET", "/secret")
 raise "cancelled #{status}" unless status == 302
@@ -928,7 +930,10 @@ fn a_devise_user_registers_edits_and_cancels_over_http_natively() {
     let token = form_encode(between(&edit.body, "name=\"authenticity_token\" value=\"", "\""));
     let updated = post(&mut jar, format!("_method=put&authenticity_token={token}&user%5Bemail%5D=renamed%40example.com&user%5Bcurrent_password%5D=secret123"));
     assert_eq!(updated.status, 302, "{}\n{}", updated.body, server.log());
-    let cancelled = post(&mut jar, format!("_method=delete&authenticity_token={token}"));
+    // The cancel button's own token (Rails' per-form tokens): the edit form's passes for PUT alone.
+    let cancel_form = &edit.body[edit.body.find("Cancel my account").expect("a cancel button")..];
+    let cancel_token = form_encode(between(cancel_form, "name=\"authenticity_token\" value=\"", "\""));
+    let cancelled = post(&mut jar, format!("_method=delete&authenticity_token={cancel_token}"));
     assert_eq!(cancelled.status, 302, "{}\n{}", cancelled.body, server.log());
     let cookie = header(&jar);
     let (secret, _) = server.request_with_set_cookies("GET", "/secret", &[("Cookie", cookie.as_str())], "");
@@ -1364,7 +1369,9 @@ def req(verb, path, body = "")
   [status, headers, chunks.join]
 end
 flashes = lambda do
-  $jar.select { |k, _| k.start_with?("flash_") }.map { |k, v| ActionDispatch::Flash.cookie_flashes(URI.decode_www_form_component(v), k) }.reduce({}, :merge)
+  key = Rails.application.session_cookie_key
+  raw = $jar[key]
+  raw.nil? ? {} : ActionDispatch::CookieStore.inbound_flash(ActionDispatch::CookieStore.restore(URI.decode_www_form_component(raw), key))
 end
 
 req("GET", "/account/new")

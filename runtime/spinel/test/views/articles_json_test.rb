@@ -97,8 +97,8 @@ class ViewsArticlesJsonTest < Minitest::Test
   end
 
   def test_index_json_renders_multi_element_array_with_comma_separator
-    other = Article.new(title: "Second", body: "Two")
-    other.save
+    other = Article.new(title: "Second", body: "Two is long enough to save.")
+    other.save!
     j = Views::Articles.index_json([@article, other])
     assert_includes j, "Getting Started"
     assert_includes j, "Second"
