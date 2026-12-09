@@ -1162,6 +1162,10 @@ mod route_param_suffix;
 mod button_to_get_app;
 #[path = "spinel_toolchain/button_to_get.rs"]
 mod button_to_get;
+#[path = "support/ivar_yield_helper_app.rs"]
+mod ivar_yield_helper_app;
+#[path = "spinel_toolchain/ivar_yield_helper.rs"]
+mod ivar_yield_helper;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
 #[path = "spinel_toolchain/count_column.rs"]
