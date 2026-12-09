@@ -3037,6 +3037,16 @@ module ActiveRecord
       changes
     end
 
+    # Rails' `changes_applied` moves what is pending, so a column a touch
+    # already wrote (`updated_at`) is not among the last save's changes, as
+    # it is not pending; base.rb's diff against the baseline would list it.
+    def changes_applied
+      pending = changes_to_save
+      __track_saved_changes(false)
+      @saved_changes = pending
+      nil
+    end
+
     # Rails' `<col>_will_change!` (ActiveModel::Dirty#attribute_will_change!):
     # the column is pending even though its value equals the baseline, so
     # `changes_to_save` answers `[value, value]` for it and the next save
