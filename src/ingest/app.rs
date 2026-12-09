@@ -6934,8 +6934,9 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
         }
         // Then the hooks that ran here, in the order they ran. An `alias_method` is the copy it makes then
         // (`hook_alias_source`), not a call for lowering to resolve against the controller's final `from`.
-        // (the controller's own `alias` or `alias_method` of a name a hook's copy replaces: Ruby's hook runs later)
-        let mut superseded: crate::det::HashSet<usize> = crate::det::HashSet::default();
+        // (the controller's own `alias` or `alias_method` of a name a hook's copy replaces: Ruby's hook runs later),
+        // each with the body index of the `include` whose hook replaces it
+        let mut superseded: crate::det::HashMap<usize, usize> = crate::det::HashMap::default();
         for (ran, module) in hooks.iter().enumerate() {
             for call in module_delegates.get(module).into_iter().flatten().filter(|call| alias_runs_here(module, call)) {
                 let Some((to, from)) = alias_symbols(call) else {
@@ -6987,10 +6988,14 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                 };
                 defined.insert(to.clone());
                 if let Some(at) = include_at(module) {
-                    superseded.extend(controller.body[..at].iter().enumerate().filter_map(|(index, item)| match item {
-                        ControllerBodyItem::Unknown { expr, .. } if alias_symbols(expr).is_some_and(|(name, _)| name == to) => Some(index),
-                        _ => None,
-                    }));
+                    for (index, item) in controller.body[..at].iter().enumerate() {
+                        if let ControllerBodyItem::Unknown { expr, .. } = item {
+                            if alias_symbols(expr).is_some_and(|(name, _)| name == to) {
+                                let replaced_at = superseded.entry(index).or_insert(at);
+                                *replaced_at = (*replaced_at).min(at);
+                            }
+                        }
+                    }
                 }
                 let into = if routable && routed.is_some_and(|names| names.contains(&to)) { &mut actions } else { &mut methods };
                 into.push(ControllerBodyItem::Action { action: source, leading_comments: Vec::new(), leading_blank_line: false });
@@ -7198,15 +7203,17 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
         let mut filters = filters.into_iter().peekable();
         // An alias of a name whose own alias is dropped above took that alias's method, not the hook's: `alias label
         // other`, `alias saved label`, then the hook's `label`, leave `saved` the `other` it was. Such an alias names
-        // the method directly (`alias saved other`), until `label` is bound again.
-        let mut rebound: crate::det::HashMap<Symbol, Symbol> = crate::det::HashMap::default();
+        // the method directly (`alias saved other`), until `label` is bound again: by the body, or by the `include`
+        // whose hook replaces it, after which an alias of `label` takes the hook's.
+        let mut rebound: crate::det::HashMap<Symbol, (Symbol, usize)> = crate::det::HashMap::default();
         for (index, item) in controller.body.iter_mut().enumerate() {
+            rebound.retain(|_, (_, replaced_at)| *replaced_at > index);
             match item {
                 ControllerBodyItem::Unknown { expr, .. } => {
                     let Some((to, from)) = alias_symbols(expr) else { continue };
-                    let from = rebound.get(&from).cloned().unwrap_or(from);
-                    if superseded.contains(&index) {
-                        rebound.insert(to, from);
+                    let from = rebound.get(&from).map(|(from, _)| from.clone()).unwrap_or(from);
+                    if let Some(&replaced_at) = superseded.get(&index) {
+                        rebound.insert(to, (from, replaced_at));
                         continue;
                     }
                     rebound.remove(&to);
@@ -7245,7 +7252,7 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             if matches!(item, ControllerBodyItem::PrivateMarker { .. }) {
                 body.extend(actions.take().into_iter().flatten());
             }
-            if superseded.contains(&index) {
+            if superseded.contains_key(&index) {
                 continue;
             }
             body.push(item);
