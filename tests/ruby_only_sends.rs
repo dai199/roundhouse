@@ -410,6 +410,15 @@ const SPACESHIP_CONTROLLER_ALIAS: &str = r#"class VersionsController < Applicati
 end
 "#;
 
+const SPACESHIP_CONTROLLER_STRING_ALIAS: &str = r#"class ReleasesController < ApplicationController
+  def index
+    @count = 0
+  end
+
+  alias_method "<=>", "index"
+end
+"#;
+
 const SPACESHIP_ALIAS: &str = r#"class Comment < ApplicationRecord
   belongs_to :article
 
@@ -451,13 +460,15 @@ fn a_controller_an_extension_or_the_application_defining_the_comparison_operator
         ("app/controllers/articles_controller.rb", SPACESHIP_ACTIONS),
         ("app/controllers/comments_controller.rb", SPACESHIP_PRIVATE),
         ("app/controllers/versions_controller.rb", SPACESHIP_CONTROLLER_ALIAS),
+        ("app/controllers/releases_controller.rb", SPACESHIP_CONTROLLER_STRING_ALIAS),
         ("app/views/articles/index.html.erb", "<p><%= @articles.size %></p>\n"),
         ("app/views/comments/index.html.erb", "<p><%= @comments.size %></p>\n"),
         ("app/views/versions/index.html.erb", "<p><%= @count %></p>\n"),
+        ("app/views/releases/index.html.erb", "<p><%= @count %></p>\n"),
         (
             "config/routes.rb",
             "Rails.application.routes.draw do\n  resources :articles, only: [:index]\n  resources :comments, only: [:index]\n  \
-             resources :versions, only: [:index]\nend\n",
+             resources :versions, only: [:index]\n  resources :releases, only: [:index]\nend\n",
         ),
         ("config/application.rb", SPACESHIP_APPLICATION),
     ] {
@@ -468,13 +479,14 @@ fn a_controller_an_extension_or_the_application_defining_the_comparison_operator
     for target in ["crystal", "kotlin", "rust", "swift", "csharp", "go", "elixir", "python", "typescript"] {
         let (ok, text) = build(&root, target);
         assert!(!ok, "{target}: {text}");
-        assert_eq!(spaceship_refusals(&text, target), (0, 8), "{target}: {text}");
+        assert_eq!(spaceship_refusals(&text, target), (0, 9), "{target}: {text}");
         let refused: Vec<&str> =
             text.lines().filter(|line| line.contains(&format!("def <=> not supported ({target})"))).collect();
         for (file, count) in [
             ("/articles_controller.rb:", 2),
             ("/comments_controller.rb:", 1),
             ("/versions_controller.rb:", 1),
+            ("/releases_controller.rb:", 1),
             ("/article.rb:", 1),
             ("/comment.rb:", 1),
             ("/version.rb:", 1),

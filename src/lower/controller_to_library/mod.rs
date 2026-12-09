@@ -893,6 +893,7 @@ pub(crate) fn alias_methods(controller: &Controller) -> impl Iterator<Item = (Sy
     use crate::expr::Literal;
     let sym = |e: &Expr| match &*e.node {
         ExprNode::Lit { value: Literal::Sym { value } } => Some(value.clone()),
+        ExprNode::Lit { value: Literal::Str { value } } => Some(Symbol::from(value.as_str())),
         _ => None,
     };
     controller.body.iter().filter_map(move |item| {
