@@ -175,6 +175,7 @@ fn tiny_blog_round_trips() {
         native_library_keywords: false,
         native_data_super_keywords: false,
         pins_unresolved_params: false,
+        ractor_lowered: false,
         file_programs: vec![],
         boot_gem_entries: vec![],
         current_attribute_classes: vec![],

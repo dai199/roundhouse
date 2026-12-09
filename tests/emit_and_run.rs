@@ -23810,3 +23810,5 @@ mod const_class_eval_defs;
 mod spaceship_as_integer;
 #[path = "emit_and_run/previously_was_unchanged_column.rs"]
 mod previously_was_unchanged_column;
+#[path = "emit_and_run/ractor_shareable.rs"]
+mod ractor_shareable;
