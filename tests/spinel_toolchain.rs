@@ -1166,6 +1166,10 @@ mod button_to_get;
 mod ivar_yield_helper_app;
 #[path = "spinel_toolchain/ivar_yield_helper.rs"]
 mod ivar_yield_helper;
+#[path = "support/bare_render_app.rs"]
+mod bare_render_app;
+#[path = "spinel_toolchain/bare_render.rs"]
+mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
 #[path = "spinel_toolchain/count_column.rs"]

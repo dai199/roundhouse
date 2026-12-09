@@ -190,6 +190,27 @@ pub(super) fn rewrite_render_to_views(
     // resource name (`HomeController` → module "Home" → "home").
     let current_action = current_action.to_string();
     let controller_name = crate::naming::snake_case(&module_name_owned);
+    // Not in a helper method: Rails' bare `render` names the request's action, which a helper does not know.
+    let named;
+    let expr = if is_action {
+        named = map_expr(expr, &|e| match &*e.node {
+            ExprNode::Send { recv: None, method, args, block: None, .. }
+                if method.as_str() == "render" && args.is_empty() =>
+            {
+                Some(Expr::new(e.span, ExprNode::Send {
+                    recv: None,
+                    method: method.clone(),
+                    args: vec![Expr::new(e.span, ExprNode::Lit { value: Literal::Sym { value: Symbol::from(current_action.as_str()) } })],
+                    block: None,
+                    parenthesized: false,
+                }))
+            }
+            _ => None,
+        });
+        &named
+    } else {
+        expr
+    };
     map_expr(expr, &|e| match &*e.node {
         ExprNode::Send { recv: None, method, args, block, .. }
             if (method.as_str() == "render" || method.as_str() == "render_to_string")

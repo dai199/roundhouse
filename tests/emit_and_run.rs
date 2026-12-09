@@ -23804,6 +23804,10 @@ mod button_to_get;
 mod ivar_yield_helper_app;
 #[path = "emit_and_run/ivar_yield_helper.rs"]
 mod ivar_yield_helper;
+#[path = "support/bare_render_app.rs"]
+mod bare_render_app;
+#[path = "emit_and_run/bare_render.rs"]
+mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
 #[path = "emit_and_run/count_column.rs"]
