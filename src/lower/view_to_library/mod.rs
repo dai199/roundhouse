@@ -6523,7 +6523,15 @@ fn store_reader_names(
             set.insert(name.as_str().to_string());
         }
         // Rails' field reads `public_send(field)`: a public hand-written reader callable with no argument, or a delegated one, answers too.
+        // Not each `attr_reader` alike: one under a bare `private` is a private reader, which `public_send` does not reach.
+        let mut public_section = true;
         for item in &m.body {
+            // A later `def` replaces an earlier accessor of the name: one that is private, or takes an argument, reads nothing.
+            if let crate::dialect::ModelBodyItem::Method { method, .. } = item
+                && method.receiver == crate::dialect::MethodReceiver::Instance
+            {
+                set.remove(method.name.as_str());
+            }
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. }
                     if method.receiver == crate::dialect::MethodReceiver::Instance
@@ -6534,6 +6542,19 @@ fn store_reader_names(
                     set.insert(method.name.as_str().to_string());
                 }
                 crate::dialect::ModelBodyItem::Unknown { expr, .. } => {
+                    if let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node {
+                        match method.as_str() {
+                            "private" | "protected" if args.is_empty() => public_section = false,
+                            "public" if args.is_empty() => public_section = true,
+                            "attr_reader" | "attr_accessor" if public_section => {
+                                set.extend(args.iter().filter_map(|a| match &*a.node {
+                                    ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
+                                    _ => None,
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
                     set.extend(delegated_reader_names(expr));
                 }
                 _ => {}

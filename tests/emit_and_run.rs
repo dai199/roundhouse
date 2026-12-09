@@ -23814,5 +23814,49 @@ mod const_class_eval_defs;
 mod spaceship_as_integer;
 #[path = "emit_and_run/previously_was_unchanged_column.rs"]
 mod previously_was_unchanged_column;
+#[path = "support/route_param_suffix_app.rs"]
+mod route_param_suffix_app;
+#[path = "emit_and_run/route_param_suffix.rs"]
+mod route_param_suffix;
+#[path = "support/button_to_get_app.rs"]
+mod button_to_get_app;
+#[path = "emit_and_run/button_to_get.rs"]
+mod button_to_get;
+#[path = "support/ivar_yield_helper_app.rs"]
+mod ivar_yield_helper_app;
+#[path = "emit_and_run/ivar_yield_helper.rs"]
+mod ivar_yield_helper;
+#[path = "support/bare_render_app.rs"]
+mod bare_render_app;
+#[path = "emit_and_run/bare_render.rs"]
+mod bare_render;
+#[path = "support/count_column_app.rs"]
+mod count_column_app;
+#[path = "emit_and_run/count_column.rs"]
+mod count_column;
+#[path = "support/delegate_block_app.rs"]
+mod delegate_block_app;
+#[path = "emit_and_run/delegate_block.rs"]
+mod delegate_block;
+#[path = "support/as_json_only_list_app.rs"]
+mod as_json_only_list_app;
+#[path = "emit_and_run/as_json_only_list.rs"]
+mod as_json_only_list;
+#[path = "support/rescue_from_env_guard_app.rs"]
+mod rescue_from_env_guard_app;
+#[path = "emit_and_run/rescue_from_env_guard.rs"]
+mod rescue_from_env_guard;
+#[path = "support/url_options_hash_local_app.rs"]
+mod url_options_hash_local_app;
+#[path = "emit_and_run/url_options_hash_local.rs"]
+mod url_options_hash_local;
+#[path = "support/as_json_keyword_call_app.rs"]
+mod as_json_keyword_call_app;
+#[path = "emit_and_run/as_json_keyword_call.rs"]
+mod as_json_keyword_call;
+#[path = "support/filter_ivar_type_app.rs"]
+mod filter_ivar_type_app;
+#[path = "emit_and_run/filter_ivar_type.rs"]
+mod filter_ivar_type;
 #[path = "emit_and_run/ractor_shareable.rs"]
 mod ractor_shareable;

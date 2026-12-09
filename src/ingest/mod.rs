@@ -199,6 +199,7 @@ pub mod util;
 pub mod view;
 pub mod vite;
 pub mod current_page;
+pub mod ivar_yield_helpers;
 mod computed_partials;
 mod yield_partials;
 mod form_partial_record;

@@ -6450,23 +6450,16 @@ fn rewrite_helper_calls(
                 && matches!(&*r.node, ExprNode::Const { path }
                     if path.last().map(|s| s.as_str() == "RouteHelpers").unwrap_or(false)) =>
         {
-            match args.last().map(|a| &*a.node) {
-                Some(ExprNode::Hash { entries, kwargs: true }) if entries.len() == 1 => {
-                    match &*entries[0].0.node {
-                        ExprNode::Lit { value: crate::expr::Literal::Sym { value } }
-                            if value.as_str() == "params" =>
-                        {
-                            Some(entries[0].1.clone())
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
+            args.last().and_then(|last| {
+                let query = crate::lower::controller_to_library::rewrites::route_helper_query_splat_value(last);
+                (!std::ptr::eq(query, last)).then(|| {
+                    (query.clone(), crate::lower::controller_to_library::rewrites::route_helper_query_splat_anchor(last).cloned())
+                })
+            })
         }
         _ => None,
     };
-    if let Some(query) = params_query {
+    if let Some((query, anchor)) = params_query {
         let span = expr.span;
         let node = std::mem::replace(&mut *expr.node, ExprNode::Seq { exprs: vec![] });
         let ExprNode::Send { recv, method, mut args, block, parenthesized } = node else {
@@ -6474,26 +6467,7 @@ fn rewrite_helper_calls(
         };
         args.pop();
         let call = Expr::new(span, ExprNode::Send { recv, method, args, block, parenthesized });
-        let suffix = Expr::new(
-            span,
-            ExprNode::Send {
-                recv: Some(Expr::new(
-                    span,
-                    ExprNode::Const { path: vec![Symbol::from("RouteHelpers")] },
-                )),
-                method: Symbol::from("query_suffix"),
-                args: vec![query],
-                block: None,
-                parenthesized: true,
-            },
-        );
-        *expr.node = ExprNode::Send {
-            recv: Some(call),
-            method: Symbol::from("+"),
-            args: vec![suffix],
-            block: None,
-            parenthesized: false,
-        };
+        *expr = crate::lower::controller_to_library::rewrites::query_suffix_after(call, query, anchor, span);
         expr.ty = Some(crate::ty::Ty::Str);
     }
 
@@ -6937,31 +6911,56 @@ fn url_for_options_of(stem: &str, mut args: Vec<Expr>, owner: Option<Expr>) -> E
     if let Some(last) = args.last_mut()
         && let ExprNode::Hash { entries, kwargs: true } = &mut *last.node
     {
-        for key in ["protocol", "port"] {
-            if let Some(i) = entries.iter().position(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == key)) {
-                taken.push(entries.remove(i));
-            }
-        }
+        let is_url_key = |k: &Expr| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if matches!(value.as_str(), "host" | "protocol" | "port"));
+        let (url, rest): (Vec<(Expr, Expr)>, Vec<(Expr, Expr)>) = std::mem::take(entries).into_iter().partition(|(k, _)| is_url_key(k));
+        taken = url;
+        *entries = rest;
         if entries.is_empty() {
             args.pop();
         }
     }
-    let path_call = synth(ExprNode::Send {
+    // Not left on the path helper: a `params:` splat (with its `anchor:`) is the query and the fragment, which the
+    // generated helper takes no parameter for.
+    let splat = args.last().and_then(|last| {
+        let query = crate::lower::controller_to_library::rewrites::route_helper_query_splat_value(last);
+        (!std::ptr::eq(query, last))
+            .then(|| (query.clone(), crate::lower::controller_to_library::rewrites::route_helper_query_splat_anchor(last).cloned()))
+    });
+    if splat.is_some() {
+        args.pop();
+    }
+    let mut path_call = synth(ExprNode::Send {
         recv: Some(synth(ExprNode::Const { path: vec![Symbol::from("RouteHelpers")] })),
         method: Symbol::from(format!("{stem}_path")),
         args,
         block: None,
         parenthesized: true,
     });
+    if let Some((query, anchor)) = splat {
+        let span = path_call.span;
+        path_call = crate::lower::controller_to_library::rewrites::query_suffix_after(path_call, query, anchor, span);
+        path_call.ty = Some(crate::ty::Ty::Str);
+    }
     let mut options = synth(ExprNode::Send { recv: owner, method: Symbol::from("default_url_options"), args: vec![], block: None, parenthesized: false });
-    if !taken.is_empty() {
-        options = synth(ExprNode::Send {
-            recv: Some(options),
-            method: Symbol::from("merge"),
-            args: vec![synth(ExprNode::Hash { entries: taken, kwargs: false })],
-            block: None,
-            parenthesized: true,
-        });
+    // A value read off a Hash (`options[:host]`) is nil where the Hash has none, and Rails' `url_for` then keeps
+    // `default_url_options`'; a nil written at the call (`port: nil`) clears the default, so only the reads compact.
+    let read_off = |v: &Expr| matches!(&*v.node, ExprNode::Send { recv: Some(_), method, args, .. }
+        if method.as_str() == "[]" && matches!(args.as_slice(), [k] if matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } })));
+    let merge = |options: Expr, given: Expr| synth(ExprNode::Send {
+        recv: Some(options),
+        method: Symbol::from("merge"),
+        args: vec![given],
+        block: None,
+        parenthesized: true,
+    });
+    // Not grouped into one written and one read Hash: each value is evaluated where the call wrote it.
+    for entry in taken {
+        let read = read_off(&entry.1);
+        let mut given = synth(ExprNode::Hash { entries: vec![entry], kwargs: false });
+        if read {
+            given = synth(ExprNode::Send { recv: Some(given), method: Symbol::from("compact"), args: vec![], block: None, parenthesized: false });
+        }
+        options = merge(options, given);
     }
     let mut call = synth(ExprNode::Send {
         recv: Some(synth(ExprNode::Const { path: vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")] })),
