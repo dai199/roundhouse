@@ -510,6 +510,15 @@ module Db
     word = sql.strip.split(" ", 2).first.to_s.upcase
     reserve_txn_connection if word == "BEGIN" && !in_lease?
     conn = current_dbh
+    # IMMEDIATE, as db_cruby.rb and Rails 8's SQLite adapter begin: the
+    # write lock is taken at BEGIN, where SQLite lets the connection wait
+    # for it (`busy_timeout`), not at the first write, where a transaction
+    # that has already read fails at once behind another writer. A BEGIN
+    # that names no mode is one however it is spaced or cased, as `word`
+    # reads it, with or without the word TRANSACTION (SQLite's grammar has
+    # no other form); a mode the caller names (`BEGIN DEFERRED
+    # TRANSACTION`) goes out as written.
+    sql = "BEGIN IMMEDIATE" if word == "BEGIN" && ["BEGIN", "BEGIN TRANSACTION"].include?(sql.upcase.split.join(" "))
     st = conn.raw.create_statement
     begin
       st.execute(sql)

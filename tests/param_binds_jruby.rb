@@ -177,5 +177,7 @@ ensure
   Db.close
 end
 
+require_relative "support/jruby_transaction_begin"
+
 ENV["DATABASE_POOL_SIZE"] = "1"
 require_relative "support/jdbc_cleanup_failures"
