@@ -607,6 +607,9 @@ jobs:
           # The Rails the fixture locks (see generate-fixture), whole: the native Rails controls need
           # actionpack, actionview, actioncable and railties too, and skip without them.
           gem install --no-document rails -v 8.1.4
+          # jbuilder for the Jbuilder oracle (tests/jbuilder_dynamic_partial_forms.rs), at the release it
+          # renders with; its actionview and activesupport are the Rails above.
+          gem install --no-document jbuilder -v 2.15.1
           gem install --no-document sequel -v 5.99.0
           # solid_queue's record models, at the fixture's locked version (tests/support/solid_queue_worker.rs).
           gem install --no-document --ignore-dependencies solid_queue -v "$(sed -n 's/^    solid_queue (\(.*\))$/\1/p' fixtures/real-blog/Gemfile.lock)"

@@ -162,10 +162,23 @@ pub(crate) enum Site<'a> {
     Mailer(&'a str, &'a str),
 }
 
-impl Site<'_> {
+impl<'a> Site<'a> {
     pub(crate) fn in_view(self) -> bool {
         matches!(self, Site::View(_))
     }
+
+    /// The site a call with this receiver translates at. `I18n.t` is the
+    /// gem's own method wherever it is written: in a template it is not
+    /// Action View's `t` (no missing-translation span, no html-safe `_html`
+    /// keys, no lazy `.key`), nor a controller's or mailer's.
+    pub(crate) fn for_receiver(self, recv: Option<&Expr>) -> Site<'a> {
+        if is_i18n_const(recv) { Site::Other } else { self }
+    }
+}
+
+fn is_i18n_const(recv: Option<&Expr>) -> bool {
+    matches!(recv.map(|r| &*r.node),
+        Some(ExprNode::Const { path }) if path.len() == 1 && path[0].as_str() == "I18n")
 }
 
 /// `controller_path` with `/` as `.`, as `AbstractController::Translation`
@@ -192,8 +205,7 @@ pub(crate) fn parse(
     if !matches!(method, "t" | "translate") {
         return None;
     }
-    let on_i18n = matches!(recv.map(|r| &*r.node),
-        Some(ExprNode::Const { path }) if path.len() == 1 && path[0].as_str() == "I18n");
+    let on_i18n = is_i18n_const(recv);
     let bare = recv.is_none() && !matches!(site, Site::Other);
     if !(on_i18n || bare) {
         return None;
@@ -523,6 +535,7 @@ fn resolves_uncached(
     block: Option<&Expr>,
     site: Site<'_>,
 ) -> Option<Result<(), String>> {
+    let site = site.for_receiver(recv);
     let parsed = parse(recv, method, args, block, site)?;
     let answer = match (parsed, split_key(args)) {
         (Err(reason), _) if block.is_some() => return Some(Err(reason)),
@@ -1054,8 +1067,9 @@ fn rewrite_one(expr: &mut Expr, catalog: &Catalog, site: Site<'_>) {
         *expr = spelled;
         return;
     }
-    let in_view = site.in_view();
     let ExprNode::Send { recv, method, args, block, .. } = &*expr.node else { return };
+    let site = site.for_receiver(recv.as_ref());
+    let in_view = site.in_view();
     let Some(parsed) = parse(recv.as_ref(), method.as_str(), args, block.as_ref(), site) else { return };
     if let Some((cond, then_args, else_args)) = split_key(args) {
         let resolved = resolves(catalog, recv.as_ref(), method.as_str(), args, block.as_ref(), site);

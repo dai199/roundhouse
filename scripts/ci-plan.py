@@ -80,6 +80,7 @@ JRUBY_BIND_INPUTS = {
 }
 PARAM_BIND_TESTS = ["param_binds", "param_binds_values", "param_binds_planner", "param_binds_cleanup"]
 SPINEL_TESTS = [
+    "constructor_extend_forwardable_spinel",
     "route_request_defaults",
     "data_record_composition",
     "spinel_chunked_body",

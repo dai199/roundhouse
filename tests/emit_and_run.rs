@@ -105,6 +105,10 @@ mod time_tag;
 mod attribute_name_escape;
 #[path = "emit_and_run/multiparameter_params.rs"]
 mod multiparameter_params;
+#[path = "support/format_variant_to_param_app.rs"]
+mod format_variant_to_param_app;
+#[path = "emit_and_run/format_variant_to_param.rs"]
+mod format_variant_to_param;
 #[path = "emit_and_run/session_options_key.rs"]
 mod session_options_key;
 #[path = "emit_and_run/httpdate_from_now.rs"]
@@ -151,6 +155,10 @@ mod previewer_open_tempfile_app;
 mod previewer_open_tempfile;
 #[path = "emit_and_run/framework_surface_rest.rs"]
 mod framework_surface_rest;
+#[path = "support/time_current_zone_app.rs"]
+mod time_current_zone_app;
+#[path = "emit_and_run/time_current_zone.rs"]
+mod time_current_zone;
 #[path = "emit_and_run/date_calendar_duration.rs"]
 mod date_calendar_duration;
 #[path = "emit_and_run/interval_columns.rs"]
@@ -367,6 +375,8 @@ mod controller_sibling_classes;
 mod i18n_locales;
 #[path = "emit_and_run/i18n_runtime.rs"]
 mod i18n_runtime;
+#[path = "emit_and_run/i18n_explicit_in_view.rs"]
+mod i18n_explicit_in_view;
 #[path = "emit_and_run/helper_translate.rs"]
 mod helper_translate;
 #[path = "emit_and_run/helper_escape.rs"]
@@ -538,6 +548,10 @@ mod backticks;
 mod string_setbyte_contract;
 #[path = "emit_and_run/string_setbyte.rs"]
 mod string_setbyte;
+#[path = "support/string_remove.rs"]
+mod string_remove;
+#[path = "emit_and_run/string_remove.rs"]
+mod string_remove_runs;
 #[path = "support/json_params.rs"]
 mod json_params_contract;
 #[path = "emit_and_run/json_params.rs"]
@@ -6871,9 +6885,9 @@ raise Labels.short_prefix unless Labels.short_prefix == "S-short" && Labels.long
 
 /// Since Ruby 3.2 a positional Struct also takes keywords, by member name,
 /// which the emitted positional constructor would bind to its first
-/// member: refused. A block defining its own `initialize` is not read as
-/// the class at all: its `super` reaches the Struct parent in Ruby, which
-/// the synthesized class does not have.
+/// member: refused. A block defining its own `initialize` decides what
+/// `new` takes: its `super` reaches the Struct parent, which the struct's
+/// base class stands for (`struct_block_splat_initialize.rs`).
 #[test]
 fn a_positional_struct_constant_refuses_keyword_construction() {
     let errors = emit_and_run::real_blog()
@@ -6903,13 +6917,17 @@ fn a_positional_struct_constant_refuses_keyword_construction() {
         .check_errors();
     assert!(!errors.iter().any(|e| e.contains("Struct keyword construction")), "{errors:?}");
 
-    let errors = emit_and_run::real_blog()
-        .write(
+    let own = || {
+        emit_and_run::real_blog().write(
             "app/services/phone_check.rb",
             "class PhoneCheck\n  Normalized = Struct.new(:number, :valid) do\n    def initialize(number:, valid:)\n      super(number, valid)\n    end\n  end\n\n  def self.call(raw)\n    Normalized.new(number: raw, valid: true)\n  end\nend\n",
         )
-        .check_errors();
-    assert!(!errors.is_empty(), "a Struct block with its own initialize checked clean");
+    };
+    let errors = own().check_errors();
+    assert!(errors.is_empty(), "{errors:?}");
+    own()
+        .run_ruby("n = PhoneCheck.call(\"555\")\nraise [n.number, n.valid].inspect unless [n.number, n.valid] == [\"555\", true]")
+        .assert_passes();
 }
 
 /// The same loop in a concern's `included do class << self … end` is the
@@ -16826,6 +16844,10 @@ end
 mod pagy;
 #[path = "emit_and_run/pagy9.rs"]
 mod pagy9;
+#[path = "support/preload_scope_order_app.rs"]
+mod preload_scope_order_app;
+#[path = "emit_and_run/preload_scope_order.rs"]
+mod preload_scope_order;
 #[path = "emit_and_run/yield_partial_render.rs"]
 mod yield_partial_render;
 #[path = "emit_and_run/string_bytes.rs"]
@@ -23334,6 +23356,8 @@ mod json_held_values;
 mod concern_included_cattr;
 #[path = "emit_and_run/struct_block_definers.rs"]
 mod struct_block_definers;
+#[path = "emit_and_run/struct_block_splat_initialize.rs"]
+mod struct_block_splat_initialize;
 #[path = "emit_and_run/concern_class_methods_body_calls.rs"]
 mod concern_class_methods_body_calls;
 #[path = "emit_and_run/base_with_connection.rs"]
@@ -23715,6 +23739,10 @@ mod record_clone_app;
 mod record_clone;
 #[path = "emit_and_run/form_field_empty_value.rs"]
 mod form_field_empty_value;
+#[path = "support/form_field_reader_app.rs"]
+mod form_field_reader_app;
+#[path = "emit_and_run/form_field_reader.rs"]
+mod form_field_reader;
 #[path = "support/template_iteration_app.rs"]
 mod template_iteration_app;
 #[path = "emit_and_run/template_iteration.rs"]
