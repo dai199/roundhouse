@@ -1480,7 +1480,11 @@ fn every_runtime_method_body_concretely_typed() {
     // owner is the frame below it, so no owner list is kept. The frames
     // and the values read from them are untyped (+26 in
     // active_support_ext.rb).
-    const CEILING: usize = 1151;
+    // MEASURED 1156 on `index_with` over an untyped receiver (1151):
+    // `ActiveSupport.index_with` takes any list, keys each element `each`
+    // yields and stores the block's answer, all untyped as in `index_by`
+    // beside it (+5 in active_support_ext.rb, all in the new method).
+    const CEILING: usize = 1156;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
