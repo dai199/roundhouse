@@ -579,7 +579,8 @@ pub fn as_json_pairs_for_keyword_call(
         let (inner, cond) = split_guard(stmt);
         match cond.map(|c| eval_under_keys(c, opts, given)) {
             None => kept.push(stmt.clone()),
-            Some(Truth::True) => kept.push(inner.clone()),
+            // Not kept as one statement: an `if … end` body is a Seq, and the idioms read top-level statements.
+            Some(Truth::True) => kept.extend(seq_stmts(inner).into_iter().cloned()),
             Some(Truth::False) => {}
             Some(Truth::Unknown) => return Err("a guard on the options is not decided by the call's keys"),
         }

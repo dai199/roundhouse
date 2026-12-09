@@ -457,3 +457,28 @@ fn an_only_entry_and_a_later_write_of_its_name_stay_apart_until_the_attributes_a
     let missing: Vec<bool> = pairs.iter().filter(|p| p.key.as_str() == "missing").map(|p| p.only).collect();
     assert_eq!(missing, [true, false]);
 }
+
+#[test]
+fn a_keyword_call_reads_a_push_inside_an_if_block() {
+    // lobsters' Story spells the guard as a block `if`, not a modifier.
+    let app = app_from(vec![(
+        "app/models/story.rb",
+        "class Story < ApplicationRecord\n\
+         \x20 def as_json(options = {})\n\
+         \x20   h = [ :short_id ]\n\
+         \x20   if options && options[:with_comments]\n\
+         \x20     h.push(comments: options[:with_comments])\n\
+         \x20   end\n\
+         \x20   js = {}\n\
+         \x20   h.each do |k|\n\
+         \x20     js[k] = self.send(k)\n\
+         \x20   end\n\
+         \x20   js\n\
+         \x20 end\n\
+         end\n",
+    )]);
+    let (params, body) = as_json_method(&app, "Story");
+    let given = [(roundhouse::ident::Symbol::from("with_comments"), roundhouse::ty::Ty::Str)];
+    let pairs = as_json_pairs_for_keyword_call(&params, &body, &given).expect("specialized");
+    assert_eq!(keys(&pairs), ["short_id", "comments"]);
+}

@@ -827,7 +827,58 @@ pub(super) fn collection_text(value: &Expr, id: &ClassId) -> Expr {
     collection_text_named(value, id, WRITER_METHOD)
 }
 
+/// `"[" + <v>.map { |item| ActionController::JsonRender.encode(item.as_json, <escape>) }.join(",") + "]"`.
+fn runtime_collection_text(value: &Expr, id: &ClassId) -> Expr {
+    collection_text_with(value, id, |item| {
+        let span = item.span;
+        let as_json = with_ty(
+            Expr::new(span, ExprNode::Send { recv: Some(item), method: Symbol::from("as_json"), args: vec![], block: None, parenthesized: true }),
+            Ty::Untyped,
+        );
+        let escape = with_ty(
+            Expr::new(
+                span,
+                ExprNode::Send {
+                    recv: Some(Expr::new(
+                        span,
+                        ExprNode::Send {
+                            recv: Some(Expr::new(span, ExprNode::Const { path: vec![Symbol::from("Rails")] })),
+                            method: Symbol::from("application"),
+                            args: vec![],
+                            block: None,
+                            parenthesized: false,
+                        },
+                    )),
+                    method: Symbol::from("action_controller_escape_json_responses"),
+                    args: vec![],
+                    block: None,
+                    parenthesized: false,
+                },
+            ),
+            Ty::Bool,
+        );
+        with_ty(
+            Expr::new(
+                span,
+                ExprNode::Send {
+                    recv: Some(Expr::new(span, ExprNode::Const { path: vec![Symbol::from("ActionController"), Symbol::from("JsonRender")] })),
+                    method: Symbol::from("encode"),
+                    args: vec![as_json, escape],
+                    block: None,
+                    parenthesized: true,
+                },
+            ),
+            Ty::Str,
+        )
+    })
+}
+
 fn collection_text_named(value: &Expr, id: &ClassId, name: &str) -> Expr {
+    collection_text_with(value, id, |item| writer_call_named(item, name))
+}
+
+/// `"[" + <v>.map { |item| <each(item)> }.join(",") + "]"`.
+fn collection_text_with(value: &Expr, id: &ClassId, each: impl FnOnce(Expr) -> Expr) -> Expr {
     let span = value.span;
     let str_lit = |s: &str| {
         with_ty(
@@ -848,7 +899,7 @@ fn collection_text_named(value: &Expr, id: &ClassId, name: &str) -> Expr {
             params: vec![item],
             block_param: None,
             block_locals: Vec::new(),
-            body: writer_call_named(item_ref, name),
+            body: each(item_ref),
             block_style: crate::expr::BlockStyle::Brace,
         },
     );
@@ -974,10 +1025,9 @@ fn keyword_as_json_writer(
         if let PairValue::Computed(e) = &pair.value
             && let Some((id, true)) = e.ty.as_ref().and_then(rendered_class)
         {
-            if !written.contains(id) {
-                return Err("a nested collection's records have no writer");
-            }
-            let text = collection_text(e, id);
+            // A record with no writer of its own (lobsters' `Comment#as_json` picks a value's reader at run time) goes
+            // through the runtime encoder, element by element, as `render json:` sends one alone.
+            let text = if written.contains(id) { collection_text(e, id) } else { runtime_collection_text(e, id) };
             out_pairs.push(JsonPair { value: PairValue::Computed(text), ..pair });
             encodings.push(PairEncoding::Text);
             continue;

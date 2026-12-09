@@ -12,13 +12,39 @@ const ARTICLE_AS_JSON: &str = "  def as_json(options = {})\n    keys = [:id, :ti
 const CONTROLLER: &str = "class ArticleThreadsController < ApplicationController\n  def show\n    @article = Article.find(params[:id])\n    @comments = Comment.where(article_id: @article.id).order(:id)\n    respond_to do |format|\n      format.html { render plain: \"html\" }\n      format.json { render json: @article.as_json(with_comments: @comments) }\n    end\n  end\n\n  def plain\n    render json: Article.order(:id).to_a\n  end\n\n  def comments\n    render json: Comment.order(:id).to_a\n  end\nend\n";
 
 pub fn app() -> emit_and_run::Overlay {
+    base(COMMENT_AS_JSON)
+}
+
+/// The same, with a `Comment#as_json` no writer is built for: its records go through the runtime encoder, which
+/// escapes as the app's `escape_json_responses` says (off under real-blog's `load_defaults 8.1`).
+pub fn app_runtime_comments() -> emit_and_run::Overlay {
+    base(COMMENT_AS_JSON_BUILT).write(
+        TEST,
+        r#"require "test_helper"
+
+class ArticleThreadsControllerTest < ActionDispatch::IntegrationTest
+  test "nested records without a writer go through the runtime encoder" do
+    Comment.delete_all
+    Article.delete_all
+    a = Article.create!(title: "Feeds", body: "Body long enough.")
+    a.comments.create!(commenter: "bea", body: "<b>one</b>")
+    get "/article_threads/#{a.id}.json"
+    assert_response :success
+    assert_equal %({"id":#{a.id},"title":"Feeds","shout":"FEEDS","comments":[{"commenter":"bea","body":"<b>one</b>"}],"n":1}), response.body
+  end
+end
+"#,
+    )
+}
+
+const COMMENT_AS_JSON: &str = "  def as_json(_options = {})\n    h = super(only: [:commenter, :body])\n    h\n  end\n";
+
+const COMMENT_AS_JSON_BUILT: &str = "  def as_json(_options = {})\n    h = {}\n    h[:commenter] = commenter\n    h[:body] = body\n    h\n  end\n";
+
+fn base(comment_as_json: &str) -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .edit("app/models/article.rb", "  has_many :comments, dependent: :destroy\n", &format!("  has_many :comments, dependent: :destroy\n\n{ARTICLE_AS_JSON}"))
-        .edit(
-            "app/models/comment.rb",
-            "  belongs_to :article\n",
-            "  belongs_to :article\n\n  def as_json(_options = {})\n    h = super(only: [:commenter, :body])\n    h\n  end\n",
-        )
+        .edit("app/models/comment.rb", "  belongs_to :article\n", &format!("  belongs_to :article\n\n{comment_as_json}"))
         .edit(
             "config/routes.rb",
             "  root \"articles#index\"\n",
