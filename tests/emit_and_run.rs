@@ -23792,3 +23792,5 @@ mod const_class_eval_defs_contract;
 mod const_class_eval_defs;
 #[path = "emit_and_run/spaceship_as_integer.rs"]
 mod spaceship_as_integer;
+#[path = "emit_and_run/previously_was_unchanged_column.rs"]
+mod previously_was_unchanged_column;
