@@ -7753,6 +7753,14 @@ impl Analyzer {
                 if !recv_classes.is_empty() {
                     // Past a `*list` the positions are unknown: its elements land wherever its length puts them.
                     let spread = args.iter().position(|a| matches!(&*a.node, ExprNode::Splat { .. })).unwrap_or(args.len());
+                    // Not for a call on the caller's own self: there the callee's `SelfInstance` is the same object's class, which a subclass narrows.
+                    let callers_self = self_class
+                        .filter(|_| recv.as_ref().is_some_and(|r| !matches!(&*r.node, ExprNode::SelfRef)))
+                        .map(|id| Ty::Class { id: id.clone(), args: Vec::new().into() });
+                    let at_caller = |t: Ty| match &callers_self {
+                        Some(with) => t.subst_self(with),
+                        None => t,
+                    };
                     let arg_tys: Vec<Ty> = args
                         .iter()
                         .enumerate()
@@ -7761,7 +7769,7 @@ impl Analyzer {
                                 return Ty::Untyped;
                             }
                             let t = a.ty.clone().unwrap_or(Ty::Var { var: crate::ident::TyVar(0) });
-                            let t = class_object_arg_ty(a, t);
+                            let t = at_caller(class_object_arg_ty(a, t));
                             // Template call sites are evidence of what
                             // callers pass; an `Untyped` arg there
                             // (`errors_for f.object`) means the CALLER's
@@ -7798,7 +7806,7 @@ impl Analyzer {
                                         let t = v
                                             .ty
                                             .clone()
-                                            .map(|t| class_object_arg_ty(v, t))
+                                            .map(|t| at_caller(class_object_arg_ty(v, t)))
                                             .unwrap_or(Ty::Var { var: crate::ident::TyVar(0) });
                                         let t = if via_helper_index && matches!(t, Ty::Untyped) {
                                             Ty::Var { var: crate::ident::TyVar(0) }
@@ -7836,9 +7844,10 @@ impl Analyzer {
                     let (keys, splat) = match args.last().map(|a| &*a.node) {
                         Some(ExprNode::KeywordSplat { value }) => keyword_splat(value)
                             .map_or((keys, None), |(pairs, v)| {
+                                let v = at_caller(v);
                                 let joined = pairs
                                     .into_iter()
-                                    .map(|(k, t)| (k, union_of(t, v.clone())))
+                                    .map(|(k, t)| (k, union_of(at_caller(t), v.clone())))
                                     .collect();
                                 (joined, Some(v))
                             }),
