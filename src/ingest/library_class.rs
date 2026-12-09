@@ -8980,9 +8980,10 @@ pub(in crate::ingest) fn ingest_concern_model_items_with_constants(
         let _constants = super::define_method_loop::Scope::enter(super::define_method_loop::ConstTable::of(&id, &flatten_statements(module.body().unwrap())));
         let mut items: Vec<ModelBodyItem> = Vec::new();
         let mut enums: Vec<ConcernEnumDecl> = Vec::new();
+        // `self.extend ActiveSupport::Concern` is the same `extend` on the module.
         let is_concern = flatten_statements(module.body().unwrap()).iter().any(|stmt| {
             stmt.as_call_node().is_some_and(|call| {
-                call.receiver().is_none()
+                call.receiver().is_none_or(|r| r.as_self_node().is_some())
                     && call.block().is_none()
                     && constant_id_str(&call.name()) == "extend"
                     && call.arguments().is_some_and(|args| {

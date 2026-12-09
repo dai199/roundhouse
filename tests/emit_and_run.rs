@@ -391,6 +391,8 @@ mod controller_test_case;
 mod assert_recognizes;
 #[path = "emit_and_run/assert_routing.rs"]
 mod assert_routing;
+#[path = "emit_and_run/test_folders.rs"]
+mod test_folders;
 #[path = "emit_and_run/class_new_constants.rs"]
 mod class_new_constants;
 #[path = "emit_and_run/missing_class_method.rs"]
@@ -23788,6 +23790,8 @@ mod required_ignored_lib_file;
 mod const_class_eval_defs_contract;
 #[path = "emit_and_run/const_class_eval_defs.rs"]
 mod const_class_eval_defs;
+#[path = "emit_and_run/previously_was_unchanged_column.rs"]
+mod previously_was_unchanged_column;
 #[path = "support/route_param_suffix_app.rs"]
 mod route_param_suffix_app;
 #[path = "emit_and_run/route_param_suffix.rs"]
