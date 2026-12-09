@@ -263,6 +263,8 @@ pub struct Analyzer {
     /// site is read off its body's stamped types, so a body no typing
     /// pass has rewritten since gives the same sites again.
     site_cache: Vec<OwnedSites>,
+    /// Each module included by exactly one class, to that class: whose instance a module body's `SelfInstance` is.
+    sole_includers: crate::det::HashMap<ClassId, ClassId>,
     /// The classes whose bodies a typing pass has rewritten since the
     /// last unification; `None` when a pass rewrote every body.
     retyped_since_unify: Option<crate::det::HashSet<ClassId>>,
@@ -1555,6 +1557,7 @@ impl Analyzer {
             class_ivar_writes: None,
             class_object_params: Default::default(),
             site_cache: Vec::new(),
+            sole_includers: Default::default(),
             retyped_since_unify: None,
             settled_constants: None,
             surveys: BodySurveys::default(),
@@ -1661,6 +1664,7 @@ impl Analyzer {
         self.class_ivar_writes = class_ivar_writes(app);
         self.class_object_params = class_object_params(app, &self.classes);
         self.site_cache = Vec::new();
+        self.sole_includers = app.sole_includer_of_modules();
         self.retyped_since_unify = None;
         self.settled_constants = None;
         self.surveys = BodySurveys::default();
@@ -7754,9 +7758,16 @@ impl Analyzer {
                     // Past a `*list` the positions are unknown: its elements land wherever its length puts them.
                     let spread = args.iter().position(|a| matches!(&*a.node, ExprNode::Splat { .. })).unwrap_or(args.len());
                     // Not for a call on the caller's own self: there the callee's `SelfInstance` is the same object's class, which a subclass narrows.
+                    // Not the module itself: its methods run on an includer, and with several of them no one class is the caller.
                     let callers_self = self_class
                         .filter(|_| recv.as_ref().is_some_and(|r| !matches!(&*r.node, ExprNode::SelfRef)))
-                        .map(|id| Ty::Class { id: id.clone(), args: Vec::new().into() });
+                        .map(|id| match self.classes.get(id) {
+                            Some(info) if info.is_module => match self.sole_includers.get(id) {
+                                Some(host) => Ty::Class { id: host.clone(), args: Vec::new().into() },
+                                None => Ty::Var { var: NO_EVIDENCE },
+                            },
+                            _ => Ty::Class { id: id.clone(), args: Vec::new().into() },
+                        });
                     let at_caller = |t: Ty| match &callers_self {
                         Some(with) => t.subst_self(with),
                         None => t,
