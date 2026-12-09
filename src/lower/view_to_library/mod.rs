@@ -6526,6 +6526,12 @@ fn store_reader_names(
         // Not each `attr_reader` alike: one under a bare `private` is a private reader, which `public_send` does not reach.
         let mut public_section = true;
         for item in &m.body {
+            // A later `def` replaces an earlier accessor of the name: one that is private, or takes an argument, reads nothing.
+            if let crate::dialect::ModelBodyItem::Method { method, .. } = item
+                && method.receiver == crate::dialect::MethodReceiver::Instance
+            {
+                set.remove(method.name.as_str());
+            }
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. }
                     if method.receiver == crate::dialect::MethodReceiver::Instance
