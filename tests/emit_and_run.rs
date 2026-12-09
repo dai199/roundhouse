@@ -23800,3 +23800,7 @@ mod button_to_get;
 mod count_column_app;
 #[path = "emit_and_run/count_column.rs"]
 mod count_column;
+#[path = "support/delegate_block_app.rs"]
+mod delegate_block_app;
+#[path = "emit_and_run/delegate_block.rs"]
+mod delegate_block;
