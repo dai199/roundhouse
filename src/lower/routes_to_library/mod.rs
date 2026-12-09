@@ -2931,6 +2931,13 @@ fn expr_splats_into_a_route_helper(
         {
             return true;
         }
+        // A `params:` beside the host options a class's own `default_url_options` takes (`url_for_options_of`), which
+        // the emit splits off later.
+        if matches!(args.last().map(|a| &*a.node), Some(ExprNode::Hash { entries, kwargs: true })
+            if entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "params")))
+        {
+            return true;
+        }
     }
     let mut found = false;
     e.node.for_each_child(&mut |c| {

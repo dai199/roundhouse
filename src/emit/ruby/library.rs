@@ -6920,13 +6920,28 @@ fn url_for_options_of(stem: &str, mut args: Vec<Expr>, owner: Option<Expr>) -> E
             args.pop();
         }
     }
-    let path_call = synth(ExprNode::Send {
+    // Not left on the path helper: a `params:` splat (with its `anchor:`) is the query and the fragment, which the
+    // generated helper takes no parameter for.
+    let splat = args.last().and_then(|last| {
+        let query = crate::lower::controller_to_library::rewrites::route_helper_query_splat_value(last);
+        (!std::ptr::eq(query, last))
+            .then(|| (query.clone(), crate::lower::controller_to_library::rewrites::route_helper_query_splat_anchor(last).cloned()))
+    });
+    if splat.is_some() {
+        args.pop();
+    }
+    let mut path_call = synth(ExprNode::Send {
         recv: Some(synth(ExprNode::Const { path: vec![Symbol::from("RouteHelpers")] })),
         method: Symbol::from(format!("{stem}_path")),
         args,
         block: None,
         parenthesized: true,
     });
+    if let Some((query, anchor)) = splat {
+        let span = path_call.span;
+        path_call = crate::lower::controller_to_library::rewrites::query_suffix_after(path_call, query, anchor, span);
+        path_call.ty = Some(crate::ty::Ty::Str);
+    }
     let mut options = synth(ExprNode::Send { recv: owner, method: Symbol::from("default_url_options"), args: vec![], block: None, parenthesized: false });
     if !taken.is_empty() {
         // Not a nil over the class's own: a value read off a Hash (`options[:host]`) is nil where it has none, and
