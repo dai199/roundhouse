@@ -1445,15 +1445,50 @@ fn every_runtime_method_body_concretely_typed() {
     // signature names File), and it is read for the yield and the close
     // where `Tempfile.create`'s block parameter was read once (+1 in
     // active_storage.rb). The ceiling is the measure.
-    // MEASURED 1045 on an Arel value in `update_all`'s Hash (main 49adf7944:
-    // 1041): each untyped value is tested for an Arel node and, when it is
-    // one, written as its SQL (+4 in active_record/relation.rb, all in
+    // MEASURED 1084 on Hash deep transforms (main 1041):
+    // ActiveSupport.deep_transform_values, deep_transform_keys, their bang
+    // forms and deep_symbolize_keys walk any value nested in a Hash, so
+    // each reads its untyped argument and its block's answer (+43 in
+    // active_support_ext.rb); other files are unchanged.
+    // MEASURED 1103 on block-free deep transforms (1084): the walks list
+    // the places to change with a plain recursive walk and call the block
+    // in one loop, so Spinel never analyses a block forwarded down a
+    // recursion; deep_symbolize_keys has its own walk. The lists and the
+    // copy read untyped values (+19 in active_support_ext.rb).
+    // MEASURED 1102 on deep key transforms that match Rails when keys
+    // collide (1103): the non-bang form fills new Hashes from a listed
+    // copy, and the bang form keeps its own stack of the Hashes and
+    // Arrays it is inside instead of a list of key places (-1 in
+    // active_support_ext.rb).
+    // MEASURED 1129 on bang deep transforms that read what they reach
+    // (1102): deep_transform_values! walks with its own stack as the bang
+    // key form does, the key form's frames carry the Hash and renamed key
+    // to store when the walk under them is done, and entering a frozen
+    // container raises; the frames and the values read from them are
+    // untyped (+27 in active_support_ext.rb).
+    // MEASURED 1125 on bang deep transforms that store each container
+    // back where they reached it and stop at a cycle (1129): both walks
+    // store every frame into its Hash key or Array index when it is done,
+    // in place of the key walk's per-frame flag, and deep_walk_cycle
+    // raises SystemStackError on a cycle instead of growing the stack
+    // (-4 in active_support_ext.rb).
+    // MEASURED 1151 on deep transforms that reach each container when
+    // Rails does (1125): the non-bang forms walk with their own stack as
+    // the bang forms do, copying a Hash or reading an Array when they
+    // reach it, in place of a list made up front; deep_transform_values!
+    // skips and does not store an entry the block deleted. A frame's
+    // owner is the frame below it, so no owner list is kept. The frames
+    // and the values read from them are untyped (+26 in
+    // active_support_ext.rb).
+    // MEASURED 1155 on an Arel value in `update_all`'s Hash (1151):
+    // each untyped value is tested for an Arel node and, when it is one,
+    // written as its SQL (+4 in active_record/relation.rb, all in
     // `update_all`). The ceiling is the measure.
-    // MEASURED 1044 on quoting a copied column in `update_all` (1045): the
+    // MEASURED 1154 on quoting a copied column in `update_all` (1155): the
     // `Arel::Attribute` arm reads the value once, as its String, where the
     // shared node arm read it untyped (-1 in active_record/relation.rb).
     // The ceiling is the measure.
-    const CEILING: usize = 1044;
+    const CEILING: usize = 1154;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
