@@ -3898,14 +3898,12 @@ fn synth_initialize(
             Span::synthetic(),
             ExprNode::Send { recv: Some(self_ref()), method: writer, args: vec![records], block: None, parenthesized: false },
         );
-        assoc_writes.push(Expr::new(
+        // Not `attrs.key?`: a controller's typed params object (campfire's `RoomParams`) answers `[]` but not `key?`.
+        let present = Expr::new(
             Span::synthetic(),
-            ExprNode::If {
-                cond: bool_send(var_ref(attrs.clone()), "key?", lit_sym(name.clone())),
-                then_branch: assign,
-                else_branch: nil_lit(),
-            },
-        ));
+            ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("[]"), args: vec![lit_sym(name.clone())], block: None, parenthesized: false },
+        );
+        assoc_writes.push(guard_unless_nil(present, assign));
     }
 
     stmts.extend(assoc_writes);
