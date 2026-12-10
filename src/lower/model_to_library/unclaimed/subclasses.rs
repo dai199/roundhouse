@@ -49,6 +49,10 @@ fn unclaimed<'a>(app: &App, lc: &LibraryClass, base: &crate::dialect::Model, cal
     if call.diagnostic().is_some() {
         return None;
     }
+    // `check` runs with no Ruby tree emitting, so `replayed_class_body_calls` misses these; `report_body_statements` refuses them per target.
+    if call.decisions & crate::expr::BODY_STATEMENT != 0 {
+        return None;
+    }
     let ExprNode::Send { recv, method, args, .. } = &*call.node else { return None };
     if recv.as_ref().is_some_and(|r| !matches!(&*r.node, ExprNode::SelfRef)) {
         return None;

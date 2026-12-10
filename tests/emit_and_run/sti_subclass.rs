@@ -42,6 +42,17 @@ raise "saved: #{got.inspect}" unless got == [true, 3, "n", "Gadget"]
     run.assert_passes();
 }
 
+/// A body statement the Ruby tree writes back where the source has it (a global write) is no unmodelled call.
+#[test]
+fn a_subclasss_body_statement_stays_clean_and_runs() {
+    let run = app(true, "class Gadget < Widget\n  $gadget_loaded = true\nend\n").run_ruby(
+        r##"Gadget.new
+raise "loaded: #{$gadget_loaded.inspect}" unless $gadget_loaded == true
+"##,
+    );
+    run.assert_passes();
+}
+
 /// What no pass models is an error on a subclass, with a `type` column or without, and on a subclass's subclass,
 /// whose callbacks the STI fold does not reach.
 #[test]
