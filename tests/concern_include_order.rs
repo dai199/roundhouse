@@ -1555,6 +1555,13 @@ fn an_included_hooks_alias_method_replaces_the_includers_earlier_reader() {
     single_case(&[HOOK_ALIAS_LABELED], "  attr_reader :label\n\n  include HookAliasLabeled\n", "label", "real");
 }
 
+/// The same reader with `alias saved label` before the include: `label` is
+/// still the hook's, `"real"` (#2425).
+#[test]
+fn an_included_hooks_alias_method_replaces_the_includers_aliased_reader() {
+    single_case(&[HOOK_ALIAS_LABELED], "  attr_reader :label\n  alias saved label\n\n  include HookAliasLabeled\n", "label", "real");
+}
+
 /// `alias temp label` takes the includer's `def label`; `alias saved temp`,
 /// after the include that replaces `label` and before the one that replaces
 /// `temp`, takes that same method: `"old"` (#2425).
