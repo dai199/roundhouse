@@ -91,3 +91,16 @@ fn a_value_whose_kind_differs_between_locales_stays_an_error() {
         .emit(roundhouse::project::BuildTarget::Ruby);
     assert!(errors.iter().any(|e| e.contains("`probe.limit` is not a String")), "{errors:#?}");
 }
+
+#[test]
+fn a_key_passed_in_answers_the_catalogs_value_and_is_not_typed_a_string() {
+    let app = || {
+        values_app().edit("app/models/article.rb", "  def self.days\n", "  def self.lookup(key)\n    I18n.t(key)\n  end\n\n  def self.first_day\n    lookup(\"probe.days\").first\n  end\n\n  def self.days\n")
+    };
+    let (emitted, errors) = app().emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let rbs = std::fs::read_to_string(emitted.join("sig/app/models/article.rbs")).expect("article.rbs");
+    let line = rbs.lines().find(|l| l.contains("def self.lookup")).expect("lookup in the sidecar");
+    assert!(!line.trim_end().ends_with("-> String"), "{line}");
+    app().run_ruby("got = Article.lookup(\"probe.days\")\nraise got.inspect unless got == [\"Mon\", \"Tue\"]\nraise \"first\" unless Article.first_day == \"Mon\"\nputs \"lookup passed\"\n").assert_passes();
+}

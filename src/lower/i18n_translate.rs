@@ -552,6 +552,31 @@ fn resolves_uncached(
     })
 }
 
+/// Not read from `resolves`: it answers Ok for a call left to run time, which is the one `translate_any` may answer.
+pub(crate) fn lowers_to_translate_any(
+    catalog: &Catalog,
+    recv: Option<&Expr>,
+    method: &str,
+    args: &[Expr],
+    block: Option<&Expr>,
+    site: Site<'_>,
+) -> bool {
+    let site = site.for_receiver(recv);
+    if block.is_some() || site.in_view() || split_key(args).is_some() {
+        return false;
+    }
+    let reason = match parse(recv, method, args, block, site) {
+        None => return false,
+        Some(Err(reason)) => reason,
+        Some(Ok(call)) if counted_by_rule(&call, catalog) => COUNT_BY_RULE.to_string(),
+        Some(Ok(call)) => match plans_ok_at(catalog, &call, false) {
+            Ok(()) => return false,
+            Err(reason) => reason,
+        },
+    };
+    runs_at_run_time(&reason, args, catalog) && runtime_key_may_name_a_value(catalog, args)
+}
+
 /// Whether a call refused for `reason` can be answered by
 /// `I18n.translate_runtime` instead, which reads the app's whole catalog
 /// as the gem does. Not one whose count may meet a locale's plural rule
@@ -1291,10 +1316,6 @@ pub(crate) fn runtime_key_may_name_a_value(catalog: &Catalog, args: &[Expr]) -> 
     args.first().is_some_and(|key| may_name_a_value(catalog, key))
 }
 
-/// Not every call that may name a value: only one the lowering leaves to run time becomes `translate_any`.
-pub(crate) fn lowers_to_translate_any(reason: &str, catalog: &Catalog, args: &[Expr]) -> bool {
-    runs_at_run_time(reason, args, catalog) && runtime_key_may_name_a_value(catalog, args)
-}
 
 /// Not false for a key with no literal head (faker's `I18n.translate(*args)`): it can reach any value.
 fn may_name_a_value(catalog: &Catalog, key: &Expr) -> bool {
