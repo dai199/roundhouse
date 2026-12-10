@@ -761,11 +761,15 @@ fn untyped_subexpressions_baseline() {
     // gate stays fully typed.
     // MEASURED 1568 on `Relation#count_of` (1566): nothing in the runtime calls it, so its `column` parameter reads
     // as untyped on this RBS-less probe (+2, in active_record/relation.rb); relation.rbs types it.
+    // MEASURED 1569 on `changed_attributes` (1568): the ruby family's walks
+    // each pending pair and passes the block's `name` to the Hash write
+    // (+1), a var on this RBS-less probe; connection.rbs types it.
     // MEASURED 1574 on #2630's follow-ups (1568): `count_of` tests its `column` for a Symbol or String, `more_than?`'s
     // window guard compares `n`, and `_as_json_only` / `attribute_names` read the declared attribute names beside the
     // columns through `_attribute_api_read`, parameters and block locals that read as untyped on this RBS-less probe
     // (+6, in active_record/relation.rb and connection.rb); the RBS-paired gate stays fully typed.
-    const CEILING: usize = 1574;
+    // MEASURED 1575 on merging main e7be1d3481 (main's 1569, this branch's +6 above); the RBS-paired gate stays fully typed.
+    const CEILING: usize = 1575;
     assert!(
         existing_untyped <= CEILING && like_untyped <= LIKE_CEILING,
         "{} untyped sub-expressions on spinel-blog runtime — exceeds ledger: \
