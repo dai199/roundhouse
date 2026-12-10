@@ -928,6 +928,11 @@ const FATES: &[(&str, GemFate)] = &[
     ("yard", GemFate::Infrastructure),
 ];
 
+/// C-extension gems Spinel ships as Ruby packages, which the Spinel target may load in place of the carried gem
+/// when requested with `--spinel-package` (`ingest::spinel_packages`), each with the object under `packages/` Spinel
+/// loads the package only beside: fiddle's native layer is the ffi package's, built where Spinel found libffi.
+pub const SPINEL_PACKAGES: &[(&str, &str)] = &[("fiddle", "ffi/sp_ffi.o")];
+
 /// Family rules for gems the table doesn't list one by one. A prefix
 /// match classifies every member (`rubocop-rails`, `rubocop-rspec`,
 /// `opentelemetry-instrumentation-*`).
@@ -1321,6 +1326,16 @@ impl<'a> LockGemIndex<'a> {
     }
 
     pub(crate) fn owners(&self, constant_path: &str) -> Vec<&'a str> {
+        self.owners_with(constant_path, false)
+    }
+
+    /// As `owners`, but not a gem whose only claim is its name's first word, shared by a family of gems (dry-core's
+    /// `Dry`), when the constant goes on below it: `Dry::Inflector` is dry-inflector's, not every locked `dry-*` gem's.
+    pub(crate) fn owners_past_family_prefix(&self, constant_path: &str) -> Vec<&'a str> {
+        self.owners_with(constant_path, true)
+    }
+
+    fn owners_with(&self, constant_path: &str, past_family_prefix: bool) -> Vec<&'a str> {
         let path = constant_path.trim_start_matches("::");
         let head = path.split("::").next().unwrap_or("").to_ascii_lowercase();
         let under = |ns: &str| {
@@ -1337,7 +1352,18 @@ impl<'a> LockGemIndex<'a> {
             // an alternative is longer, exactly as in the original scan.
             let rank = if under(&entry.nested) {
                 (entry.nested.len(), true)
-            } else if let Some(ns) = entry.alternatives.iter().filter(|ns| under(ns)).max_by_key(|ns| ns.len()) {
+            } else if let Some(ns) = entry
+                .alternatives
+                .iter()
+                .filter(|ns| under(ns))
+                .filter(|ns| {
+                    !(past_family_prefix
+                        && entry.name.contains('-')
+                        && path.len() > ns.len()
+                        && ns.eq_ignore_ascii_case(&camelize(entry.name.split('-').next().unwrap_or_default())))
+                })
+                .max_by_key(|ns| ns.len())
+            {
                 (ns.len(), false)
             } else {
                 continue;
@@ -2107,6 +2133,19 @@ mod tests {
         }
     }
 
+    /// A family's shared first word is no claim on what goes on below it: with dry-core locked, `Dry::Inflector` is no
+    /// locked gem's (dry-inflector would be), while `Dry::Core` and a two-word alternative (`RailsSettings`) still are.
+    #[test]
+    fn a_family_s_first_word_claims_nothing_below_it() {
+        let specs = ["dry-core", "dry-configurable", "rails-settings-cached"].iter().map(|n| (n.to_string(), "1.0".to_string())).collect();
+        let lock = Lockfile { specs, ..Default::default() };
+        let index = LockGemIndex::new(&lock);
+        assert!(!index.owners("Dry::Inflector").is_empty(), "owners keeps its old answer");
+        assert!(index.owners_past_family_prefix("Dry::Inflector").is_empty());
+        assert_eq!(index.owners_past_family_prefix("Dry::Core::Constants"), vec!["dry-core"]);
+        assert_eq!(index.owners_past_family_prefix("RailsSettings::Base"), vec!["rails-settings-cached"]);
+    }
+
     #[test]
     fn graphql_owns_the_graphql_namespace() {
         // Name-derived, it would be `Graphql`; graphql-ruby's is `GraphQL`.
@@ -2428,6 +2467,20 @@ pub(crate) fn spinel_runtime_constants() -> &'static crate::det::HashSet<String>
     NAMES.get_or_init(|| declared_runtime_constants(&["runtime/spinel"]))
 }
 
+/// `spinel_runtime_constants` plus the shared ports whose run on Spinel a test pins (`tests/spinel_toolchain/typeid_port.rs`).
+pub(crate) fn spinel_carried_constants() -> &'static crate::det::HashSet<String> {
+    static NAMES: std::sync::OnceLock<crate::det::HashSet<String>> = std::sync::OnceLock::new();
+    // Not every runtime/ruby port: `timeout` and the like stay unqualified on Spinel (tests/stdlib_gem_fates.rs).
+    const QUALIFIED_SHARED_PORTS: &[&str] = &["runtime/ruby/typeid.rb"];
+    NAMES.get_or_init(|| {
+        let mut out = spinel_runtime_constants().clone();
+        out.extend(declared_constants_of(QUALIFIED_SHARED_PORTS.iter().filter_map(|path| {
+            crate::runtime_files::read_to_string(path).ok().map(|source| (path.to_string(), source))
+        })));
+        out
+    })
+}
+
 /// The same over the shared ports too (`runtime/ruby/typeid.rb`'s `TypeID`),
 /// which every Ruby-family tree and the Spinel one carry. Not a façade: its
 /// raising stand-in is what a gem compiled from source replaces.
@@ -2462,6 +2515,14 @@ pub(crate) fn stub_facade_namespaces() -> &'static crate::det::HashSet<String> {
 }
 
 fn declared_runtime_constants(dirs: &[&str]) -> crate::det::HashSet<String> {
+    let mut files = Vec::new();
+    for dir in dirs {
+        let _ = crate::runtime_files::walk_flat(dir, &["rb"], "runtime/", &mut files);
+    }
+    declared_constants_of(files)
+}
+
+fn declared_constants_of(files: impl IntoIterator<Item = (String, String)>) -> crate::det::HashSet<String> {
     struct Declared {
         nesting: Vec<String>,
         out: crate::det::HashSet<String>,
@@ -2485,12 +2546,8 @@ fn declared_runtime_constants(dirs: &[&str]) -> crate::det::HashSet<String> {
             self.nesting.pop();
         }
     }
-    let mut files = Vec::new();
-    for dir in dirs {
-        let _ = crate::runtime_files::walk_flat(dir, &["rb"], "runtime/", &mut files);
-    }
     let mut declared = Declared { nesting: Vec::new(), out: crate::det::HashSet::default() };
-    for (path, source) in &files {
+    for (path, source) in files {
         if path.ends_with("facade.rb") || path.ends_with("facades.rb") {
             continue;
         }

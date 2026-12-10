@@ -3255,6 +3255,89 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
     crate::lower::for_each_emit_body_ref(app, &mut |expr| visit(expr, target, &kernel, &jobs));
 }
 
+/// `<=>` where the target's emit has no translation for it is refused here,
+/// in one place, call and definition, until the target renders it:
+/// - Elixir, Go, Kotlin, Python, Rust, Swift and C# write the Ruby operator
+///   as it is (`a.<=>(b)`, `fun <=>`, `fn <=>`), which does not build;
+/// - TypeScript renders a numeric receiver (Integer, Float, either with nil)
+///   and refuses `String#<=>` by its own table (`report_typescript_array_sends`);
+///   any other receiver is written as `a.<=>(b)` and does not load;
+/// - Crystal keeps its own `<=>`, which answers an Int32: right as the value
+///   of a `sort`/`min`/`max` block, which wants exactly that, and refused
+///   elsewhere, where the emit declares Integer as Int64 and drops the
+///   parentheses of a nested operator (`(a <=> b) * -1` would order wrong).
+/// The Ruby targets run it as written. Like `report_ruby_only_sends`, the walk
+/// also reads classes these targets do not emit: library classes, the Rails
+/// application class, and a test file's classes on Go, Elixir and Python,
+/// which leave them out.
+fn report_untranslated_spaceship(app: &App, target: BuildTarget) {
+    let typescript = matches!(target, BuildTarget::Typescript | BuildTarget::TypescriptWorker);
+    if !typescript && !matches!(target, BuildTarget::Crystal | BuildTarget::Elixir | BuildTarget::Go
+        | BuildTarget::Kotlin | BuildTarget::Python | BuildTarget::Rust | BuildTarget::Swift | BuildTarget::CSharp) {
+        return;
+    }
+    const DETAIL: &str = "this target's emit has no translation for the comparison operator";
+    // A `def <=>` (or an alias named `<=>`) is refused on each of these targets, wherever the app defines a method
+    // (`lower::for_each_method_name`). TypeScript too: it drops one from a model, and writes it as it is in a
+    // controller's action dispatch and in a `has_many` extension.
+    crate::lower::for_each_method_name(app, &mut |name, span| {
+        if name.as_str() == "<=>" {
+            emit::diagnostics::report_unsupported(span, target.as_str(), "def <=>", DETAIL);
+        }
+    });
+    // What the TypeScript emit renders or refuses itself: a number, or a String (its own table).
+    fn typescript_handles(ty: Option<&crate::ty::Ty>) -> bool {
+        use crate::ty::Ty;
+        let inner: Vec<&Ty> = match ty {
+            Some(Ty::Union { variants }) => variants.iter().filter(|v| !matches!(v, Ty::Nil)).collect(),
+            Some(t) => vec![t],
+            None => vec![],
+        };
+        !inner.is_empty()
+            && (inner.iter().all(|t| matches!(t, Ty::Int | Ty::Float)) || inner.iter().all(|t| matches!(t, Ty::Str)))
+    }
+    fn is_spaceship(expr: &crate::expr::Expr) -> bool {
+        matches!(&*expr.node, crate::expr::ExprNode::Send { recv: Some(_), method, args, .. }
+            if method.as_str() == "<=>" && args.len() == 1)
+    }
+    // The value of a block: its last statement.
+    fn block_value(body: &crate::expr::Expr) -> &crate::expr::Expr {
+        match &*body.node {
+            crate::expr::ExprNode::Seq { exprs } if !exprs.is_empty() => block_value(&exprs[exprs.len() - 1]),
+            _ => body,
+        }
+    }
+    fn visit(expr: &crate::expr::Expr, target: BuildTarget, comparator: Option<crate::span::Span>) {
+        use crate::expr::ExprNode;
+        if let ExprNode::Send { recv: Some(r), .. } = &*expr.node {
+            if is_spaceship(expr) {
+                let renders = match target {
+                    BuildTarget::Typescript | BuildTarget::TypescriptWorker => typescript_handles(r.ty.as_ref()),
+                    BuildTarget::Crystal => comparator == Some(expr.span),
+                    _ => false,
+                };
+                if !renders {
+                    emit::diagnostics::report_unsupported(expr.span, target.as_str(), "<=>", DETAIL);
+                }
+            }
+        }
+        // A comparator block's own `<=>` (Crystal's sort, min and max want its Int32).
+        let inner = match &*expr.node {
+            ExprNode::Send { method, block: Some(b), .. }
+                if matches!(method.as_str(), "sort" | "sort!" | "min" | "max" | "minmax") =>
+            {
+                match &*b.node {
+                    ExprNode::Lambda { body, .. } if is_spaceship(block_value(body)) => Some(block_value(body).span),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        expr.node.for_each_child(&mut |child| visit(child, target, inner.or(comparator)));
+    }
+    crate::lower::for_each_emit_body_ref(app, &mut |expr| visit(expr, target, None));
+}
+
 /// `Digest::BLAKE3` is the digest gem's from 3.3.0 (Ruby 4.0 bundles
 /// 3.2.1, without it). The CRuby tree declares the gem
 /// (`apply_digest_gem`) and the Rust target hashes over the `blake3`
@@ -3520,7 +3603,7 @@ fn report_spinel_unknown_gem_constants(app: &App, target: BuildTarget) {
         return;
     }
     // The longest-matching gem across the whole lockfile, so `Rack::Utils` stays rack's while `Rack::MiniProfiler` is rack-mini-profiler's
-    let ported = crate::gems::spinel_runtime_constants();
+    let ported = crate::gems::spinel_carried_constants();
     let ownership = crate::gems::LockGemIndex::new(lock);
     let owner = |path: &str| -> Option<String> {
         if ported.contains(path) {
@@ -3867,6 +3950,8 @@ pub fn futamura_whole_route(
         crate::emit::ruby::expr::with_futamura_box(|| target_files(&lowered, fixture, BuildTarget::Ruby))
     });
     diags.extend(emit_diags);
+    // What the Ruby runtime answers is no error of this tree, as `--target ruby` drops it.
+    crate::session::drop_runtime_answered(BuildTarget::Ruby, &mut diags);
     // Ingest gaps aren't diagnostics (survey mode substitutes a nil
     // placeholder and keeps going), so they never reach `diags` above;
     // carried separately for `routes::plan` to attribute to the routes
@@ -4295,6 +4380,7 @@ fn target_files_inner(
     report_native_ruby_syntax(app, target);
     report_self_bindings(app, target);
     report_ruby_only_sends(app, target);
+    report_untranslated_spaceship(app, target);
     report_digest_blake3(app, target);
     report_test_unknown_constants(app, target);
     report_boot_program(app, target);
@@ -5782,7 +5868,9 @@ fn ruby_family_runtime_files(
     let _body_names = crate::lower::model_to_library::schema::share_model_body_names(&app.models, &Default::default());
     let _registry = crate::lower::model_to_library::share_request_finder_registry(&app.models, &app.schema);
     let _writers = crate::lower::model_to_library::share_module_writers(app);
-    let (mut files, test_stems) = spinel_files(app, fixture, param_binds)?;
+    // `cruby`: this tree runs the shim on a real VM, so the driver may
+    // name the exception class and raise site (see `spinel_files`).
+    let (mut files, test_stems) = spinel_files(app, fixture, param_binds, true)?;
     // Not loaded up front on the CRuby tree: a gem file's stub is there for a path the gem builds, which CRuby loads
     // when the gem asks, after the file programs and autoloads that load its classes in order.
     let stub_require = format!("require_relative \"../{}/", crate::ingest::source_gems_mount());
@@ -10360,9 +10448,24 @@ const RUBY_SPINEL_ONLY_METHODS: &[(&str, &str)] = &[
     ("ActiveSupport", "change_time_usec"),
     ("ActiveSupport", "deep_stringify_keys"),
     ("ActiveSupport", "deep_stringify_keys_value"),
+    ("ActiveSupport", "deep_symbolize_keys"),
+    ("ActiveSupport", "deep_symbolize_keys_value"),
+    ("ActiveSupport", "deep_transform_values"),
+    ("ActiveSupport", "deep_transform_values!"),
+    ("ActiveSupport", "deep_transform_keys"),
+    ("ActiveSupport", "deep_transform_keys!"),
+    ("ActiveSupport", "deep_walk_shell"),
+    ("ActiveSupport", "deep_walk_source"),
+    ("ActiveSupport", "deep_walk_children"),
+    ("ActiveSupport", "deep_key_children"),
+    ("ActiveSupport", "deep_value_children"),
+    ("ActiveSupport", "deep_walk_cycle"),
     ("ActiveSupport", "errors_to_hash"),
     ("ActiveSupport", "errors_messages"),
     ("ActiveSupport", "truncate_bytes"),
+    // `lower::string_core_ext`'s grounded `String#parameterize`: `runtime/ruby/inflector_ext.rb`, which no strict
+    // target loads (its body is Regexp `gsub`s).
+    ("Inflector", "parameterize"),
     ("ActiveSupport", "errors_attribute_names"),
     ("ActiveSupport", "errors_delete"),
     ("ActiveSupport", "errors_details"),
@@ -10972,20 +11075,6 @@ fn report_unsupported_bundled_constants(app: &App, target: BuildTarget) {
                 format!("`{}` requires a runtime class object; this form is supported on Ruby and JRuby only", method.as_str()),
             );
         }
-        // Not left to the C build: Spinel resolves a computed name only for a writer it hands a value (`__send__("#{k}=", v)`).
-        if target == "spinel"
-            && let crate::expr::ExprNode::Send { method, args, .. } = &*expr.node
-            && matches!(method.as_str(), "send" | "public_send" | "__send__")
-            && let [name] = args.as_slice()
-            && matches!(&*name.node, crate::expr::ExprNode::StringInterp { .. })
-        {
-            emit::diagnostics::report_unsupported(
-                expr.span,
-                target,
-                "dynamic send",
-                format!("`{}` calls a method whose name is built when it runs, which Spinel resolves only for a writer it hands a value", method.as_str()),
-            );
-        }
         // A name computed when it runs: the Ruby family defines it then, which no compiled target can.
         if !matches!(target, "jruby")
             && let crate::expr::ExprNode::Send { recv, method, args, .. } = &*expr.node
@@ -11407,7 +11496,7 @@ fn spinel_files_with_source_markers(
     param_binds: bool,
 ) -> Result<(Vec<(String, String)>, Vec<String>), String> {
     let (mut files, stems) =
-        emit::ruby::source_markers::with_source_markers(app, || spinel_files(app, fixture, param_binds))?;
+        emit::ruby::source_markers::with_source_markers(app, || spinel_files(app, fixture, param_binds, false))?;
     apply_gem_packages(&mut files, app)?;
     for (path, content) in files.iter_mut() {
         if path.ends_with(".rb") {
@@ -11861,7 +11950,12 @@ end
     )
 }
 
-fn spinel_files(app: &App, fixture: &Path, param_binds: bool) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+/// The base for all three ruby-family trees (spinel, ruby, jruby):
+/// scaffold, runtime, lowered app. `cruby` says the tree runs on a real
+/// VM rather than under spinel AOT, which reaches only the test
+/// driver's failure report — see
+/// `emit::ruby::emit_spinel_with_param_binds`.
+fn spinel_files(app: &App, fixture: &Path, param_binds: bool, cruby: bool) -> Result<(Vec<(String, String)>, Vec<String>), String> {
     // Each controller lowering and the tests type against the models'
     // request-finder registry; one model lowering serves them all.
     let _registry = crate::lower::model_to_library::share_request_finder_registry(&app.models, &app.schema);
@@ -12498,7 +12592,7 @@ fn spinel_files(app: &App, fixture: &Path, param_binds: bool) -> Result<(Vec<(St
         }
     }
 
-    let app_files = emit::ruby::emit_spinel_with_param_binds(app, param_binds);
+    let app_files = emit::ruby::emit_spinel_with_param_binds(app, param_binds, cruby);
     let test_stems = app_test_stems(&app_files);
     files.extend(sort_files(app_files));
 
@@ -15799,7 +15893,7 @@ fn spin_shape(files: Vec<(String, String)>) -> Result<Vec<(String, String)>, Str
         if !manifest.lines().any(|l| l.trim() == "[dependencies]") {
             manifest.push_str("\n[dependencies]\n");
         }
-        manifest.push_str("# Gems with a C extension, carried as installed: spin builds each `ext/` through Spinel's C extension layer.\n");
+        manifest.push_str(EXTENSION_GEM_COMMENT);
         for name in &extension_packages {
             manifest.push_str(&format!("{name} = {{ path = \"{EXTENSION_GEM_DIR}/{name}\" }}\n"));
         }
@@ -16332,6 +16426,35 @@ fn carry_source_gem_data(app: &App, fixture: &Path, out: &mut Vec<(String, Strin
 
 /// Where an extension gem's spin package sits in the Spinel tree.
 const EXTENSION_GEM_DIR: &str = "vendor/cext";
+const EXTENSION_GEM_COMMENT: &str = "# Gems with a C extension, carried as installed: spin builds each `ext/` through Spinel's C extension layer.\n";
+
+thread_local! { static CARRIED_EXTENSION_GEMS: std::cell::RefCell<Option<Vec<(String, Vec<String>)>>> = const { std::cell::RefCell::new(None) }; }
+
+/// Record each extension gem's carried paths (`carry_extension_gems`) during `f`.
+pub fn record_carried_extension_gems<T>(f: impl FnOnce() -> T) -> (T, Vec<(String, Vec<String>)>) {
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { CARRIED_EXTENSION_GEMS.with(|s| *s.borrow_mut() = None); } }
+    CARRIED_EXTENSION_GEMS.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    let _reset = Reset;
+    let out = f();
+    (out, CARRIED_EXTENSION_GEMS.with(|s| s.borrow_mut().take()).unwrap_or_default())
+}
+
+/// Drop only the files `carry_extension_gems` wrote for opted-in `--spinel-package` gems and their `spin.toml` entries.
+pub fn omit_spinel_packages(files: &mut Vec<(String, String)>, packages: &[String], carried: &[(String, Vec<String>)]) {
+    let omitted: Vec<&(String, Vec<String>)> = carried.iter().filter(|(name, _)| packages.contains(name)).collect();
+    if omitted.is_empty() { return }
+    let drop: crate::det::HashSet<&str> = omitted.iter().flat_map(|(_, paths)| paths.iter().map(String::as_str)).collect();
+    files.retain(|(p, _)| !drop.contains(p.as_str()));
+    let still_carries = files.iter().any(|(p, _)| p.strip_prefix(EXTENSION_GEM_DIR).and_then(|r| r.strip_prefix('/')).and_then(|r| r.strip_suffix("/spin.toml")).is_some_and(|n| !n.contains('/')));
+    let Some((_, manifest)) = files.iter_mut().find(|(p, _)| p == "spin.toml") else { return };
+    for (name, _) in &omitted {
+        let entry = format!("{name} = {{ path = \"{EXTENSION_GEM_DIR}/{name}\" }}\n");
+        if let Some(pos) = manifest.rfind(&entry) { manifest.replace_range(pos..pos + entry.len(), "") }
+    }
+    if !still_carries && let Some(pos) = manifest.rfind(EXTENSION_GEM_COMMENT) { manifest.replace_range(pos..pos + EXTENSION_GEM_COMMENT.len(), "") }
+    if manifest.ends_with("\n[dependencies]\n") { manifest.truncate(manifest.len() - "\n[dependencies]\n".len()) }
+}
 
 /// Each gem with a C extension the app needs (`App::extension_gems`), as a spin path package at
 /// `vendor/cext/<gem>/`: its `lib/` at the package root, where its `require`s resolve, and its `ext/` beside it,
@@ -16359,8 +16482,12 @@ fn carry_extension_gems(app: &App, fixture: &Path, out: &mut Vec<(String, String
         walk_gem_files(&installed.join("lib"), &root, &real_root, &mut found)?;
         walk_gem_files(&installed.join("ext"), &format!("{root}ext/"), &real_root, &mut found)?;
         found.retain(|(rel, _)| !built(rel));
+        let manifest_path = format!("{root}spin.toml");
+        CARRIED_EXTENSION_GEMS.with(|slot| if let Some(list) = slot.borrow_mut().as_mut() {
+            list.push((name.clone(), found.iter().map(|(rel, _)| rel.clone()).chain(std::iter::once(manifest_path.clone())).collect()));
+        });
         out.extend(found);
-        out.push((format!("{root}spin.toml"), format!("[package]\nname = {name:?}\nversion = {version:?}\n")));
+        out.push((manifest_path, format!("[package]\nname = {name:?}\nversion = {version:?}\n")));
         let features: Vec<String> = match lock.gemfile_requires.get(name).filter(|f| !f.is_empty()) {
             Some(features) => features.iter().map(|f| f.trim_end_matches(".rb").to_string()).collect(),
             None => [name.clone(), name.replace('-', "/")]

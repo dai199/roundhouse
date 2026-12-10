@@ -98,6 +98,9 @@ module SQL
   ffi_func :sqlite3_prepare_v2,        [:ptr, :str, :int, :ptr, :ptr],        :int
   ffi_func :sqlite3_step,              [:ptr],                                :int
   ffi_func :sqlite3_stmt_readonly,     [:ptr],                                :int
+  # A stmt's SQL text: `qc_note_write` reads it only for a read-only stmt with
+  # no columns (transaction control), to tell a ROLLBACK apart.
+  ffi_func :sqlite3_sql,               [:ptr],                                :str
   ffi_func :sqlite3_finalize,          [:ptr],                                :int
   # Prepared-statement reuse (roundhouse#12, Path A.1). `reset` rewinds a
   # stepped stmt so it can be re-stepped; `clear_bindings` drops any bound
@@ -852,9 +855,10 @@ class DbConn
   QC_COMPLETE_ROWS = 256
 
   # A replay that has not yet passed its partial capture would re-run its
-  # SQL when it does, after whatever the cache-off block writes, and skip
-  # rows by count. Rails' read already holds its rows, so each such
-  # replay runs its SQL now, before that block: it keeps up to
+  # SQL when it does, after whatever a write or a cache-off block changes,
+  # and skip rows by count. Rails' read already holds its rows, so each
+  # such replay runs its SQL now, before that write or block (`qc_clear`,
+  # `qc_note_write`, `qc_end`): it keeps up to
   # QC_COMPLETE_ROWS rows, and past them the stmt stays open where it
   # is, to be stepped on as any live read is.
   def qc_complete_partial_replays
@@ -899,8 +903,38 @@ class DbConn
 
   # A write: Rails empties the whole cache. In-flight captures are
   # abandoned too, so a SELECT that began before the write cannot
-  # install pre-write rows after it.
+  # install pre-write rows after it. A replay that has not passed its
+  # partial capture reads the rest of its rows first: Rails' read holds
+  # them already, and a re-run after the write would skip rows by count
+  # (#2475).
   def qc_clear
+    qc_complete_partial_replays if !@qc_cursors.empty?
+    qc_forget_after_write
+  end
+
+  # A ROLLBACK runs even when a partial replay's completion fails: the
+  # transaction must end. The replays that could not read their rows
+  # refuse to re-run instead (they would skip rows by count).
+  def qc_clear_rollback
+    begin
+      qc_complete_partial_replays if !@qc_cursors.empty?
+    rescue StandardError
+      qc_mark_partial_stale
+    end
+    qc_forget_after_write
+  end
+
+  def qc_mark_partial_stale
+    i = 0
+    while i < @qc_cursors.length
+      c = @qc_cursors[i]
+      c.mark_stale if !c.nil? && !c.promoted && c.live_ptr.nil? && !c.qc_entry.eof
+      i += 1
+    end
+    nil
+  end
+
+  def qc_forget_after_write
     @qc_by_sql = {}
     @qc_recording = {}
     # A replay going on from a stmt `qc_end` left open cannot keep its
@@ -928,13 +962,47 @@ class DbConn
   # A write that reaches a stmt without `Db.write` (and so `qc_clear`),
   # such as DML `SqliteAdapter.each_row` prepares: SQLite says whether
   # the stmt writes, whatever its text looks like.
+  #
+  # SQLite counts a ROLLBACK read-only, but it restores rows a partial
+  # replay would re-run against: it completes the replays first too, and
+  # runs even when a completion fails (`qc_clear_rollback`).
   def qc_note_write(ptr)
-    return nil if SQL.sqlite3_stmt_readonly(ptr) != 0
+    if SQL.sqlite3_stmt_readonly(ptr) != 0
+      return nil if SQL.sqlite3_column_count(ptr) > 0
+      return nil if !qc_skip_sql_trivia(SQL.sqlite3_sql(ptr)).upcase.start_with?("ROLLBACK")
+      begin
+        qc_complete_partial_replays
+      rescue StandardError
+        qc_mark_partial_stale
+      end
+      qc_mark_open_stale
+      return nil
+    end
+    qc_complete_partial_replays
     qc_mark_open_stale
   end
 
+  # `sql` past its leading whitespace and block/line comments: the text
+  # `sqlite3_sql` returns is the statement as written.
+  def qc_skip_sql_trivia(sql)
+    t = sql.strip
+    while true
+      if t.start_with?("/*")
+        i = t.index("*/")
+        return "" if i.nil?
+        t = t[i + 2, t.length].strip
+      elsif t.start_with?("--")
+        i = t.index("\n")
+        return "" if i.nil?
+        t = t[i + 1, t.length].strip
+      else
+        return t
+      end
+    end
+  end
+
   def qc_refuse_stale(c)
-    raise "a cached read stepping a live statement crossed a write made while the query cache was off; its remaining rows are no longer defined (see roundhouse #2441)" if c.stale
+    raise "a cached read stepping a live statement crossed a write; its remaining rows are no longer defined (see roundhouse #2441)" if c.stale
     nil
   end
 
@@ -1105,6 +1173,7 @@ class DbConn
     end
     # The first consumer stopped before the end and this one wants more:
     # re-run the real statement and fast-forward past what was replayed.
+    qc_refuse_stale(c)
     ptr = c.preparable ? prepare_cached(e.qc_sql) : prepare_uncached(e.qc_sql)
     c.promote_to(ptr)
     n = 0
@@ -2628,7 +2697,8 @@ module Db
     out = nil
     # Any exec is (per the Db contract) DDL or a write — Rails
     # invalidates the whole query cache on write; so do we.
-    conn.qc_clear
+    rollback = conn.qc_skip_sql_trivia(sql).upcase.start_with?("ROLLBACK")
+    rollback ? conn.qc_clear_rollback : conn.qc_clear
     # Every pool's on this thread, as Rails' `clear_query_caches_for_current_thread`:
     # a connection a block set aside, a reader's on the same file among them,
     # would otherwise replay a read from before this write.
@@ -2637,10 +2707,10 @@ module Db
         home = f.home
         next if !home.nil? && home.closed
         held = f.held
-        held.qc_clear if !held.nil?
+        (rollback ? held.qc_clear_rollback : held.qc_clear) if !held.nil?
         end_snapshot(held) if !held.nil? && @slots[f.from].permit == slot.permit
         parked = f.connection
-        parked.qc_clear if f.parked && !parked.nil?
+        (rollback ? parked.qc_clear_rollback : parked.qc_clear) if f.parked && !parked.nil?
         end_snapshot(parked) if f.parked && !parked.nil? && @slots[f.slot].permit == slot.permit
       end
     end

@@ -86,3 +86,26 @@ fn a_validates_each_block_that_reads_its_own_self_stays_reported() {
         assert!(errors.iter().any(|d| d.contains("validates_each")), "{body}: {errors:?}");
     }
 }
+
+/// What the Ruby family runs is not a `check` error; every other target refuses it, since nothing else lowers it.
+#[test]
+fn check_leaves_an_expanded_block_to_the_targets_that_refuse_it() {
+    let errors = app().check_errors();
+    assert!(errors.iter().all(|e| !e.contains("validate")), "{errors:?}");
+    let (_tree, errors) = app().emit(roundhouse::build_target::BuildTarget::Rust);
+    for construct in ["validate not supported (rust)", "validates_each not supported (rust)"] {
+        assert!(errors.iter().any(|e| e.contains(construct)), "{construct}: {errors:?}");
+    }
+}
+
+/// A block the Ruby family leaves in place (it reads the class's `self`) stays a `check` error.
+#[test]
+fn check_still_reports_a_block_no_target_runs() {
+    let model = MODEL.replace("if value.to_s.start_with?(\"x\")", "if self == record");
+    let errors = emit_and_run::empty_app()
+        .write("app/models/application_record.rb", APPLICATION_RECORD)
+        .write("db/schema.rb", SCHEMA)
+        .write("app/models/widget.rb", &model)
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("validates_each not supported (all targets)")), "{errors:?}");
+}

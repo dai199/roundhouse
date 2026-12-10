@@ -238,6 +238,11 @@ fn calls(
         {
             continue;
         }
+        // `store_accessor :col, :key` over a JSON column — expanded into the model's own reader and writer per key
+        // by `ingest::store_accessor`, which answers for the declarations it expanded.
+        if name == "store_accessor" && crate::ingest::store_accessor::claims(model, schema, expr) {
+            continue;
+        }
         // `serialize :col, coder: JSON` (and legacy positional `JSON`) —
         // claimed by lower::serialize; accessors go through RoundhouseJsonColumn.
         if matches!(name, "serialize" | "store")
@@ -415,7 +420,13 @@ pub(crate) fn diagnostics(app: &App) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let resolver = app.const_resolver.for_sources(&app.sources);
     for model in &app.models {
-        out.extend(diagnostics_for_calls(model, calls(model, &app.schema, Some((&resolver, &app.extensions)))));
+        let mut unclaimed = calls(model, &app.schema, Some((&resolver, &app.extensions)));
+        // The ruby family runs these as methods; every other target refuses them itself (`validate_block::refuse`).
+        unclaimed.retain(|call| {
+            !model.body.iter().any(|item| matches!(item, crate::dialect::ModelBodyItem::Unknown { expr, .. }
+                if expr.span == call.span && crate::ingest::validate_block::expands(app, model, expr)))
+        });
+        out.extend(diagnostics_for_calls(model, unclaimed));
     }
     // The caller keeps the earlier, more specific error at a declaration's span.
     out.extend(hooks::diagnostics(app, None));

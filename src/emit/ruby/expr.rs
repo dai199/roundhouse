@@ -639,9 +639,11 @@ fn emit_node(n: &ExprNode) -> String {
         }
         ExprNode::While { cond, body, until_form } => {
             let kw = if *until_form { "until" } else { "while" };
+            // `emit_arg`, as the `if` arm does: a multiple assignment as the condition (`while (a, b = list.pop)`)
+            // parses only in parentheses.
             format!(
                 "{kw} {}\n{}\nend",
-                emit_expr(cond),
+                emit_arg(cond),
                 indent_lines(&emit_expr(body), 1),
             )
         }

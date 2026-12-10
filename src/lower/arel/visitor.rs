@@ -468,10 +468,17 @@ fn push_preload_stmts(
     if planned {
         close.push_str(" ORDER BY ");
         close.push_str(&crate::naming::sql_ident(directive.foreign_key.as_str()));
+        if let Some(order) = &directive.order {
+            close.push_str(", ");
+            close.push_str(order);
+        }
         if let Some(pk) = target_table.columns.iter().find(|c| c.primary_key) {
             close.push_str(", ");
             close.push_str(&crate::naming::sql_ident(pk.name.as_str()));
         }
+    } else if let Some(order) = &directive.order {
+        close.push_str(" ORDER BY ");
+        close.push_str(order);
     }
     let sql = concat_chain(vec![
         lit_str(format!(

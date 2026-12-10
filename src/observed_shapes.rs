@@ -113,7 +113,7 @@ const PROBE_SECS: u64 = 60;
 
 /// A subprocess's output, or an error once it runs past `secs`: a Ruby that stalls must not hold the check.
 // Not pipes: a child that fills one waits for a reader, and a descendant holding one open keeps it from closing.
-fn output_within(mut command: std::process::Command, secs: u64) -> Result<std::process::Output, String> {
+pub(crate) fn output_within(mut command: std::process::Command, secs: u64) -> Result<std::process::Output, String> {
     let dir = private_dir("roundhouse-probe")?;
     let result = (|| {
         let out_path = dir.join("stdout");
