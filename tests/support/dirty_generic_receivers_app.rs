@@ -19,3 +19,20 @@ want = [true, true, "new", "old", true, ["old", "new"], true, true, ["title"], f
 raise "got #{got.inspect}" unless got == want
 puts "dirty passed"
 "#;
+
+/// A module the model includes that defines one of those names answers in Rails' ancestor order, ahead of the
+/// framework's: its String, not the Dirty Bool.
+pub fn override_app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .write("app/models/pending_label.rb", "module PendingLabel\n  def has_changes_to_save?\n    \"pending\"\n  end\nend\n")
+        .edit(
+            "app/models/article.rb",
+            "  validates :title, presence: true\n",
+            "  validates :title, presence: true\n  include PendingLabel\n\n  def self.override_probe\n    a = Article.new(title: \"t\")\n    a.has_changes_to_save?.length\n  end\n",
+        )
+}
+
+pub const OVERRIDE_SCRIPT: &str = r#"got = Article.override_probe
+raise "got #{got.inspect}" unless got == 7
+puts "override passed"
+"#;

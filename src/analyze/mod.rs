@@ -879,6 +879,15 @@ impl Analyzer {
             // methods above. Covers mutation (save/update/destroy),
             // state reload, validity predicates, attributes, and
             // errors.
+            let inherited = |name: &str| {
+                model
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| source_methods.instance_method(parent, name))
+                    || model_includes_in(model, &source_methods.classes)
+                        .iter()
+                        .any(|include| source_methods.instance_method(include, name))
+            };
             for entry in AR_CATALOG {
                 if entry.receiver != ReceiverContext::Instance {
                     continue;
@@ -890,15 +899,6 @@ impl Analyzer {
                 // puts those ahead of the framework). Seed only when no app
                 // source above the model defines the method; the catalog is
                 // the fallback for the framework's own definition.
-                let inherited = |name: &str| {
-                    model
-                        .parent
-                        .as_ref()
-                        .is_some_and(|parent| source_methods.instance_method(parent, name))
-                        || model_includes_in(model, &source_methods.classes)
-                            .iter()
-                            .any(|include| source_methods.instance_method(include, name))
-                };
                 // Rails' `lock!` calls `reload`, so an override of either hides the seed.
                 if inherited(entry.name) || (entry.name == "lock!" && inherited("reload")) {
                     continue;
@@ -975,6 +975,10 @@ impl Analyzer {
                 ("broadcast_update_to", Ty::Nil),
                 ("broadcast_remove_to", Ty::Nil),
             ] {
+                // Not over an included module's or parent's own definition, as the catalog's seeds above.
+                if inherited(name) {
+                    continue;
+                }
                 cls.instance_methods.entry(Symbol::from(name)).or_insert(ty);
             }
             // Not the catalog's `Str`: a key that is not a literal reads whatever its column holds.
