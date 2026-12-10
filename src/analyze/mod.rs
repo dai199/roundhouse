@@ -944,6 +944,20 @@ impl Analyzer {
                 ("previous_changes", crate::analyze::indifferent::of(Ty::Untyped)),
                 ("changed_attributes", crate::analyze::indifferent::of(Ty::Untyped)),
                 ("changed", Ty::Array { elem: std::sync::Arc::new(Ty::Str) }),
+                // ActiveModel::Dirty's generic forms (runtime/ruby/active_record/base.rb, its ruby-family reopen in
+                // connection.rb): a self call reached them through `Base`, a call on a record did not. Not the private ones
+                // (`attribute_will_change!`, `clear_attribute_change`, `restore_attribute!`): Rails refuses those on a record.
+                ("changes_to_save", crate::analyze::indifferent::of(Ty::Untyped)),
+                ("has_changes_to_save?", Ty::Bool),
+                ("changes_applied", Ty::Nil),
+                ("attribute_changed?", Ty::Bool),
+                ("attribute_was", Ty::Untyped),
+                ("attribute_previously_was", Ty::Untyped),
+                ("saved_change_to_attribute?", Ty::Bool),
+                ("saved_change_to_attribute", Ty::Untyped),
+                ("will_save_change_to_attribute?", Ty::Bool),
+                ("restore_attributes", Ty::Array { elem: std::sync::Arc::new(Ty::Str) }),
+                ("previously_new_record?", Ty::Bool),
                 // Turbo::Broadcastable, which turbo-rails mixes into
                 // `ActiveRecord::Base` — so every model answers these,
                 // and `lower::model_to_library::broadcasts` rewrites

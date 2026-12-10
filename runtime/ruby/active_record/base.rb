@@ -1151,14 +1151,15 @@ module ActiveRecord
     #     (`saved_changes(record).__struct__`) and fails the
     #     warnings-as-errors gate. `has_attribute?` above and
     #     `fill_timestamps` below take the same precaution.
+    # Not the name as given: the changes are keyed by String, and Rails takes a Symbol or a String.
     def saved_change_to_attribute?(name)
       changes = saved_changes
-      changes.key?(name)
+      changes.key?(name.to_s)
     end
 
     def saved_change_to_attribute(name)
       changes = saved_changes
-      changes[name]
+      changes[name.to_s]
     end
 
     # The PREVIOUS value of an attribute the last save changed — the

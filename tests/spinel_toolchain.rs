@@ -1188,6 +1188,10 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
+#[path = "support/dirty_generic_receivers_app.rs"]
+mod dirty_generic_receivers_app;
+#[path = "spinel_toolchain/dirty_generic_receivers.rs"]
+mod dirty_generic_receivers;
 #[path = "spinel_toolchain/count_column.rs"]
 mod count_column;
 #[path = "support/delegate_block_app.rs"]
