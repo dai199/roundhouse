@@ -95,10 +95,13 @@ pub(super) fn inherit_abstract_parent_validations(app: &mut App) {
     order.sort_by_key(|&i| depth(i));
     for child in order {
         let parent = parent_of[child].expect("filtered above");
+        let own_attributes = attribute_names(&app.models[child].body);
+        // Not validations alone: an `attribute` the child does not redeclare is one of its attributes too, as Rails'
+        // `attribute_names` lists it.
         let inherited: Vec<ModelBodyItem> = app.models[parent]
             .body
             .iter()
-            .filter(|item| inherited_validation(item))
+            .filter(|item| inherited_validation(item) || inherited_attribute(item, &own_attributes))
             .cloned()
             .map(without_layout)
             .collect();
@@ -194,6 +197,12 @@ fn inherited_item(item: &ModelBodyItem, own_attributes: &[Symbol]) -> bool {
         }
         _ => false,
     }
+}
+
+fn inherited_attribute(item: &ModelBodyItem, own_attributes: &[Symbol]) -> bool {
+    let ModelBodyItem::Unknown { expr, .. } = item else { return false };
+    let ExprNode::Send { recv: None, method, args, .. } = &*expr.node else { return false };
+    method.as_str() == "attribute" && attribute_name(args).is_some_and(|name| !own_attributes.contains(&name))
 }
 
 fn without_layout(item: ModelBodyItem) -> ModelBodyItem {

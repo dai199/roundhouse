@@ -4018,7 +4018,7 @@ fn synth_attributes(owner: &ClassId, table: &Table, model: &Model, runtime_relat
             });
             (super::lit_str(c.name.as_str().to_string()), value)
         })
-        .chain(attribute_api_reads(model, table, runtime_relation))
+        .chain(attribute_api_reads(model, table, runtime_relation, true))
         .collect();
 
     // Hash<Str, ?> — value type is a union of column types; collapsing to
@@ -4110,7 +4110,7 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table, model: &Model, runtim
             );
             (super::lit_str(c.name.as_str().to_string()), read)
         })
-        .chain(attribute_api_reads(model, table, runtime_relation))
+        .chain(attribute_api_reads(model, table, runtime_relation, false))
         .collect();
     let hash_ty = Ty::Hash { key: std::sync::Arc::new(Ty::Str), value: std::sync::Arc::new(Ty::Untyped) };
     let body = with_ty(Expr::new(Span::synthetic(), ExprNode::Hash { entries, kwargs: false }), hash_ty.clone());
@@ -4133,19 +4133,33 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table, model: &Model, runtim
     }
 }
 
-/// Each `attribute` name beyond the columns, read through its reader: Rails' `attributes` and `serializable_hash` hold
-/// them, the reader applying a declared default on that first read.
-fn attribute_api_reads(model: &Model, table: &Table, runtime_relation: super::RuntimeRelation) -> Vec<(Expr, Expr)> {
+/// Each `attribute` name beyond the columns: Rails' `attributes` and `serializable_hash` hold them. `storage` reads what
+/// the attribute holds (`attributes`, `[]`), the public reader otherwise (`serializable_hash`).
+fn attribute_api_reads(model: &Model, table: &Table, runtime_relation: super::RuntimeRelation, storage: bool) -> Vec<(Expr, Expr)> {
     if runtime_relation != super::RuntimeRelation::Present {
         return Vec::new();
     }
     attribute_api_names(model, table)
         .into_iter()
         .map(|name| {
-            let read = Expr::new(Span::synthetic(), ExprNode::Send { recv: None, method: name.clone(), args: Vec::new(), block: None, parenthesized: false });
+            let read = if storage { attribute_storage_read(model, &name) } else { self_read(&name) };
             (super::lit_str(name.as_str().to_string()), read)
         })
         .collect()
+}
+
+fn self_read(name: &Symbol) -> Expr {
+    Expr::new(Span::synthetic(), ExprNode::Send { recv: None, method: name.clone(), args: Vec::new(), block: None, parenthesized: false })
+}
+
+/// Not the model's own reader: Rails reads the attribute's storage, and an override that reads `self[:name]` would loop.
+/// The generated reader is that storage read (applying a declared default); beside the model's own, the ivar.
+fn attribute_storage_read(model: &Model, name: &Symbol) -> Expr {
+    if super::markers::source_defines_reader(model, name) {
+        Expr::new(Span::synthetic(), ExprNode::Ivar { name: name.clone() })
+    } else {
+        self_read(name)
+    }
 }
 
 fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
@@ -4218,12 +4232,11 @@ fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relat
                 body: Expr::new(Span::synthetic(), ExprNode::Ivar { name: attribute.clone() }),
             });
         }
-        // Not the ivar: the attribute's reader applies its declared default on the first read, as Rails' `[]` answers it.
         for attribute in attribute_api_names(model, table).into_iter().filter(|a| !hydrated.contains(a)) {
             arms.push(crate::expr::Arm {
                 pattern: crate::expr::Pattern::Lit { value: Literal::Str { value: attribute.as_str().to_string() } },
                 guard: None,
-                body: Expr::new(Span::synthetic(), ExprNode::Send { recv: None, method: attribute, args: Vec::new(), block: None, parenthesized: false }),
+                body: attribute_storage_read(model, &attribute),
             });
         }
     }

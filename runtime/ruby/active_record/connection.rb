@@ -1875,10 +1875,14 @@ module ActiveRecord
       only.each do |k|
         next unless columns.include?(k) || declared.include?(k)
         next if !unloaded.nil? && unloaded.include?(k)
+        value = self[k]
+        # Not left a Time: a `datetime` attribute holds one, which JSON writes as `TimeWithZone#as_json` does.
         h[k.to_s] = if time_columns.include?(k)
-          ActiveSupport.json_time(self[k])
+          ActiveSupport.json_time(value)
+        elsif value.is_a?(Time)
+          ActiveSupport::JSON.time_json(value)
         else
-          self[k]
+          value
         end
       end
       h
