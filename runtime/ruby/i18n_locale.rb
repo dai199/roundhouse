@@ -83,8 +83,10 @@ module I18n
   end
 
   def self.locale
-    found = available_named(thread_locale_name)
-    found.nil? ? config_default_locale : found
+    name = thread_locale_name
+    found = available_named(name)
+    return found unless found.nil?
+    @enforce_off == true && !name.empty? ? name.to_sym : config_default_locale
   end
 
   # Not on the thread: Rails' setting is the process's (faker turns it off around a lookup and back).
@@ -107,6 +109,7 @@ module I18n
   def self.checked_locale(value)
     found = value.nil? ? nil : available_named(value.to_s)
     return found unless found.nil?
+    return value.to_s.to_sym if @enforce_off == true && !value.nil?
     # Not `value.to_s` in each arm: a strict target narrows `value` to a Symbol there and loses the conversion
     name = value.to_s
     shown = value.nil? ? "nil" : (value.is_a?(Symbol) ? ":" + name : "\"" + name + "\"")
@@ -249,13 +252,20 @@ module I18n
     name = key.to_s
     name = lazy_scope + name if name.start_with?(".") && !lazy_scope.empty?
     full = normalize_key(scope.empty? ? name : scope + "." + name)
-    kind = opaque_fields(full, options).first.to_s
-    return translate_items(full, options) if kind == "A"
-    return translate_integer(full, options) if kind == "I"
-    return translate_float(full, options) if kind == "F"
-    return translate_boolean(full, options) if kind == "B"
+    leaves = runtime_leaves
+    opaque = runtime_opaque
     nodes = runtime_nodes
-    if runtime_lookup(loc, full, options[:count]).nil? && runtime_chain(loc).any? { |l| nodes.key?(l + "." + full) }
+    # Not each kind over the whole chain: the first locale that has the key answers, whatever it holds there.
+    runtime_chain(loc).each do |l|
+      at = l + "." + full
+      break if leaves.key?(at)
+      kind = opaque.fetch(at, []).first.to_s
+      return translate_items(full, options) if kind == "A"
+      return translate_integer(full, options) if kind == "I"
+      return translate_float(full, options) if kind == "F"
+      return translate_boolean(full, options) if kind == "B"
+      next unless nodes.key?(at)
+      break unless options[:count].nil?
       return translate_tree(full, options)
     end
     translate_runtime(key, options, lazy_scope, in_view, raises)

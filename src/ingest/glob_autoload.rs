@@ -58,6 +58,14 @@ pub(super) struct Locals(HashMap<String, Value>);
 impl Locals {
     /// Record `statement` when it is a local write; `true` when it was.
     pub(super) fn record(&mut self, statement: &Node<'_>, file: &str) -> bool {
+        // Not kept for `x += …` / `||=` / `&&=`: the binding no longer holds what was evaluated, and the statement goes on to the caller.
+        let rewritten = statement.as_local_variable_operator_write_node().map(|w| w.name())
+            .or_else(|| statement.as_local_variable_or_write_node().map(|w| w.name()))
+            .or_else(|| statement.as_local_variable_and_write_node().map(|w| w.name()));
+        if let Some(name) = rewritten {
+            self.0.remove(constant_id_str(&name));
+            return false;
+        }
         let Some(write) = statement.as_local_variable_write_node() else { return false };
         let name = constant_id_str(&write.name()).to_string();
         match eval(&write.value(), file, &self.0) {
@@ -596,6 +604,17 @@ mod tests {
                 "/gems/faker/lib/faker/version.rb".to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn a_rewritten_local_no_longer_names_its_first_value() {
+        let source = "mydir = __dir__\nmydir += '/other'\nDir.glob(File.join(mydir, 'faker', '/**/*.rb')).each { |file| require file }\n";
+        let parsed = ruby_prism::parse(source.as_bytes());
+        let statements: Vec<_> = parsed.node().as_program_node().unwrap().statements().body().iter().collect();
+        let mut locals = Locals::default();
+        assert!(locals.record(&statements[0], ENTRY));
+        assert!(!locals.record(&statements[1], ENTRY));
+        assert_eq!(glob_requires(&statements[2], ENTRY, &locals, &faker_dir), None);
     }
 
     #[test]

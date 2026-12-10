@@ -1827,18 +1827,29 @@ pub(super) fn fold_faker_parse(app: &mut App) {
             && m.unsupported_formals.is_none()
             && m.params.iter().all(|p| p.default.is_some() || p.rest || (p.keyword && p.default.is_some()))
     };
+    let faker: Vec<&crate::dialect::LibraryClass> = app.library_classes.iter().filter(|c| c.name.0.as_str().starts_with("Faker::")).collect();
+    let ancestry = |lc: &crate::dialect::LibraryClass| {
+        let mut chain = vec![lc.name.0.as_str().to_string()];
+        let mut at = lc.parent.clone();
+        while let Some(p) = at.filter(|p| !chain.iter().any(|c| c == p.0.as_str())) {
+            chain.push(p.0.as_str().to_string());
+            at = faker.iter().find(|c| c.name == p).and_then(|c| c.parent.clone());
+        }
+        chain
+    };
+    let declared = |name: &str| faker.iter().find(|c| c.name.0.as_str() == name);
+    // Not the declared methods alone: a subclass answers its ancestors' class methods, with itself as the receiver.
     let mut methods: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = Default::default();
-    for lc in app.library_classes.iter().filter(|c| c.name.0.as_str().starts_with("Faker::")) {
-        for m in lc.methods.iter().filter(|m| callable(m)) {
-            methods.entry(lc.name.0.as_str().to_string()).or_default().insert(m.name.as_str().to_string());
+    let mut parsers: HashSet<String> = HashSet::default();
+    for lc in &faker {
+        let entry = methods.entry(lc.name.0.as_str().to_string()).or_default();
+        for c in ancestry(lc).iter().filter_map(|n| declared(n)) {
+            entry.extend(c.methods.iter().filter(|m| callable(m)).map(|m| m.name.as_str().to_string()));
+            if c.methods.iter().any(|m| calls_parse(&m.body)) {
+                parsers.insert(lc.name.0.as_str().to_string());
+            }
         }
     }
-    let parsers: HashSet<String> = app
-        .library_classes
-        .iter()
-        .filter(|c| c.name.0.as_str().starts_with("Faker::") && c.methods.iter().any(|m| calls_parse(&m.body)))
-        .map(|c| c.name.0.as_str().to_string())
-        .collect();
     let is_name = |s: &str| {
         let mut chars = s.chars();
         chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')

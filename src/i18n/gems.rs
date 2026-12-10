@@ -65,13 +65,11 @@ fn entry_load_path_files<V: Vfs + ?Sized>(vfs: &V, dir: &Path, name: &str, lock:
             .map(|entries| entries.into_iter().filter_map(|e| Some((e.file_name()?.to_str()?.to_string(), vfs.is_dir(&e)))).collect())
             .unwrap_or_default()
     };
-    let features: Vec<String> = match lock.gemfile_requires.get(name).filter(|f| !f.is_empty()) {
-        Some(features) => features.clone(),
-        None => vec![name.to_string()],
-    };
+    // Not the gem's name for `require: false`: Bundler.require does not load that entry, so its locales stay off the path.
+    let features: Vec<String> = lock.gemfile_requires.get(name).cloned().unwrap_or_else(|| vec![name.to_string()]);
     let mut out = Vec::new();
     for feature in features {
-        let entry = dir.join("lib").join(format!("{feature}.rb"));
+        let entry = dir.join("lib").join(if feature.ends_with(".rb") { feature } else { format!("{feature}.rb") });
         let Ok(text) = vfs.read_to_string(&entry) else { continue };
         if !text.contains("load_path") {
             continue;

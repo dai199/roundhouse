@@ -1278,7 +1278,7 @@ fn runtime_call(span: Span, args: &[Expr], catalog: &Catalog, site: Site<'_>) ->
     raises.ty = Some(Ty::Bool);
     let flag = Expr { ty: Some(Ty::Bool), ..Expr::new(span, ExprNode::Lit { value: Literal::Bool { value: in_view } }) };
     // Not always a String: where the key may name an Array, a number or a boolean the catalog holds, I18n answers that.
-    let any = !in_view && may_name_a_value(catalog, &args[0]);
+    let any = !in_view && runtime_key_may_name_a_value(catalog, args);
     let method = if any { "translate_any" } else { "translate_runtime" };
     let mut call = typed(const_send(span, "I18n", method, vec![args[0].clone(), options, lazy, flag, raises]));
     if any {
@@ -1288,7 +1288,7 @@ fn runtime_call(span: Span, args: &[Expr], catalog: &Catalog, site: Site<'_>) ->
 }
 
 pub(crate) fn runtime_key_may_name_a_value(catalog: &Catalog, args: &[Expr]) -> bool {
-    args.first().is_some_and(|key| literal_text(key).is_none() && may_name_a_value(catalog, key))
+    args.first().is_some_and(|key| may_name_a_value(catalog, key))
 }
 
 /// Not false for a key with no literal head (faker's `I18n.translate(*args)`): it can reach any value.

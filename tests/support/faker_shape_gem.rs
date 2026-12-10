@@ -48,9 +48,11 @@ const NAME: &str = "module Faker\n  class Name < Base\n    def self.first_name\n
 
 const TEAM: &str = "module Faker\n  class Team < Base\n    def self.creature\n      fetch('team.creature')\n    end\n\n    def self.name\n      parse('team.name')\n    end\n  end\nend\n";
 
+const NICK: &str = "module Faker\n  class Nick < Name\n    def self.first_name\n      fetch('nick.first_name')\n    end\n\n    def self.tag\n      parse('nick.tag')\n    end\n  end\nend\n";
+
 const UNUSED: &str = "module Faker\n  class Gadget < Base\n    def self.word\n      fetch('gadget.word')\n    end\n\n    def self.name\n      parse('gadget.name')\n    end\n  end\nend\n";
 
-const LOCALE: &str = "en:\n  faker:\n    name:\n      first_name: [Ann]\n      last_name: [Lee]\n      name: [\"#{first_name} #{last_name}\"]\n    team:\n      creature: [owls]\n      name: [\"#{Name.first_name} #{creature}\"]\n    gadget:\n      word: [gizmo]\n      name: [\"#{word} #{plural}\"]\n      plural: [s]\n";
+const LOCALE: &str = "en:\n  faker:\n    name:\n      first_name: [Ann]\n      last_name: [Lee]\n      name: [\"#{first_name} #{last_name}\"]\n    team:\n      creature: [owls]\n      name: [\"#{Name.first_name} #{creature}\"]\n    nick:\n      first_name: [Zed]\n      tag: [\"#{Nick.last_name}!\"]\n    gadget:\n      word: [gizmo]\n      name: [\"#{word} #{plural}\"]\n      plural: [s]\n";
 
 pub fn overlay() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
@@ -60,16 +62,17 @@ pub fn overlay() -> emit_and_run::Overlay {
         .write(&format!("{GEM}/faker.rb"), ENTRY)
         .write(&format!("{GEM}/faker/default/name.rb"), NAME)
         .write(&format!("{GEM}/faker/default/team.rb"), TEAM)
+        .write(&format!("{GEM}/faker/default/nick.rb"), NICK)
         .write(&format!("{GEM}/faker/default/gadget.rb"), UNUSED)
         .write(&format!("{GEM}/locales/en/faker.yml"), LOCALE)
         .edit(
             "app/models/article.rb",
             "class Article < ApplicationRecord\n",
-            "class Article < ApplicationRecord\n  def self.byline\n    Faker::Name.name + \" / \" + Faker::Team.name\n  end\n\n",
+            "class Article < ApplicationRecord\n  def self.byline\n    Faker::Name.name + \" / \" + Faker::Team.name + \" / \" + Faker::Nick.name + \" / \" + Faker::Nick.tag\n  end\n\n",
         )
 }
 
 pub const ASSERTIONS: &str = r#"got = Article.byline
-raise "got #{got.inspect}" unless got == "Ann Lee / Ann owls"
+raise "got #{got.inspect}" unless got == "Ann Lee / Ann owls / Zed Lee / Lee!"
 puts "faker shape OK"
 "#;
