@@ -256,17 +256,18 @@ module I18n
     opaque = runtime_opaque
     nodes = runtime_nodes
     # Not each kind over the whole chain: the first locale that has the key answers, whatever it holds there.
-    runtime_chain(loc).each do |l|
-      at = l + "." + full
-      break if leaves.key?(at)
+    first = runtime_chain(loc).find { |l| leaves.key?(l + "." + full) || opaque.key?(l + "." + full) || nodes.key?(l + "." + full) }
+    unless first.nil?
+      at = first + "." + full
       kind = opaque.fetch(at, []).first.to_s
       return translate_items(full, options) if kind == "A"
       return translate_integer(full, options) if kind == "I"
       return translate_float(full, options) if kind == "F"
       return translate_boolean(full, options) if kind == "B"
-      next unless nodes.key?(at)
-      break unless options[:count].nil?
-      return translate_tree(full, options)
+      # Not `translate_tree` over an Array or number below: it reads Strings only, and would drop them from the Hash.
+      if !leaves.key?(at) && options[:count].nil? && !opaque.keys.any? { |k| k.start_with?(at + ".") }
+        return translate_tree(full, options)
+      end
     end
     translate_runtime(key, options, lazy_scope, in_view, raises)
   end

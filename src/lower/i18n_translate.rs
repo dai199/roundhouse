@@ -1291,12 +1291,17 @@ pub(crate) fn runtime_key_may_name_a_value(catalog: &Catalog, args: &[Expr]) -> 
     args.first().is_some_and(|key| may_name_a_value(catalog, key))
 }
 
+/// Not every call that may name a value: only one the lowering leaves to run time becomes `translate_any`.
+pub(crate) fn lowers_to_translate_any(reason: &str, catalog: &Catalog, args: &[Expr]) -> bool {
+    runs_at_run_time(reason, args, catalog) && runtime_key_may_name_a_value(catalog, args)
+}
+
 /// Not false for a key with no literal head (faker's `I18n.translate(*args)`): it can reach any value.
 fn may_name_a_value(catalog: &Catalog, key: &Expr) -> bool {
-    let head = match literal_text(key) {
-        Some(text) => text,
-        None => dynamic_key(key).map(|(prefix, _, _)| prefix).unwrap_or_default(),
-    };
+    // Not a prefix match for a literal key: `message` is not `message_options`, and a run-time scope may sit in front of it.
+    let names = |k: &str, whole: &str| k == whole || k.starts_with(&format!("{whole}.")) || k.ends_with(&format!(".{whole}")) || k.contains(&format!(".{whole}."));
+    let literal = literal_text(key);
+    let head = literal.clone().unwrap_or_else(|| dynamic_key(key).map(|(prefix, _, _)| prefix).unwrap_or_default());
     let catalog = catalog.or_rails_default();
     let mut locales = catalog.locales();
     for other in &catalog.others {
@@ -1304,7 +1309,8 @@ fn may_name_a_value(catalog: &Catalog, key: &Expr) -> bool {
             locales.push(other.locale.clone());
         }
     }
-    locales.iter().filter_map(|l| catalog.catalog_for(l)).any(|c| c.opaque.iter().any(|k| k.starts_with(&head)))
+    let hit = |k: &String| if literal.is_some() { names(k, &head) } else { k.starts_with(&head) };
+    locales.iter().filter_map(|l| catalog.catalog_for(l)).any(|c| c.opaque.iter().any(hit))
 }
 
 /// A call whose answer differs by locale as `I18n.translate_site(…)`: its

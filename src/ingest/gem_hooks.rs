@@ -1843,8 +1843,14 @@ pub(super) fn fold_faker_parse(app: &mut App) {
     let mut parsers: HashSet<String> = HashSet::default();
     for lc in &faker {
         let entry = methods.entry(lc.name.0.as_str().to_string()).or_default();
+        let mut seen: HashSet<String> = HashSet::default();
         for c in ancestry(lc).iter().filter_map(|n| declared(n)) {
-            entry.extend(c.methods.iter().filter(|m| callable(m)).map(|m| m.name.as_str().to_string()));
+            // Not every ancestor's method: the nearest definition decides, and a private one answers false to `respond_to?`.
+            for m in c.methods.iter().filter(|m| m.receiver == crate::dialect::MethodReceiver::Class) {
+                if seen.insert(m.name.as_str().to_string()) && callable(m) && m.visibility == crate::dialect::MethodVisibility::Public {
+                    entry.insert(m.name.as_str().to_string());
+                }
+            }
             if c.methods.iter().any(|m| calls_parse(&m.body)) {
                 parsers.insert(lc.name.0.as_str().to_string());
             }
