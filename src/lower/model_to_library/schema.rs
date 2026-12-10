@@ -3873,6 +3873,42 @@ fn synth_initialize(
     // with `HYDRATE_ATTRS` (see `hydrate_attrs_const`): that record is
     // an empty shell until its columns land, and the factory fires the
     // hook itself once they have.
+    let mut assoc_writes: Vec<Expr> = Vec::new();
+    // A has_many's writer, as Rails' `new(tags: [...])` assigns through it: a through association's collection writer,
+    // or one the model has, after the association state is set up and before `after_initialize`. Not skipped as an unknown key: the records were dropped silently (lobsters' /cabinet builds
+    // `Story.new(tags: [Tag.last])` and rendered no tag).
+    for assoc in model.associations() {
+        let Association::HasMany { name, target, .. } = assoc else { continue };
+        let writer = Symbol::from(format!("{}=", name.as_str()));
+        if !(through_joins.writer(name) || super::associations::model_defines_instance_method(model, &writer)) {
+            continue;
+        }
+        let lookup = Expr::new(
+            Span::synthetic(),
+            ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("[]"), args: vec![lit_sym(name.clone())], block: None, parenthesized: false },
+        );
+        let records = Expr::new(
+            Span::synthetic(),
+            ExprNode::Cast {
+                value: lookup,
+                target_ty: Ty::Array { elem: std::sync::Arc::new(Ty::Class { id: target.clone(), args: vec![].into() }) },
+            },
+        );
+        let assign = Expr::new(
+            Span::synthetic(),
+            ExprNode::Send { recv: Some(self_ref()), method: writer, args: vec![records], block: None, parenthesized: false },
+        );
+        assoc_writes.push(Expr::new(
+            Span::synthetic(),
+            ExprNode::If {
+                cond: bool_send(var_ref(attrs.clone()), "key?", lit_sym(name.clone())),
+                then_branch: assign,
+                else_branch: nil_lit(),
+            },
+        ));
+    }
+
+    stmts.extend(assoc_writes);
     let defers = model_declares_after_initialize(model);
     if defers {
         let hook = Expr::new(
