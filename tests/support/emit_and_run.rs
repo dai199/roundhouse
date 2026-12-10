@@ -512,6 +512,7 @@ impl Overlay {
                     let full = source.join(path);
                     let text = std::fs::read_to_string(&full)
                         .unwrap_or_else(|e| panic!("overlay edit: cannot read {path}: {e}"));
+                    let (find, replace) = &locked_debug(path, &text, find, replace);
                     let hits = text.matches(find.as_str()).count();
                     assert_eq!(
                         hits, 1,
@@ -1426,5 +1427,18 @@ pub mod bundle {
         let seconds = seconds.into_inner().unwrap();
         write_atomic(&out.join("seconds.json"), serde_json::to_string(&seconds).unwrap().as_bytes());
         std::fs::write(out.join("finished"), "").expect("mark bundle finished");
+    }
+}
+
+/// Not the fixture's own `debug` line: the generated lock takes the newest `debug`, so an edit anchored on
+/// `    debug (1.11.1)` (the version the anchors were written against) reads it as whatever version the lock holds.
+pub fn locked_debug(path: &str, text: &str, find: &str, replace: &str) -> (String, String) {
+    const WRITTEN: &str = "    debug (1.11.1)\n";
+    let held = text.lines().find(|l| l.starts_with("    debug (") && l.ends_with(')')).map(|l| format!("{l}\n"));
+    match held {
+        Some(held) if path.ends_with("Gemfile.lock") && find.contains(WRITTEN) => {
+            (find.replace(WRITTEN, &held), replace.replace(WRITTEN, &held))
+        }
+        _ => (find.to_string(), replace.to_string()),
     }
 }
