@@ -81,7 +81,7 @@ pub fn apply_fused_late_rewrites(app: &mut App) {
 /// symbol, so a later fused rewrite that keyed on those names would see
 /// new children the sequential order never walked. `attribute_aliases`
 /// still runs after this walk for that reason.
-pub fn apply_fused_context_rewrites(app: &mut App) {
+pub fn apply_fused_context_rewrites(app: &mut App, zoned_time: bool) {
     let formats = std::mem::take(&mut app.time_formats);
     let mut gid_models: BTreeSet<Symbol> = BTreeSet::new();
     let mut gid_signed: BTreeSet<Symbol> = BTreeSet::new();
@@ -91,7 +91,7 @@ pub fn apply_fused_context_rewrites(app: &mut App) {
 
     super::for_each_hook_body(app, &mut |body| {
         walk_postorder(body, &mut |e| {
-            super::time_current::rewrite_node(e, &formats);
+            super::time_current::rewrite_node(e, &formats, zoned_time);
             super::global_id_locate::rewrite_node(e, &mut gid_models, &mut gid_signed);
             super::assoc_pluck::rewrite_node(e, &materialized);
             super::try_guard::rewrite_node(e, &try_definers, &try_parents);
@@ -99,7 +99,7 @@ pub fn apply_fused_context_rewrites(app: &mut App) {
     });
     super::for_each_test_body(app, &mut |body| {
         walk_postorder(body, &mut |e| {
-            super::time_current::rewrite_node(e, &formats);
+            super::time_current::rewrite_node(e, &formats, zoned_time);
             super::webmock::rewrite_node(e);
             // Same Array wall as hook bodies: campfire's destroy test
             // plucks `room.memberships` for the enqueued job's args.

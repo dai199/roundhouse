@@ -6522,6 +6522,44 @@ fn store_reader_names(
         for (name, _ty) in crate::lower::model_to_library::attribute_api_decls(&m.body) {
             set.insert(name.as_str().to_string());
         }
+        // Rails' field reads `public_send(field)`: a public hand-written reader callable with no argument, or a delegated one, answers too.
+        // Not each `attr_reader` alike: one under a bare `private` is a private reader, which `public_send` does not reach.
+        let mut public_section = true;
+        for item in &m.body {
+            // A later `def` replaces an earlier accessor of the name: one that is private, or takes an argument, reads nothing.
+            if let crate::dialect::ModelBodyItem::Method { method, .. } = item
+                && method.receiver == crate::dialect::MethodReceiver::Instance
+            {
+                set.remove(method.name.as_str());
+            }
+            match item {
+                crate::dialect::ModelBodyItem::Method { method, .. }
+                    if method.receiver == crate::dialect::MethodReceiver::Instance
+                        && method.unsupported_formals.is_none()
+                        && method.params.iter().all(|p| (p.default.is_some() || p.rest) && !p.forwarding)
+                        && method.visibility == crate::dialect::MethodVisibility::Public =>
+                {
+                    set.insert(method.name.as_str().to_string());
+                }
+                crate::dialect::ModelBodyItem::Unknown { expr, .. } => {
+                    if let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node {
+                        match method.as_str() {
+                            "private" | "protected" if args.is_empty() => public_section = false,
+                            "public" if args.is_empty() => public_section = true,
+                            "attr_reader" | "attr_accessor" if public_section => {
+                                set.extend(args.iter().filter_map(|a| match &*a.node {
+                                    ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
+                                    _ => None,
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                    set.extend(delegated_reader_names(expr));
+                }
+                _ => {}
+            }
+        }
         // A real column of the same name wins — the indexer knows it,
         // and the indexer is what applies the column's cast.
         if let Some(table) = app.schema.tables.get(&m.table.0) {
@@ -6533,6 +6571,25 @@ fn store_reader_names(
     }
     inherit_model_readers(app, &mut out);
     out
+}
+
+/// `delegate :a, :b, to: :x` → `a`, `b`. A `prefix:` renames them, so it names none here.
+fn delegated_reader_names(expr: &Expr) -> Vec<String> {
+    let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node else { return Vec::new() };
+    if method.as_str() != "delegate" {
+        return Vec::new();
+    }
+    let Some(ExprNode::Hash { entries, .. }) = args.last().map(|a| &*a.node) else { return Vec::new() };
+    let has = |key: &str| entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == key));
+    if !has("to") || has("prefix") || has("private") {
+        return Vec::new();
+    }
+    args.iter()
+        .filter_map(|a| match &*a.node {
+            ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn inherit_model_readers(app: &App, readers: &mut crate::det::HashMap<String, crate::det::HashSet<String>>) {

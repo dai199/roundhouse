@@ -108,6 +108,10 @@ mod command_argument_parens_app;
 mod command_argument_parens;
 #[path = "support/helper_returned_tags_app.rs"]
 mod helper_returned_tags_app;
+#[path = "support/format_variant_to_param_app.rs"]
+mod format_variant_to_param_app;
+#[path = "spinel_toolchain/format_variant_to_param.rs"]
+mod format_variant_to_param;
 #[path = "spinel_toolchain/helper_returned_tags.rs"]
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
@@ -168,6 +172,10 @@ fn ordinary_class_body_calls_run_natively() {
 }
 #[path = "support/select_pairs_required_app.rs"]
 mod select_pairs_required_app;
+#[path = "support/time_current_zone_app.rs"]
+mod time_current_zone_app;
+#[path = "spinel_toolchain/time_current_zone.rs"]
+mod time_current_zone;
 #[path = "spinel_toolchain/select_pairs_required.rs"]
 mod select_pairs_required;
 #[path = "support/dry_initializer.rs"]
@@ -206,6 +214,10 @@ mod cable_allowed_origins;
 mod public_file_server_headers_contract;
 #[path = "spinel_toolchain/public_file_server_headers.rs"]
 mod public_file_server_headers;
+#[path = "support/previewer_open_tempfile_app.rs"]
+mod previewer_open_tempfile_app;
+#[path = "spinel_toolchain/previewer_open_tempfile.rs"]
+mod previewer_open_tempfile;
 #[path = "support/puma_boot.rs"]
 mod puma_boot_contract;
 #[path = "support/cable_actions.rs"]
@@ -324,6 +336,10 @@ mod backticks;
 mod string_setbyte_contract;
 #[path = "spinel_toolchain/string_setbyte.rs"]
 mod string_setbyte;
+#[path = "support/string_remove.rs"]
+mod string_remove;
+#[path = "spinel_toolchain/string_remove.rs"]
+mod string_remove_native;
 #[path = "support/class_side_default.rs"]
 mod class_side_default_contract;
 #[path = "spinel_toolchain/class_side_default.rs"]
@@ -342,12 +358,20 @@ mod action_text_sanitize;
 mod sqlite3_batch_transaction_contract;
 #[path = "spinel_toolchain/sqlite3_batch_transaction.rs"]
 mod sqlite3_batch_transaction;
+#[path = "support/update_all_sql_literal.rs"]
+mod update_all_sql_literal_contract;
+#[path = "spinel_toolchain/update_all_sql_literal.rs"]
+mod update_all_sql_literal;
 #[path = "support/campfire_caches.rs"]
 mod campfire_caches_contract;
 #[path = "spinel_toolchain/campfire_caches.rs"]
 mod campfire_caches;
 #[path = "spinel_toolchain/ordinalize.rs"]
 mod ordinalize;
+#[path = "support/preload_scope_order_app.rs"]
+mod preload_scope_order_app;
+#[path = "spinel_toolchain/preload_scope_order.rs"]
+mod preload_scope_order;
 #[path = "spinel_toolchain/params_helper_no_permit.rs"]
 mod params_helper_no_permit;
 #[path = "spinel_toolchain/rails_parity.rs"]
@@ -1086,10 +1110,18 @@ mod dirty_will_change;
 mod keyword_splat_beside_keywords_contract;
 #[path = "spinel_toolchain/keyword_splat_beside_keywords.rs"]
 mod keyword_splat_beside_keywords;
+#[path = "support/dirty_changes_applied.rs"]
+mod dirty_changes_applied_contract;
+#[path = "spinel_toolchain/dirty_changes_applied.rs"]
+mod dirty_changes_applied;
 #[path = "support/forwarding_spinel_native.rs"]
 mod forwarding_spinel_native;
 #[path = "spinel_toolchain/forwarding_spinel_native.rs"]
 mod forwarding_spinel_native_tests;
+#[path = "support/dirty_reload.rs"]
+mod dirty_reload_contract;
+#[path = "spinel_toolchain/dirty_reload.rs"]
+mod dirty_reload;
 #[path = "spinel_toolchain/view_url_request_host.rs"]
 mod view_url_request_host;
 #[path = "support/form_field_empty_value_app.rs"]
@@ -1106,6 +1138,10 @@ mod qualified_loop_constant;
 mod typeid_port;
 #[path = "spinel_toolchain/form_field_empty_value.rs"]
 mod form_field_empty_value;
+#[path = "support/form_field_reader_app.rs"]
+mod form_field_reader_app;
+#[path = "spinel_toolchain/form_field_reader.rs"]
+mod form_field_reader;
 #[path = "support/template_iteration_app.rs"]
 mod template_iteration_app;
 #[path = "spinel_toolchain/template_iteration.rs"]
@@ -1126,3 +1162,51 @@ mod required_ignored_lib_file;
 mod relation_block_select_contract;
 #[path = "spinel_toolchain/relation_block_select.rs"]
 mod relation_block_select;
+#[path = "support/const_class_eval_defs.rs"]
+mod const_class_eval_defs_contract;
+#[path = "spinel_toolchain/const_class_eval_defs.rs"]
+mod const_class_eval_defs;
+#[path = "support/route_param_suffix_app.rs"]
+mod route_param_suffix_app;
+#[path = "spinel_toolchain/route_param_suffix.rs"]
+mod route_param_suffix;
+#[path = "support/button_to_get_app.rs"]
+mod button_to_get_app;
+#[path = "spinel_toolchain/button_to_get.rs"]
+mod button_to_get;
+#[path = "support/ivar_yield_helper_app.rs"]
+mod ivar_yield_helper_app;
+#[path = "spinel_toolchain/ivar_yield_helper.rs"]
+mod ivar_yield_helper;
+#[path = "support/bare_render_app.rs"]
+mod bare_render_app;
+#[path = "spinel_toolchain/bare_render.rs"]
+mod bare_render;
+#[path = "support/count_column_app.rs"]
+mod count_column_app;
+#[path = "spinel_toolchain/count_column.rs"]
+mod count_column;
+#[path = "support/delegate_block_app.rs"]
+mod delegate_block_app;
+#[path = "spinel_toolchain/delegate_block.rs"]
+mod delegate_block;
+#[path = "support/as_json_only_list_app.rs"]
+mod as_json_only_list_app;
+#[path = "spinel_toolchain/as_json_only_list.rs"]
+mod as_json_only_list;
+#[path = "support/rescue_from_env_guard_app.rs"]
+mod rescue_from_env_guard_app;
+#[path = "spinel_toolchain/rescue_from_env_guard.rs"]
+mod rescue_from_env_guard;
+#[path = "support/url_options_hash_local_app.rs"]
+mod url_options_hash_local_app;
+#[path = "spinel_toolchain/url_options_hash_local.rs"]
+mod url_options_hash_local;
+#[path = "support/as_json_keyword_call_app.rs"]
+mod as_json_keyword_call_app;
+#[path = "spinel_toolchain/as_json_keyword_call.rs"]
+mod as_json_keyword_call;
+#[path = "support/filter_ivar_type_app.rs"]
+mod filter_ivar_type_app;
+#[path = "spinel_toolchain/filter_ivar_type.rs"]
+mod filter_ivar_type;

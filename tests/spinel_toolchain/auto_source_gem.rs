@@ -65,3 +65,22 @@ fn a_gem_file_requiring_a_pinned_standard_library_extension_runs_natively() {
     run.assert_passes();
     assert!(run.stdout.contains("pinned stdlib extension OK"), "{}", run.stdout);
 }
+
+/// The native half of `emit_and_run::auto_source_gem::a_gem_namespace_with_no_body_under_a_runtime_namespace_is_declared`:
+/// the declared namespace is the gem's own, not a same-named constant elsewhere (matz/spinel#13990).
+#[test]
+#[ignore = "requires the Spinel toolchain, run in its CI lane"]
+fn a_gem_namespace_with_no_body_under_a_runtime_namespace_runs_natively() {
+    let run = auto_source_gem::runtime_namespace_overlay().run_spinel(auto_source_gem::RUNTIME_NAMESPACE_ASSERTIONS);
+    run.assert_passes();
+    assert!(run.stdout.contains("runtime namespace OK"), "{}", run.stdout);
+}
+
+/// The native half of `emit_and_run::auto_source_gem::a_gem_namespace_with_no_body_under_a_runtime_class_namespace_loads`.
+#[test]
+#[ignore = "requires the Spinel toolchain, run in its CI lane"]
+fn a_gem_namespace_with_no_body_under_a_runtime_class_namespace_runs_natively() {
+    let run = auto_source_gem::runtime_class_namespace_overlay().run_spinel(auto_source_gem::RUNTIME_NAMESPACE_ASSERTIONS);
+    run.assert_passes();
+    assert!(run.stdout.contains("runtime namespace OK"), "{}", run.stdout);
+}

@@ -162,6 +162,53 @@ fn guard_untyped_conversion(expr: &Expr) -> Option<Expr> {
     {
         return None;
     }
+    let mut converted = active_support_call(expr.span, method.as_str(), r.clone());
+    converted.ty = Some(Ty::Hash { key: std::sync::Arc::new(key), value: std::sync::Arc::new(Ty::Untyped) });
+    Some(plain_hash_guard(expr, r, converted))
+}
+
+/// ActiveSupport's deep transforms (`deep_transform_values`,
+/// `deep_transform_keys` and their bang forms) with a block. No block,
+/// no rewrite: Rails yields only when it reaches a leaf or a key, which
+/// the helpers, written for a block, do not model.
+fn is_deep_transform(method: &str, args: &[Expr], block: Option<&Expr>) -> bool {
+    args.is_empty()
+        && block.is_some()
+        && matches!(method, "deep_transform_values" | "deep_transform_values!" | "deep_transform_keys" | "deep_transform_keys!")
+}
+
+/// `ActiveSupport.<method>(receiver) { block }`, for a deep transform. It
+/// keeps the call's own type: the helpers' signatures answer `untyped`,
+/// as the walk can answer any value inside the Hash.
+fn deep_transform_call(span: crate::span::Span, receiver: &Expr, method: &str, block: &Expr, ty: Option<Ty>) -> Expr {
+    let mut call = active_support_call(span, method, receiver.clone());
+    if let ExprNode::Send { block: slot, .. } = &mut *call.node {
+        *slot = Some(block.clone());
+    }
+    call.ty = ty;
+    call
+}
+
+/// `r.deep_transform_values! { … }` (or another deep transform) on a
+/// variable no static type answers for, guarded as
+/// [`guard_untyped_conversion`] guards a shallow conversion and for the
+/// same reasons. The block is written in both branches; one runs.
+fn guard_untyped_deep_transform(expr: &Expr) -> Option<Expr> {
+    let ExprNode::Send { recv: Some(r), method, args, block: Some(block), .. } = &*expr.node else {
+        return None;
+    };
+    if !is_deep_transform(method.as_str(), args, Some(block)) {
+        return None;
+    }
+    if !is_open(r.ty.as_ref()) || !matches!(&*r.node, ExprNode::Var { .. } | ExprNode::Ivar { .. }) {
+        return None;
+    }
+    let converted = deep_transform_call(expr.span, r, method.as_str(), block, expr.ty.clone());
+    Some(plain_hash_guard(expr, r, converted))
+}
+
+/// `::Hash === r && r.instance_of?(::Hash) ? converted : <expr as written>`.
+fn plain_hash_guard(expr: &Expr, r: &Expr, converted: Expr) -> Expr {
     let span = expr.span;
     let hash = || {
         Expr::new(
@@ -201,8 +248,6 @@ fn guard_untyped_conversion(expr: &Expr) -> Option<Expr> {
         },
     );
     is_plain_hash.ty = Some(Ty::Bool);
-    let mut converted = active_support_call(span, method.as_str(), r.clone());
-    converted.ty = Some(Ty::Hash { key: std::sync::Arc::new(key), value: std::sync::Arc::new(Ty::Untyped) });
     let mut original = expr.clone();
     original.leading_blank_line = false;
     // The splat belongs to the argument position the guard takes over
@@ -214,7 +259,7 @@ fn guard_untyped_conversion(expr: &Expr) -> Option<Expr> {
     );
     guarded.ty = expr.ty.clone();
     guarded.leading_blank_line = expr.leading_blank_line;
-    Some(guarded)
+    guarded
 }
 
 pub(crate) fn rewrite_node(expr: &mut Expr, untyped_guard: bool) {
@@ -225,7 +270,9 @@ pub(crate) fn rewrite_node(expr: &mut Expr, untyped_guard: bool) {
     // callee reached through `public_send` or an untyped receiver
     // otherwise gets one positional Hash.
     let splat = expr.decisions & crate::expr::ERASED_KEYWORD_SPLAT;
-    if untyped_guard && let Some(mut guarded) = guard_untyped_conversion(expr) {
+    if untyped_guard
+        && let Some(mut guarded) = guard_untyped_conversion(expr).or_else(|| guard_untyped_deep_transform(expr))
+    {
         guarded.decisions |= splat;
         *expr = guarded;
         return;
@@ -352,6 +399,24 @@ pub(crate) fn rewrite_node(expr: &mut Expr, untyped_guard: bool) {
                 },
             );
             call.ty = Some(ty);
+            Some(call)
+        }
+        // ActiveSupport's deep transforms on a typed Hash, block kept:
+        // `ActiveSupport.deep_transform_values!(h) { |v| … }`.
+        ExprNode::Send { recv: Some(r), method, args, block: Some(block), .. }
+            if matches!(r.ty.as_ref(), Some(Ty::Hash { .. })) && is_deep_transform(method.as_str(), args, Some(block)) =>
+        {
+            Some(deep_transform_call(expr.span, r, method.as_str(), block, expr.ty.clone()))
+        }
+        // The deep form over a typed Hash whose values may nest (the
+        // scalar one is the shallow `symbolize_keys`, below).
+        ExprNode::Send { recv: Some(r), method, args, block: None, .. }
+            if method.as_str() == "deep_symbolize_keys"
+                && args.is_empty()
+                && matches!(r.ty.as_ref(), Some(Ty::Hash { value, .. }) if !is_scalar(value)) =>
+        {
+            let mut call = active_support_call(expr.span, "deep_symbolize_keys", r.clone());
+            call.ty = Some(Ty::Hash { key: std::sync::Arc::new(Ty::Untyped), value: std::sync::Arc::new(Ty::Untyped) });
             Some(call)
         }
         ExprNode::Send { recv: Some(r), method, args, block: None, .. }

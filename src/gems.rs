@@ -928,6 +928,11 @@ const FATES: &[(&str, GemFate)] = &[
     ("yard", GemFate::Infrastructure),
 ];
 
+/// C-extension gems Spinel ships as Ruby packages, which the Spinel target may load in place of the carried gem
+/// when requested with `--spinel-package` (`ingest::spinel_packages`), each with the object under `packages/` Spinel
+/// loads the package only beside: fiddle's native layer is the ffi package's, built where Spinel found libffi.
+pub const SPINEL_PACKAGES: &[(&str, &str)] = &[("fiddle", "ffi/sp_ffi.o")];
+
 /// Family rules for gems the table doesn't list one by one. A prefix
 /// match classifies every member (`rubocop-rails`, `rubocop-rspec`,
 /// `opentelemetry-instrumentation-*`).
