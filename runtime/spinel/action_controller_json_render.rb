@@ -31,6 +31,12 @@ module ActionController
       JsonBuilder.escape_json_response(emit_json(jsonify(value)), escape)
     end
 
+    # Not the application's setting alone: the controller rendering the response may set its own `escape_json_responses`.
+    def self.response_escape
+      controller = ActionController::Current.controller
+      controller.nil? ? Rails.application.action_controller_escape_json_responses : controller.json_render_escape
+    end
+
     def self.encode_for_callback(value)
       encode_escaped(value)
     end

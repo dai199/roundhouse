@@ -238,6 +238,11 @@ fn calls(
         {
             continue;
         }
+        // `store_accessor :col, :key` over a JSON column — expanded into the model's own reader and writer per key
+        // by `ingest::store_accessor`, which answers for the declarations it expanded.
+        if name == "store_accessor" && crate::ingest::store_accessor::claims(model, schema, expr) {
+            continue;
+        }
         // `alias_attribute :new, :column` — the alias's reader, writer and predicate written into the model by
         // `ingest::alias_attribute`, which answers for the declarations it expanded.
         if name == "alias_attribute" && crate::ingest::alias_attribute::claims(model, schema, expr) {

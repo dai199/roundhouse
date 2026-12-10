@@ -261,6 +261,33 @@ pub const PLATFORM_GUARDED_CONST: u64 = 1 << 63;
 /// not a Rails helper, whatever it splits into.
 pub const FORMAT_VARIANT_CALL: u64 = 1 << 37;
 
+/// `Ractor` or `::Ractor`.
+fn is_ractor(e: &Expr) -> bool {
+    matches!(&*e.node, ExprNode::Const { path }
+        if (path.len() == 1 || (path.len() == 2 && path[0].as_str().is_empty())) && path.last().is_some_and(|n| n.as_str() == "Ractor"))
+}
+
+/// The `value` of `Ractor.make_shareable(value)`: one positional argument
+/// and no block. With `copy: true` the call answers a deep copy, so it is
+/// not this one. CRuby keeps the call; every other target reads
+/// it as `value.freeze` (`lower::ractor_shareable`).
+pub fn ractor_make_shareable_value(e: &Expr) -> Option<&Expr> {
+    let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &*e.node else { return None };
+    let [value] = args.as_slice() else { return None };
+    let plain = !matches!(&*value.node, ExprNode::Splat { .. } | ExprNode::KeywordSplat { .. } | ExprNode::Hash { kwargs: true, .. });
+    (method.as_str() == "make_shareable" && is_ractor(r) && plain).then_some(value)
+}
+
+/// The literal block of `Ractor.shareable_proc { … }` called with no
+/// arguments. In `define_method`'s block slot it defines the method that
+/// block defines; CRuby keeps the wrapper there, every other
+/// target drops it (`lower::ractor_shareable`).
+pub fn ractor_shareable_proc_block(e: &Expr) -> Option<&Expr> {
+    let ExprNode::Send { recv: Some(r), method, args, block: Some(block), .. } = &*e.node else { return None };
+    (method.as_str() == "shareable_proc" && is_ractor(r) && args.is_empty() && matches!(&*block.node, ExprNode::Lambda { .. }))
+        .then_some(block)
+}
+
 /// Whether `expr` is a [`SELF_BINDING`] cast.
 pub fn is_self_binding(expr: &Expr) -> bool {
     expr.decisions & SELF_BINDING != 0
@@ -311,6 +338,11 @@ pub enum IrHint {
     StringBuilderResult,
     /// On a string `Lit` ingested from `+"literal"` (an unfrozen copy).
     MutableStringLiteral,
+    /// On a `Lambda` ingested from a lambda passed as a block (`&->(row) { … }`,
+    /// `&lambda { |row| … }`). A lambda keeps its arity: unlike a block, it does
+    /// not splat one yielded Array across its parameters, so the analyzer
+    /// binds them positionally. Emitters ignore it.
+    StrictLambdaBlock,
 }
 
 /// The core typed λ-calculus. Ruby's ~80 AST node kinds collapse into ~15 here;

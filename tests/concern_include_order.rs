@@ -1451,6 +1451,22 @@ fn an_included_hooks_alias_method_copies_the_concerns_def() {
     single_case(&[("hook_alias_host", source)], "  include HookAliasHost\n", "label", "real");
 }
 
+/// The same hook in a module that writes `self.extend ActiveSupport::Concern`,
+/// the same `extend` on the module: Ruby's `label` is `"self real"` (#2424).
+#[test]
+fn a_self_extend_concerns_included_alias_method_copies_its_def() {
+    let source = "module SelfExtendHookHost\n  self.extend ActiveSupport::Concern\n\n  def value\n    \"self real\"\n  end\n\n  included do\n    alias_method :label, :value\n  end\nend\n";
+    single_case(&[("self_extend_hook_host", source)], "  include SelfExtendHookHost\n", "label", "self real");
+}
+
+/// `self.extend ::ActiveSupport::Concern`, from the root: Ruby's `label` is
+/// `"self root real"` (#2424).
+#[test]
+fn a_self_extend_root_concerns_included_alias_method_copies_its_def() {
+    let source = "module SelfExtendRootHookHost\n  self.extend ::ActiveSupport::Concern\n\n  def value\n    \"self root real\"\n  end\n\n  included do\n    alias_method :label, :value\n  end\nend\n";
+    single_case(&[("self_extend_root_hook_host", source)], "  include SelfExtendRootHookHost\n", "label", "self root real");
+}
+
 /// The same `included do` written by a `class_eval` loop's string: Ruby's
 /// `label` is `"loop real"`. The string's hook calls are not read as the
 /// hook's here, so the includer has no `label`, as before (#2349).

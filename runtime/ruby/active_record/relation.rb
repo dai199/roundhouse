@@ -2797,8 +2797,30 @@ module ActiveRecord
         return n
       end
       return 0 if @null
-      rows = ActiveRecord.adapter.select_rows(bound_count_sql)
+      count_rows(bound_count_sql)
+    end
+
+    # The `n` a `SELECT COUNT(…) AS n` answers.
+    def count_rows(sql)
+      rows = ActiveRecord.adapter.select_rows(sql)
       rows.length == 0 ? 0 : rows[0]["n"].to_i
+    end
+
+    # `count(:col)` / `count("distinct user_id")`: Rails' COUNT over that column, which skips NULLs. Not `count`'s optional
+    # argument: a call is resolved by its arity on Spinel. A word is a column of this table; anything else is SQL, as
+    # Rails' `aggregate_column` reads a name no attribute has.
+    def count_of(column)
+      raise NotImplementedError, "count(#{column.inspect}) on a grouped relation" unless @groups.empty?
+      name = column.to_s
+      # Rails' `:all` is `*`, the rows themselves.
+      return count if name == "all"
+      return 0 if @null
+      raw = name.match?(/[^A-Za-z0-9_]/)
+      term = raw ? name : aggregate_column(name)
+      # Not twice: an expression that says DISTINCT itself takes the relation's off, as Rails does.
+      # Quoted text left out: `'distinct'` as a value is not the keyword.
+      dist = @distinct && !name.gsub(/'[^']*'/, "").match?(/\bdistinct\b/i) ? "DISTINCT " : ""
+      count_rows(append_group_having(append_join_where("#{cte_prefix}SELECT COUNT(#{dist}#{term}) AS n FROM #{from_source}")))
     end
 
     # `sum(:col)` / `sum("<sql expr>")` — SQL SUM over the relation.
@@ -3229,15 +3251,28 @@ module ActiveRecord
     end
 
     # `update_all(...)` — bulk UPDATE scoped by the accumulated WHEREs.
-    # Hash form (`update_all(user_id: 3)`) escapes values; String form
-    # (`update_all("hits = hits + 1")`) is trusted verbatim, same as
-    # Rails. Returns the affected-row count.
+    # Hash form (`update_all(user_id: 3)`) escapes values, except an Arel
+    # node, which is SQL as Rails' `_substitute_values` keeps it (an
+    # `Arel.sql` fragment in parentheses, as its Grouping writes it, and a
+    # column with its table and name each quoted, as the target is);
+    # String form (`update_all("hits = hits + 1")`) is trusted verbatim,
+    # same as Rails. Returns the affected-row count.
     def update_all(updates)
       return 0 if @null
       set_sql = if updates.is_a?(Hash)
         parts = []
         updates.each do |key, val|
-          parts.push("#{key} = #{@model._written_sql(key, val)}")
+          written = if val.is_a?(Arel::Nodes::SqlLiteral)
+            "(#{val})"
+          elsif val.is_a?(Arel::Attribute)
+            column = val.to_s.split(".", 2)
+            "#{ActiveRecord.adapter.quote_column_name(column[0])}.#{ActiveRecord.adapter.quote_column_name(column[1])}"
+          elsif val.is_a?(Arel::Nodes::Node)
+            val.to_s
+          else
+            @model._written_sql(key, val)
+          end
+          parts.push("#{key} = #{written}")
         end
         parts.join(", ")
       else
@@ -3985,7 +4020,7 @@ module ActiveRecord
         )
         return "SELECT COUNT(*) AS n FROM (#{inner}) AS __rh_count"
       end
-      append_join_where("#{cte_prefix}SELECT COUNT(*) AS n FROM #{from_source}")
+      append_group_having(append_join_where("#{cte_prefix}SELECT COUNT(*) AS n FROM #{from_source}"))
     end
 
     # Projection COUNT(DISTINCT …) / `SELECT DISTINCT` use for a
