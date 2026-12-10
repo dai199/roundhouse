@@ -1499,10 +1499,12 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1164 on copying an Array original in `changed_attributes`
     // (1161): the untyped original is tested for an Array and copied
     // (+3 in active_record/connection.rb, all in `changed_attributes`).
-    // The ceiling is the measure.    // MEASURED 1161 on `I18n.translate_any` (1159): a key built at run time
+    // The ceiling is the measure.
+    // MEASURED 1161 on `I18n.translate_any` (1159): a key built at run time
     // reads untyped as `translate_runtime`'s does, and the method answers
     // whatever value the catalog holds there (+2 in i18n_locale.rb).
-    // The ceiling is the measure.    // MEASURED 1166 on merging main e7be1d3481 (main's 1164, this branch's +2 above). The ceiling is the measure.
+    // The ceiling is the measure.
+    // MEASURED 1166 on merging main e7be1d3481 (main's 1164, this branch's +2 above). The ceiling is the measure.
     const CEILING: usize = 1166;
     assert!(
         total_gradual <= CEILING,
