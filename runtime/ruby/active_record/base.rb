@@ -853,8 +853,8 @@ module ActiveRecord
       @destroyed = false
     end
 
-    # What `dup` leaves off the copy, by model (generated): its primary key before `after_initialize` runs, its
-    # timestamps and associations after.
+    # What `dup` leaves off the copy, by model (generated): its primary key and associations before `after_initialize`
+    # runs, its timestamps after.
     def _clear_key_for_dup
       nil
     end

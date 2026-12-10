@@ -4100,9 +4100,10 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
 }
 
 /// `def _clear_key_for_dup` and `def _clear_for_dup`: what Rails' `dup` leaves off the copy, in its order
-/// (`Core#initialize_dup` resets the key before `after_initialize` runs; `Timestamp#initialize_dup` clears the
-/// timestamps after it). `initialize_dup` (connection.rb) calls them around the callback. The second also drops every
-/// association the record had loaded, held or marked stale, and its parent model's first (`super`), for an inherited one.
+/// (`Associations#initialize_dup` empties the association cache and `Core#initialize_dup` resets the key before
+/// `after_initialize` runs; `Timestamp#initialize_dup` clears the timestamps after it). `initialize_dup`
+/// (connection.rb) calls them around the callback. The first drops every association the record had loaded, held or
+/// marked stale, its parent model's first (`super`), for an inherited one.
 fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model) -> [MethodDef; 2] {
     let assign = |name: Symbol, value: Expr| {
         Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name }, value })
@@ -4111,17 +4112,17 @@ fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model) -> [Method
     let clear = |cols: &dyn Fn(&Column) -> bool| -> Vec<Expr> {
         table.columns.iter().filter(|c| cols(c)).map(|c| assign(col_storage_name(c), nil_lit())).collect()
     };
-    let mut key = clear(&|c: &Column| c.primary_key || c.name.as_str() == "id");
-    let mut rest = vec![Expr::new(Span::synthetic(), ExprNode::Super { args: None })];
-    rest.extend(clear(&|c: &Column| matches!(c.name.as_str(), "created_at" | "created_on" | "updated_at" | "updated_on")));
+    let mut key = vec![Expr::new(Span::synthetic(), ExprNode::Super { args: None })];
+    key.extend(clear(&|c: &Column| c.primary_key || c.name.as_str() == "id"));
+    let rest = clear(&|c: &Column| matches!(c.name.as_str(), "created_at" | "created_on" | "updated_at" | "updated_on"));
     for assoc in model.associations() {
         let n = assoc.name().as_str();
-        rest.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
-        rest.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));
+        key.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
+        key.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));
         if let crate::dialect::Association::HasMany { through, .. } = assoc {
-            rest.push(assign(Symbol::from(format!("__held_{n}")), nil_lit()));
+            key.push(assign(Symbol::from(format!("__held_{n}")), nil_lit()));
             if through.is_some() {
-                rest.push(assign(Symbol::from(format!("{n}_stale")), bool_lit(false)));
+                key.push(assign(Symbol::from(format!("{n}_stale")), bool_lit(false)));
             }
         }
     }

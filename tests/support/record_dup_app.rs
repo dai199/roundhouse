@@ -22,3 +22,18 @@ want = [[nil, true, false, "Title", nil, nil, 0, ["body", "title"]], [false, 2, 
 raise "got #{got.inspect}" unless got == want
 puts "dup passed"
 "#;
+
+/// An `after_initialize` that pushes onto a has_many runs on the copy with its associations already cleared, as Rails'
+/// `Associations#initialize_dup` empties them before the callback: the source keeps its one child, the copy gets its own.
+pub fn callback_app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog().edit(
+        "app/models/article.rb",
+        "  validates :title, presence: true\n",
+        "  validates :title, presence: true\n  after_initialize :seed_comment\n\n  def seed_comment\n    comments << Comment.new(commenter: \"seed\", body: \"seeded\") if new_record?\n  end\n\n  def self.callback_probe\n    f = Article.new(title: \"Fresh\", body: \"Body long enough for validation.\")\n    d = f.dup\n    [f.comments.size, d.comments.size]\n  end\n",
+    )
+}
+
+pub const CALLBACK_SCRIPT: &str = r#"got = Article.callback_probe
+raise "got #{got.inspect}" unless got == [1, 1]
+puts "dup callback passed"
+"#;
