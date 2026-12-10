@@ -802,6 +802,36 @@ pub(super) fn push_schema_methods(
                 mutates_self: false,
                 block_param: None,
             });
+            // Not `[]`: serialization reads the public reader (Rails' `read_attribute_for_serialization`), an override too.
+            let name = Symbol::from("name");
+            let arms: Vec<crate::expr::Arm> = attribute_api_names(model, table)
+                .into_iter()
+                .map(|attribute| crate::expr::Arm {
+                    pattern: crate::expr::Pattern::Lit { value: Literal::Str { value: attribute.as_str().to_string() } },
+                    guard: None,
+                    body: self_read(&attribute),
+                })
+                .collect();
+            let to_s = Expr::new(Span::synthetic(), ExprNode::Send {
+                recv: Some(var_ref(name.clone())), method: Symbol::from("to_s"), args: Vec::new(), block: None, parenthesized: false,
+            });
+            methods.push(MethodDef {
+                visibility: crate::dialect::MethodVisibility::Public,
+                unsupported_formals: None,
+                has_anonymous_block: false,
+                name_span: Span::synthetic(),
+                name: Symbol::from("_attribute_api_read"),
+                receiver: MethodReceiver::Instance,
+                params: vec![Param::positional(name.clone())],
+                body: Expr::new(Span::synthetic(), ExprNode::Case { scrutinee: to_s, arms }),
+                signature: Some(fn_sig(vec![(name, Ty::Sym)], Ty::Untyped)),
+                effects: EffectSet::default(),
+                enclosing_class: Some(owner.0.clone()),
+                kind: AccessorKind::Method,
+                is_async: false,
+                mutates_self: false,
+                block_param: None,
+            });
         }
         push_schema_integer_query_limits(methods, model, table);
         push_schema_uuid_query_columns(methods, model, table);

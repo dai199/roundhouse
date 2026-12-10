@@ -1492,11 +1492,12 @@ fn every_runtime_method_body_concretely_typed() {
     // `Arel::Attribute` arm reads the value once, as its String, where the
     // shared node arm read it untyped (-1 in active_record/relation.rb).
     // The ceiling is the measure.
-    // MEASURED 1162 on a `datetime` attribute in `_as_json_only` (1159):
-    // the value `[]` answers is read once into a local and tested for a
-    // Time before it is written, where it was written as read (+3 in
-    // active_record/connection.rb). The ceiling is the measure.
-    const CEILING: usize = 1162;
+    // MEASURED 1164 on an `attribute` name in `_as_json_only` (1159): the
+    // value is read once into a local, through the attribute's public
+    // reader (`_attribute_api_read`, untyped) for a declared name, and
+    // tested for a Time before it is written, where it was written as read
+    // (+5 in active_record/connection.rb). The ceiling is the measure.
+    const CEILING: usize = 1164;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

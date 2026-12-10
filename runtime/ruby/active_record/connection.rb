@@ -1875,7 +1875,8 @@ module ActiveRecord
       only.each do |k|
         next unless columns.include?(k) || declared.include?(k)
         next if !unloaded.nil? && unloaded.include?(k)
-        value = self[k]
+        # Not `[]` for an `attribute` name: serialization reads the public reader, an override too.
+        value = declared.include?(k) ? _attribute_api_read(k) : self[k]
         # Not left a Time: a `datetime` attribute holds one, which JSON writes as `TimeWithZone#as_json` does.
         h[k.to_s] = if time_columns.include?(k)
           ActiveSupport.json_time(value)

@@ -13,6 +13,8 @@ pub fn app() -> emit_and_run::Overlay {
             "app/models/article.rb",
             "class Article < ApplicationRecord\n  attribute :note, :string\n  attribute :flag, :boolean, default: true\n  attribute :nick, :string\n  attribute :seen_at, :datetime\n\n  def nick\n    self[:nick].to_s + \"!\"\n  end\n\n  def only_json\n    as_json(only: [:title, :note, :flag])\n  end\n\n  def seen_json\n    as_json(only: [:seen_at])\n  end\nend\n",
         )
+        .write("app/models/tagged.rb", "class Tagged < ApplicationRecord\n  self.abstract_class = true\n  attribute :region, :string\n\n  def region\n    \"parent\"\n  end\nend\n")
+        .write("app/models/memo.rb", "class Memo < Tagged\nend\n")
         .write(
             "app/models/probe.rb",
             r##"module Probe
@@ -39,11 +41,13 @@ pub fn app() -> emit_and_run::Overlay {
     check("[] past an own reader", a[:nick], "x")
     check("attributes past an own reader", a.attributes["nick"], "x")
     check("datetime as_json", a.seen_json, { "seen_at" => "2024-01-01T00:00:00.000Z" })
+    check("as_json through an own reader", a.as_json["nick"], "x!")
+    check("a parent's own reader", Memo.new.region, "parent")
   end
 end
 "##,
         )
-        .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"articles\", force: :cascade do |t|\n    t.integer \"author_id\"\n    t.string \"title\"\n    t.string \"status\"\n    t.string \"byline\"\n  end\nend\n")
+        .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"articles\", force: :cascade do |t|\n    t.integer \"author_id\"\n    t.string \"title\"\n    t.string \"status\"\n    t.string \"byline\"\n  end\n  create_table \"memos\", force: :cascade do |t|\n    t.string \"body\"\n  end\nend\n")
 }
 
 pub const SCRIPT: &str = "Probe.run\nputs \"probe passed\"\n";
