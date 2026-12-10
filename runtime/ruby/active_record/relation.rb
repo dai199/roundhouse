@@ -2806,8 +2806,8 @@ module ActiveRecord
       return 0 if @limit == 0
       prior_orders = @orders
       @orders = []
-      # Not `SELECT DISTINCT 1`: it collapses every matching row into one, so the primary key is projected instead.
-      cols = @distinct ? "#{@table}.#{@model.primary_key}" : "1 AS one"
+      # Not `SELECT DISTINCT 1`: it collapses every matching row into one, so the key is projected, against the FROM source.
+      cols = @distinct ? distinct_count_columns : "1 AS one"
       inner = select_sql_with(cols)
       @orders = prior_orders
       count_rows("SELECT COUNT(*) AS n FROM (#{inner}) AS subquery_for_count")
@@ -2839,6 +2839,8 @@ module ActiveRecord
     # Rails' `count(column)` over a window: the column as `count_column` in a subquery that keeps the ORDER BY and window.
     def windowed_count_of(term, dist)
       return 0 if @limit == 0
+      # Not `* AS count_column`: a wildcard counts the window's rows.
+      return windowed_count if term == "*"
       prior_select = @select_sql
       prior_distinct = @distinct
       @select_sql = "#{dist}#{term} AS count_column"
@@ -3191,6 +3193,8 @@ module ActiveRecord
     def more_than?(n)
       return false if @null
       return true if n < 0
+      # Not the probe below over a window: it reads past LIMIT/OFFSET, where `count` counts within them.
+      return windowed_count > n unless @limit.nil? && @offset.nil?
       sql = "#{cte_prefix}SELECT 1 AS one FROM #{from_source}"
       joins = rendered_joins
       sql = "#{sql} #{joins.join(" ")}" if joins.length > 0

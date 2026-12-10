@@ -60,6 +60,11 @@ class CountColumnTest < ActiveSupport::TestCase
     assert_equal 2, Comment.order(:id).limit(2).count(:commenter)
     assert_equal 2, Comment.distinct.limit(2).count(:commenter)
     assert_equal 1, Comment.order(:id).offset(3).count(:all)
+    windowed = Comment.limit(1)
+    assert_equal false, windowed.count > 1
+    assert_equal true, Comment.limit(3).count > 2
+    assert_equal 2, Comment.limit(2).count("*")
+    assert_equal 2, Comment.from("(SELECT * FROM comments) AS recent").distinct.limit(2).count
   end
 end
 "#,
