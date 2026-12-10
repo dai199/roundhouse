@@ -151,3 +151,65 @@ fn a_gem_s_rooted_read_in_a_framework_namespace_is_ruby_s_name_error() {
     let (_emitted, errors) = auto_source_gem::rooted_in_framework_overlay().emit(BuildTarget::Spinel);
     assert!(errors.is_empty(), "{errors:#?}");
 }
+
+/// A gem file that requires a standard-library feature the Gemfile pins as a gem with a C extension
+/// (`gem "openssl"`) is compiled as it is when the gem is left implicit: the Spinel side supplies the
+/// feature either way. net-ssh's `HMAC::Abstract` requires `openssl`, and its subclasses are written
+/// `module Net::SSH::Transport::HMAC; class MD5 < Abstract`; dropping the base left each subclass with a
+/// bare superclass nothing defines.
+#[test]
+fn a_gem_file_requiring_a_pinned_standard_library_extension_is_compiled() {
+    let (emitted, errors) = auto_source_gem::pinned_stdlib_extension_overlay().emit(BuildTarget::Spinel);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let digests = emitted.join("app/models/greetings/digests");
+    let base = std::fs::read_to_string(digests.join("abstract.rb")).unwrap_or_default();
+    assert!(base.contains("class Abstract"), "the base class's file is not in the Spinel tree:\n{base}");
+    for sub in ["plain.rb", "short.rb"] {
+        let text = std::fs::read_to_string(digests.join(sub)).unwrap_or_else(|e| panic!("{sub} is not in the Spinel tree: {e}"));
+        assert!(text.contains("< Greetings::Digests::Abstract"), "{sub}'s superclass does not resolve to the gem's base:\n{text}");
+    }
+}
+
+/// A gem's namespace under the runtime's `Net` that only nests other modules (net-ssh's `Net::SSH::Transport`)
+/// is declared before the compound headers that name it: Ruby looks each outer constant of
+/// `class Net::Widget::Parts::Gadget` up, and nothing else defines `Net::Widget::Parts`.
+#[test]
+fn a_gem_namespace_with_no_body_under_a_runtime_namespace_is_declared() {
+    let (emitted, errors) = auto_source_gem::runtime_namespace_overlay().emit(BuildTarget::Spinel);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let parts = emitted.join("app/models/net/widget/parts");
+    // Each file loads alone under CRuby, in either order: no NameError on the compound header.
+    for file in ["gadget.rb", "base.rb"] {
+        let out = super::emit_and_run::ruby()
+            .arg("-e")
+            .arg(format!("require_relative {:?}\np Net::Widget::Parts.class", parts.join(file).display().to_string()))
+            .output()
+            .expect("spawn ruby");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.trim() == "Module", "{file} does not load on Ruby: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+    }
+    for file in ["base.rb", "gadget.rb"] {
+        let text = std::fs::read_to_string(parts.join(file)).unwrap_or_else(|e| panic!("{file} is not in the Spinel tree: {e}"));
+        let declared = text.find("module Net::Widget::Parts\n").unwrap_or_else(|| panic!("{file} does not declare its namespace:\n{text}"));
+        let header = text.find("class Net::Widget::Parts::").unwrap_or_else(|| panic!("{file} has no compound header:\n{text}"));
+        assert!(declared < header, "{file} declares its namespace after the header that looks it up:\n{text}");
+    }
+    assert!(!mentions(&emitted, "module Net::Widget\nend"), "a namespace with a file of its own is declared again");
+}
+
+/// With a class owning the namespace (`class Net::Widget`), its nested classes go into its file, where the nesting
+/// opens `Parts`: the declaration a standalone file needs is not spliced into the class body.
+#[test]
+fn a_gem_namespace_with_no_body_under_a_runtime_class_namespace_loads() {
+    let (emitted, errors) = auto_source_gem::runtime_class_namespace_overlay().emit(BuildTarget::Spinel);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let widget = emitted.join("app/models/net/widget.rb");
+    let text = std::fs::read_to_string(&widget).unwrap_or_else(|e| panic!("widget.rb is not in the Spinel tree: {e}"));
+    let out = super::emit_and_run::ruby()
+        .arg("-e")
+        .arg(format!("require_relative {:?}\np Net::Widget.gadget_size", widget.display().to_string()))
+        .output()
+        .expect("spawn ruby");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.trim() == "16", "widget.rb does not load on Ruby: {stdout}{}\n{text}", String::from_utf8_lossy(&out.stderr));
+}

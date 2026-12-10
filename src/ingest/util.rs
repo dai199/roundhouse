@@ -519,6 +519,7 @@ fn module_has_direct_def(m: &ruby_prism::ModuleNode<'_>) -> bool {
         || body_has_route_helpers_include(m.body())
         || body_runs_module_code(m.body())
         || body_includes_into_constant(m.body())
+        || body_evaluates_into_constant(m.body())
         || body_registers_autoloads(m.body())
         || body_extends_module(m.body())
         || module_includes_module(m.body())
@@ -653,6 +654,24 @@ fn body_includes_into_constant(body: Option<Node<'_>>) -> bool {
                     let args: Vec<_> = a.arguments().iter().collect();
                     args.len() == 1 && constant_path_segments_strs(&args[0]).is_some()
                 })
+        })
+    })
+}
+
+/// A namespace whose body defines methods on another constant through a
+/// block: regexp_parser's `module Regexp::Expression` holds only classes
+/// and `Shared.class_eval { def terminal? … }`. Ruby runs it as the body
+/// loads, so the module surfaces for the statement to have a body to be
+/// read from (`const_class_eval`, #2519).
+fn body_evaluates_into_constant(body: Option<Node<'_>>) -> bool {
+    let Some(body) = body else { return false };
+    flatten_statements(body).iter().any(|stmt| {
+        stmt.as_call_node().is_some_and(|call| {
+            matches!(
+                constant_id_str(&call.name()),
+                "class_eval" | "module_eval" | "class_exec" | "module_exec" | "instance_eval"
+            ) && call.block().is_some_and(|b| b.as_block_node().is_some())
+                && call.receiver().is_some_and(|r| constant_path_segments_strs(&r).is_some())
         })
     })
 }
@@ -887,6 +906,40 @@ pub(super) fn constant_path_segments(p: &ruby_prism::ConstantPathNode<'_>) -> Ve
         .into_iter()
         .map(Symbol::from)
         .collect()
+}
+
+/// A call of `name` on the top-level `Ractor` (`Ractor.x` or `::Ractor.x`).
+fn ractor_call(c: &ruby_prism::CallNode<'_>, name: &str) -> bool {
+    constant_id_str(&c.name()) == name
+        && c.receiver().is_some_and(|r| {
+            r.as_constant_read_node().is_some_and(|k| constant_id_str(&k.name()) == "Ractor")
+                || r.as_constant_path_node()
+                    .is_some_and(|p| p.parent().is_none() && p.name().is_some_and(|n| constant_id_str(&n) == "Ractor"))
+        })
+}
+
+/// The `value` of `Ractor.make_shareable(value)`, which freezes `value`
+/// and answers it. With `copy: true` it answers a copy, so that is not it.
+pub(super) fn make_shareable_value<'pr>(node: &Node<'pr>) -> Option<Node<'pr>> {
+    let call = node.as_call_node()?;
+    if !ractor_call(&call, "make_shareable") || call.block().is_some() {
+        return None;
+    }
+    let mut args = call.arguments()?.arguments().iter();
+    let value = args.next()?;
+    (args.next().is_none() && value.as_keyword_hash_node().is_none() && value.as_splat_node().is_none()).then_some(value)
+}
+
+/// The literal block of `&Ractor.shareable_proc { … }` in block position.
+/// Passed to `define_method`, it defines the method that block defines
+/// (`define_method(name) { … }`): the method's self is its receiver
+/// either way. Unrolled into a `def`, the method is one any Ractor calls.
+pub(super) fn shareable_proc_block<'pr>(node: &Node<'pr>) -> Option<ruby_prism::BlockNode<'pr>> {
+    let call = node.as_block_argument_node()?.expression()?.as_call_node()?;
+    if !ractor_call(&call, "shareable_proc") || call.arguments().is_some() {
+        return None;
+    }
+    call.block()?.as_block_node()
 }
 
 /// The leading `::` belongs to the innermost path node in `::A::B`.

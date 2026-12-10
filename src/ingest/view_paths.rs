@@ -86,7 +86,7 @@ pub(super) struct ViewPathOp {
 /// were registered, then those given to `config.to_prepare`, which the
 /// application hands the reloader only once initializers have run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Phase {
+pub enum Phase {
     Boot,
     ReloaderPrepare,
     ConfigPrepare,
