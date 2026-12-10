@@ -3133,6 +3133,20 @@ module ActiveRecord
       pair.nil? ? attributes[name] : pair[0]
     end
 
+    # Rails' `changed_attributes`: each pending column with its value
+    # before the change, in the same `attributes` form as `attribute_was`.
+    # An Array goes out as a copy, as in `attribute_previously_was`: the
+    # pair holds the baseline's own Array, and a caller that appended to
+    # the answer would change what Dirty compares.
+    def changed_attributes
+      originals = {}
+      changes_to_save.each do |name, pair|
+        original = pair[0]
+        originals[name] = original.is_a?(Array) ? original.dup : original
+      end
+      originals
+    end
+
     # Rails' `clear_<col>_change`: the column's current value becomes its
     # baseline, so it is no longer pending. Other columns stay as they were.
     def clear_attribute_change(name)
