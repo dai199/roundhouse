@@ -1190,6 +1190,10 @@ mod bare_render;
 mod count_column_app;
 #[path = "support/record_dup_app.rs"]
 mod record_dup_app;
+#[path = "support/dup_after_initialize_app.rs"]
+mod dup_after_initialize_app;
+#[path = "spinel_toolchain/dup_after_initialize.rs"]
+mod dup_after_initialize;
 #[path = "spinel_toolchain/record_dup.rs"]
 mod record_dup;
 #[path = "spinel_toolchain/count_column.rs"]

@@ -874,7 +874,7 @@ pub(super) fn push_schema_methods(
     // def [](name): dispatch by public column name, then selected alias.
     methods.push(synth_index_read(owner, table, model, runtime_relation));
     if runtime_relation == super::RuntimeRelation::Present {
-        methods.push(synth_clear_for_dup(owner, table, model));
+        methods.extend(synth_clear_for_dup(owner, table, model));
     }
 
     // def []=(name, value); case name; when :col then @col = value; ...; end; end
@@ -4099,46 +4099,53 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
     }
 }
 
-/// `def _clear_for_dup`: what Rails' `dup` leaves off the copy (`Core#initialize_dup`, `Timestamp#initialize_dup`):
-/// its primary key, its timestamps and every association it had loaded or held. `initialize_dup` (connection.rb)
-/// calls it after making the copy a new record.
-fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+/// `def _clear_key_for_dup` and `def _clear_for_dup`: what Rails' `dup` leaves off the copy, in its order
+/// (`Core#initialize_dup` resets the key before `after_initialize` runs; `Timestamp#initialize_dup` clears the
+/// timestamps after it). `initialize_dup` (connection.rb) calls them around the callback. The second also drops every
+/// association the record had loaded, held or marked stale, and its parent model's first (`super`), for an inherited one.
+fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model) -> [MethodDef; 2] {
     let assign = |name: Symbol, value: Expr| {
         Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name }, value })
     };
     let bool_lit = |value: bool| Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value } });
-    let mut stmts: Vec<Expr> = table
-        .columns
-        .iter()
-        .filter(|c| c.primary_key || c.name.as_str() == "id" || matches!(c.name.as_str(), "created_at" | "created_on" | "updated_at" | "updated_on"))
-        .map(|c| assign(col_storage_name(c), nil_lit()))
-        .collect();
+    let clear = |cols: &dyn Fn(&Column) -> bool| -> Vec<Expr> {
+        table.columns.iter().filter(|c| cols(c)).map(|c| assign(col_storage_name(c), nil_lit())).collect()
+    };
+    let mut key = clear(&|c: &Column| c.primary_key || c.name.as_str() == "id");
+    let mut rest = vec![Expr::new(Span::synthetic(), ExprNode::Super { args: None })];
+    rest.extend(clear(&|c: &Column| matches!(c.name.as_str(), "created_at" | "created_on" | "updated_at" | "updated_on")));
     for assoc in model.associations() {
         let n = assoc.name().as_str();
-        stmts.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
-        stmts.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));
-        if matches!(assoc, crate::dialect::Association::HasMany { .. }) {
-            stmts.push(assign(Symbol::from(format!("__held_{n}")), nil_lit()));
+        rest.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
+        rest.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));
+        if let crate::dialect::Association::HasMany { through, .. } = assoc {
+            rest.push(assign(Symbol::from(format!("__held_{n}")), nil_lit()));
+            if through.is_some() {
+                rest.push(assign(Symbol::from(format!("{n}_stale")), bool_lit(false)));
+            }
         }
     }
-    stmts.push(with_ty(nil_lit(), Ty::Nil));
-    MethodDef {
-        visibility: crate::dialect::MethodVisibility::Public,
-        unsupported_formals: None,
-        has_anonymous_block: false,
-        name_span: Span::synthetic(),
-        name: Symbol::from("_clear_for_dup"),
-        receiver: MethodReceiver::Instance,
-        params: Vec::new(),
-        body: with_ty(seq(stmts), Ty::Nil),
-        signature: Some(fn_sig(vec![], Ty::Nil)),
-        effects: EffectSet::default(),
-        enclosing_class: Some(owner.0.clone()),
-        kind: AccessorKind::Method,
-        is_async: false,
-        mutates_self: true,
-        block_param: None,
-    }
+    let method = |name: &str, mut stmts: Vec<Expr>| {
+        stmts.push(with_ty(nil_lit(), Ty::Nil));
+        MethodDef {
+            visibility: crate::dialect::MethodVisibility::Public,
+            unsupported_formals: None,
+            has_anonymous_block: false,
+            name_span: Span::synthetic(),
+            name: Symbol::from(name),
+            receiver: MethodReceiver::Instance,
+            params: Vec::new(),
+            body: with_ty(seq(stmts), Ty::Nil),
+            signature: Some(fn_sig(vec![], Ty::Nil)),
+            effects: EffectSet::default(),
+            enclosing_class: Some(owner.0.clone()),
+            kind: AccessorKind::Method,
+            is_async: false,
+            mutates_self: true,
+            block_param: None,
+        }
+    };
+    [method("_clear_key_for_dup", std::mem::take(&mut key)), method("_clear_for_dup", rest)]
 }
 
 fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
