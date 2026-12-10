@@ -301,6 +301,10 @@ mod auto_source_gem_contract;
 mod auto_source_gem;
 #[path = "support/faker_shape_gem.rs"]
 mod faker_shape_gem;
+#[path = "support/has_many_push_answer_app.rs"]
+mod has_many_push_answer_app;
+#[path = "emit_and_run/has_many_push_answer.rs"]
+mod has_many_push_answer;
 #[path = "emit_and_run/faker_shape_gem.rs"]
 mod faker_shape_gem_test;
 #[path = "support/gem_autoload_helper.rs"]
