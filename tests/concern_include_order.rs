@@ -1526,6 +1526,26 @@ fn an_alias_after_the_include_whose_hook_rebinds_the_name_takes_the_hooks() {
     single_case(&[HOOK_ALIAS_LABELED], "  def other\n    \"own\"\n  end\n\n  alias label other\n\n  include HookAliasLabeled\n\n  alias saved label\n", "saved", "real");
 }
 
+/// The includer's own `def label`, then the concern whose hook aliases `label`
+/// to its `value`: the hook runs later, so `label` is `"real"` (#2425).
+#[test]
+fn an_included_hooks_alias_method_replaces_the_includers_earlier_def() {
+    single_case(&[HOOK_ALIAS_LABELED], "  def label\n    \"old\"\n  end\n\n  include HookAliasLabeled\n", "label", "real");
+}
+
+/// The same `def label` with `alias saved label` before the `include`: `saved`
+/// took the includer's method, `"old"` (#2425).
+#[test]
+fn an_alias_of_the_includers_def_a_hook_replaces_keeps_the_def() {
+    single_case(&[HOOK_ALIAS_LABELED], "  def label\n    \"old\"\n  end\n\n  alias saved label\n\n  include HookAliasLabeled\n", "saved", "old");
+}
+
+/// The same, read through `label`: the hook's, `"real"` (#2425).
+#[test]
+fn an_included_hooks_alias_method_replaces_the_includers_aliased_def() {
+    single_case(&[HOOK_ALIAS_LABELED], "  def label\n    \"old\"\n  end\n\n  alias saved label\n\n  include HookAliasLabeled\n", "label", "real");
+}
+
 /// The includer's own `value`, written between an earlier `include` that
 /// defines `value` too and the concern's: the includer's is found first,
 /// so `label` is `"own"` (#2425).
