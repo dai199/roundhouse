@@ -1,5 +1,5 @@
 //! `count(column)` counts that column as Rails' SQL does (`COUNT(col)`, `COUNT(distinct col)`), on a model, a relation
-//! and an association, and a class method's `where(…)` before a column calculation stays a relation. lobsters' `Domain#n_submitters` is `stories.count("distinct user_id")`: the association's
+//! and an association, within a LIMIT/OFFSET window as Rails' subquery counts it, and a class method's `where(…)` before a column calculation stays a relation. lobsters' `Domain#n_submitters` is `stories.count("distinct user_id")`: the association's
 //! loaded Array took it as `Array#count(obj)` and answered 0. Shared by `emit_and_run::count_column` (ruby) and
 //! `spinel_toolchain::count_column` (the Spinel lane).
 
@@ -53,6 +53,13 @@ class CountColumnTest < ActiveSupport::TestCase
     assert_equal 4, Comment.having("COUNT(*) > 1").count(:commenter)
     assert_equal 0, Comment.having("COUNT(*) > 10").count
     assert_raises(NotImplementedError) { Comment.group(:body).count(:all) }
+    assert_equal 2, Comment.limit(2).count
+    assert_equal 1, Comment.offset(3).count
+    assert_equal 0, Comment.limit(0).count
+    assert_equal 2, Comment.limit(2).size
+    assert_equal 2, Comment.order(:id).limit(2).count(:commenter)
+    assert_equal 2, Comment.distinct.limit(2).count(:commenter)
+    assert_equal 1, Comment.order(:id).offset(3).count(:all)
   end
 end
 "#,
