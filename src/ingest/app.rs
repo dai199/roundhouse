@@ -6989,11 +6989,15 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                 defined.insert(to.clone());
                 if let Some(at) = include_at(module) {
                     for (index, item) in controller.body[..at].iter().enumerate() {
-                        if let ControllerBodyItem::Unknown { expr, .. } = item {
-                            if alias_symbols(expr).is_some_and(|(name, _)| name == to) {
-                                let replaced_at = superseded.entry(index).or_insert(at);
-                                *replaced_at = (*replaced_at).min(at);
-                            }
+                        let replaced = match item {
+                            ControllerBodyItem::Unknown { expr, .. } => alias_symbols(expr).is_some_and(|(name, _)| name == to),
+                            // The includer's own `def` of the name too: the hook's alias runs after it.
+                            ControllerBodyItem::Action { action, .. } => action.name == to,
+                            _ => false,
+                        };
+                        if replaced {
+                            let replaced_at = superseded.entry(index).or_insert(at);
+                            *replaced_at = (*replaced_at).min(at);
                         }
                     }
                 }
@@ -7204,19 +7208,35 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
         // An alias of a name whose own alias is dropped above took that alias's method, not the hook's: `alias label
         // other`, `alias saved label`, then the hook's `label`, leave `saved` the `other` it was. Such an alias names
         // the method directly (`alias saved other`), until `label` is bound again: by the body, or by the `include`
-        // whose hook replaces it, after which an alias of `label` takes the hook's.
+        // whose hook replaces it, after which an alias of `label` takes the hook's. A dropped `def label` has no other
+        // name, so an alias of it (`alias saved label`) becomes that method under its own name (`def saved`).
         let mut rebound: crate::det::HashMap<Symbol, (Symbol, usize)> = crate::det::HashMap::default();
+        let mut replaced_defs: crate::det::HashMap<Symbol, (Action, usize)> = crate::det::HashMap::default();
         for (index, item) in controller.body.iter_mut().enumerate() {
             rebound.retain(|_, (_, replaced_at)| *replaced_at > index);
+            replaced_defs.retain(|_, (_, replaced_at)| *replaced_at > index);
             match item {
-                ControllerBodyItem::Unknown { expr, .. } => {
+                ControllerBodyItem::Unknown { expr, leading_comments, leading_blank_line } => {
                     let Some((to, from)) = alias_symbols(expr) else { continue };
                     let from = rebound.get(&from).map(|(from, _)| from.clone()).unwrap_or(from);
                     if let Some(&replaced_at) = superseded.get(&index) {
+                        replaced_defs.remove(&to);
                         rebound.insert(to, (from, replaced_at));
                         continue;
                     }
                     rebound.remove(&to);
+                    replaced_defs.remove(&to);
+                    if let Some((def, _)) = replaced_defs.get(&from) {
+                        let mut copy = def.clone();
+                        copy.name = to;
+                        copy.name_span = crate::span::Span::synthetic();
+                        *item = ControllerBodyItem::Action {
+                            action: copy,
+                            leading_comments: std::mem::take(leading_comments),
+                            leading_blank_line: *leading_blank_line,
+                        };
+                        continue;
+                    }
                     if let crate::expr::ExprNode::Send { args, .. } = &mut *expr.node {
                         if let Some(crate::expr::ExprNode::Lit { value: crate::expr::Literal::Sym { value } }) =
                             args.get_mut(1).map(|arg| &mut *arg.node)
@@ -7227,6 +7247,10 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                 }
                 ControllerBodyItem::Action { action, .. } => {
                     rebound.remove(&action.name);
+                    replaced_defs.remove(&action.name);
+                    if let Some(&replaced_at) = superseded.get(&index) {
+                        replaced_defs.insert(action.name.clone(), (action.clone(), replaced_at));
+                    }
                 }
                 _ => {}
             }
