@@ -2805,11 +2805,15 @@ module ActiveRecord
     def windowed_count
       return 0 if @limit == 0
       prior_orders = @orders
+      prior_select = @select_sql
       @orders = []
       # Not `SELECT DISTINCT 1`: it collapses every matching row into one, so the key is projected, against the FROM source.
       cols = @distinct ? distinct_count_columns : "1 AS one"
+      # Not the relation's own projection unless distinct: Rails counts `1 AS one` rows, and an aggregate would collapse them.
+      @select_sql = nil unless @distinct
       inner = select_sql_with(cols)
       @orders = prior_orders
+      @select_sql = prior_select
       count_rows("SELECT COUNT(*) AS n FROM (#{inner}) AS subquery_for_count")
     end
 
@@ -2843,12 +2847,24 @@ module ActiveRecord
       return windowed_count if term == "*"
       prior_select = @select_sql
       prior_distinct = @distinct
+      prior_orders = @orders
       @select_sql = "#{dist}#{term} AS count_column"
       @distinct = false
+      # Not a bare column as ordered: the projection no longer names it, and a join may hold one of the same name.
+      @orders = prior_orders.map { |t| qualified_order(t) }
       inner = select_sql_with("")
       @select_sql = prior_select
       @distinct = prior_distinct
+      @orders = prior_orders
       count_rows("SELECT COUNT(count_column) AS n FROM (#{inner}) AS subquery_for_count")
+    end
+
+    # An ORDER BY term on one of this table's columns, qualified by the table as Rails writes `order(:id)`; any other as given.
+    def qualified_order(term)
+      words = term.strip.split(/\s+/)
+      col = order_column(term)
+      return term if col.nil? || words[0].to_s.include?(".") || !@model.schema_columns.include?(col.to_sym)
+      words.length == 2 ? "#{@table}.#{col} #{words[1]}" : "#{@table}.#{col}"
     end
 
     # `sum(:col)` / `sum("<sql expr>")` — SQL SUM over the relation.

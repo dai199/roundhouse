@@ -65,6 +65,8 @@ class CountColumnTest < ActiveSupport::TestCase
     assert_equal true, Comment.limit(3).count > 2
     assert_equal 2, Comment.limit(2).count("*")
     assert_equal 2, Comment.from("(SELECT * FROM comments) AS recent").distinct.limit(2).count
+    assert_equal 2, Comment.select("MAX(id) AS max_id").limit(2).count(:all)
+    assert_equal 2, Comment.joins("INNER JOIN articles ON articles.id = comments.article_id").order(:id).limit(2).count(:body)
   end
 end
 "#,

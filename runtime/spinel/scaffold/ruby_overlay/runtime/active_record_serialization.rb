@@ -63,8 +63,11 @@ module ActiveRecord
 
     def _as_json_only(only)
       h = _as_json_only_without_dates(only)
+      declared = self.class.schema_attribute_api_names
       only.each do |key|
         name = key.to_s
+        # Not an `attribute` name: the shared method already read it through its reader, and a second read may differ.
+        next if declared.include?(name.to_sym)
         next unless h.key?(name) && respond_to?(name)
         value = send(name)
         h[name] = value.iso8601 if value.instance_of?(Date)
