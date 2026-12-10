@@ -23836,6 +23836,10 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
+#[path = "support/sti_has_many_app.rs"]
+mod sti_has_many_app;
+#[path = "emit_and_run/sti_has_many.rs"]
+mod sti_has_many;
 #[path = "emit_and_run/count_column.rs"]
 mod count_column;
 #[path = "support/delegate_block_app.rs"]

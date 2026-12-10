@@ -2075,6 +2075,23 @@ pub(crate) fn build_assoc_registry_for_app(app: &crate::App) -> AssocRegistry {
             reg.runtime_scopes.insert((model.name.clone(), name));
         }
     }
+    // Not models alone: an STI subclass of a model is a library class here, and it reads its parent's associations
+    // (`FeaturedArticle#comments`) on the parent's table.
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for lc in &app.library_classes {
+            let Some(parent) = lc.parent.as_ref() else { continue };
+            if reg.tables.contains_key(&lc.name) || lc.is_module {
+                continue;
+            }
+            if let Some(table) = reg.tables.get(parent).cloned() {
+                reg.tables.insert(lc.name.clone(), table);
+                reg.model_parents.insert(lc.name.clone(), parent.clone());
+                grew = true;
+            }
+        }
+    }
     reg
 }
 
