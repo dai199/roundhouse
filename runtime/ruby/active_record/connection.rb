@@ -2940,6 +2940,20 @@ module ActiveRecord
     # Rails' `reload` (activerecord attribute_methods/dirty.rb) drops both mutation trackers: the row just read is
     # the baseline, nothing is pending, the last save's changes and every `<col>_will_change!` mark are gone, and
     # every column is loaded again.
+    # Rails' `dup` (Core#initialize_dup): a new record without the original's primary key, timestamps or
+    # associations, every attribute it carries pending; not Object#dup's copy, whose save rewrote the original's row.
+    def initialize_dup(other)
+      super
+      @persisted = false
+      @destroyed = false
+      @__last_saved_attributes = nil
+      @saved_changes = nil
+      @id_previously_changed = false
+      @__touched_updated_at = nil
+      _clear_for_dup
+      nil
+    end
+
     def _note_reloaded
       _note_hydrated
       @saved_changes = nil

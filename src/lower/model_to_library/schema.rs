@@ -873,6 +873,9 @@ pub(super) fn push_schema_methods(
 
     // def [](name): dispatch by public column name, then selected alias.
     methods.push(synth_index_read(owner, table, model, runtime_relation));
+    if runtime_relation == super::RuntimeRelation::Present {
+        methods.push(synth_clear_for_dup(owner, table, model));
+    }
 
     // def []=(name, value); case name; when :col then @col = value; ...; end; end
     methods.push(synth_index_write(owner, table, model));
@@ -4092,6 +4095,48 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
         kind: AccessorKind::Method,
         is_async: false,
         mutates_self: false,
+        block_param: None,
+    }
+}
+
+/// `def _clear_for_dup`: what Rails' `dup` leaves off the copy (`Core#initialize_dup`, `Timestamp#initialize_dup`):
+/// its primary key, its timestamps and every association it had loaded or held. `initialize_dup` (connection.rb)
+/// calls it after making the copy a new record.
+fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+    let assign = |name: Symbol, value: Expr| {
+        Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name }, value })
+    };
+    let bool_lit = |value: bool| Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value } });
+    let mut stmts: Vec<Expr> = table
+        .columns
+        .iter()
+        .filter(|c| c.primary_key || c.name.as_str() == "id" || matches!(c.name.as_str(), "created_at" | "created_on" | "updated_at" | "updated_on"))
+        .map(|c| assign(col_storage_name(c), nil_lit()))
+        .collect();
+    for assoc in model.associations() {
+        let n = assoc.name().as_str();
+        stmts.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
+        stmts.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));
+        if matches!(assoc, crate::dialect::Association::HasMany { .. }) {
+            stmts.push(assign(Symbol::from(format!("__held_{n}")), nil_lit()));
+        }
+    }
+    stmts.push(with_ty(nil_lit(), Ty::Nil));
+    MethodDef {
+        visibility: crate::dialect::MethodVisibility::Public,
+        unsupported_formals: None,
+        has_anonymous_block: false,
+        name_span: Span::synthetic(),
+        name: Symbol::from("_clear_for_dup"),
+        receiver: MethodReceiver::Instance,
+        params: Vec::new(),
+        body: with_ty(seq(stmts), Ty::Nil),
+        signature: Some(fn_sig(vec![], Ty::Nil)),
+        effects: EffectSet::default(),
+        enclosing_class: Some(owner.0.clone()),
+        kind: AccessorKind::Method,
+        is_async: false,
+        mutates_self: true,
         block_param: None,
     }
 }

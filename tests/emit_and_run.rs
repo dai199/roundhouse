@@ -23836,6 +23836,10 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
+#[path = "support/record_dup_app.rs"]
+mod record_dup_app;
+#[path = "emit_and_run/record_dup.rs"]
+mod record_dup;
 #[path = "emit_and_run/count_column.rs"]
 mod count_column;
 #[path = "support/delegate_block_app.rs"]

@@ -853,6 +853,11 @@ module ActiveRecord
       @destroyed = false
     end
 
+    # What `dup` leaves off the copy, by model: its primary key, timestamps and associations (generated).
+    def _clear_for_dup
+      nil
+    end
+
     # Seat this record on `records`, loaded by a relation built off its
     # has_many `name`, through that association's inverse. A model whose
     # has_many has one answers it (generated); any other seats nothing.

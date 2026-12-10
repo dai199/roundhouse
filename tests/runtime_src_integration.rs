@@ -1500,7 +1500,10 @@ fn every_runtime_method_body_concretely_typed() {
     // (1161): the untyped original is tested for an Array and copied
     // (+3 in active_record/connection.rb, all in `changed_attributes`).
     // The ceiling is the measure.
-    const CEILING: usize = 1164;
+    // MEASURED 1165 on Rails' `dup` (1164): `initialize_dup` hands its
+    // `other` on to Object's with a bare `super`, the read untyped (+1 in
+    // active_record/connection.rb). The ceiling is the measure.
+    const CEILING: usize = 1165;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

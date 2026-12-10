@@ -2699,5 +2699,9 @@ fn has_many_cache_is_made_on_first_read_and_the_attrs_default_is_shared() {
     let raw_reads = src.matches("@comments_cache").count();
     let getter_body = src.split("def __comments_cache").nth(1).unwrap();
     let in_getter = getter_body.split("\n  end").next().unwrap().matches("@comments_cache").count();
-    assert_eq!(raw_reads - in_getter, 2, "init + preload writer only:\n{src}");
+    // Not counted: `dup`'s clear writes the ivar back to nil, which reads nothing.
+    let clear_body = src.split("def _clear_for_dup").nth(1).unwrap();
+    let in_clear = clear_body.split("\n  end").next().unwrap().matches("@comments_cache = nil").count();
+    assert_eq!(in_clear, 1, "{src}");
+    assert_eq!(raw_reads - in_getter - in_clear, 2, "init + preload writer only:\n{src}");
 }
