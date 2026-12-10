@@ -1492,7 +1492,11 @@ fn every_runtime_method_body_concretely_typed() {
     // `Arel::Attribute` arm reads the value once, as its String, where the
     // shared node arm read it untyped (-1 in active_record/relation.rb).
     // The ceiling is the measure.
-    const CEILING: usize = 1159;
+    // MEASURED 1161 on `I18n.translate_any` (1159): a key built at run time
+    // reads untyped as `translate_runtime`'s does, and the method answers
+    // whatever value the catalog holds there (+2 in i18n_locale.rb).
+    // The ceiling is the measure.
+    const CEILING: usize = 1161;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

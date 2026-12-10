@@ -299,6 +299,10 @@ mod mutable_literals;
 mod auto_source_gem_contract;
 #[path = "emit_and_run/auto_source_gem.rs"]
 mod auto_source_gem;
+#[path = "support/faker_shape_gem.rs"]
+mod faker_shape_gem;
+#[path = "emit_and_run/faker_shape_gem.rs"]
+mod faker_shape_gem_test;
 #[path = "support/gem_autoload_helper.rs"]
 mod gem_autoload_helper_contract;
 #[path = "emit_and_run/gem_autoload_helper.rs"]

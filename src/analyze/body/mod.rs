@@ -4084,6 +4084,10 @@ impl<'a> BodyTyper<'a> {
                             }));
                         }
                     }
+                    // Not a String where the lowering answers the catalog's value (`I18n.translate_any`).
+                    if !ctx.in_view && crate::lower::i18n_translate::runtime_key_may_name_a_value(catalog, args) {
+                        return Ty::Untyped;
+                    }
                     return Ty::Str;
                 }
                 if matches!(recv_ty.as_ref(), Some(Ty::Class { args: model, .. }) if !model.is_empty())

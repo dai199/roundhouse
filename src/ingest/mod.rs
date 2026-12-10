@@ -134,6 +134,7 @@ fn is_ident(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 mod glob_autoload;
+pub(crate) use glob_autoload::i18n_load_path_files;
 pub mod channel_callbacks;
 mod active_model_attributes;
 pub mod current_attributes;

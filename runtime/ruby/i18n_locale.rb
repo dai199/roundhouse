@@ -87,6 +87,16 @@ module I18n
     found.nil? ? config_default_locale : found
   end
 
+  # Not on the thread: Rails' setting is the process's (faker turns it off around a lookup and back).
+  def self.enforce_available_locales
+    @enforce_off != true
+  end
+
+  def self.enforce_available_locales=(value)
+    @enforce_off = !value
+    value
+  end
+
   # `I18n.locale = x`: an available locale, a Symbol or its String.
   def self.locale=(value)
     I18nHost.set_locale_name(checked_locale(value).to_s)
@@ -230,6 +240,25 @@ module I18n
     end
     out = interpolate_runtime(found, options, html)
     in_view && !html ? ActionView::ViewHelpers.html_escape(out) : out
+  end
+
+  # Not `translate`'s String: a key built at run time (faker's `translate("faker.#{key}")`) may name an Array or a node.
+  def self.translate_any(key, options, lazy_scope, in_view, raises)
+    loc = options.key?(:locale) ? locale_name(options[:locale]) : locale.to_s
+    scope = scope_text(options[:scope])
+    name = key.to_s
+    name = lazy_scope + name if name.start_with?(".") && !lazy_scope.empty?
+    full = normalize_key(scope.empty? ? name : scope + "." + name)
+    kind = opaque_fields(full, options).first.to_s
+    return translate_items(full, options) if kind == "A"
+    return translate_integer(full, options) if kind == "I"
+    return translate_float(full, options) if kind == "F"
+    return translate_boolean(full, options) if kind == "B"
+    nodes = runtime_nodes
+    if runtime_lookup(loc, full, options[:count]).nil? && runtime_chain(loc).any? { |l| nodes.key?(l + "." + full) }
+      return translate_tree(full, options)
+    end
+    translate_runtime(key, options, lazy_scope, in_view, raises)
   end
 
   # A node of Strings as I18n answers it: a nested Hash keyed by Symbols,

@@ -478,6 +478,10 @@ mod mutable_literals;
 mod auto_source_gem_contract;
 #[path = "spinel_toolchain/auto_source_gem.rs"]
 mod auto_source_gem;
+#[path = "support/faker_shape_gem.rs"]
+mod faker_shape_gem;
+#[path = "spinel_toolchain/faker_shape_gem.rs"]
+mod faker_shape_gem_test;
 #[path = "support/gem_autoload_helper.rs"]
 mod gem_autoload_helper_contract;
 #[path = "spinel_toolchain/gem_autoload_helper.rs"]

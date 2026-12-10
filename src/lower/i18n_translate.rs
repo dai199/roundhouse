@@ -1277,8 +1277,34 @@ fn runtime_call(span: Span, args: &[Expr], catalog: &Catalog, site: Site<'_>) ->
     ]);
     raises.ty = Some(Ty::Bool);
     let flag = Expr { ty: Some(Ty::Bool), ..Expr::new(span, ExprNode::Lit { value: Literal::Bool { value: in_view } }) };
-    let call = typed(const_send(span, "I18n", "translate_runtime", vec![args[0].clone(), options, lazy, flag, raises]));
+    // Not always a String: where the key may name an Array, a number or a boolean the catalog holds, I18n answers that.
+    let any = !in_view && may_name_a_value(catalog, &args[0]);
+    let method = if any { "translate_any" } else { "translate_runtime" };
+    let mut call = typed(const_send(span, "I18n", method, vec![args[0].clone(), options, lazy, flag, raises]));
+    if any {
+        call.ty = Some(Ty::Untyped);
+    }
     if in_view { raw(span, call) } else { call }
+}
+
+pub(crate) fn runtime_key_may_name_a_value(catalog: &Catalog, args: &[Expr]) -> bool {
+    args.first().is_some_and(|key| literal_text(key).is_none() && may_name_a_value(catalog, key))
+}
+
+/// Not false for a key with no literal head (faker's `I18n.translate(*args)`): it can reach any value.
+fn may_name_a_value(catalog: &Catalog, key: &Expr) -> bool {
+    let head = match literal_text(key) {
+        Some(text) => text,
+        None => dynamic_key(key).map(|(prefix, _, _)| prefix).unwrap_or_default(),
+    };
+    let catalog = catalog.or_rails_default();
+    let mut locales = catalog.locales();
+    for other in &catalog.others {
+        if !locales.contains(&other.locale) {
+            locales.push(other.locale.clone());
+        }
+    }
+    locales.iter().filter_map(|l| catalog.catalog_for(l)).any(|c| c.opaque.iter().any(|k| k.starts_with(&head)))
 }
 
 /// A call whose answer differs by locale as `I18n.translate_site(…)`: its
