@@ -1546,6 +1546,31 @@ fn an_included_hooks_alias_method_replaces_the_includers_aliased_def() {
     single_case(&[HOOK_ALIAS_LABELED], "  def label\n    \"old\"\n  end\n\n  alias saved label\n\n  include HookAliasLabeled\n", "label", "real");
 }
 
+const HOOK_ALIAS_TEMP: (&str, &str) = ("hook_alias_temp", "module HookAliasTemp\n  extend ActiveSupport::Concern\n\n  def alt\n    \"alt\"\n  end\n\n  included do\n    alias_method :temp, :alt\n  end\nend\n");
+
+/// The includer's `attr_reader :label`, then the concern whose hook aliases
+/// `label` to its `value`: the hook runs later, so `label` is `"real"` (#2425).
+#[test]
+fn an_included_hooks_alias_method_replaces_the_includers_earlier_reader() {
+    single_case(&[HOOK_ALIAS_LABELED], "  attr_reader :label\n\n  include HookAliasLabeled\n", "label", "real");
+}
+
+/// `alias temp label` takes the includer's `def label`; `alias saved temp`,
+/// after the include that replaces `label` and before the one that replaces
+/// `temp`, takes that same method: `"old"` (#2425).
+#[test]
+fn an_alias_of_an_alias_of_a_replaced_def_keeps_the_def() {
+    single_case(&[HOOK_ALIAS_LABELED, HOOK_ALIAS_TEMP], "  def label\n    \"old\"\n  end\n\n  alias temp label\n\n  include HookAliasLabeled\n\n  alias saved temp\n\n  include HookAliasTemp\n", "saved", "old");
+}
+
+/// A public `def label`, then `private` and `alias saved label` ahead of the
+/// include: the alias keeps the method's public visibility, so `saved` is
+/// still an action, `"old"` (#2425).
+#[test]
+fn an_alias_after_private_of_a_replaced_public_def_stays_an_action() {
+    single_case(&[HOOK_ALIAS_LABELED], "  def label\n    \"old\"\n  end\n\n  private\n\n  alias saved label\n\n  include HookAliasLabeled\n", "saved", "old");
+}
+
 /// The includer's own `value`, written between an earlier `include` that
 /// defines `value` too and the concern's: the includer's is found first,
 /// so `label` is `"own"` (#2425).
