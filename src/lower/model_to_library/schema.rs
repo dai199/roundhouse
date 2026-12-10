@@ -874,7 +874,7 @@ pub(super) fn push_schema_methods(
     // def [](name): dispatch by public column name, then selected alias.
     methods.push(synth_index_read(owner, table, model, runtime_relation));
     if runtime_relation == super::RuntimeRelation::Present {
-        methods.extend(synth_clear_for_dup(owner, table, model));
+        methods.extend(synth_clear_for_dup(owner, table, model, models));
     }
 
     // def []=(name, value); case name; when :col then @col = value; ...; end; end
@@ -4103,8 +4103,9 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
 /// (`Associations#initialize_dup` empties the association cache and `Core#initialize_dup` resets the key before
 /// `after_initialize` runs; `Timestamp#initialize_dup` clears the timestamps after it). `initialize_dup`
 /// (connection.rb) calls them around the callback. The first drops every association the record had loaded, held or
-/// marked stale, its parent model's first (`super`), for an inherited one.
-fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model) -> [MethodDef; 2] {
+/// marked stale, its parent models' too, for an inherited one. Not through `super`: Spinel's per-receiver copy of the
+/// method finds no superclass method by the copy's name.
+fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model, models: &[Model]) -> [MethodDef; 2] {
     let assign = |name: Symbol, value: Expr| {
         Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name }, value })
     };
@@ -4112,10 +4113,21 @@ fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model) -> [Method
     let clear = |cols: &dyn Fn(&Column) -> bool| -> Vec<Expr> {
         table.columns.iter().filter(|c| cols(c)).map(|c| assign(col_storage_name(c), nil_lit())).collect()
     };
-    let mut key = vec![Expr::new(Span::synthetic(), ExprNode::Super { args: None })];
-    key.extend(clear(&|c: &Column| c.primary_key || c.name.as_str() == "id"));
+    let mut key = clear(&|c: &Column| c.primary_key || c.name.as_str() == "id");
     let rest = clear(&|c: &Column| matches!(c.name.as_str(), "created_at" | "created_on" | "updated_at" | "updated_on"));
-    for assoc in model.associations() {
+    let mut lineage: Vec<&Model> = vec![model];
+    while let Some(parent) = lineage.last().and_then(|m| m.parent.as_ref()) {
+        match models.iter().find(|m| &m.name == parent) {
+            Some(p) if !lineage.iter().any(|seen| seen.name == p.name) => lineage.push(p),
+            _ => break,
+        }
+    }
+    let mut seen: Vec<Symbol> = Vec::new();
+    for assoc in lineage.iter().flat_map(|m| m.associations()) {
+        if seen.contains(assoc.name()) {
+            continue;
+        }
+        seen.push(assoc.name().clone());
         let n = assoc.name().as_str();
         key.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
         key.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));

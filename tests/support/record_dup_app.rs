@@ -37,3 +37,24 @@ pub const CALLBACK_SCRIPT: &str = r#"got = Article.callback_probe
 raise "got #{got.inspect}" unless got == [1, 1]
 puts "dup callback passed"
 "#;
+
+/// A model under another model (STI) clears the association its parent declares on a dup too: the copy and the
+/// source hold one child each. Pushed and counted through the parent's own methods, where `comments` is the parent's.
+pub fn sti_app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .edit("db/schema.rb", "    t.string \"title\"\n    t.text \"body\"\n", "    t.string \"title\"\n    t.text \"body\"\n    t.string \"type\"\n")
+        .edit(
+            "app/models/article.rb",
+            "  validates :title, presence: true\n",
+            "  validates :title, presence: true\n\n  def add_comment(comment)\n    comments << comment\n    self\n  end\n\n  def comment_count\n    comments.size\n  end\n",
+        )
+        .write(
+            "app/models/featured_article.rb",
+            "class FeaturedArticle < Article\n  def self.sti_probe\n    f = FeaturedArticle.new(title: \"Featured\", body: \"Body long enough for validation.\")\n    f.add_comment(Comment.new(commenter: \"a\", body: \"one\"))\n    d = f.dup\n    d.add_comment(Comment.new(commenter: \"b\", body: \"two\"))\n    [f.comment_count, d.comment_count, d.class.name]\n  end\nend\n",
+        )
+}
+
+pub const STI_SCRIPT: &str = r#"got = FeaturedArticle.sti_probe
+raise "got #{got.inspect}" unless got == [1, 1, "FeaturedArticle"]
+puts "dup sti passed"
+"#;
