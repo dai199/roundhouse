@@ -1496,7 +1496,11 @@ fn every_runtime_method_body_concretely_typed() {
     // reads each pending pair of `changes_to_save`, whose values are
     // untyped (+2 in active_record/connection.rb, all in
     // `changed_attributes`). The ceiling is the measure.
-    const CEILING: usize = 1161;
+    // MEASURED 1164 on copying an Array original in `changed_attributes`
+    // (1161): the untyped original is tested for an Array and copied
+    // (+3 in active_record/connection.rb, all in `changed_attributes`).
+    // The ceiling is the measure.
+    const CEILING: usize = 1164;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
