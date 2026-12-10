@@ -1260,6 +1260,11 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
     out.extend(route_guard_untyped_sends(app));
     // A support file the class ingest left out, at what failed it.
     out.extend(app.ingest_drops.iter().map(|drop| Diagnostic::ingest_unsupported(drop.span, drop.message.clone())));
+    // A test class whose framework base the runtime has no harness for.
+    out.extend(app.test_drops.iter().map(|drop| Diagnostic {
+        severity: crate::diagnostic::Severity::Warning,
+        ..Diagnostic::unsupported(drop.span, None, "test case base", drop.message.clone())
+    }));
     out.extend(conditional_declarations_reopened(app));
     out.extend(unsettled_conditional_writes(app));
     // Constructor refusals must also reach executable class constants and
@@ -1318,6 +1323,7 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
                 message: format!("no known method `{}` on {}", method.as_str(), render_ty(recv_ty)),
             });
         }
+        regexp_call_refusal(expr, out);
         expr.node.for_each_child(&mut |child| collect_constants(child, out));
     }
     // Declaration DSL arguments are handled by the class-body ledger;
@@ -1929,7 +1935,10 @@ pub fn unknown_receiver_sends(app: &App, classes: &HashMap<ClassId, ClassInfo>) 
                 && !unknown
                 && is_unknown_ty(expr.ty.as_ref())
                 && !method_registered_on(classes, r.ty.as_ref(), method);
+            // `Ractor.make_shareable` and `Ractor.shareable_proc` the analysis read as written (`BodyTyper::ractor_written`).
+            let ractor = matches!(&r.ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "Ractor");
             if (gradual || known_receiver || unknown)
+                && !ractor
                 && expr.diagnostic().is_none()
                 && !expr.span.is_synthetic()
             {
@@ -1974,6 +1983,17 @@ fn unresolved_name(expr: &Expr) -> Option<crate::ident::Symbol> {
         )),
         ExprNode::Apply { fun, .. } => unresolved_name(fun),
         _ => None,
+    }
+}
+
+fn regexp_call_refusal(expr: &Expr, out: &mut Vec<Diagnostic>) {
+    if let Some(name) = crate::lower::string_core_ext::regexp_call_on_ruby_family_only(expr) {
+        out.push(Diagnostic::unsupported(
+            expr.span,
+            Some(Symbol::from("strict targets")),
+            format!("String#{name} with a Regexp"),
+            "the Regexp form runs on the Ruby family's and Spinel's runtime only".to_string(),
+        ));
     }
 }
 
@@ -2158,6 +2178,7 @@ fn diagnose_expr_in(expr: &Expr, out: &mut Vec<Diagnostic>, value_used: bool) {
             }
         }
         ExprNode::Send { recv: Some(r), method, .. } => {
+            regexp_call_refusal(expr, out);
             // A resolved content-type writer can answer an unresolved RHS.
             // Its result warning is already carried by the typer; it is not
             // evidence that the receiver lacks the writer.
