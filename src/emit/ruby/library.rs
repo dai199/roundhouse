@@ -884,6 +884,7 @@ fn emit_library_class_with_nested(
             .copied()
             .filter(|l| !l.starts_with("require"))
             .collect();
+        let body = without_namespace_declarations(&body, kid.name.0.as_str());
         let Some(block) = child_block(&body, depth, kid.name.0.as_str()) else { continue };
         let block = within_namespaces(block, parent.name.0.as_str(), kid.name.0.as_str(), classes);
         blocks.push(NestedBlock {
@@ -960,7 +961,22 @@ fn nested_dependencies(kid: &LibraryClass, kids: &[&LibraryClass]) -> BTreeSet<S
     }
     let names: BTreeSet<String> = kids.iter().map(|class| class.name.0.as_str().to_string())
         .collect();
-    nested_names_in_paths(kid, &paths, &names)
+    let mut requires = nested_names_in_paths(kid, &paths, &names);
+    // A kid nested in another kid is written inside a reopen of it whose
+    // header names that class's superclass (`outer_header`), so the
+    // block waits for the superclass: `class AlphaVerifier < ZetaBase`
+    // around `class FetchError` needs `ZetaBase`. Not for the enclosing
+    // kid itself: the reopen makes the order irrelevant, and a namespace
+    // whose constant reads this kid (`VALUE = Provider.value`) must come
+    // after it, which waiting for the namespace would make a cycle.
+    for outer in kids.iter().filter(|outer| kid.name.0.as_str().starts_with(&format!("{}::", outer.name.0.as_str()))) {
+        let header: BTreeSet<Vec<String>> = outer.parent.iter()
+            .map(|class| class.0.as_str().split("::").map(str::to_string).collect())
+            .collect();
+        requires.extend(nested_names_in_paths(outer, &header, &names).into_iter()
+            .filter(|name| name.as_str() != kid.name.0.as_str()));
+    }
+    requires
 }
 
 fn nested_names_in_paths(owner: &LibraryClass, paths: &BTreeSet<Vec<String>>, names: &BTreeSet<String>) -> BTreeSet<String> {
@@ -973,16 +989,23 @@ fn nested_names_in_paths(owner: &LibraryClass, paths: &BTreeSet<Vec<String>>, na
         let rooted = path.first().is_some_and(String::is_empty);
         let path = path.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("::");
         let mut scope = Some(owner.name.0.as_str());
+        // Each candidate with the length of the scope it was looked up in:
+        // Ruby finds the path's FIRST segment in that scope, so a name
+        // that covers no more than the scope (an enclosing namespace of
+        // the owner itself) is not what the path names. Counted, a
+        // nested class's `< Outer::Base` named `Outer` and the base it
+        // waits on was never written ahead of it.
         let mut candidates = Vec::new();
         if !rooted {
             while let Some(prefix) = scope {
-                candidates.push(format!("{prefix}::{path}"));
+                candidates.push((format!("{prefix}::{path}"), prefix.len()));
                 scope = prefix.rsplit_once("::").map(|(outer, _)| outer);
             }
         }
-        candidates.push(path);
-        if let Some(name) = candidates.iter().find_map(|candidate| {
+        candidates.push((path, 0));
+        if let Some(name) = candidates.iter().find_map(|(candidate, scope_len)| {
             names.iter().filter(|name| name.as_str() != owner.name.0.as_str()
+                && name.len() > *scope_len
                 && (candidate == *name || candidate.starts_with(&format!("{name}::"))))
                 .max_by_key(|name| name.len()).cloned()
         }) {
@@ -1179,6 +1202,86 @@ fn within_namespaces(block: String, parent: &str, child: &str, classes: &[Librar
         if i > 0 {
             out.push('\n');
         }
+    }
+    out
+}
+
+/// Every constant the shipped Ruby runtime defines, qualified: each
+/// `module` / `class` it opens (nested or compound) and each constant it
+/// assigns. Read once from the embedded sources.
+fn runtime_defines_constant(name: &str) -> bool {
+    static DEFINED: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+    fn walk(node: &ruby_prism::Node<'_>, owner: &str, out: &mut BTreeSet<String>) {
+        let qualified = |written: &[u8]| {
+            let written = String::from_utf8_lossy(written);
+            match written.strip_prefix("::") {
+                Some(rooted) => rooted.to_string(),
+                None if owner.is_empty() => written.to_string(),
+                None => format!("{owner}::{written}"),
+            }
+        };
+        let (name, body) = if let Some(module) = node.as_module_node() {
+            (qualified(module.constant_path().location().as_slice()), module.body())
+        } else if let Some(class) = node.as_class_node() {
+            (qualified(class.constant_path().location().as_slice()), class.body())
+        } else {
+            if let Some(write) = node.as_constant_write_node() {
+                out.insert(qualified(write.name().as_slice()));
+            } else if let Some(write) = node.as_constant_path_write_node() {
+                out.insert(qualified(write.target().location().as_slice()));
+            }
+            if let Some(statements) = node.as_statements_node() {
+                for stmt in statements.body().iter() {
+                    walk(&stmt, owner, out);
+                }
+            } else if let Some(program) = node.as_program_node() {
+                for stmt in program.statements().body().iter() {
+                    walk(&stmt, owner, out);
+                }
+            }
+            return;
+        };
+        if let Some(body) = body {
+            walk(&body, &name, out);
+        }
+        out.insert(name);
+    }
+    DEFINED
+        .get_or_init(|| {
+            let mut out = BTreeSet::new();
+            for (_, source) in crate::runtime_files::ruby_sources() {
+                let parsed = ruby_prism::parse(source.as_bytes());
+                walk(&parsed.node(), "", &mut out);
+            }
+            out
+        })
+        .contains(name)
+}
+
+/// `body` without the empty `module A::B` / `end` pairs a standalone
+/// render declares ahead of its compound header (see
+/// `namespace_declarations`): spliced into its owner's body, the
+/// nesting opens those namespaces itself.
+fn without_namespace_declarations<'a>(body: &[&'a str], full_name: &str) -> Vec<&'a str> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut i = 0;
+    while i < body.len() {
+        let declares = body[i]
+            .strip_prefix("module ")
+            .is_some_and(|ns| full_name.strip_prefix(ns).is_some_and(|rest| rest.starts_with("::")));
+        if declares && body.get(i + 1).is_some_and(|l| *l == "end") {
+            i += 2;
+            while body.get(i).is_some_and(|l| l.trim().is_empty()) {
+                i += 1;
+            }
+            continue;
+        }
+        if body[i].starts_with("class ") || body[i].starts_with("module ") {
+            out.extend_from_slice(&body[i..]);
+            break;
+        }
+        out.push(body[i]);
+        i += 1;
     }
     out
 }
@@ -6347,23 +6450,16 @@ fn rewrite_helper_calls(
                 && matches!(&*r.node, ExprNode::Const { path }
                     if path.last().map(|s| s.as_str() == "RouteHelpers").unwrap_or(false)) =>
         {
-            match args.last().map(|a| &*a.node) {
-                Some(ExprNode::Hash { entries, kwargs: true }) if entries.len() == 1 => {
-                    match &*entries[0].0.node {
-                        ExprNode::Lit { value: crate::expr::Literal::Sym { value } }
-                            if value.as_str() == "params" =>
-                        {
-                            Some(entries[0].1.clone())
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
+            args.last().and_then(|last| {
+                let query = crate::lower::controller_to_library::rewrites::route_helper_query_splat_value(last);
+                (!std::ptr::eq(query, last)).then(|| {
+                    (query.clone(), crate::lower::controller_to_library::rewrites::route_helper_query_splat_anchor(last).cloned())
+                })
+            })
         }
         _ => None,
     };
-    if let Some(query) = params_query {
+    if let Some((query, anchor)) = params_query {
         let span = expr.span;
         let node = std::mem::replace(&mut *expr.node, ExprNode::Seq { exprs: vec![] });
         let ExprNode::Send { recv, method, mut args, block, parenthesized } = node else {
@@ -6371,26 +6467,7 @@ fn rewrite_helper_calls(
         };
         args.pop();
         let call = Expr::new(span, ExprNode::Send { recv, method, args, block, parenthesized });
-        let suffix = Expr::new(
-            span,
-            ExprNode::Send {
-                recv: Some(Expr::new(
-                    span,
-                    ExprNode::Const { path: vec![Symbol::from("RouteHelpers")] },
-                )),
-                method: Symbol::from("query_suffix"),
-                args: vec![query],
-                block: None,
-                parenthesized: true,
-            },
-        );
-        *expr.node = ExprNode::Send {
-            recv: Some(call),
-            method: Symbol::from("+"),
-            args: vec![suffix],
-            block: None,
-            parenthesized: false,
-        };
+        *expr = crate::lower::controller_to_library::rewrites::query_suffix_after(call, query, anchor, span);
         expr.ty = Some(crate::ty::Ty::Str);
     }
 
@@ -6834,31 +6911,56 @@ fn url_for_options_of(stem: &str, mut args: Vec<Expr>, owner: Option<Expr>) -> E
     if let Some(last) = args.last_mut()
         && let ExprNode::Hash { entries, kwargs: true } = &mut *last.node
     {
-        for key in ["protocol", "port"] {
-            if let Some(i) = entries.iter().position(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == key)) {
-                taken.push(entries.remove(i));
-            }
-        }
+        let is_url_key = |k: &Expr| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if matches!(value.as_str(), "host" | "protocol" | "port"));
+        let (url, rest): (Vec<(Expr, Expr)>, Vec<(Expr, Expr)>) = std::mem::take(entries).into_iter().partition(|(k, _)| is_url_key(k));
+        taken = url;
+        *entries = rest;
         if entries.is_empty() {
             args.pop();
         }
     }
-    let path_call = synth(ExprNode::Send {
+    // Not left on the path helper: a `params:` splat (with its `anchor:`) is the query and the fragment, which the
+    // generated helper takes no parameter for.
+    let splat = args.last().and_then(|last| {
+        let query = crate::lower::controller_to_library::rewrites::route_helper_query_splat_value(last);
+        (!std::ptr::eq(query, last))
+            .then(|| (query.clone(), crate::lower::controller_to_library::rewrites::route_helper_query_splat_anchor(last).cloned()))
+    });
+    if splat.is_some() {
+        args.pop();
+    }
+    let mut path_call = synth(ExprNode::Send {
         recv: Some(synth(ExprNode::Const { path: vec![Symbol::from("RouteHelpers")] })),
         method: Symbol::from(format!("{stem}_path")),
         args,
         block: None,
         parenthesized: true,
     });
+    if let Some((query, anchor)) = splat {
+        let span = path_call.span;
+        path_call = crate::lower::controller_to_library::rewrites::query_suffix_after(path_call, query, anchor, span);
+        path_call.ty = Some(crate::ty::Ty::Str);
+    }
     let mut options = synth(ExprNode::Send { recv: owner, method: Symbol::from("default_url_options"), args: vec![], block: None, parenthesized: false });
-    if !taken.is_empty() {
-        options = synth(ExprNode::Send {
-            recv: Some(options),
-            method: Symbol::from("merge"),
-            args: vec![synth(ExprNode::Hash { entries: taken, kwargs: false })],
-            block: None,
-            parenthesized: true,
-        });
+    // A value read off a Hash (`options[:host]`) is nil where the Hash has none, and Rails' `url_for` then keeps
+    // `default_url_options`'; a nil written at the call (`port: nil`) clears the default, so only the reads compact.
+    let read_off = |v: &Expr| matches!(&*v.node, ExprNode::Send { recv: Some(_), method, args, .. }
+        if method.as_str() == "[]" && matches!(args.as_slice(), [k] if matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } })));
+    let merge = |options: Expr, given: Expr| synth(ExprNode::Send {
+        recv: Some(options),
+        method: Symbol::from("merge"),
+        args: vec![given],
+        block: None,
+        parenthesized: true,
+    });
+    // Not grouped into one written and one read Hash: each value is evaluated where the call wrote it.
+    for entry in taken {
+        let read = read_off(&entry.1);
+        let mut given = synth(ExprNode::Hash { entries: vec![entry], kwargs: false });
+        if read {
+            given = synth(ExprNode::Send { recv: Some(given), method: Symbol::from("compact"), args: vec![], block: None, parenthesized: false });
+        }
+        options = merge(options, given);
     }
     let mut call = synth(ExprNode::Send {
         recv: Some(synth(ExprNode::Const { path: vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")] })),
@@ -7092,7 +7194,7 @@ fn is_url_helpers_chain(e: &Expr) -> bool {
 pub(crate) fn apply_time_current_lowering(lcs: &mut [LibraryClass], app: &App) {
     for lc in lcs.iter_mut() {
         for m in &mut lc.methods {
-            crate::lower::time_current::rewrite_time_current(&mut m.body, &app.time_formats);
+            crate::lower::time_current::rewrite_time_current(&mut m.body, &app.time_formats, true);
         }
     }
 }
@@ -7278,9 +7380,20 @@ pub(crate) fn apply_duration_lowering(lcs: &mut [LibraryClass], app: &App) {
 /// looks scalar" would have to enumerate those instead, and would wrap
 /// the next unfamiliar shape by default.
 pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
+    route_param_lowering(lcs, app, false);
+}
+
+/// `apply_route_param_lowering` over the classes a test file lowers to. A
+/// test's route helper fills a segment as its controller's does, so every
+/// class here reads the controller's own-`to_param` segment table.
+pub(crate) fn apply_test_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
+    route_param_lowering(lcs, app, true);
+}
+
+fn route_param_lowering(lcs: &mut [LibraryClass], app: &App, tests: bool) {
     let all_models: crate::det::HashSet<String> =
         app.models.iter().map(|m| m.name.0.as_str().to_string()).collect();
-    let slug_models = models_overriding_to_param(app);
+    let slug_models = crate::lower::routes::own_to_param_models(&app.models);
     let assoc_targets = singular_association_targets(app);
     let owned_assocs = owned_singular_associations(app);
     let collection_targets = collection_association_targets(app);
@@ -7324,6 +7437,7 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
         helper_param_tys,
         helper_keyword_tys,
         integer_columns: &integer_columns,
+        own_to_param_segments: None,
         controller_names: app
             .controllers
             .iter()
@@ -7416,6 +7530,8 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
         .collect();
     for (lc, scope) in lcs.iter_mut().zip(scopes) {
         sig.own_methods = scope;
+        sig.own_to_param_segments =
+            (tests || controller_classes.contains(lc.name.0.as_str())).then_some(&route_helpers.own_to_param_segments);
         sig.self_model = Some(lc.name.0.as_str().to_string())
             .filter(|n| all_models.contains(n));
         for m in &mut lc.methods {
@@ -7556,18 +7672,6 @@ fn record_answering_class_methods(app: &App) -> crate::det::HashMap<String, Stri
     out
 }
 
-/// Model names (`Tag`, `User`) whose class defines its own `to_param`.
-fn models_overriding_to_param(app: &App) -> crate::det::HashSet<String> {
-    app.models
-        .iter()
-        .filter(|m| {
-            m.body.iter().any(|item| matches!(item, crate::dialect::ModelBodyItem::Method { method, .. }
-                if method.name.as_str() == "to_param"))
-        })
-        .map(|m| m.name.0.as_str().to_string())
-        .collect()
-}
-
 /// `(model, column)` for each integer column of a model's table: what
 /// `comment.article_id` reads, where a view body still carries `Ty::Var`.
 fn integer_columns(app: &App) -> crate::det::HashSet<(String, String)> {
@@ -7692,7 +7796,7 @@ type RouteHelperTypes = (crate::det::HashMap<String, Vec<crate::ty::Ty>>, Helper
 /// and of each query keyword by name.
 ///
 /// Read off the SAME builder the emit ships
-/// (`lower_routes_to_library_functions`), not re-derived from the route
+/// (`lower_ruby_family_route_helpers`), not re-derived from the route
 /// table: `param_ty`'s slug rule reads call-site evidence, and a second
 /// copy of that reasoning here would drift the first time either moved.
 /// The route helpers are `LibraryFunction`s and never appear in the
@@ -7720,12 +7824,13 @@ struct RouteHelpers {
     names: crate::det::HashSet<Symbol>,
     /// The `RouteHelpers` helpers' parameter types.
     types: RouteHelperTypes,
+    own_to_param_segments: crate::det::HashMap<String, Vec<bool>>,
 }
 
 fn build_route_helpers(app: &App) -> RouteHelpers {
     #[cfg(test)]
     lookup_tests::ROUTE_HELPER_BUILDS.with(|n| n.set(n.get() + 1));
-    let functions = crate::lower::routes_to_library::lower_routes_to_library_functions(app);
+    let functions = crate::lower::routes_to_library::lower_ruby_family_route_helpers(app);
     let names = functions.iter().map(|f| f.name.clone()).collect();
     let mut out = crate::det::HashMap::default();
     let mut keywords: HelperKeywordTys = crate::det::HashMap::default();
@@ -7750,7 +7855,11 @@ fn build_route_helpers(app: &App) -> RouteHelpers {
                 .collect(),
         );
     }
-    RouteHelpers { names, types: (out, keywords) }
+    RouteHelpers {
+        names,
+        types: (out, keywords),
+        own_to_param_segments: crate::lower::routes::own_to_param_segments(app),
+    }
 }
 
 pub(crate) struct RecordSignals<'a> {
@@ -7771,6 +7880,10 @@ pub(crate) struct RecordSignals<'a> {
     helper_keyword_tys: &'a HelperKeywordTys,
     /// `(model, column)` for each integer column (`integer_columns`).
     integer_columns: &'a crate::det::HashSet<(String, String)>,
+    /// In a controller or a test, the id segments the controller lowering
+    /// leaves a record whole at (`routes::own_to_param_segments`); `None`
+    /// elsewhere.
+    own_to_param_segments: Option<&'a crate::det::HashMap<String, Vec<bool>>>,
     /// Controller class names (last path segment), so a class-side
     /// respelling (`ApplicationController.last_room_visited`) is
     /// recognized as the controller-method read it is.
@@ -7820,7 +7933,31 @@ fn rewrite_route_params(expr: &mut Expr, sig: &RecordSignals<'_>) {
             declared.as_ref().and_then(|tys| tys.get(idx)),
             Some(crate::ty::Ty::Str)
         );
+        // The controller rewrite's own `.id` (spanned as the record it reads, which a written `x.id` is not) knows no
+        // `to_param`: a slug model's record goes back in whole for the projection below.
+        if let ExprNode::Send { recv: Some(r), method, args: id_args, block: None, .. } = &*arg.node
+            && method.as_str() == "id"
+            && id_args.is_empty()
+            && r.span == arg.span
+            && arg_record_model(r, sig).is_some_and(|m| sig.slug_models.contains(m.as_str()))
+        {
+            *arg = r.clone();
+        }
         let Some(model) = arg_record_model(arg, sig) else {
+            // A record no signal here names (`@record`, which a helper method
+            // the action or test calls assigns) at a segment its model fills
+            // with its own `to_param`. The controller lowering projects such an
+            // argument to `.id` at an id segment and leaves it whole at this
+            // one, so it takes `to_param`, which every record answers.
+            use crate::lower::controller_to_library::rewrites::{passes_a_record, read_of};
+            let own_to_param_segment = sig
+                .own_to_param_segments
+                .and_then(|t| t.get(helper.as_str()))
+                .is_some_and(|segs| segs.get(idx) == Some(&true));
+            if own_to_param_segment && passes_a_record(arg) {
+                *arg = crate::lower::typing::with_ty(read_of(arg, "to_param"), Ty::Str);
+                continue;
+            }
             // The record may ALREADY be projected: the view lowerer's
             // `rewrite_path_arg` turns a local record into `<local>.id`
             // long before this pass runs, so by here the argument is a
@@ -10097,10 +10234,53 @@ fn emit_library_class_decl_inner(
         .then(|| require_path_for_body_const(&[outer_segments[0].to_string()], app, classes, ""))
         .flatten()
         .filter(|p| p.starts_with("runtime/"));
+    // A segment there that no file defines — a module the source wrote
+    // only to nest others in (net-ssh's `module Net; module SSH; module
+    // Transport; module HMAC`, where `Transport` has no body of its own)
+    // — has no file to require, and the compound header's lookup of it
+    // is a NameError. This file declares it, parents first, ahead of
+    // the header: an empty `module` reopens the namespace when another
+    // file has declared it already, so the load order does not matter.
+    // Only below a namespace the program defines (`Net::SSH`), and never
+    // a constant the runtime defines: that may be a class (`Net::HTTP`,
+    // `ActionText::Attachables::MissingAttachable`), and `module` would
+    // reopen it as the wrong kind — also when the app reopens a
+    // namespace above it (`module ActionText::Attachables`), which makes
+    // the path resolve to the app's file instead of the runtime's.
+    let mut namespace_declarations: Vec<String> = Vec::new();
     if let Some(anchor) = outer_runtime_anchor.as_deref() {
         let rel = relpath(&out_dir, anchor);
         if !requires.contains(&rel) {
             requires.push(rel);
+        }
+        let defined = |name: &str| is_model_or_library_class(name, app, classes) || is_controller_named(name, app);
+        // A segment the program assigns (`Parts = Gizmo` in `module
+        // Net::Widget`) is whatever that constant holds, often a class:
+        // neither it nor anything below it is a namespace to declare.
+        let written = |name: &str| {
+            let (owner, last) = name.rsplit_once("::").unwrap_or(("", name));
+            classes.iter().chain(&app.library_classes).any(|class| {
+                class.constants.iter().any(|(constant, _)| {
+                    (class.name.0.as_str() == owner && constant.as_str() == last)
+                        || (class.is_file_constants() && constant.as_str() == name)
+                })
+            })
+        };
+        for end in 2..outer_segments.len() {
+            let prefix = outer_segments[..end].join("::");
+            if written(&prefix) {
+                break;
+            }
+            if end < 3 {
+                continue;
+            }
+            let path: Vec<String> = outer_segments[..end].iter().map(|s| s.to_string()).collect();
+            let under_program_namespace = (2..end).any(|n| defined(&outer_segments[..n].join("::")));
+            let runtime_owned = runtime_defines_constant(&prefix)
+                || require_path_for_body_const(&path, app, classes, "").is_some_and(|p| p.starts_with("runtime/"));
+            if under_program_namespace && !runtime_owned && !defined(&prefix) {
+                namespace_declarations.push(prefix);
+            }
         }
         // So is every segment between the runtime's and this one (rack-protection's `Rack::Protection` around
         // `class Rack::Protection::Base`): the compound header looks it up too.
@@ -10807,6 +10987,9 @@ fn emit_library_class_decl_inner(
             format!("include {name}")
         }
     };
+    for namespace in &namespace_declarations {
+        writeln!(s, "module {namespace}\nend\n").unwrap();
+    }
     open_header(&mut s, data_factory.as_deref());
     let nested = std::cell::RefCell::new(NestedEmitter {
         pending: nested.iter().collect(),

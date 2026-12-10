@@ -209,3 +209,85 @@ pub fn app_with_shipped_absent_path() -> emit_and_run::Overlay {
         .write("app/models/article_box.rb", ARTICLE_BOX)
         .write("app/models/article_zones.rb", ARTICLE_ZONES)
 }
+
+/// tzinfo's `RubyDataSource` shape: a source whose constructor raises when the optional library does not load, and
+/// whose other methods `require` a path built at run time. A selector falls back when the constructor raises.
+pub const SHELF_SOURCES: &str = r#"module Shelf
+  class MissingPrinter < StandardError
+  end
+
+  class PrinterSource
+    def initialize
+      begin
+        require "fancy_printer"
+      rescue LoadError
+        raise MissingPrinter, "fancy_printer is not installed"
+      end
+      @base = "fancy_printer/styles"
+      require_style("plain")
+    end
+
+    def require_style(name)
+      require(File.join(@base, name))
+    end
+  end
+
+  module Sources
+    def self.pick
+      PrinterSource.new
+      "printer"
+    rescue MissingPrinter
+      "fallback"
+    end
+  end
+end
+"#;
+
+pub const ARTICLE_SOURCES: &str = "class ArticleSources\n  def self.picked\n    Shelf::Sources.pick\n  end\nend\n";
+
+pub const SOURCES_ASSERTIONS: &str = r#"got = ArticleSources.picked
+raise "picked #{got.inspect}" unless got == "fallback"
+puts "unconstructible source passed"
+"#;
+
+/// [`app`] with `Shelf::PrinterSource` and its selector in the gem.
+#[allow(dead_code)]
+pub fn app_with_sources() -> emit_and_run::Overlay {
+    with_gems(&["shelf"])
+        .write(GEM, &format!("{SHELF}{SHELF_SOURCES}"))
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+        .write("app/models/article_sources.rb", ARTICLE_SOURCES)
+}
+
+/// The gem's loader of `dry/gadget`, which a locked gem taken from Git ships under a name of its own (dry-widgets):
+/// Ruby loads Bundler's checkout of it, so the `require` stays.
+pub const SHELF_GADGET: &str = r#"module Shelf
+  module Gadget
+    def self.load!
+      require "dry/gadget"
+      true
+    rescue LoadError
+      nil
+    end
+  end
+end
+"#;
+
+pub const ARTICLE_GADGET: &str = "class ArticleGadget\n  def self.loaded\n    Shelf::Gadget.load!.inspect\n  end\nend\n";
+
+const GADGET_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// [`app`] with `Shelf::Gadget` in the gem and dry-widgets locked from Git, checked out under `bundler/gems`.
+#[allow(dead_code)]
+pub fn app_with_git_gem_feature() -> emit_and_run::Overlay {
+    let checkout = format!("vendor/bundle/ruby/3.4.0/bundler/gems/widgets-{}", &GADGET_REVISION[..12]);
+    let git = format!("GIT\n  remote: https://example.invalid/widgets.git\n  revision: {GADGET_REVISION}\n  specs:\n    dry-widgets (1.0.0)\n\n");
+    with_gems(&["shelf"])
+        .edit("Gemfile.lock", "GEM\n", &format!("{git}GEM\n"))
+        .edit("Gemfile.lock", "DEPENDENCIES\n", "DEPENDENCIES\n  dry-widgets!\n")
+        .write(&format!("{checkout}/dry-widgets.gemspec"), "Gem::Specification.new { |s| s.name = \"dry-widgets\"; s.version = \"1.0.0\" }\n")
+        .write(&format!("{checkout}/lib/dry/gadget.rb"), "module Dry\n  module Gadget\n    KIND = \"gadget\"\n  end\nend\n")
+        .write(GEM, &format!("{SHELF}{SHELF_GADGET}"))
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+        .write("app/models/article_gadget.rb", ARTICLE_GADGET)
+}

@@ -146,3 +146,76 @@ pub const ROOTED_IN_FRAMEWORK_ASSERTIONS: &str = r#"got = Article.new(title: "he
 raise got.inspect unless got == "uninitialized constant OptionalGreetingsBackend"
 puts "rooted framework read OK"
 "#;
+
+/// net-ssh's `HMAC::Abstract`: a base class whose file requires `openssl`, a standard-library gem the Gemfile pins
+/// with its C extension, and subclasses written `module Greetings::Digests; class Plain < Abstract`. The Spinel side
+/// supplies OpenSSL, so the base is compiled as it is when `openssl` is left implicit.
+pub fn pinned_stdlib_extension_overlay() -> emit_and_run::Overlay {
+    overlay()
+        .edit("Gemfile.lock", "    greetings (1.0)\n      exclaim\n", "    greetings (1.0)\n      exclaim\n    openssl (3.3.1)\n")
+        .edit("Gemfile.lock", "DEPENDENCIES\n", "DEPENDENCIES\n  openssl (>= 3.3.1)\n")
+        .write(&format!("{GEMS}/openssl-3.3.1/lib/openssl.rb"), "require \"openssl.so\"\n")
+        .write(&format!("{GEMS}/openssl-3.3.1/ext/openssl/extconf.rb"), "require \"mkmf\"\ncreate_makefile(\"openssl\")\n")
+        .edit(&format!("{GEMS}/greetings-1.0/lib/greetings.rb"), "require \"greetings/card\"\n", "require \"greetings/card\"\nrequire \"greetings/digests\"\n")
+        .write(
+            &format!("{GEMS}/greetings-1.0/lib/greetings/digests.rb"),
+            "require \"greetings/digests/plain\"\nrequire \"greetings/digests/short\"\n\nmodule Greetings::Digests\n  MAP = { \"plain\" => Plain, \"short\" => Short }\n\n  def self.length_of(name)\n    MAP.fetch(name).new.mac_length\n  end\nend\n",
+        )
+        .write(
+            &format!("{GEMS}/greetings-1.0/lib/greetings/digests/abstract.rb"),
+            "require \"openssl\"\n\nmodule Greetings\n  module Digests\n    class Abstract\n      def self.mac_length(*v)\n        @mac_length = v.first unless v.empty?\n        @mac_length\n      end\n\n      def mac_length\n        self.class.mac_length\n      end\n    end\n  end\nend\n",
+        )
+        .write(
+            &format!("{GEMS}/greetings-1.0/lib/greetings/digests/plain.rb"),
+            "require \"greetings/digests/abstract\"\n\nmodule Greetings::Digests\n  class Plain < Abstract\n    mac_length 16\n  end\nend\n",
+        )
+        .write(
+            &format!("{GEMS}/greetings-1.0/lib/greetings/digests/short.rb"),
+            "require \"greetings/digests/abstract\"\n\nmodule Greetings::Digests\n  class Short < Abstract\n    mac_length 12\n  end\nend\n",
+        )
+        .edit("app/models/article.rb", "  def shouted_title\n", "  def digest_length\n    Greetings::Digests.length_of(\"short\")\n  end\n\n  def shouted_title\n")
+}
+
+pub const PINNED_STDLIB_EXTENSION_ASSERTIONS: &str = r#"got = Article.new(title: "hello", body: "a body that is long enough").digest_length
+raise "got #{got.inspect}" unless got == 12
+puts "pinned stdlib extension OK"
+"#;
+
+/// net-ssh's layout: a gem nests its classes in a namespace of the runtime's (`Net`) through modules with no
+/// body of their own (`module Net; module Widget; module Parts; class Gadget < Base`). Under a runtime-owned
+/// outer segment each file opens one compound header (`class Net::Widget::Parts::Gadget`), which looks every
+/// outer constant up, so `Net::Widget::Parts`, which no file declares, must be declared before it.
+pub fn runtime_namespace_overlay() -> emit_and_run::Overlay {
+    overlay()
+        .edit(&format!("{GEMS}/greetings-1.0/lib/greetings.rb"), "require \"greetings/card\"\n", "require \"greetings/card\"\nrequire \"net/widget\"\n")
+        .write(
+            &format!("{GEMS}/greetings-1.0/lib/net/widget.rb"),
+            "require \"net/widget/parts/gadget\"\n\nmodule Net\n  module Widget\n    def self.gadget_size\n      Parts::Gadget.new.size\n    end\n  end\nend\n",
+        )
+        .write(
+            &format!("{GEMS}/greetings-1.0/lib/net/widget/parts/base.rb"),
+            "module Net\n  module Widget\n    module Parts\n      class Base\n        def size\n          0\n        end\n      end\n    end\n  end\nend\n",
+        )
+        .write(
+            &format!("{GEMS}/greetings-1.0/lib/net/widget/parts/gadget.rb"),
+            "require \"net/widget/parts/base\"\n\nmodule Net\n  module Widget\n    module Parts\n      class Gadget < Base\n        def size\n          16\n        end\n      end\n    end\n  end\nend\n",
+        )
+        .edit("app/models/article.rb", "  def shouted_title\n", "  def gadget_size\n    Net::Widget.gadget_size\n  end\n\n  def shouted_title\n")
+}
+
+pub const RUNTIME_NAMESPACE_ASSERTIONS: &str = r#"got = Article.new(title: "hello", body: "a body that is long enough").gadget_size
+raise "got #{got.inspect}" unless got == 16
+puts "runtime namespace OK"
+"#;
+
+/// The same layout with a CLASS owning the namespace (`class Net::Widget`): its nested classes are written into its
+/// file, inside its class body, where the nesting itself opens `Parts`.
+pub fn runtime_class_namespace_overlay() -> emit_and_run::Overlay {
+    runtime_namespace_overlay().edit(
+        &format!("{GEMS}/greetings-1.0/lib/net/widget.rb"),
+        "module Net\n  module Widget\n",
+        "module Net\n  class Widget\n",
+    )
+    .edit(&format!("{GEMS}/greetings-1.0/lib/net/widget/parts/base.rb"), "module Net\n  module Widget\n", "module Net\n  class Widget\n")
+    .edit(&format!("{GEMS}/greetings-1.0/lib/net/widget/parts/gadget.rb"), "module Net\n  module Widget\n", "module Net\n  class Widget\n")
+}

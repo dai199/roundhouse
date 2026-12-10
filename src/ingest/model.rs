@@ -18,8 +18,8 @@ use super::expr::{ingest_expr, ingest_expr_strict};
 use super::visibility::{self, Visibility};
 use super::util::{
     class_name_path, collect_comments, constant_id_str, constant_path_of, drain_comments_before,
-    find_first_class, flatten_statements, source_has_blank_line, string_value, symbol_or_string_value,
-    symbol_value,
+    find_first_class, flatten_statements, make_shareable_value, source_has_blank_line, string_value,
+    symbol_or_string_value, symbol_value,
 };
 use super::{IngestError, IngestResult};
 
@@ -250,6 +250,8 @@ pub(super) fn ingest_model_with_enum_constants(
         for splice in &hook_files {
             hook_parses.push(super::load_hooks::parse_hook_file(&splice.file, &splice.text));
         }
+        // The body's own statements, which a `Struct.new(*KEYS)` among them reads.
+        let enclosing = class.body().map(flatten_statements).unwrap_or_default();
         let mut walk: Vec<WalkStmt<'_>> = Vec::with_capacity(stmts.len());
         for (at, statement) in stmts.into_iter().enumerate() {
             // A settled load-only conditional: the include its branch is, or nothing.
@@ -591,7 +593,7 @@ pub(super) fn ingest_model_with_enum_constants(
             // `X = Data.define(:a) do … end` and its `Struct.new` twin
             // declare a class, which the same library pass registers. A
             // `JSON` one shadows bare `JSON`, as a nested `class JSON` does.
-            if !spliced && super::library_class::model_value_class(stmt, &owner, file) {
+            if !spliced && super::library_class::model_value_class(stmt, &enclosing, &owner, file) {
                 let name = stmt.as_constant_write_node().map(|w| Symbol::from(constant_id_str(&w.name())));
                 body_json_shadow |=
                     name.is_some_and(|name| crate::lower::serialize::const_path_shadows_bare_json(&[name], owner.0.as_str()));
@@ -2467,7 +2469,9 @@ impl<'pr> ruby_prism::Visit<'pr> for ConstTaint {
     fn visit_constant_write_node(&mut self, node: &ruby_prism::ConstantWriteNode<'pr>) {
         let name = constant_id_str(&node.name()).to_string();
         if self.top_level.contains(&node.location().start_offset()) {
-            for read in constant_reads(&node.value()) {
+            // `NAME = Ractor.make_shareable(value)` is `value`, frozen: it aliases what `value` reads, not `Ractor`.
+            let value = make_shareable_value(&node.value()).unwrap_or_else(|| node.value());
+            for read in constant_reads(&value) {
                 self.aliases.push((name.clone(), read));
             }
             // The keys array does not alias the enum's namespace, so namespace
@@ -2482,8 +2486,8 @@ impl<'pr> ruby_prism::Visit<'pr> for ConstTaint {
                     _ => false,
                 }
             }
-            if !fresh_keys(&node.value()) {
-                self.snapshot_aliases.extend(constant_reads(&node.value()).into_iter().map(|read| (name.clone(), read)));
+            if !fresh_keys(&value) {
+                self.snapshot_aliases.extend(constant_reads(&value).into_iter().map(|read| (name.clone(), read)));
             }
             *self.top_writes.entry(name).or_default() += 1;
         } else {
@@ -2750,7 +2754,8 @@ impl ClassConsts {
             if tainted.contains(&name) {
                 continue;
             }
-            let value = cw.value();
+            // `Ractor.make_shareable(value)` is `value`, frozen, as `value.freeze` is.
+            let value = make_shareable_value(&cw.value()).unwrap_or_else(|| cw.value());
             if let Some(truth) = out.truthiness(&value) {
                 out.truth_values.insert(name.clone(), truth);
             }

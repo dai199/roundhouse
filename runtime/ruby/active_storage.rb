@@ -345,6 +345,26 @@ module ActiveStorage
             "a video poster needs ffmpeg"
     end
 
+    # Not through Tempfile: requiring it compiles the library into every Spinel tree, whose unused IO forwards Spinel refuses.
+    def open_tempfile
+      dir = ENV["TMPDIR"].to_s
+      dir = "/tmp" if dir.empty?
+      path = dir.chomp("/") + "/ActiveStorage-" + Process.pid.to_s + "-" + Process.clock_gettime(Process::CLOCK_MONOTONIC).to_s
+      # Not "w+" with the umask's mode: Tempfile's exclusive, owner-only create keeps other users of a shared TMPDIR out.
+      file = File.open(path, "wx+", 0o600)
+      begin
+        yield file
+      ensure
+        # Not one ensure: a close that raises (a full disk's flush) would leave the file behind.
+        begin
+          file.close
+        ensure
+          File.delete(path) if File.exist?(path)
+        end
+      end
+    end
+    private :open_tempfile
+
     # Rails' `ActiveStorage::Previewer::VideoPreviewer`. This base class
     # exists so `class TimeLimitedVideoPreviewer < …::VideoPreviewer`
     # (and `config.active_storage.previewers` identity checks against

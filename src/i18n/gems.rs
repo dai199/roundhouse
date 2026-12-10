@@ -5,7 +5,8 @@
 //! [`NON_ENGINE_LOCALES`] names those paths per gem.
 //!
 //! A gem is read where Bundler installed it: the app's `BUNDLE_PATH`
-//! (`.bundle/config`), then `GEM_HOME` and `GEM_PATH`, at the version
+//! (`.bundle/config`), then `GEM_HOME` and `GEM_PATH`, or, with none of
+//! them set, the Ruby's own `Gem.path`, at the version
 //! `Gemfile.lock` resolved. A gem found nowhere contributes nothing, so
 //! a key only it defines stays a missing translation.
 
@@ -56,12 +57,23 @@ pub fn gem_locale_files<V: Vfs + ?Sized>(vfs: &V, app_dir: &Path, lock: &Lockfil
 
 /// Where Bundler installs gems for this app, most specific first.
 pub(crate) fn gem_roots<V: Vfs + ?Sized>(vfs: &V, app_dir: &Path) -> Vec<PathBuf> {
+    gem_roots_with(vfs, app_dir, &|var| std::env::var(var).ok(), &ruby_gem_path)
+}
+
+/// [`gem_roots`] with the environment and the Ruby's own gem path asked of `env` and `ruby`.
+fn gem_roots_with<V: Vfs + ?Sized>(
+    vfs: &V,
+    app_dir: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    ruby: &dyn Fn(&Path) -> Vec<PathBuf>,
+) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let configured = vfs
         .read_to_string(&app_dir.join(".bundle/config"))
         .ok()
         .and_then(|text| text.lines().find_map(|l| l.trim().strip_prefix("BUNDLE_PATH:").map(|v| v.trim().trim_matches('"').to_string())))
-        .or_else(|| std::env::var("BUNDLE_PATH").ok());
+        .or_else(|| env("BUNDLE_PATH"));
+    let bundle_path = configured.is_some();
     if let Some(path) = configured {
         let base = app_dir.join(path);
         // Bundler nests installs under `ruby/<abi version>/`.
@@ -69,11 +81,47 @@ pub(crate) fn gem_roots<V: Vfs + ?Sized>(vfs: &V, app_dir: &Path) -> Vec<PathBuf
             roots.extend(abis.into_iter().filter(|p| vfs.is_dir(p)));
         }
     }
+    let mut gem_env = false;
     for var in ["GEM_HOME", "GEM_PATH"] {
-        if let Ok(value) = std::env::var(var) {
+        if let Some(value) = env(var) {
+            gem_env |= !value.is_empty();
             roots.extend(value.split(':').filter(|p| !p.is_empty()).map(PathBuf::from));
         }
     }
+    // Neither configured: `bundle install` then installs into the Ruby's own gem directory, as it does under rbenv,
+    // asdf or mise, which set neither variable. That Ruby's `Gem.path` names it.
+    if !bundle_path && !gem_env {
+        roots = ruby(app_dir);
+    }
+    roots
+}
+
+/// The `Gem.path` of the Ruby the app's directory selects (a version manager reads the app's `.ruby-version` there),
+/// asked once per directory; empty when no Ruby answers.
+fn ruby_gem_path(app_dir: &Path) -> Vec<PathBuf> {
+    // The browser build has no host Ruby to ask, and no filesystem for the probe's capture files
+    // (`std::env::temp_dir()` panics on wasm), so it reads no installed gems, as before.
+    if cfg!(target_arch = "wasm32") {
+        return Vec::new();
+    }
+    use std::sync::{Mutex, OnceLock};
+    static ASKED: OnceLock<Mutex<crate::det::HashMap<PathBuf, Vec<PathBuf>>>> = OnceLock::new();
+    let asked = ASKED.get_or_init(Default::default);
+    if let Some(roots) = asked.lock().unwrap().get(app_dir) {
+        return roots.clone();
+    }
+    let mut probe = std::process::Command::new("ruby");
+    probe.args(["-e", "print Gem.path.join(\"\\n\")"]);
+    // Not a directory that is not on disk (an in-memory app): the caller's own Ruby then.
+    if app_dir.is_dir() {
+        probe.current_dir(app_dir);
+    }
+    let roots: Vec<PathBuf> = crate::observed_shapes::output_within(probe, 30)
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect())
+        .unwrap_or_default();
+    asked.lock().unwrap().insert(app_dir.to_path_buf(), roots.clone());
     roots
 }
 
@@ -222,5 +270,39 @@ mod tests {
         assert_eq!(found("kit-core", "1.0"), Some(PathBuf::from("kit-0123456789ab/kit-core")));
         assert_eq!(installed_gem_locked(&vfs, &roots, &lock, "absent", "1.0"), None);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// No `BUNDLE_PATH`, `GEM_HOME` or `GEM_PATH`: the gems `bundle install` put in the Ruby's own gem directory.
+    #[test]
+    fn with_nothing_configured_the_rubys_own_gem_path_is_read() {
+        let root = std::env::temp_dir().join(format!("rh_ruby_gem_path_{}", std::process::id()));
+        let app = root.join("app");
+        let default = root.join("ruby/gems/3.4.0");
+        write(&root, "ruby/gems/3.4.0/gems/widget-1.0/lib/widget.rb", "module Widget; end\n");
+        write(&app, "Gemfile.lock", "");
+        let vfs = crate::vfs::FsVfs::new();
+        let ruby = |_: &Path| vec![default.clone()];
+        let none = |_: &str| None;
+        let roots = gem_roots_with(&vfs, &app, &none, &ruby);
+        assert_eq!(installed_gem(&vfs, &roots, "widget", "1.0"), Some(default.join("gems/widget-1.0")));
+
+        // A gem environment or a configured bundle path is Bundler's answer instead, and the Ruby is not asked.
+        let elsewhere = root.join("elsewhere").display().to_string();
+        let gem_home = |var: &str| (var == "GEM_HOME").then(|| elsewhere.clone());
+        let unasked = |_: &Path| -> Vec<PathBuf> { panic!("the Ruby is asked though GEM_HOME is set") };
+        assert_eq!(gem_roots_with(&vfs, &app, &gem_home, &unasked), vec![root.join("elsewhere")]);
+        write(&app, ".bundle/config", "---\nBUNDLE_PATH: \"vendor/bundle\"\n");
+        assert!(gem_roots_with(&vfs, &app, &none, &unasked).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The Ruby asked is the one on the path, from the app's directory, and it names its gem directories.
+    #[test]
+    fn the_rubys_gem_path_is_what_it_prints() {
+        let mut reference = std::process::Command::new("ruby");
+        reference.args(["-e", "print Gem.path.join(\"\\n\")"]).current_dir(std::env::temp_dir());
+        let Ok(out) = crate::observed_shapes::output_within(reference, 30) else { return };
+        let expected: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout).lines().map(PathBuf::from).collect();
+        assert_eq!(ruby_gem_path(&std::env::temp_dir()), expected);
     }
 }
