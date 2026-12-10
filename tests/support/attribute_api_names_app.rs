@@ -1,0 +1,43 @@
+//! Shared by `emit_and_run::attribute_api_attribute_names` (ruby) and `spinel_toolchain::attribute_api_attribute_names`.
+//! A name an `attribute` declaration adds beyond the table's columns is one of the record's attributes, as Rails
+//! answers it: `[]`, `has_attribute?`, `attribute_names`, `attributes` (its `id` too), `serializable_hash` and `as_json` (whole and
+//! `only:`) all hold it, a declared default applied on that read. The expected values are ActiveRecord 8.1.4.1's.
+
+use super::emit_and_run;
+
+pub fn app() -> emit_and_run::Overlay {
+    emit_and_run::empty_app()
+        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n")
+        .write(
+            "app/models/article.rb",
+            "class Article < ApplicationRecord\n  attribute :note, :string\n  attribute :flag, :boolean, default: true\n\n  def only_json\n    as_json(only: [:title, :note, :flag])\n  end\nend\n",
+        )
+        .write(
+            "app/models/probe.rb",
+            r##"module Probe
+  def self.check(label, actual, expected)
+    raise "#{label}: #{actual.inspect}, Rails answers #{expected.inspect}" unless actual == expected
+  end
+
+  def self.run
+    a = Article.create!(author_id: 1, title: "T", status: "s", byline: "b")
+    a.note = "n"
+    check("as_json keys", a.as_json.keys.sort, ["author_id", "byline", "flag", "id", "note", "status", "title"])
+    check("as_json only", a.only_json, { "title" => "T", "note" => "n", "flag" => true })
+    check("[] note", a[:note], "n")
+    check("[] flag", a[:flag], true)
+    check("has_attribute?", a.has_attribute?(:note), true)
+    check("attribute_names", a.attribute_names.sort, ["author_id", "byline", "flag", "id", "note", "status", "title"])
+    check("attributes note", a.attributes["note"], "n")
+    check("attributes keys", a.attributes.keys.sort, ["author_id", "byline", "flag", "id", "note", "status", "title"])
+    check("attributes id", a.attributes["id"], a.id)
+    check("serializable_hash flag", a.serializable_hash["flag"], true)
+  end
+end
+"##,
+        )
+        .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"articles\", force: :cascade do |t|\n    t.integer \"author_id\"\n    t.string \"title\"\n    t.string \"status\"\n    t.string \"byline\"\n  end\nend\n")
+}
+
+pub const SCRIPT: &str = "Probe.run\nputs \"probe passed\"\n";
+

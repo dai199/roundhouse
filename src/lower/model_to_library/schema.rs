@@ -17,6 +17,17 @@ use super::{
 };
 
 /// Emit `def self.<name>; [<filtered column symbols>]; end`.
+/// The names an `attribute` declaration adds beyond the table's columns, in declaration order.
+pub(super) fn attribute_api_names(model: &Model, table: &Table) -> Vec<Symbol> {
+    let mut out: Vec<Symbol> = Vec::new();
+    for (name, _) in super::markers::attribute_api_decls(&model.body) {
+        if !table.columns.iter().any(|c| c.name == name) && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 fn push_schema_symbol_list(
     methods: &mut Vec<MethodDef>,
     owner: &ClassId,
@@ -767,6 +778,31 @@ pub(super) fn push_schema_methods(
     push_schema_symbol_list(methods, owner, "schema_columns", table, |_| true);
     push_schema_column_types(methods, owner, table, source);
     if runtime_relation == super::RuntimeRelation::Present {
+        let api = attribute_api_names(model, table);
+        if !api.is_empty() {
+            let sym_array = Ty::Array { elem: std::sync::Arc::new(Ty::Sym) };
+            let body = with_ty(
+                Expr::new(Span::synthetic(), ExprNode::Array { elements: api.into_iter().map(lit_sym).collect(), style: ArrayStyle::Brackets }),
+                sym_array.clone(),
+            );
+            methods.push(MethodDef {
+                visibility: crate::dialect::MethodVisibility::Public,
+                unsupported_formals: None,
+                has_anonymous_block: false,
+                name_span: Span::synthetic(),
+                name: Symbol::from("schema_attribute_api_names"),
+                receiver: MethodReceiver::Class,
+                params: Vec::new(),
+                body,
+                signature: Some(fn_sig(vec![], sym_array)),
+                effects: EffectSet::default(),
+                enclosing_class: Some(owner.0.clone()),
+                kind: AccessorKind::Method,
+                is_async: false,
+                mutates_self: false,
+                block_param: None,
+            });
+        }
         push_schema_integer_query_limits(methods, model, table);
         push_schema_uuid_query_columns(methods, model, table);
     }
@@ -865,11 +901,11 @@ pub(super) fn push_schema_methods(
     }
 
     // def attributes; { col: @col, ... } excluding id; end
-    methods.push(synth_attributes(owner, table, model));
+    methods.push(synth_attributes(owner, table, model, runtime_relation));
     if let Some(settle) = synth_settle_held_columns(owner, table, model) {
         methods.push(settle);
     }
-    methods.push(synth_serializable_hash(owner, table));
+    methods.push(synth_serializable_hash(owner, table, model, runtime_relation));
 
     // def [](name): dispatch by public column name, then selected alias.
     methods.push(synth_index_read(owner, table, model, runtime_relation));
@@ -3954,7 +3990,7 @@ fn synth_initialize(
     }
 }
 
-fn synth_attributes(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+fn synth_attributes(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
     // Keys are the PUBLIC column names as STRINGS, which is what Rails'
     // `record.attributes` answers — unambiguously, in every version.
     // Symbols here made the Rails idiom silently empty:
@@ -3974,7 +4010,6 @@ fn synth_attributes(owner: &ClassId, table: &Table, model: &Model) -> MethodDef 
     let entries: Vec<(Expr, Expr)> = table
         .columns
         .iter()
-        .filter(|c| c.name.as_str() != "id")
         .map(|c| {
             let col_ty = super::ty_of_column_slot(c);
             let value = enum_label_read(model, c).unwrap_or_else(|| {
@@ -3983,6 +4018,7 @@ fn synth_attributes(owner: &ClassId, table: &Table, model: &Model) -> MethodDef 
             });
             (super::lit_str(c.name.as_str().to_string()), value)
         })
+        .chain(attribute_api_reads(model, table, runtime_relation))
         .collect();
 
     // Hash<Str, ?> — value type is a union of column types; collapsing to
@@ -4063,7 +4099,7 @@ fn synth_settle_held_columns(owner: &ClassId, table: &Table, model: &Model) -> O
 }
 
 // Not `attributes`: Rails serializes every attribute, `id` among them, through its reader (a Time, an enum's label), not the stored value.
-fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
+fn synth_serializable_hash(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
     let entries: Vec<(Expr, Expr)> = table
         .columns
         .iter()
@@ -4074,6 +4110,7 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
             );
             (super::lit_str(c.name.as_str().to_string()), read)
         })
+        .chain(attribute_api_reads(model, table, runtime_relation))
         .collect();
     let hash_ty = Ty::Hash { key: std::sync::Arc::new(Ty::Str), value: std::sync::Arc::new(Ty::Untyped) };
     let body = with_ty(Expr::new(Span::synthetic(), ExprNode::Hash { entries, kwargs: false }), hash_ty.clone());
@@ -4094,6 +4131,21 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
         mutates_self: false,
         block_param: None,
     }
+}
+
+/// Each `attribute` name beyond the columns, read through its reader: Rails' `attributes` and `serializable_hash` hold
+/// them, the reader applying a declared default on that first read.
+fn attribute_api_reads(model: &Model, table: &Table, runtime_relation: super::RuntimeRelation) -> Vec<(Expr, Expr)> {
+    if runtime_relation != super::RuntimeRelation::Present {
+        return Vec::new();
+    }
+    attribute_api_names(model, table)
+        .into_iter()
+        .map(|name| {
+            let read = Expr::new(Span::synthetic(), ExprNode::Send { recv: None, method: name.clone(), args: Vec::new(), block: None, parenthesized: false });
+            (super::lit_str(name.as_str().to_string()), read)
+        })
+        .collect()
 }
 
 fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
@@ -4156,13 +4208,22 @@ fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relat
         // #1556 hydrates these declared aliases through their casting
         // writers. Read the generated slot directly: a source reader must
         // not intercept [] and the raw SQL value may have a different type.
-        for attribute in super::select_aliases::hydrated_attributes(model) {
+        let hydrated = super::select_aliases::hydrated_attributes(model);
+        for attribute in &hydrated {
             arms.push(crate::expr::Arm {
                 pattern: crate::expr::Pattern::Lit {
                     value: Literal::Str { value: attribute.as_str().to_string() },
                 },
                 guard: None,
-                body: Expr::new(Span::synthetic(), ExprNode::Ivar { name: attribute }),
+                body: Expr::new(Span::synthetic(), ExprNode::Ivar { name: attribute.clone() }),
+            });
+        }
+        // Not the ivar: the attribute's reader applies its declared default on the first read, as Rails' `[]` answers it.
+        for attribute in attribute_api_names(model, table).into_iter().filter(|a| !hydrated.contains(a)) {
+            arms.push(crate::expr::Arm {
+                pattern: crate::expr::Pattern::Lit { value: Literal::Str { value: attribute.as_str().to_string() } },
+                guard: None,
+                body: Expr::new(Span::synthetic(), ExprNode::Send { recv: None, method: attribute, args: Vec::new(), block: None, parenthesized: false }),
             });
         }
     }

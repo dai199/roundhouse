@@ -1138,9 +1138,9 @@ module ActiveRecord
     end
 
     # One row's value under `col`, as the database would order it. The
-    # synthesized `attributes` hash carries every column BUT the primary
-    # key, and datetimes as their raw stored text (which orders as the
-    # database orders them); `id` is read off the record itself.
+    # synthesized `attributes` hash carries datetimes as their raw stored
+    # text (which orders as the database orders them); `id` is read off
+    # the record itself.
     def order_key_of(record, col)
       return record.id if col == "id"
       record.attributes[col]

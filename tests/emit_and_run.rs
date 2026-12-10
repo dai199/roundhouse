@@ -23014,6 +23014,8 @@ mod order_values;
 mod scoping_all_is_scope;
 #[path = "emit_and_run/create_array.rs"]
 mod create_array;
+#[path = "emit_and_run/attribute_api_attribute_names.rs"]
+mod attribute_api_attribute_names;
 #[path = "emit_and_run/partial_select_missing_attribute.rs"]
 mod partial_select_missing_attribute;
 
@@ -23832,6 +23834,8 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
+#[path = "support/attribute_api_names_app.rs"]
+mod attribute_api_names_app;
 #[path = "emit_and_run/count_column.rs"]
 mod count_column;
 #[path = "support/delegate_block_app.rs"]
