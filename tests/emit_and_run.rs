@@ -7657,7 +7657,7 @@ end
 }
 
 /// Rails' `serializable_hash`: every column in schema order, timestamps as
-/// `TimeWithZone#as_json` writes them, strings HTML-escaped.
+/// `TimeWithZone#as_json` writes them, strings as the response escapes them (not at all under `load_defaults 8.1`).
 #[test]
 fn render_json_record_writes_its_columns() {
     records_json_app()
@@ -7676,7 +7676,7 @@ class RecordsControllerTest < ActionDispatch::IntegrationTest
   test "one record" do
     get "/records/one", params: { id: @article.id }
     assert_equal "application/json", response.media_type
-    assert_match(/\A\{"id":#{@article.id},"title":"A \\u003cb\\u003e \\u0026 co","body":"Long enough body text","created_at":#{TIME},"updated_at":#{TIME}\}\z/, response.body)
+    assert_match(/\A\{"id":#{@article.id},"title":"A <b> & co","body":"Long enough body text","created_at":#{TIME},"updated_at":#{TIME}\}\z/, response.body)
   end
 
   test "an Array of records" do
@@ -7935,7 +7935,11 @@ async fn record_json_is_rails_serializable_hash() {
 /// The fixtures' test, as ActiveRecord 8.1.4 answers it.
 #[test]
 fn render_json_record_writer_test_passes() {
-    json_writer_app().run_test("test/controllers/articles_controller_test.rb").assert_passes();
+    // Not the strict targets' text: Ruby's renderer follows real-blog's `load_defaults 8.1`, which leaves `<>&` as they are.
+    json_writer_app()
+        .write("test/controllers/articles_controller_test.rb", &JSON_WRITER_TEST.replace(r"\\u003cb\\u003e \\u0026 co", "<b> & co"))
+        .run_test("test/controllers/articles_controller_test.rb")
+        .assert_passes();
 }
 
 /// The same test, translated to TypeScript, against the writer the TypeScript project builds.
@@ -8205,7 +8209,7 @@ fn render_json_values_hold_records_and_times() {
 class ValuesControllerTest < ActionDispatch::IntegrationTest
   setup do
     @article = Article.create!(title: "A <b>", body: "Long enough body text")
-    @record = %({"id":#{@article.id},"title":"A \\u003cb\\u003e","body":"Long enough body text","created_at":"#{@article.created_at.utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")}","updated_at":"#{@article.updated_at.utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")}"})
+    @record = %({"id":#{@article.id},"title":"A <b>","body":"Long enough body text","created_at":"#{@article.created_at.utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")}","updated_at":"#{@article.updated_at.utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")}"})
   end
 
   test "a hash literal" do
@@ -8242,7 +8246,9 @@ class ValuesControllerTest < ActionDispatch::IntegrationTest
 
   test "to_json writes what render json: does" do
     get "/values/#{@article.id}", params: { shape: "to_json" }
-    assert_equal %(#{@record}|{"a":#{@record}}), response.body
+    # Not the render's text: Rails' `to_json` escapes as `escape_html_entities_in_json` says (on), whatever the response policy.
+    escaped = @record.gsub("<b>", "\\u003cb\\u003e")
+    assert_equal %(#{escaped}|{"a":#{escaped}}), response.body
   end
 
   test "a record that may be nil" do
@@ -8254,9 +8260,9 @@ class ValuesControllerTest < ActionDispatch::IntegrationTest
 
   test "only:, except: and methods: as Rails' serializable_hash reads them" do
     get "/values/#{@article.id}", params: { shape: "only" }
-    assert_equal %({"title":"A \\u003cb\\u003e","id":#{@article.id}}), response.body
+    assert_equal %({"title":"A <b>","id":#{@article.id}}), response.body
     get "/values/#{@article.id}", params: { shape: "except" }
-    assert_match(/\A\{"id":#{@article.id},"title":"A \\u003cb\\u003e","created_at":"[^"]+"\}\z/, response.body)
+    assert_match(/\A\{"id":#{@article.id},"title":"A <b>","created_at":"[^"]+"\}\z/, response.body)
     get "/values/#{@article.id}", params: { shape: "methods" }
     assert_equal %({"id":#{@article.id},"headline":"A \\u003cB\\u003e"}), response.body
     get "/values/#{@article.id}", params: { shape: "relation_only" }
@@ -23852,8 +23858,12 @@ mod url_options_hash_local_app;
 mod url_options_hash_local;
 #[path = "support/as_json_keyword_call_app.rs"]
 mod as_json_keyword_call_app;
+#[path = "support/json_render_writer_escape_app.rs"]
+mod json_render_writer_escape_app;
 #[path = "emit_and_run/as_json_keyword_call.rs"]
 mod as_json_keyword_call;
+#[path = "emit_and_run/json_render_writer_escape.rs"]
+mod json_render_writer_escape;
 #[path = "support/filter_ivar_type_app.rs"]
 mod filter_ivar_type_app;
 #[path = "emit_and_run/filter_ivar_type.rs"]
