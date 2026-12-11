@@ -1,8 +1,11 @@
 //! `serialize :col, coder: YAML` (Rails' `YAMLColumn`, which Rails 7.1+ apps write for the implicit coder older Rails
 //! gave them) and `type: Array`/`type: Hash` over YAML or JSON (Rails' `ColumnSerializer` with an object class): NULL
 //! reads a new Array or Hash, an empty one is written NULL, a value of another class raises
-//! `SerializationTypeMismatch`, and stored text that is not a YAML document reads as itself. Each was reported
-//! unsupported. `WANT` is Rails 8.1.4's answer to `SCRIPT` over the same schema and model.
+//! `SerializationTypeMismatch`, stored text without a `---` marker still loads as YAML (`- sage` an Array, `not yaml`
+//! a String), and a value the safe loader would refuse (a Time) is refused at the dump. A `where` value of the coder's
+//! object class (any value under a plain YAML coder) is one serialized value, an Array not an `IN` list and a Hash not
+//! another table's conditions. Each was reported unsupported. `WANT` is Rails 8.1.4's answer to `SCRIPT` over the same
+//! schema and model.
 
 use super::emit_and_run;
 
@@ -70,9 +73,24 @@ rescue ActiveRecord::SerializationTypeMismatch
 end
 got << Post.where(plain: "str").count
 got << Post.new(options: [:a, "b"]).tags
+ActiveRecord::Base.connection.execute("update posts set options = '- sage', plain = 'not yaml' where id = #{p1.id}")
+m = Post.find(p1.id)
+got << m.options << m.plain
+begin
+  Post.create!(plain: Time.at(0))
+  got << :written
+rescue Psych::DisallowedClass
+  got << :disallowed
+end
+Post.delete_all
+Post.create!(options: ["sage"], meta: {"a" => 1}, plain: ["x", "y"], jarr: [1], jhash: {"k" => 1})
+Post.create!(options: [], meta: {}, plain: "s")
+got << Post.where(options: ["sage"]).count << Post.where(options: []).count << Post.where(meta: {"a" => 1}).count
+got << Post.where(meta: {}).count << Post.where.not(meta: {}).count << Post.where(plain: ["x", "y"]).count
+got << Post.where(jarr: [1]).count << Post.where(jhash: {"k" => 1}).count << Post.where(options: [["sage"], []]).count
 "#;
 
-const WANT: &str = r#"[[], {}, nil, [], {}, nil, nil, nil, nil, nil, "---\n- sage\n- :x\n", "---\na: 1\n", "--- str\n", "[1,\"x\"]", "{\"k\":[2]}", ["sage", :x], {"a" => 1}, "str", [1, "x"], {"k" => [2]}, "---\n- sage\n- :x\n- more\n", nil, "not yaml", :mismatch, :mismatch, :mismatch, 0, ["a", "b"]]"#;
+const WANT: &str = r#"[[], {}, nil, [], {}, nil, nil, nil, nil, nil, "---\n- sage\n- :x\n", "---\na: 1\n", "--- str\n", "[1,\"x\"]", "{\"k\":[2]}", ["sage", :x], {"a" => 1}, "str", [1, "x"], {"k" => [2]}, "---\n- sage\n- :x\n- more\n", nil, "not yaml", :mismatch, :mismatch, :mismatch, 0, ["a", "b"], ["sage"], "not yaml", :disallowed, 1, 1, 1, 1, 1, 1, 1, 1, 0]"#;
 
 fn app() -> emit_and_run::Overlay {
     emit_and_run::empty_app()
@@ -106,7 +124,8 @@ fn a_strict_target_refuses_a_yaml_or_typed_serialize() {
 }
 
 /// What these coders do not model stays reported: a `type:` other than Array or Hash, a `type:` over an app's coder, a
-/// `default:` over a stdlib coder, and a bare positional `YAML`.
+/// `default:` over a stdlib coder, a bare positional `YAML`, and a bare `YAML`, `Psych`, `Array` or `Hash` the model
+/// shadows with a constant of its own (Ruby reads `coder: YAML` after `YAML = Args` as `Args`).
 #[test]
 fn an_unmodelled_yaml_or_typed_serialize_stays_reported() {
     for decl in [
@@ -115,6 +134,11 @@ fn an_unmodelled_yaml_or_typed_serialize_stays_reported() {
         "serialize :options, coder: YAML, default: []",
         "serialize :options, type: Array, coder: JSON, default: [1]",
         "serialize :options, YAML",
+        "YAML = Args\n  serialize :options, coder: YAML",
+        "Psych = Args\n  serialize :options, type: Array, coder: Psych",
+        "module YAML\n  end\n  serialize :options, coder: YAML",
+        "Array = Hash\n  serialize :options, type: Array, coder: JSON",
+        "Hash = Array\n  serialize :options, type: Hash, coder: ::YAML",
     ] {
         let errors = emit_and_run::empty_app()
             .write("app/models/application_record.rb", APPLICATION_RECORD)
@@ -124,4 +148,19 @@ fn an_unmodelled_yaml_or_typed_serialize_stays_reported() {
             .check_errors();
         assert!(errors.iter().any(|e| e.contains("serialize")), "{decl}: {errors:?}");
     }
+}
+
+/// The rooted `::YAML` and `::Array` name the stdlib's whatever the model shadows, so they stay claimed.
+#[test]
+fn a_rooted_yaml_or_array_is_claimed_past_a_shadow() {
+    let errors = emit_and_run::empty_app()
+        .write("app/models/application_record.rb", APPLICATION_RECORD)
+        .write("db/schema.rb", SCHEMA)
+        .write("app/models/args.rb", "class Args\n  def self.load(data) = data\n\n  def self.dump(data) = data\nend\n")
+        .write(
+            "app/models/post.rb",
+            "class Post < ApplicationRecord\n  YAML = Args\n  Array = Hash\n  serialize :options, type: ::Array, coder: ::YAML\nend\n",
+        )
+        .check_errors();
+    assert!(!errors.iter().any(|e| e.contains("serialize")), "{errors:?}");
 }

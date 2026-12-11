@@ -42,7 +42,7 @@ pub struct CodedSerializeDecl {
 }
 
 pub fn coded_serialize_decls(model: &Model) -> Vec<CodedSerializeDecl> {
-    let json_shadowed = model.lexical_json_shadow || body_defines_json_const(&model.body, model.name.0.as_str());
+    let json_shadowed = bare_shadowed(model, "JSON");
     let mut out = Vec::new();
     for item in &model.body {
         let ModelBodyItem::Unknown { expr, .. } = item else { continue };
@@ -68,7 +68,7 @@ pub fn coded_serialize_decls(model: &Model) -> Vec<CodedSerializeDecl> {
                     _ => other = true,
                 },
                 ExprNode::Lit { value: Literal::Sym { value: k } } if k.as_str() == "default" => default = Some(value.clone()),
-                ExprNode::Lit { value: Literal::Sym { value: k } } if k.as_str() == "type" => match object_class_of(value) {
+                ExprNode::Lit { value: Literal::Sym { value: k } } if k.as_str() == "type" => match object_class_of(value, model) {
                     Some(class) => object_class = Some(class),
                     None => other = true,
                 },
@@ -76,9 +76,12 @@ pub fn coded_serialize_decls(model: &Model) -> Vec<CodedSerializeDecl> {
             }
         }
         let Some(coder) = coder.filter(|_| !other) else { continue };
-        // (the stdlib's YAML or Psych, bare or from the top; an app's own `MyCoders::YAML` is a coder class)
+        // (the stdlib's YAML or Psych, from the top, or bare where the model's nesting does not shadow the name, as
+        // `YAML = Args` in its body does; an app's own `MyCoders::YAML` is a coder class)
         let top: Vec<&str> = coder.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect();
-        let stdlib_yaml = matches!(top.as_slice(), ["YAML" | "Psych"]) && !model.singleton_coders.contains(&coder);
+        let rooted = coder.first().is_some_and(|s| s.as_str().is_empty());
+        let stdlib_yaml = matches!(top.as_slice(), [name @ ("YAML" | "Psych")] if rooted || !bare_shadowed(model, name))
+            && !model.singleton_coders.contains(&coder);
         if stdlib_yaml || json {
             // The stdlib's coder, through the runtime's: Rails' `YAMLColumn`, or its `ColumnSerializer` over JSON with
             // a `type:` (a bare `coder: JSON` is [`serialize_decls`]'s). Without a `default:`, which is not modelled
@@ -91,7 +94,11 @@ pub fn coded_serialize_decls(model: &Model) -> Vec<CodedSerializeDecl> {
             out.push(CodedSerializeDecl { span: expr.span, column, coder, default: None });
             continue;
         }
-        if object_class.is_some() || (matches!(top.as_slice(), ["YAML" | "Psych" | "JSON"]) && !(top == ["JSON"] && json_shadowed)) {
+        // (a stdlib name the model shadows is the model's constant, an app's coder class if it is one)
+        if object_class.is_some() || (rooted && matches!(top.as_slice(), ["YAML" | "Psych" | "JSON"])) {
+            continue;
+        }
+        if matches!(top.as_slice(), [name @ ("YAML" | "Psych" | "JSON")] if !bare_shadowed(model, name)) {
             continue;
         }
         // Not a Proc default that reads its self: Rails calls it with the class as self, the reader here has the record.
@@ -127,12 +134,22 @@ enum ObjectClass {
     Hash,
 }
 
-fn object_class_of(expr: &crate::expr::Expr) -> Option<ObjectClass> {
+/// Bare `Array` or `Hash` only where the model's nesting does not shadow the name (`Array = Hash` in its body makes
+/// `type: Array` a Hash): a shadowed one is not modelled.
+fn object_class_of(expr: &crate::expr::Expr, model: &Model) -> Option<ObjectClass> {
     let ExprNode::Const { path } = &*expr.node else { return None };
     let names: Vec<&str> = path.iter().map(|s| s.as_str()).collect();
-    match names.as_slice() {
-        ["Array"] | ["", "Array"] => Some(ObjectClass::Array),
-        ["Hash"] | ["", "Hash"] => Some(ObjectClass::Hash),
+    let (name, rooted) = match names.as_slice() {
+        [name] => (*name, false),
+        ["", name] => (*name, true),
+        _ => return None,
+    };
+    if !rooted && bare_shadowed(model, name) {
+        return None;
+    }
+    match name {
+        "Array" => Some(ObjectClass::Array),
+        "Hash" => Some(ObjectClass::Hash),
         _ => None,
     }
 }
@@ -174,8 +191,7 @@ pub(crate) fn refuse_coded(app: &crate::App, target: &str) -> Vec<crate::diagnos
 
 /// Every claimed JSON `serialize` in a model body.
 pub fn serialize_decls(model: &Model) -> Vec<SerializeDecl> {
-    let json_shadowed = model.lexical_json_shadow
-        || body_defines_json_const(&model.body, model.name.0.as_str());
+    let json_shadowed = bare_shadowed(model, "JSON");
     let mut out = Vec::new();
     for item in &model.body {
         let ModelBodyItem::Unknown { expr, .. } = item else { continue };
@@ -212,18 +228,33 @@ pub fn json_store_columns(model: &Model) -> HashSet<Symbol> {
     serialize_decls(model).into_iter().filter(|d| d.store).map(|d| d.column).collect()
 }
 
-/// Whether a constant path written in `owner`'s body shadows bare `JSON`.
+/// The stdlib constants `serialize` reads by name, as a coder (`JSON`, `YAML`, `Psych`) or a `type:` (`Array`, `Hash`):
+/// a constant of the same name in a model's nesting shadows each bare.
+pub const SHADOWABLE: &[&str] = &["JSON", "YAML", "Psych", "Array", "Hash"];
+
+/// Whether bare `name` (one of [`SHADOWABLE`]) in `model`'s body names a constant of the model's nesting rather than
+/// the stdlib's.
+fn bare_shadowed(model: &Model, name: &str) -> bool {
+    model.lexical_shadows.iter().any(|s| s.as_str() == name) || body_defines_const(&model.body, model.name.0.as_str(), name)
+}
+
+/// Those of [`SHADOWABLE`] a constant path declared in `owner`'s body shadows.
+pub(crate) fn bare_names_shadowed(path: &[Symbol], owner: &str) -> Vec<Symbol> {
+    SHADOWABLE.iter().filter(|name| const_path_shadows_bare(path, owner, name)).map(|name| Symbol::from(*name)).collect()
+}
+
+/// Whether a constant path written in `owner`'s body shadows bare `name`.
 ///
 /// Bare `JSON`, owner-qualified `Owner::JSON` / `A::B::JSON` when `owner`
 /// is `A::B`, and absolute `::JSON` all affect bare lookup. Unrelated
 /// `Foo::JSON` does not.
-pub(crate) fn const_path_shadows_bare_json(path: &[Symbol], owner: &str) -> bool {
+pub(crate) fn const_path_shadows_bare(path: &[Symbol], owner: &str, name: &str) -> bool {
     match path {
-        [name] if name.as_str() == "JSON" => true,
-        [root, name] if name.as_str() == "JSON" && root.as_str().is_empty() => true,
+        [only] if only.as_str() == name => true,
+        [root, only] if only.as_str() == name && root.as_str().is_empty() => true,
         _ => {
             let Some(last) = path.last() else { return false };
-            if last.as_str() != "JSON" {
+            if last.as_str() != name {
                 return false;
             }
             let owner_parts: Vec<&str> = owner.split("::").filter(|p| !p.is_empty()).collect();
@@ -236,9 +267,9 @@ pub(crate) fn const_path_shadows_bare_json(path: &[Symbol], owner: &str) -> bool
     }
 }
 
-/// `JSON = …` / `JSON ||= …` / nested `class JSON` / `module JSON` markers
-/// in the model body shadow bare `JSON` / `coder: JSON`.
-fn body_defines_json_const(body: &[ModelBodyItem], owner: &str) -> bool {
+/// `JSON = …` / `JSON ||= …` in the model body shadow bare `JSON` / `coder: JSON`, and the same of each of
+/// [`SHADOWABLE`]. (A nested `class JSON` / `module JSON` is [`Model::lexical_shadows`]'.)
+fn body_defines_const(body: &[ModelBodyItem], owner: &str, name: &str) -> bool {
     body.iter().any(|item| {
         let ModelBodyItem::Unknown { expr, .. } = item else {
             return false;
@@ -251,7 +282,7 @@ fn body_defines_json_const(body: &[ModelBodyItem], owner: &str) -> bool {
             | ExprNode::OpAssign {
                 target: LValue::Const { path },
                 ..
-            } => const_path_shadows_bare_json(path, owner),
+            } => const_path_shadows_bare(path, owner, name),
             _ => false,
         }
     })

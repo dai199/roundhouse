@@ -4570,8 +4570,11 @@ fn push_enum_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: &
 
 /// The runtime relation's dump of a `where` value on a coded `serialize` column, as Rails' serialized type casts it for
 /// the database: `def self.schema_coded_columns; [:arguments]; end`, and `def self._coded_where_value(col, value)`
-/// answering `RoundhouseJsonColumn.dump_coded(Coder, value)` for `col == "arguments"`. Nothing for a model without
-/// one, so the base class's defaults answer.
+/// answering `RoundhouseJsonColumn.dump_coded(Coder, value)` for `col == "arguments"`. With them
+/// `def self._coded_forces_equality(col, value)`: Rails' `Type::Serialized#force_equality?`, whether `value` is the
+/// coder's `object_class` and so one serialized value rather than an `IN` list or another table's conditions. Only the
+/// runtime's coders (Rails' `YAMLColumn` and `ColumnSerializer`) have one; an app's coder class does not. Nothing for a
+/// model without a coded column, so the base class's defaults answer.
 fn push_coded_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: &Table) {
     let decls = crate::lower::serialize::coded_serialize_decls(model);
     let coded = |c: &Column| decls.iter().any(|d| d.column == c.name);
@@ -4579,12 +4582,11 @@ fn push_coded_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: 
         return;
     }
     push_schema_symbol_list(methods, &model.name, "schema_coded_columns", table, coded);
-    let col_param = Symbol::from("col");
+    let decls: Vec<_> = decls.iter().filter(|d| table.columns.iter().any(|c| c.name == d.column)).collect();
     let value = Symbol::from("value");
     let dumped_ty = Ty::Union { variants: vec![Ty::Str, Ty::Nil].into() };
-    let mut body = nil_lit();
-    for decl in decls.iter().rev().filter(|d| table.columns.iter().any(|c| c.name == d.column)) {
-        let dump = with_ty(
+    let dump = |decl: &crate::lower::serialize::CodedSerializeDecl| {
+        with_ty(
             Expr::new(
                 Span::synthetic(),
                 ExprNode::Send {
@@ -4596,7 +4598,45 @@ fn push_coded_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: 
                 },
             ),
             dumped_ty.clone(),
-        );
+        )
+    };
+    methods.push(coded_column_dispatch(model, &decls, "_coded_where_value", "dumped", nil_lit(), dumped_ty.clone(), dump));
+    let forces = |decl: &crate::lower::serialize::CodedSerializeDecl| {
+        if !decl.coder.first().is_some_and(|s| s.as_str() == "RoundhouseJsonColumn") {
+            return lit_bool(false);
+        }
+        with_ty(
+            Expr::new(
+                Span::synthetic(),
+                ExprNode::Send {
+                    recv: Some(Expr::new(Span::synthetic(), ExprNode::Const { path: decl.coder.clone() })),
+                    method: Symbol::from("forces_equality?"),
+                    args: vec![with_ty(var_ref(value.clone()), Ty::Untyped)],
+                    block: None,
+                    parenthesized: true,
+                },
+            ),
+            Ty::Bool,
+        )
+    };
+    methods.push(coded_column_dispatch(model, &decls, "_coded_forces_equality", "forced", lit_bool(false), Ty::Bool, forces));
+}
+
+/// `def self.<name>(col, value)`: for each coded column, `arm(decl)` when `col` is its name, else `otherwise`, read
+/// back through a local `result` (a non-void body ends in a read).
+fn coded_column_dispatch(
+    model: &Model,
+    decls: &[&crate::lower::serialize::CodedSerializeDecl],
+    name: &str,
+    result: &str,
+    otherwise: Expr,
+    ty: Ty,
+    arm: impl Fn(&crate::lower::serialize::CodedSerializeDecl) -> Expr,
+) -> MethodDef {
+    let col_param = Symbol::from("col");
+    let value = Symbol::from("value");
+    let mut body = otherwise;
+    for decl in decls.iter().rev() {
         let is_col = with_ty(
             Expr::new(
                 Span::synthetic(),
@@ -4610,33 +4650,34 @@ fn push_coded_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: 
             ),
             Ty::Bool,
         );
-        body = with_ty(Expr::new(Span::synthetic(), ExprNode::If { cond: is_col, then_branch: dump, else_branch: body }), dumped_ty.clone());
+        body = with_ty(Expr::new(Span::synthetic(), ExprNode::If { cond: is_col, then_branch: arm(decl), else_branch: body }), ty.clone());
     }
-    let dumped = Symbol::from("dumped");
+    let result = Symbol::from(result);
     let body = seq(vec![
-        with_ty(
-            Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: dumped.clone() }, value: body }),
-            dumped_ty.clone(),
-        ),
-        with_ty(var_ref(dumped), dumped_ty.clone()),
+        with_ty(Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: result.clone() }, value: body }), ty.clone()),
+        with_ty(var_ref(result), ty.clone()),
     ]);
-    methods.push(MethodDef {
+    MethodDef {
         visibility: crate::dialect::MethodVisibility::Public,
         unsupported_formals: None,
         has_anonymous_block: false,
         name_span: Span::synthetic(),
-        name: Symbol::from("_coded_where_value"),
+        name: Symbol::from(name),
         receiver: MethodReceiver::Class,
         params: vec![Param::positional(col_param.clone()), Param::positional(value.clone())],
         body,
-        signature: Some(fn_sig(vec![(col_param, Ty::Str), (value, Ty::Untyped)], dumped_ty)),
+        signature: Some(fn_sig(vec![(col_param, Ty::Str), (value, Ty::Untyped)], ty)),
         effects: EffectSet::default(),
         enclosing_class: Some(model.name.0.clone()),
         kind: AccessorKind::Method,
         is_async: false,
         mutates_self: false,
         block_param: None,
-    });
+    }
+}
+
+fn lit_bool(value: bool) -> Expr {
+    with_ty(Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value } }), Ty::Bool)
 }
 
 /// The cast `_enum_where_value` applies to a String-valued enum

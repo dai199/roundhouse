@@ -157,13 +157,15 @@ pub(in crate::ingest) struct EnumConstants {
 }
 
 impl EnumConstants {
-    /// True when any lexical owner defines a `JSON` constant that would
-    /// win bare `JSON` lookup inside that nest (e.g. `Admin::JSON` for
+    /// Those of `names` some lexical owner defines as a constant that would
+    /// win the bare name's lookup inside that nest (e.g. `Admin::JSON` for
     /// `module Admin; class Article`).
-    pub(in crate::ingest) fn shadows_bare_json(&self, lexical_owners: &[String]) -> bool {
-        lexical_owners
+    pub(in crate::ingest) fn shadowed_bare_names(&self, lexical_owners: &[String], names: &[&str]) -> Vec<Symbol> {
+        names
             .iter()
-            .any(|owner| self.values.contains_key(&format!("{owner}::JSON")))
+            .filter(|name| lexical_owners.iter().any(|owner| self.values.contains_key(&format!("{owner}::{name}"))))
+            .map(|name| Symbol::from(*name))
+            .collect()
     }
 
     /// Every name the app's recorded sources define BELOW the top level

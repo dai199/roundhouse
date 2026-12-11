@@ -396,10 +396,13 @@ module ActiveRecord
       unload_records
     end
 
-    # True when a hash condition contains an empty IN list (`id: []`).
+    # True when a hash condition contains an empty IN list (`id: []`). Not a coded column's value compared whole: an
+    # empty Array under `type: Array` is the NULL it stores, a Hash's Arrays are its contents.
     def hash_has_empty_in?(condition)
-      condition.each do |_key, val|
-        if val.is_a?(Array)
+      condition.each do |key, val|
+        if coded_column?(key.to_s) && @model._coded_forces_equality(key.to_s, val)
+          next
+        elsif val.is_a?(Array)
           return true if val.empty?
         elsif val.is_a?(Hash)
           return true if hash_has_empty_in?(val)
@@ -4274,7 +4277,8 @@ module ActiveRecord
       @hash_columns = []
       parts = []
       hash.each do |key, val|
-        if val.is_a?(Hash)
+        # (a Hash on a coded column is its value, as Rails' `has_column?` makes it, not another table's conditions)
+        if val.is_a?(Hash) && !(coded_column?(key.to_s) && @model._coded_forces_equality(key.to_s, val))
           val.each do |col, v|
             qualified = "#{key}.#{col}"
             parts << column_predicate(qualified, v)
@@ -4549,6 +4553,8 @@ module ActiveRecord
       val
     end
 
+    # A value that is the coder's `object_class` (any value under a plain YAML coder, an Array under `type: Array`) is
+    # one serialized value, compared whole (Rails' `force_equality?`). Otherwise
     # Rails' ArrayHandler over a serialized column: one element is that element's predicate (an Array again, so a
     # nested one-element Array unwraps), several an `IN` list of what the coder dumps each to.
     # Of an Array, the nils given are set aside before counting and add `IS NULL`; a value the coder dumps to nil
@@ -4557,7 +4563,7 @@ module ActiveRecord
       # (Rails dumps a Range's bounds; read as an untyped value here, they would leave the runtime's typing)
       raise NotImplementedError, "a Range on serialized column #{col} is not carried by this build" if val.is_a?(Range)
       return coded_predicate(col, qcol, val._primary_key_value) if val.is_a?(Base)
-      if val.is_a?(Array)
+      if val.is_a?(Array) && !@model._coded_forces_equality(col, val)
         given = val.compact.map { |x| x.is_a?(Base) ? x._primary_key_value : x }
         return coded_predicate(col, qcol, given[0]) if given.length == 1 && given.length == val.length
         return "#{qcol} IS NULL" if given.empty? && !val.empty?

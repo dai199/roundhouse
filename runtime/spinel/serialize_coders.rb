@@ -6,17 +6,24 @@ require "yaml"
 
 module RoundhouseJsonColumn
   # `serialize :col, coder: YAML`: Rails' `YAMLColumn` (activerecord 8.1.4), through `load_coded`/`dump_coded` as an
-  # app's coder is. Stored text that is not a YAML document reads as itself; the rest loads safely, Symbols permitted
-  # (`ActiveRecord.yaml_column_permitted_classes`' default), aliases allowed.
+  # app's coder is. Stored text loads and values dump safely (its `SafeCoder` over Psych >= 5.1), Symbols permitted
+  # (`ActiveRecord.yaml_column_permitted_classes`' default), aliases allowed: text without a `---` marker is still YAML
+  # (`- a` an Array, `not yaml` a String), and a value of another class (a Time) raises rather than writes what the load
+  # would refuse.
   module YamlCoder
     def self.load(yaml)
-      return yaml unless yaml.is_a?(String) && yaml.start_with?("---")
+      return yaml unless yaml.is_a?(String)
       YAML.safe_load(yaml, permitted_classes: [Symbol], aliases: true)
     end
 
     def self.dump(value)
       return nil if value.nil?
-      YAML.dump(value)
+      YAML.safe_dump(value, permitted_classes: [Symbol], aliases: true)
+    end
+
+    # Rails' `force_equality?`: a `where` value of the coder's `object_class` (Object here) is one serialized value.
+    def self.forces_equality?(_value)
+      true
     end
   end
 
@@ -32,6 +39,10 @@ module RoundhouseJsonColumn
     def self.dump(value)
       YamlCoder.dump(RoundhouseJsonColumn.checked_array(value, "dump"))
     end
+
+    def self.forces_equality?(value)
+      value.is_a?(Array)
+    end
   end
 
   module YamlHashCoder
@@ -42,6 +53,10 @@ module RoundhouseJsonColumn
 
     def self.dump(value)
       YamlCoder.dump(RoundhouseJsonColumn.checked_hash(value, "dump"))
+    end
+
+    def self.forces_equality?(value)
+      value.is_a?(Hash)
     end
   end
 
@@ -55,6 +70,10 @@ module RoundhouseJsonColumn
     def self.dump(value)
       RoundhouseJsonColumn.dump(RoundhouseJsonColumn.checked_array(value, "dump"))
     end
+
+    def self.forces_equality?(value)
+      value.is_a?(Array)
+    end
   end
 
   module JsonHashCoder
@@ -65,6 +84,10 @@ module RoundhouseJsonColumn
 
     def self.dump(value)
       RoundhouseJsonColumn.dump(RoundhouseJsonColumn.checked_hash(value, "dump"))
+    end
+
+    def self.forces_equality?(value)
+      value.is_a?(Hash)
     end
   end
 

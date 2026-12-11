@@ -1508,7 +1508,14 @@ fn every_runtime_method_body_concretely_typed() {
     // error a `serialize …, type: Array` coder raises passes its message to
     // `super` as each of its sibling classes does (+1 in
     // active_record/errors.rb). The ceiling is the measure.
-    const CEILING: usize = 1166;
+    // MEASURED 1169 on `_coded_forces_equality` (1166): Rails'
+    // `force_equality?` asks whether a `where` value on a coded column is
+    // the coder's object class before an Array is an `IN` list or a Hash
+    // another table's conditions, passing the untyped value as
+    // `_coded_where_value` does (+3 in active_record/relation.rb: in
+    // `hash_conditions`, `hash_has_empty_in?` and `coded_predicate`).
+    // The ceiling is the measure.
+    const CEILING: usize = 1169;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
