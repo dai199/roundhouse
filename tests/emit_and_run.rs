@@ -23878,6 +23878,10 @@ mod count_column_app;
 mod sti_has_many_app;
 #[path = "emit_and_run/sti_has_many.rs"]
 mod sti_has_many;
+#[path = "support/has_many_new_attrs_app.rs"]
+mod has_many_new_attrs_app;
+#[path = "emit_and_run/has_many_new_attrs.rs"]
+mod has_many_new_attrs;
 #[path = "emit_and_run/count_column.rs"]
 mod count_column;
 #[path = "support/delegate_block_app.rs"]
