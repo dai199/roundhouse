@@ -23261,6 +23261,8 @@ mod clone_shares_has_one;
 mod declared_primary_key_reads;
 #[path = "emit_and_run/dup_after_initialize.rs"]
 mod dup_after_initialize;
+#[path = "support/dup_after_initialize_app.rs"]
+mod dup_after_initialize_app;
 #[path = "emit_and_run/model_update_override.rs"]
 mod model_update_override;
 #[path = "emit_and_run/new_nil_assigns_nothing.rs"]
@@ -23797,6 +23799,10 @@ fn model_classes_sort_by_their_model_name() {
 mod form_field_empty_value_app;
 #[path = "support/record_clone_app.rs"]
 mod record_clone_app;
+#[path = "emit_and_run/record_dup.rs"]
+mod record_dup;
+#[path = "support/record_dup_app.rs"]
+mod record_dup_app;
 #[path = "emit_and_run/record_clone.rs"]
 mod record_clone;
 #[path = "emit_and_run/form_field_empty_value.rs"]
@@ -23876,12 +23882,6 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
-#[path = "support/record_dup_app.rs"]
-mod record_dup_app;
-#[path = "support/dup_after_initialize_app.rs"]
-mod dup_after_initialize_app;
-#[path = "emit_and_run/record_dup.rs"]
-mod record_dup;
 #[path = "support/attribute_api_names_app.rs"]
 mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]

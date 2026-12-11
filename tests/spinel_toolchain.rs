@@ -198,6 +198,10 @@ mod relation_fork;
 mod dry_struct;
 #[path = "support/dry_validation.rs"]
 mod dry_validation;
+#[path = "spinel_toolchain/dup_after_initialize.rs"]
+mod dup_after_initialize;
+#[path = "support/dup_after_initialize_app.rs"]
+mod dup_after_initialize_app;
 #[path = "support/dry_monads.rs"]
 mod dry_monads;
 #[path = "support/bind_record_id_app.rs"]
@@ -1132,6 +1136,10 @@ mod view_url_request_host;
 mod form_field_empty_value_app;
 #[path = "support/record_clone_app.rs"]
 mod record_clone_app;
+#[path = "spinel_toolchain/record_dup.rs"]
+mod record_dup;
+#[path = "support/record_dup_app.rs"]
+mod record_dup_app;
 #[path = "spinel_toolchain/record_clone.rs"]
 mod record_clone;
 #[path = "support/qualified_loop_app.rs"]
@@ -1188,14 +1196,6 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
-#[path = "support/record_dup_app.rs"]
-mod record_dup_app;
-#[path = "support/dup_after_initialize_app.rs"]
-mod dup_after_initialize_app;
-#[path = "spinel_toolchain/dup_after_initialize.rs"]
-mod dup_after_initialize;
-#[path = "spinel_toolchain/record_dup.rs"]
-mod record_dup;
 #[path = "support/attribute_api_names_app.rs"]
 mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
