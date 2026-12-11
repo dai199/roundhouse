@@ -855,6 +855,10 @@ module ActiveRecord
 
     # What `dup` leaves off the copy, by model (generated): its primary key and associations before `after_initialize`
     # runs, its timestamps after.
+    def _detach_for_dup
+      nil
+    end
+
     def _clear_key_for_dup
       nil
     end

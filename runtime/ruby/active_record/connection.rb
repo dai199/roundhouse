@@ -2964,6 +2964,7 @@ module ActiveRecord
     # Not one reset: `after_initialize` runs with the key cleared but the source's persistence and timestamps, as Rails'.
     def initialize_dup(other)
       super
+      _detach_for_dup
       _clear_key_for_dup
       after_initialize
       @persisted = false
@@ -2971,6 +2972,10 @@ module ActiveRecord
       # Not the last save's changes: Rails' copy keeps them (`saved_changes`, `attribute_previously_was`).
       @__last_saved_attributes = nil
       @__touched_updated_at = nil
+      # Not the original's rollback snapshot: a rollback of the copy's first save would put the original's state back.
+      @__rollback_saved = false
+      @__rollback_baseline = nil
+      @__rollback_unloaded_writes = nil
       _clear_for_dup
       nil
     end

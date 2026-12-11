@@ -1,4 +1,4 @@
-use super::record_dup_app::{CALLBACK_SCRIPT, SCRIPT, STI_SCRIPT, app, callback_app, sti_app};
+use super::record_dup_app::{CALLBACK_SCRIPT, EDGES_SCRIPT, SCRIPT, STI_SCRIPT, app, callback_app, edges_app, sti_app};
 
 #[test]
 fn a_records_dup_is_a_new_record_without_its_key_timestamps_or_associations() {
@@ -19,4 +19,11 @@ fn a_dup_under_a_parent_model_clears_the_parents_association() {
     let run = sti_app().run_ruby(STI_SCRIPT);
     run.assert_passes();
     assert!(run.stdout.contains("dup sti passed"), "{}", run.stdout);
+}
+
+#[test]
+fn a_dup_leaves_clone_peers_and_rollback_state_and_clears_the_declared_key() {
+    let run = edges_app().run_ruby(EDGES_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("dup edges passed"), "{}", run.stdout);
 }

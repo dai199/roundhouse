@@ -4243,7 +4243,11 @@ fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model, models: &[
     let clear = |cols: &dyn Fn(&Column) -> bool| -> Vec<Expr> {
         table.columns.iter().filter(|c| cols(c)).map(|c| assign(col_storage_name(c), nil_lit())).collect()
     };
-    let mut key = clear(&|c: &Column| c.primary_key || c.name.as_str() == "id");
+    // Not `id` beside a declared `self.primary_key`: Rails resets the declared key alone, and `id` keeps its value.
+    let mut key = clear(&|c: &Column| match &model.primary_key {
+        Some(declared) => c.name == *declared,
+        None => c.primary_key || c.name.as_str() == "id",
+    });
     let rest = clear(&|c: &Column| matches!(c.name.as_str(), "created_at" | "created_on" | "updated_at" | "updated_on"));
     let mut lineage: Vec<&Model> = vec![model];
     while let Some(parent) = lineage.last().and_then(|m| m.parent.as_ref()) {

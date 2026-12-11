@@ -58,3 +58,31 @@ pub const STI_SCRIPT: &str = r#"got = FeaturedArticle.sti_probe
 raise "got #{got.inspect}" unless got == [1, 1, "FeaturedArticle"]
 puts "dup sti passed"
 "#;
+
+/// A dup leaves the original's clone peers and its rollback snapshot behind, and clears the declared primary key
+/// alone, as Rails' copy shares nothing with the source: clearing the copy's key does not reach the original or its
+/// clone, a rollback of the copy's save puts back no state of the original's, and `id` beside `self.primary_key =
+/// "key"` keeps its value.
+pub fn edges_app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .edit(
+            "db/schema.rb",
+            "  create_table \"comments\"",
+            "  create_table \"codes\", force: :cascade do |t|\n    t.string \"key\"\n    t.string \"label\"\n  end\n\n  create_table \"comments\"",
+        )
+        .edit(
+            "app/models/article.rb",
+            "  validates :title, presence: true\n",
+            "  validates :title, presence: true\n\n  def self.clone_probe\n    a = Article.create!(title: \"t\", body: \"Body long enough for validation.\")\n    b = a.clone\n    d = a.dup\n    [a.id.nil?, b.id.nil?, d.id, a.created_at.nil?, b.title]\n  end\n\n  def self.rollback_probe\n    a = Article.create!(title: \"old\", body: \"Body long enough for validation.\")\n    d = nil\n    Article.transaction do\n      a.update!(title: \"mid\")\n      d = a.dup\n      d.title = \"new\"\n      d.save!\n      raise ActiveRecord::Rollback\n    end\n    [d.title, d.title_was, d.new_record?]\n  end\n",
+        )
+        .write(
+            "app/models/code.rb",
+            "class Code < ApplicationRecord\n  self.primary_key = \"key\"\n\n  def self.key_probe\n    c = Code.create!(key: \"k1\", label: \"l\")\n    d = c.dup\n    [d.key, d.label, d.read_attribute(\"id\").nil?]\n  end\nend\n",
+        )
+}
+
+pub const EDGES_SCRIPT: &str = r#"got = [Article.clone_probe, Article.rollback_probe, Code.key_probe]
+want = [[false, false, nil, false, "t"], ["new", nil, true], [nil, "l", false]]
+raise "got #{got.inspect}" unless got == want
+puts "dup edges passed"
+"#;

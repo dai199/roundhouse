@@ -1,6 +1,6 @@
 //! The native half of `emit_and_run::record_dup`.
 
-use super::record_dup_app::{CALLBACK_SCRIPT, SCRIPT, STI_SCRIPT, app, callback_app, sti_app};
+use super::record_dup_app::{CALLBACK_SCRIPT, EDGES_SCRIPT, SCRIPT, STI_SCRIPT, app, callback_app, edges_app, sti_app};
 
 #[test]
 #[ignore = "requires the Spinel toolchain, run in its CI lane"]
@@ -24,4 +24,12 @@ fn a_dup_under_a_parent_model_clears_the_parents_association_natively() {
     let run = sti_app().run_spinel_with_db(STI_SCRIPT);
     run.assert_passes();
     assert!(run.stdout.contains("dup sti passed"), "{}", run.stdout);
+}
+
+#[test]
+#[ignore = "requires the Spinel toolchain, run in its CI lane"]
+fn a_dup_leaves_clone_peers_and_rollback_state_and_clears_the_declared_key_natively() {
+    let run = edges_app().run_spinel_with_db(EDGES_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("dup edges passed"), "{}", run.stdout);
 }
