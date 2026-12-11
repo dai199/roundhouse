@@ -18,9 +18,11 @@ pub fn app() -> emit_and_run::Overlay {
         )
 }
 
+#[allow(dead_code)]
 pub const SCRIPT: &str = "NoticeMailer.notice(\"ann@blog.example\").deliver_now\nputs \"sent\"\n";
 
 /// What Rails 8.1.4.1 sends the sink for the same mailer, its Date and Message-ID left out.
+#[allow(dead_code)]
 pub const RAILS_COMMANDS: &[&str] = &[
     "EHLO blog.example",
     "MAIL FROM:<bot@blog.example>",
@@ -30,9 +32,11 @@ pub const RAILS_COMMANDS: &[&str] = &[
     "DATA",
     "QUIT",
 ];
+#[allow(dead_code)]
 pub const RAILS_MESSAGE: &str = "From: Blog Bot <bot@blog.example>\r\nTo: ann@blog.example\r\nCc: cc@blog.example\r\nSubject: =?UTF-8?Q?Nouvel_article_=C3=A9?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nBonjour\r\nle monde\r\n";
 
 /// A one-session SMTP sink: answers each command and writes the commands, then the DATA, to `out`.
+#[allow(dead_code)]
 pub const SINK: &str = r#"require "socket"
 server = TCPServer.new("127.0.0.1", Integer(ARGV[0]))
 File.write(ARGV[1] + ".ready", "")
@@ -62,6 +66,7 @@ File.write(ARGV[1], cmds.join("\n") + "\n\n" + data)
 "#;
 
 /// The sink's record split into its commands and its message, the message's Date and Message-ID lines left out.
+#[allow(dead_code)]
 pub fn read_session(path: &std::path::Path) -> (Vec<String>, String) {
     let text = std::fs::read_to_string(path).expect("the sink recorded a session");
     let (cmds, data) = text.split_once("\n\n").expect("commands, then the message");
@@ -70,6 +75,7 @@ pub fn read_session(path: &std::path::Path) -> (Vec<String>, String) {
 }
 
 /// A free local port and a running sink on it, recording to `out`.
+#[allow(dead_code)]
 pub fn start_sink(dir: &std::path::Path) -> (u16, std::path::PathBuf, std::process::Child) {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let out = dir.join("smtp-session.txt");
@@ -86,3 +92,22 @@ pub fn start_sink(dir: &std::path::Path) -> (u16, std::path::PathBuf, std::proce
     }
     (port, out, child)
 }
+
+/// The same mailer with the production environment's `:file` delivery: the message, then a blank line, under
+/// `tmp/mails/<address>` for each distinct recipient, as Mail's FileDelivery writes it.
+#[allow(dead_code)]
+pub fn file_app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .write(
+            "app/mailers/notice_mailer.rb",
+            "class NoticeMailer < ApplicationMailer\n  default from: \"Blog Bot <bot@blog.example>\"\n\n  def notice(to)\n    mail(to: to, cc: \"cc@blog.example\", bcc: \"audit@blog.example\", subject: \"Nouvel article \u{e9}\", body: \"Bonjour\\nle monde\")\n  end\nend\n",
+        )
+        .edit(
+            "config/environments/production.rb",
+            "  # config.action_mailer.smtp_settings = {",
+            "  config.action_mailer.delivery_method = :file\n  # config.action_mailer.smtp_settings = {",
+        )
+}
+
+#[allow(dead_code)]
+pub const FILE_SCRIPT: &str = "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nNoticeMailer.notice(\"ann@blog.example\").deliver_now\nprint Dir.children(\"tmp/mails\").sort.join(\",\") + \"\\n\" + File.read(\"tmp/mails/audit@blog.example\")\n";

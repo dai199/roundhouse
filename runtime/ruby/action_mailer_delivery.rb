@@ -68,12 +68,14 @@ module ActionMailer
       nil
     end
 
-    # Mail's file delivery: the message appended to `tmp/mails/<address>` for each recipient.
+    # Mail's file delivery: the message, then a blank line, appended to `tmp/mails/<address>` under the app's root
+    # for each distinct recipient.
     def self.file(text, to)
-      dir = File.join(Dir.pwd, "tmp", "mails")
-      Dir.mkdir(File.join(Dir.pwd, "tmp")) unless Dir.exist?(File.join(Dir.pwd, "tmp"))
+      tmp = File.join(Rails.root.to_s, "tmp")
+      dir = File.join(tmp, "mails")
+      Dir.mkdir(tmp) unless Dir.exist?(tmp)
       Dir.mkdir(dir) unless Dir.exist?(dir)
-      to.each { |address| File.write(File.join(dir, File.basename(address)), text.gsub("\r\n", "\n") + "\n", mode: "a") }
+      to.uniq.each { |address| File.write(File.join(dir, File.basename(address)), text + "\r\n\r\n", mode: "a") }
       nil
     end
   end

@@ -20,3 +20,16 @@ fn an_smtp_delivery_sends_what_rails_sends() {
     assert_eq!(message, RAILS_MESSAGE);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_file_delivery_writes_what_mail_writes() {
+    let run = super::action_mailer_smtp_app::file_app()
+        .run_ruby_env(super::action_mailer_smtp_app::FILE_SCRIPT, &[("RAILS_ENV", "production")]);
+    run.assert_passes();
+    let (files, message) = run.stdout.split_once('\n').expect("the files, then the message");
+    assert_eq!(files, "ann@blog.example,audit@blog.example,cc@blog.example");
+    let message: String =
+        message.split_inclusive("\r\n").filter(|l| !l.starts_with("Date: ") && !l.starts_with("Message-ID: ")).collect();
+    // Not the sink's text with a blank line: SMTP's DATA ends the message with a CRLF of its own, which the file has not.
+    assert_eq!(message, format!("{RAILS_MESSAGE}\r\n"));
+}

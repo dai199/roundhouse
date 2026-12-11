@@ -15403,6 +15403,15 @@ fn apply_spinel_int_overflow(files: &mut [(String, String)], app: &App) {
 /// The spinel-webauthn commit (tag v3.4.3) this tree builds against, read before it was pinned.
 const WEBAUTHN_PACKAGE_SHA: &str = "1c08a81574f5721ebc2f7f9d4468f676ec89a9c3";
 
+/// The Spinel build's ActionMailer delivery: a non-`:test` delivery method raises, and it loads no package.
+const ACTION_MAILER_DELIVERY_STUB: &str = "# frozen_string_literal: true\n\
+# ActionMailer's sending deliveries (net/smtp, open3) are not in this Spinel build yet: a non-test delivery raises.\n\
+module ActionMailer\n  module Delivery\n    def self.deliver(method, mail, smtp_settings)\n\
+      raise NotImplementedError, \"ActionMailer's \" + method.to_s + \" delivery is not in this Spinel build\"\n\
+    end\n  end\nend\n";
+const ACTION_MAILER_DELIVERY_STUB_RBS: &str = "module ActionMailer\n  module Delivery\n\
+    def self.deliver: (Symbol method, Message mail, Hash[Symbol, untyped] smtp_settings) -> bot\n  end\nend\n";
+
 fn spin_shape(files: Vec<(String, String)>) -> Result<Vec<(String, String)>, String> {
     use crate::det::HashSet;
 
@@ -15629,6 +15638,17 @@ fn spin_shape(files: Vec<(String, String)>) -> Result<Vec<(String, String)>, Str
     // The spinel read-path reopen (nokogiri_spinel.rb) goes with the
     // façade: it reopens the façade's classes, and the real ones are the
     // package's. Manifest below, git form (matz/spin-index#10/#11).
+    // Not the sending deliveries on Spinel yet: inside an app, net/smtp's `TCPSocket.open` compiles to a
+    // private-method raise (a standalone Net::SMTP sends), so a build would fail at run time rather than send; and an
+    // app with no mailer of its own would pay for net/smtp and openssl anyway. Lift this once that dispatch is fixed,
+    // keeping the stub for an app with no mailer.
+    for (path, content) in files.iter_mut() {
+        if path == "runtime/action_mailer_delivery.rb" {
+            *content = ACTION_MAILER_DELIVERY_STUB.to_string();
+        } else if path == "runtime/action_mailer_delivery.rbs" {
+            *content = ACTION_MAILER_DELIVERY_STUB_RBS.to_string();
+        }
+    }
     let needs_nokogiri = files
         .iter()
         .any(|(p, c)| {
