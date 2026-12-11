@@ -323,7 +323,8 @@ module ActiveRecord
     # moves the keyword, and docs/pipeline/runtime.md says why `alphanumeric`.
     # 24 is Rails' default, `MINIMUM_TOKEN_LENGTH`.
     def self.generate_unique_secure_token(length = 24)
-      SecureRandom.alphanumeric(length)
+      token = SecureRandom.alphanumeric(length)
+      token
     end
 
     # No `attr_accessor :id` and no `@id` here — the key lives on each
