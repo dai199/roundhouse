@@ -561,8 +561,12 @@ pub(crate) fn lowers_to_translate_any(
     block: Option<&Expr>,
     site: Site<'_>,
 ) -> bool {
+    // Not false for a split key: the lowering rewrites each branch as its own call, and either may answer the value.
+    if let Some((_, then_args, else_args)) = split_key(args) {
+        return [then_args, else_args].iter().any(|a| lowers_to_translate_any(catalog, recv, method, a, block, site));
+    }
     let site = site.for_receiver(recv);
-    if block.is_some() || site.in_view() || split_key(args).is_some() {
+    if block.is_some() || site.in_view() {
         return false;
     }
     let reason = match parse(recv, method, args, block, site) {

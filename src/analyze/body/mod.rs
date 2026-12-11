@@ -4093,7 +4093,7 @@ impl<'a> BodyTyper<'a> {
                         }
                     }
                     // Not a String where the lowering answers the catalog's value (`I18n.translate_any`).
-                    if !ctx.in_view && crate::lower::i18n_translate::lowers_to_translate_any(catalog, recv.as_ref(), method.as_str(), args, block.as_ref(), site) {
+                    if crate::lower::i18n_translate::lowers_to_translate_any(catalog, recv.as_ref(), method.as_str(), args, block.as_ref(), site) {
                         return Ty::Untyped;
                     }
                     return Ty::Str;
