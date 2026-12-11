@@ -28,6 +28,43 @@ fn the_session_cookie_is_rails_encrypted_cookie_store() {
     assert_eq!(contract::mask_session_id(&rails), contract::RAILS_READS, "Rails read: {rails}");
 }
 
+/// A new session's id is its 16 random bytes as 32 lowercase hex digits in
+/// UTF-8, what Rails' `generate_sid` answers (`SecureRandom.hex(16)`, then
+/// `encode!(Encoding::UTF_8)`), written by one `unpack1` instead of a
+/// `format` and an append per byte: the blog's bench sends no cookie, so
+/// every request it measures makes one.
+#[test]
+fn a_new_session_id_is_its_random_bytes_in_hex_written_at_once() {
+    super::emit_and_run::real_blog()
+        .run_ruby(
+            r##"
+sid = ActionDispatch::CookieStore.generate_sid
+raise "the id #{sid.inspect} is not 32 lowercase hex digits" unless sid.match?(/\A[0-9a-f]{32}\z/)
+raise "the id is #{sid.encoding}, Rails' generate_sid answers UTF-8" unless sid.encoding == Encoding::UTF_8
+raise "the id is frozen" if sid.frozen?
+(0..255).each_slice(16) do |slice|
+  bytes = slice.pack("C*")
+  MessageDigest.define_singleton_method(:secure_random_bytes) { |_n| bytes }
+  want = slice.map { |b| format("%02x", b) }.join
+  got = ActionDispatch::CookieStore.generate_sid
+  raise "bytes #{slice.inspect} give #{got.inspect}, want #{want.inspect}" unless got == want
+end
+fixed = [0, 15, 240, 255].pack("C*") * 4
+MessageDigest.define_singleton_method(:secure_random_bytes) { |_n| fixed }
+20.times { ActionDispatch::CookieStore.generate_sid }
+empty = GC.stat(:total_allocated_objects)
+100.times { nil }
+empty = GC.stat(:total_allocated_objects) - empty
+before = GC.stat(:total_allocated_objects)
+100.times { ActionDispatch::CookieStore.generate_sid }
+per = (GC.stat(:total_allocated_objects) - before - empty) / 100.0
+raise "a session id allocates #{per} objects, want at most 2 (the hex and the id)" if per > 2.2
+puts "ok"
+"##,
+        )
+        .assert_passes();
+}
+
 fn ruby_script() -> String {
     format!(
         r#"require "cgi"
