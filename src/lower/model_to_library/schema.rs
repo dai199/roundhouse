@@ -4019,7 +4019,8 @@ fn synth_initialize(
             }))
             .collect();
         for field in virtual_writer_fields(model, table) {
-            if handled.contains(&field) {
+            // Not a has_many with a writer: it is assigned below, once, after the association state is set up.
+            if handled.contains(&field) || has_many_assigned_by_writer(model, through_joins).contains(&field) {
                 continue;
             }
             let lookup = Expr::new(
@@ -4069,6 +4070,41 @@ fn synth_initialize(
     // with `HYDRATE_ATTRS` (see `hydrate_attrs_const`): that record is
     // an empty shell until its columns land, and the factory fires the
     // hook itself once they have.
+    let mut assoc_writes: Vec<Expr> = Vec::new();
+    // A has_many's writer, as Rails' `new(tags: [...])` assigns through it: a through association's collection writer,
+    // or one the model has, after the association state is set up and before `after_initialize`. Not skipped as an unknown key: the records were dropped silently (lobsters' /cabinet builds
+    // `Story.new(tags: [Tag.last])` and rendered no tag).
+    let assigned = has_many_assigned_by_writer(model, through_joins);
+    for assoc in model.associations() {
+        let Association::HasMany { name, target, .. } = assoc else { continue };
+        let writer = Symbol::from(format!("{}=", name.as_str()));
+        if !assigned.contains(name) {
+            continue;
+        }
+        let lookup = Expr::new(
+            Span::synthetic(),
+            ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("[]"), args: vec![lit_sym(name.clone())], block: None, parenthesized: false },
+        );
+        let records = Expr::new(
+            Span::synthetic(),
+            ExprNode::Cast {
+                value: lookup,
+                target_ty: Ty::Array { elem: std::sync::Arc::new(Ty::Class { id: target.clone(), args: vec![].into() }) },
+            },
+        );
+        let assign = Expr::new(
+            Span::synthetic(),
+            ExprNode::Send { recv: Some(self_ref()), method: writer, args: vec![records], block: None, parenthesized: false },
+        );
+        // Not `attrs.key?`: a controller's typed params object (campfire's `RoomParams`) answers `[]` but not `key?`.
+        let present = Expr::new(
+            Span::synthetic(),
+            ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("[]"), args: vec![lit_sym(name.clone())], block: None, parenthesized: false },
+        );
+        assoc_writes.push(guard_unless_nil(present, assign));
+    }
+
+    stmts.extend(assoc_writes);
     let defers = model_declares_after_initialize(model);
     if defers {
         let hook = Expr::new(
@@ -5892,6 +5928,23 @@ pub(super) fn permitted_assocs(
 /// synthesized one (lobsters' `def category_name=`; `permit_writer_filter`
 /// holds the pair together). A `belongs_to` name is in the set too; the
 /// callers that route it differently skip it themselves.
+/// The has_many names `new(attrs)` assigns through the association's writer: a through association's collection
+/// writer, or one the model defines.
+fn has_many_assigned_by_writer(model: &Model, through_joins: &super::associations::ThroughJoins) -> Vec<Symbol> {
+    model
+        .associations()
+        .filter_map(|assoc| match assoc {
+            Association::HasMany { name, .. }
+                if through_joins.writer(name)
+                    || super::associations::model_defines_instance_method(model, &Symbol::from(format!("{}=", name.as_str()))) =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn virtual_writer_fields(model: &Model, table: &Table) -> std::collections::BTreeSet<Symbol> {
     let mut virtuals = super::writable_field_set(model, table);
     // A module's public writer is assignable too (Devise's `DatabaseAuthenticatable#password=`): Rails assigns through `public_send`.
