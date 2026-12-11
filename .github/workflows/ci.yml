@@ -2093,6 +2093,10 @@ jobs:
       # Not -O2, as in spinel-framework: these tests judge behavior. `spin build` finds the spinel beside it and keeps -O2.
       - name: Compile with spinel at -O0
         run: |
+          # Not spinel's own split (nproc cc1 per large unit): nproc tests and the bundle build at once ran about twenty cc1, which ran the 16 GB runner out of memory until it was shut down. `spin build` runs the spinel beside it, so it is wrapped in place.
+          mv spinel-dist/spinel spinel-dist/spinel-unsplit
+          printf '#!/bin/sh\nexec "%s" --jobs=1 "$@"\n' "$PWD/spinel-dist/spinel-unsplit" > spinel-dist/spinel
+          chmod +x spinel-dist/spinel
           mkdir -p "$RUNNER_TEMP/spinel-shim"
           printf '#!/bin/sh\nexec "%s" -O0 "$@"\n' "$PWD/spinel-dist/spinel" > "$RUNNER_TEMP/spinel-shim/spinel"
           chmod +x "$RUNNER_TEMP/spinel-shim/spinel"
