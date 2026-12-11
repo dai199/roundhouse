@@ -1511,7 +1511,11 @@ fn every_runtime_method_body_concretely_typed() {
     // (+5 in active_record/connection.rb). The ceiling is the measure.
     // MEASURED 1169 on merging main e7be1d3481 (main's 1164, this branch's +5 above). The ceiling is the measure.
     // MEASURED 1170 on merging main e033b22905 (main's 1165, this branch's +5 above). The ceiling is the measure.
-    const CEILING: usize = 1170;
+    // MEASURED 1166 on Rails' `dup` (1165): `initialize_dup` hands its
+    // `other` on to Object's with a bare `super`, the read untyped (+1 in
+    // active_record/connection.rb). The ceiling is the measure.
+    // MEASURED 1171 on merging main d975d60c5c (main's 1170, this branch's +1 above). The ceiling is the measure.
+    const CEILING: usize = 1171;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

@@ -944,6 +944,9 @@ pub(super) fn push_schema_methods(
 
     // def [](name): dispatch by public column name, then selected alias.
     methods.push(synth_index_read(owner, table, model, runtime_relation));
+    if runtime_relation == super::RuntimeRelation::Present {
+        methods.extend(synth_clear_for_dup(owner, table, model, models));
+    }
 
     // def []=(name, value); case name; when :col then @col = value; ...; end; end
     methods.push(synth_index_write(owner, table, model));
@@ -4327,6 +4330,76 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table, model: &Model, runtim
         mutates_self: false,
         block_param: None,
     }
+}
+
+/// `def _clear_key_for_dup` and `def _clear_for_dup`: what Rails' `dup` leaves off the copy, in its order
+/// (`Associations#initialize_dup` empties the association cache and `Core#initialize_dup` resets the key before
+/// `after_initialize` runs; `Timestamp#initialize_dup` clears the timestamps after it). `initialize_dup`
+/// (connection.rb) calls them around the callback. The first drops every association the record had loaded, held or
+/// marked stale, its parent models' too, for an inherited one. Not through `super`: Spinel's per-receiver copy of the
+/// method finds no superclass method by the copy's name.
+fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model, models: &[Model]) -> [MethodDef; 2] {
+    let assign = |name: Symbol, value: Expr| {
+        Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name }, value })
+    };
+    let bool_lit = |value: bool| Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value } });
+    let clear = |cols: &dyn Fn(&Column) -> bool| -> Vec<Expr> {
+        table.columns.iter().filter(|c| cols(c)).map(|c| assign(col_storage_name(c), nil_lit())).collect()
+    };
+    // Not `id` beside a declared `self.primary_key`: Rails resets the declared key alone, and `id` keeps its value.
+    let mut key = clear(&|c: &Column| match &model.primary_key {
+        Some(declared) => c.name == *declared,
+        None => c.primary_key || c.name.as_str() == "id",
+    });
+    let rest = clear(&|c: &Column| matches!(c.name.as_str(), "created_at" | "created_on" | "updated_at" | "updated_on"));
+    let mut lineage: Vec<&Model> = vec![model];
+    while let Some(parent) = lineage.last().and_then(|m| m.parent.as_ref()) {
+        match models.iter().find(|m| &m.name == parent) {
+            Some(p) if !lineage.iter().any(|seen| seen.name == p.name) => lineage.push(p),
+            _ => break,
+        }
+    }
+    let mut seen: Vec<Symbol> = Vec::new();
+    for m in &lineage {
+        let through_joins = super::associations::ThroughJoins::decide(m, models);
+        for assoc in m.associations() {
+            if seen.contains(assoc.name()) {
+                continue;
+            }
+            seen.push(assoc.name().clone());
+            let n = assoc.name().as_str();
+            key.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
+            key.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));
+            if let crate::dialect::Association::HasMany { .. } = assoc {
+                key.push(assign(Symbol::from(format!("__held_{n}")), nil_lit()));
+                // Not every `:through`: a nested one is read-only in Rails and has no writer, so no flag to reset.
+                if through_joins.writer(assoc.name()) {
+                    key.push(assign(Symbol::from(format!("{n}_stale")), bool_lit(false)));
+                }
+            }
+        }
+    }
+    let method = |name: &str, mut stmts: Vec<Expr>| {
+        stmts.push(with_ty(nil_lit(), Ty::Nil));
+        MethodDef {
+            visibility: crate::dialect::MethodVisibility::Public,
+            unsupported_formals: None,
+            has_anonymous_block: false,
+            name_span: Span::synthetic(),
+            name: Symbol::from(name),
+            receiver: MethodReceiver::Instance,
+            params: Vec::new(),
+            body: with_ty(seq(stmts), Ty::Nil),
+            signature: Some(fn_sig(vec![], Ty::Nil)),
+            effects: EffectSet::default(),
+            enclosing_class: Some(owner.0.clone()),
+            kind: AccessorKind::Method,
+            is_async: false,
+            mutates_self: true,
+            block_param: None,
+        }
+    };
+    [method("_clear_key_for_dup", std::mem::take(&mut key)), method("_clear_for_dup", rest)]
 }
 
 /// Each `attribute` name beyond the columns: Rails' `attributes` and `serializable_hash` hold them. `storage` reads what
