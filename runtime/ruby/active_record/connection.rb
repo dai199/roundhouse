@@ -12,6 +12,10 @@
 # the row shape is genuinely dynamic (aliased aggregates, computed
 # columns), so a typed bag is the honest contract rather than an
 # avoidable erasure.
+# `generate_unique_secure_token`'s generator: a package on the spinel
+# tree and the stdlib on CRuby, as `runtime/tempfile.rb` has it.
+require "securerandom"
+
 module ActiveRecord
   # Not an ivar on each class: Rails' class_attribute is inherited until a subclass sets its own, so the reader walks the ancestors through this table
   module TimestampSwitches
@@ -984,6 +988,16 @@ module ActiveRecord
     def self.connection
       slot = Db.connection_slot(self == ActiveRecord::Base)
       slot == -1 ? ActiveRecord::Connection.shared : ActiveRecord::Connection.new(slot, self == ActiveRecord::Base)
+    end
+
+    # The generator behind `has_secure_token`, public on every model.
+    # Positional where Rails takes `length:`: `lower::secure_token::rewrite_node`
+    # moves the keyword, and docs/pipeline/runtime.md says why `alphanumeric`.
+    # 24 is Rails' default, `MINIMUM_TOKEN_LENGTH`. Not in base.rb: no strict
+    # runtime has `SecureRandom`, so a strict target reports the call instead.
+    def self.generate_unique_secure_token(length = 24)
+      token = SecureRandom.alphanumeric(length)
+      token
     end
 
     def self.lease_connection
