@@ -539,7 +539,7 @@ jobs:
           python3 scripts/ci-resources.py --out "$RUNNER_TEMP/unit-build-resources/build" -- \
             python3 scripts/ci-unit-tests.py build \
               --archive "$RUNNER_TEMP/unit-tests/unit-tests.tar.zst" \
-              --inventory "$RUNNER_TEMP/unit-tests/inventory.json" --shard-count 4
+              --inventory "$RUNNER_TEMP/unit-tests/inventory.json" --shard-count 5
       - name: Check documentation tests
         run: |
           python3 scripts/ci-resources.py --out "$RUNNER_TEMP/unit-build-resources/docs" -- \
@@ -578,9 +578,10 @@ jobs:
     strategy:
       # A failed partition must not cancel the remaining coverage.
       fail-fast: false
-      max-parallel: 4
+      # Not four: a four-way partition was cancelled at the 30-minute timeout on a slow runner with every test passed.
+      max-parallel: 5
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4]
     env:
       # Existing tests embed source and helper-binary paths at compile time.
       # Match the producer's checkout and extraction paths exactly.

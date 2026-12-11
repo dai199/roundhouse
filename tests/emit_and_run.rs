@@ -23878,6 +23878,10 @@ mod count_column_app;
 mod dirty_generic_receivers_app;
 #[path = "emit_and_run/dirty_generic_receivers.rs"]
 mod dirty_generic_receivers;
+#[path = "support/has_many_new_attrs_app.rs"]
+mod has_many_new_attrs_app;
+#[path = "emit_and_run/has_many_new_attrs.rs"]
+mod has_many_new_attrs;
 #[path = "emit_and_run/count_column.rs"]
 mod count_column;
 #[path = "support/delegate_block_app.rs"]
