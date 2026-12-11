@@ -71,6 +71,11 @@ fn an_unmodelled_declaration_on_a_subclass_is_an_error() {
             assert!(errors.iter().any(|e| e.contains(&want)), "{line} (type column: {type_column})\n{errors:#?}");
         }
     }
+    // Sent to the subclass's own constant, as `self.` would be.
+    for line in ["Gadget.has_many :parts", "::Gadget.has_many :parts"] {
+        let errors = app(true, &format!("class Gadget < Widget\n  {line}\nend\n")).check_errors();
+        assert!(errors.iter().any(|e| e.contains("`has_many` in the body of `Gadget`, a subclass of a model")), "{line}\n{errors:#?}");
+    }
     let errors = app(true, "class Gadget < Widget\nend\n")
         .write("app/models/gizmo.rb", "class Gizmo < Gadget\n  after_save :mark\n\n  def mark = nil\nend\n")
         .check_errors();

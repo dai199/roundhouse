@@ -54,7 +54,13 @@ fn unclaimed<'a>(app: &App, lc: &LibraryClass, base: &crate::dialect::Model, cal
         return None;
     }
     let ExprNode::Send { recv, method, args, .. } = &*call.node else { return None };
-    if recv.as_ref().is_some_and(|r| !matches!(&*r.node, ExprNode::SelfRef)) {
+    // `Gadget.has_many :parts` in `Gadget`'s own body declares on the class as `self.` does.
+    let on_the_class = |r: &Expr| match &*r.node {
+        ExprNode::SelfRef => true,
+        ExprNode::Const { path } => path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).eq(lc.name.0.as_str().split("::")),
+        _ => false,
+    };
+    if recv.as_ref().is_some_and(|r| !on_the_class(r)) {
         return None;
     }
     let name = method.as_str();
