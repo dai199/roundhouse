@@ -191,6 +191,10 @@ mod discard;
 mod callback_abort;
 #[path = "emit_and_run/dirty_clear_restore.rs"]
 mod dirty_clear_restore;
+#[path = "emit_and_run/dirty_generic_receivers.rs"]
+mod dirty_generic_receivers;
+#[path = "support/dirty_generic_receivers_app.rs"]
+mod dirty_generic_receivers_app;
 #[path = "emit_and_run/job_argument_string_cruby.rs"]
 mod job_argument_string_cruby;
 #[path = "emit_and_run/sanitize_to_id_cruby.rs"]
@@ -23876,10 +23880,6 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
-#[path = "support/dirty_generic_receivers_app.rs"]
-mod dirty_generic_receivers_app;
-#[path = "emit_and_run/dirty_generic_receivers.rs"]
-mod dirty_generic_receivers;
 #[path = "support/attribute_api_names_app.rs"]
 mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]

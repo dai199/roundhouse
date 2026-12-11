@@ -1116,6 +1116,10 @@ mod keyword_splat_beside_keywords_contract;
 mod keyword_splat_beside_keywords;
 #[path = "support/dirty_changes_applied.rs"]
 mod dirty_changes_applied_contract;
+#[path = "spinel_toolchain/dirty_generic_receivers.rs"]
+mod dirty_generic_receivers;
+#[path = "support/dirty_generic_receivers_app.rs"]
+mod dirty_generic_receivers_app;
 #[path = "spinel_toolchain/dirty_changes_applied.rs"]
 mod dirty_changes_applied;
 #[path = "support/forwarding_spinel_native.rs"]
@@ -1188,10 +1192,6 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
-#[path = "support/dirty_generic_receivers_app.rs"]
-mod dirty_generic_receivers_app;
-#[path = "spinel_toolchain/dirty_generic_receivers.rs"]
-mod dirty_generic_receivers;
 #[path = "support/attribute_api_names_app.rs"]
 mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
