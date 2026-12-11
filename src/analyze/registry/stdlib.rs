@@ -53,7 +53,7 @@ pub(in crate::analyze) fn register(classes: &mut HashMap<ClassId, ClassInfo>) {
     register_stdlib_class(classes, "Rails::AppPath", &[], &[
         ("join", app_path.clone()), ("+", app_path.clone()), ("expand_path", app_path.clone()), ("mkpath", app_path.clone()),
         ("to_s", Ty::Str), ("to_path", Ty::Str), ("read", Ty::Str),
-        ("readlines", Ty::Array { elem: std::sync::Arc::new(Ty::Str) }), ("exist?", Ty::Bool),
+        ("readlines", Ty::Array { elem: std::sync::Arc::new(Ty::Str) }), ("exist?", Ty::Bool), ("file?", Ty::Bool), ("directory?", Ty::Bool),
     ]);
     // runtime/ruby/rails.rb's `Rails::BacktraceCleaner`.
     let cleaner = class("Rails::BacktraceCleaner");

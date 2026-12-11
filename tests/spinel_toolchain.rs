@@ -140,6 +140,10 @@ mod json_held_values_app;
 mod json_held_values;
 #[path = "support/helper_super_tag_app.rs"]
 mod helper_super_tag_app;
+#[path = "spinel_toolchain/i18n_runtime_keys.rs"]
+mod i18n_runtime_keys;
+#[path = "support/i18n_runtime_keys_app.rs"]
+mod i18n_runtime_keys_app;
 #[path = "spinel_toolchain/helper_super_tag.rs"]
 mod helper_super_tag;
 #[path = "support/json_update_columns_app.rs"]

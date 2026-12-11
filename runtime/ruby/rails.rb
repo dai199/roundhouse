@@ -162,6 +162,14 @@ module Rails
       File.exist?(@base)
     end
 
+    def file?
+      File.file?(@base)
+    end
+
+    def directory?
+      File.directory?(@base)
+    end
+
     # Pathname#expand_path: the absolute path. Here the root is the
     # directory the app serves from, which `File.expand_path` reads. Rails.root
     # is absolute, so a directory argument never moves the path, but it is

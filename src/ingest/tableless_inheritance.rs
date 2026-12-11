@@ -98,13 +98,14 @@ pub(super) fn inherit_abstract_parent_validations(app: &mut App) {
         let own_attributes = attribute_names(&app.models[child].body);
         // Not validations alone: an `attribute` the child does not redeclare is one of its attributes too, as Rails'
         // `attribute_names` lists it.
-        let inherited: Vec<ModelBodyItem> = app.models[parent]
+        let mut inherited: Vec<ModelBodyItem> = app.models[parent]
             .body
             .iter()
             .filter(|item| inherited_validation(item) || inherited_attribute(item, &own_attributes, &app.models[parent]))
             .cloned()
             .map(without_layout)
             .collect();
+        inherited.extend(inherited_accessors(&app.models[parent], &app.models[child], &own_attributes));
         if inherited.is_empty() {
             continue;
         }
@@ -202,13 +203,62 @@ fn inherited_item(item: &ModelBodyItem, own_attributes: &[Symbol]) -> bool {
 fn inherited_attribute(item: &ModelBodyItem, own_attributes: &[Symbol], parent: &Model) -> bool {
     let ModelBodyItem::Unknown { expr, .. } = item else { return false };
     let ExprNode::Send { recv: None, method, args, .. } = &*expr.node else { return false };
-    // Not where the parent defines the reader or writer itself: the child's copy would synthesize its own and shadow it.
-    let own_accessor = |name: &Symbol| {
-        let writer = format!("{}=", name.as_str());
-        parent.body.iter().any(|i| matches!(i, ModelBodyItem::Method { method, .. }
+    method.as_str() == "attribute"
+        && attribute_name(args).is_some_and(|name| !own_attributes.contains(&name) && parent_accessors(parent, &name).is_some())
+}
+
+/// The reader and writer `parent` defines itself for its attribute `name`, which the child takes with the declaration
+/// so the copy's synthesized accessors do not shadow them. `None` when one calls `super`: in the child it would reach
+/// the parent's own method, not the attribute's, so the declaration is not copied.
+fn parent_accessors<'a>(parent: &'a Model, name: &Symbol) -> Option<Vec<&'a ModelBodyItem>> {
+    let writer = format!("{}=", name.as_str());
+    let accessors: Vec<&ModelBodyItem> = parent
+        .body
+        .iter()
+        .filter(|i| matches!(i, ModelBodyItem::Method { method, .. }
             if method.receiver == crate::dialect::MethodReceiver::Instance && (method.name == *name || method.name.as_str() == writer)))
+        .collect();
+    // Not one that reads a constant by its bare name either: copied into the child it would resolve in the child's scope.
+    let unsafe_copy = accessors.iter().any(|i| {
+        matches!(i, ModelBodyItem::Method { method, .. } if contains_super(&method.body)
+            || reads_bare_constant(&method.body)
+            || method.params.iter().filter_map(|p| p.default.as_ref()).any(reads_bare_constant))
+    });
+    (!unsafe_copy).then_some(accessors)
+}
+
+/// The parent's own accessors of each attribute the child inherits, where the child defines no method by that name.
+fn inherited_accessors(parent: &Model, child: &Model, own_attributes: &[Symbol]) -> Vec<ModelBodyItem> {
+    let declared_readers = crate::lower::model_to_library::markers::attr_declared(child, true);
+    let declared_writers = crate::lower::model_to_library::markers::attr_declared(child, false);
+    // Not a `def` alone: an accessor the child declares (`attr_reader :region`) is its own method too.
+    let child_defines = |name: &Symbol| {
+        child.body.iter().any(|i| matches!(i, ModelBodyItem::Method { method, .. }
+            if method.receiver == crate::dialect::MethodReceiver::Instance && method.name == *name))
+            || declared_readers.contains(name)
+            || name.as_str().strip_suffix('=').is_some_and(|base| declared_writers.iter().any(|w| w.as_str() == base))
     };
-    method.as_str() == "attribute" && attribute_name(args).is_some_and(|name| !own_attributes.contains(&name) && !own_accessor(&name))
+    attribute_names(&parent.body)
+        .into_iter()
+        .filter(|name| !own_attributes.contains(name))
+        .filter_map(|name| parent_accessors(parent, &name))
+        .flatten()
+        .filter(|i| matches!(i, ModelBodyItem::Method { method, .. } if !child_defines(&method.name)))
+        .cloned()
+        .collect()
+}
+
+fn reads_bare_constant(expr: &crate::expr::Expr) -> bool {
+    // Not a one-segment name alone: `Labels::DEFAULT` resolves its first segment lexically too.
+    let mut found = matches!(&*expr.node, ExprNode::Const { path } if path.first().is_some_and(|p| !p.as_str().is_empty()));
+    expr.node.for_each_child(&mut |c| found = found || reads_bare_constant(c));
+    found
+}
+
+fn contains_super(expr: &crate::expr::Expr) -> bool {
+    let mut found = matches!(&*expr.node, ExprNode::Super { .. });
+    expr.node.for_each_child(&mut |c| found = found || contains_super(c));
+    found
 }
 
 fn without_layout(item: ModelBodyItem) -> ModelBodyItem {
