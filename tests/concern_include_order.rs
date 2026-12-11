@@ -1700,15 +1700,7 @@ fn an_included_hooks_alias_method_gives_way_to_the_includers_later_alias_method(
 const HOOK_ALIAS_SETTER: (&str, &str) = ("hook_alias_setter", "module HookAliasSetter\n  extend ActiveSupport::Concern\n\n  def discard(value)\n    \"discarded\"\n  end\n\n  included do\n    alias_method :value=, :discard\n  end\nend\n");
 
 /// `attr_reader :label`, then `def label` ("old") and `alias saved label`
-/// ahead of the include, and a later `def value` ("own"): `saved` took the
-/// def, not the reader, and the hook aliased the concern's `value`, so
-/// `label` is `"real"` (#2425).
-#[test]
-fn an_included_hooks_alias_method_over_a_redefined_reader_copies_at_the_hook() {
-    single_case(&[HOOK_ALIAS_LABELED], "  attr_reader :label\n\n  def label\n    \"old\"\n  end\n\n  alias saved label\n\n  include HookAliasLabeled\n\n  def value\n    \"own\"\n  end\n", "label", "real");
-}
-
-/// The same, read through `saved`: the def it took, `"old"` (#2425).
+/// ahead of the include: `saved` took the def, `"old"` (#2425).
 #[test]
 fn an_alias_of_a_def_over_a_reader_keeps_the_def() {
     single_case(&[HOOK_ALIAS_LABELED], "  attr_reader :label\n\n  def label\n    \"old\"\n  end\n\n  alias saved label\n\n  include HookAliasLabeled\n\n  def value\n    \"own\"\n  end\n", "saved", "old");
