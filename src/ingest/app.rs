@@ -14752,9 +14752,10 @@ pub(super) enum TimeFormatSource {
 /// application.rb and the initializers. Only a READ setting is lifted:
 /// every other framework assignment configures machinery the emit replaces.
 fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut App) {
-    let reads = framework_config_reads(app);
-    if reads.is_empty() {
-        return;
+    let mut reads = framework_config_reads(app);
+    // Not only what the app's bodies read: ActionMailer's delivery reads these for each mail (runtime/ruby/action_mailer.rb).
+    for leaf in ["delivery_method", "smtp_settings", "raise_delivery_errors", "perform_deliveries"] {
+        reads.insert(("action_mailer".to_string(), leaf.to_string()));
     }
     let mut sources: Vec<(String, Vec<u8>)> = Vec::new();
     for path in [dir.join("config/application.rb")] {
@@ -14801,7 +14802,8 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
         if arms.is_empty() && base.is_none() {
             continue;
         }
-        let fallback = base.unwrap_or_else(|| "nil".to_string());
+        // Not nil where Rails has a default of its own: an environment that assigns none sends with it.
+        let fallback = base.unwrap_or_else(|| framework_setting_default(&framework, &leaf).unwrap_or("nil").to_string());
         let value = if arms.is_empty() {
             fallback
         } else {
@@ -14833,6 +14835,18 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
     }
     if let Ok(mut synth) = crate::runtime_src::parse_module_constant_exprs(&constants) {
         rails_application.constants.append(&mut synth);
+    }
+}
+
+/// Rails' own value of a framework setting an environment leaves unassigned, as runtime/ruby/rails.rb answers it.
+fn framework_setting_default(framework: &str, leaf: &str) -> Option<&'static str> {
+    match (framework, leaf) {
+        ("action_mailer", "delivery_method") => Some(":smtp"),
+        ("action_mailer", "raise_delivery_errors") | ("action_mailer", "perform_deliveries") => Some("true"),
+        ("action_mailer", "smtp_settings") => Some(
+            "{ address: \"localhost\", port: 25, domain: \"localhost.localdomain\", user_name: nil, password: nil, authentication: nil, enable_starttls_auto: true }",
+        ),
+        _ => None,
     }
 }
 
