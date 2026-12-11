@@ -2583,7 +2583,17 @@ fn synth_through_sync(
     //                    __join.<src_fk> = __target.id; __join.save }
     let target_var = Symbol::from("__target");
     let join_var = Symbol::from("__join");
+    // A staged target not saved yet has no id for the join row: Rails' autosave saves it first.
+    let save_new_target = Expr::new(
+        Span::synthetic(),
+        ExprNode::If {
+            cond: send(var_ref(target_var.clone()), "new_record?", vec![]),
+            then_branch: send(var_ref(target_var.clone()), "save", vec![]),
+            else_branch: Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Nil }),
+        },
+    );
     let mut insert_stmts = vec![
+        save_new_target,
         Expr::new(
             Span::synthetic(),
             ExprNode::Assign {
