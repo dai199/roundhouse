@@ -1124,6 +1124,10 @@ mod keyword_splat_beside_keywords_contract;
 mod keyword_splat_beside_keywords;
 #[path = "support/dirty_changes_applied.rs"]
 mod dirty_changes_applied_contract;
+#[path = "spinel_toolchain/dirty_generic_receivers.rs"]
+mod dirty_generic_receivers;
+#[path = "support/dirty_generic_receivers_app.rs"]
+mod dirty_generic_receivers_app;
 #[path = "spinel_toolchain/dirty_changes_applied.rs"]
 mod dirty_changes_applied;
 #[path = "support/forwarding_spinel_native.rs"]

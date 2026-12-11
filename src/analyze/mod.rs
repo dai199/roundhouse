@@ -887,6 +887,15 @@ impl Analyzer {
             // methods above. Covers mutation (save/update/destroy),
             // state reload, validity predicates, attributes, and
             // errors.
+            let inherited = |name: &str| {
+                model
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| source_methods.instance_method(parent, name))
+                    || model_includes_in(model, &source_methods.classes)
+                        .iter()
+                        .any(|include| source_methods.instance_method(include, name))
+            };
             for entry in AR_CATALOG {
                 if entry.receiver != ReceiverContext::Instance {
                     continue;
@@ -898,15 +907,6 @@ impl Analyzer {
                 // puts those ahead of the framework). Seed only when no app
                 // source above the model defines the method; the catalog is
                 // the fallback for the framework's own definition.
-                let inherited = |name: &str| {
-                    model
-                        .parent
-                        .as_ref()
-                        .is_some_and(|parent| source_methods.instance_method(parent, name))
-                        || model_includes_in(model, &source_methods.classes)
-                            .iter()
-                            .any(|include| source_methods.instance_method(include, name))
-                };
                 // Rails' `lock!` calls `reload`, so an override of either hides the seed.
                 if inherited(entry.name) || (entry.name == "lock!" && inherited("reload")) {
                     continue;
@@ -952,6 +952,20 @@ impl Analyzer {
                 ("previous_changes", crate::analyze::indifferent::of(Ty::Untyped)),
                 ("changed_attributes", crate::analyze::indifferent::of(Ty::Untyped)),
                 ("changed", Ty::Array { elem: std::sync::Arc::new(Ty::Str) }),
+                // ActiveModel::Dirty's generic forms (runtime/ruby/active_record/base.rb, its ruby-family reopen in
+                // connection.rb): a self call reached them through `Base`, a call on a record did not. Not the private ones
+                // (`attribute_will_change!`, `clear_attribute_change`, `restore_attribute!`): Rails refuses those on a record.
+                ("changes_to_save", crate::analyze::indifferent::of(Ty::Untyped)),
+                ("has_changes_to_save?", Ty::Bool),
+                ("changes_applied", Ty::Nil),
+                ("attribute_changed?", Ty::Bool),
+                ("attribute_was", Ty::Untyped),
+                ("attribute_previously_was", Ty::Untyped),
+                ("saved_change_to_attribute?", Ty::Bool),
+                ("saved_change_to_attribute", Ty::Untyped),
+                ("will_save_change_to_attribute?", Ty::Bool),
+                ("restore_attributes", Ty::Array { elem: std::sync::Arc::new(Ty::Str) }),
+                ("previously_new_record?", Ty::Bool),
                 // Turbo::Broadcastable, which turbo-rails mixes into
                 // `ActiveRecord::Base` — so every model answers these,
                 // and `lower::model_to_library::broadcasts` rewrites
@@ -969,6 +983,10 @@ impl Analyzer {
                 ("broadcast_update_to", Ty::Nil),
                 ("broadcast_remove_to", Ty::Nil),
             ] {
+                // Not over an included module's or parent's own definition, as the catalog's seeds above.
+                if inherited(name) {
+                    continue;
+                }
                 cls.instance_methods.entry(Symbol::from(name)).or_insert(ty);
             }
             // Not the catalog's `Str`: a key that is not a literal reads whatever its column holds.

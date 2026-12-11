@@ -207,8 +207,8 @@ module ActiveRecord
     def _note_hydrated: () -> void
     def _note_reloaded: () -> void
     def attribute_previously_was: (String name) -> untyped
-    def saved_change_to_attribute?: (Symbol name) -> bool
-    def saved_change_to_attribute: (Symbol name) -> untyped
+    def saved_change_to_attribute?: (Symbol | String name) -> bool
+    def saved_change_to_attribute: (Symbol | String name) -> untyped
     def changes_to_save: () -> Hash[String, untyped]
     def changes: () -> Hash[String, untyped]
     def previous_changes: () -> Hash[String, untyped]
