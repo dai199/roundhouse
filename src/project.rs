@@ -10784,6 +10784,17 @@ fn report_unsupported_bundled_constants(app: &App, target: BuildTarget) {
     if matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Roda) {
         return;
     }
+    // `runtime/ruby/active_record/connection.rb` carries Rails' generator, as it does `upsert_all`; no strict runtime transpiles it.
+    if !matches!(target.as_str(), "jruby" | "spinel") {
+        for span in crate::lower::secure_token::rails_generator_calls(app) {
+            emit::diagnostics::report_unsupported(
+                span,
+                target.as_str(),
+                "generate_unique_secure_token",
+                format!("Rails' token generator is `SecureRandom.alphanumeric`, which the Ruby-family runtime supplies; the {} runtime ships none", target.as_str()),
+            );
+        }
+    }
     if !matches!(target.as_str(), "jruby" | "spinel" | "futamura") {
         fn implicit_assignments(expr: &crate::expr::Expr, target: &str) {
             if let crate::expr::ExprNode::Send { recv: None, method, .. } = &*expr.node
