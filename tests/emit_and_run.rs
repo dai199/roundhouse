@@ -39,6 +39,8 @@ mod nullable_column_to_s;
 mod find_or_create_block_before_hook;
 #[path = "emit_and_run/eager_load_conditions.rs"]
 mod eager_load_conditions;
+#[path = "emit_and_run/eager_load_keyword_table.rs"]
+mod eager_load_keyword_table;
 #[path = "emit_and_run/zeitwerk_eager_gem.rs"]
 mod zeitwerk_eager_gem;
 #[path = "emit_and_run/lobsters_boot_calls.rs"]
@@ -21457,6 +21459,8 @@ mod module_reflection;
 mod gem_class_eval_mixins;
 #[path = "emit_and_run/hash_subclass_include.rs"]
 mod hash_subclass_include;
+#[path = "emit_and_run/hydration_defaults.rs"]
+mod hydration_defaults;
 #[path = "emit_and_run/module_query_class_unions.rs"]
 mod module_query_class_unions;
 #[path = "emit_and_run/guarded_declarations.rs"]
@@ -23019,6 +23023,8 @@ mod preload_instance_dependent_belongs_to;
 mod preload_inverse_before_after_initialize;
 #[path = "emit_and_run/preload_onto_subclass.rs"]
 mod preload_onto_subclass;
+#[path = "emit_and_run/preload_batch_sql.rs"]
+mod preload_batch_sql;
 
 #[path = "emit_and_run/relation_merge_order.rs"]
 mod relation_merge_order;

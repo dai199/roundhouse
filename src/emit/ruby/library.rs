@@ -3135,14 +3135,31 @@ fn keep_target_unless_key_changes(write: &Expr, name: &Symbol, fk: &Symbol) -> E
         span,
         ExprNode::Assign { target: LValue::Var { id: VarId(0), name: was.clone() }, value: fk_read() },
     );
+    // `was.nil? ? <fk>.nil? : <fk> == was`: the same answer as `<fk> == was`,
+    // without asking an Integer key whether it equals nil. A record the
+    // hydration factory loads without its column defaults has no key before
+    // its first write, and `Integer#==` with nil leaves YJIT's fixnum
+    // comparison for a C call on every loaded record's key.
+    let was_read = || Expr::new(span, ExprNode::Var { id: VarId(0), name: was.clone() });
+    let nil_test = |recv: Expr| Expr::new(
+        span,
+        ExprNode::Send { recv: Some(recv), method: Symbol::from("nil?"), args: vec![], block: None, parenthesized: false },
+    );
     let unchanged = Expr::new(
         span,
-        ExprNode::Send {
-            recv: Some(fk_read()),
-            method: Symbol::from("=="),
-            args: vec![Expr::new(span, ExprNode::Var { id: VarId(0), name: was })],
-            block: None,
-            parenthesized: false,
+        ExprNode::If {
+            cond: nil_test(was_read()),
+            then_branch: nil_test(fk_read()),
+            else_branch: Expr::new(
+                span,
+                ExprNode::Send {
+                    recv: Some(fk_read()),
+                    method: Symbol::from("=="),
+                    args: vec![was_read()],
+                    block: None,
+                    parenthesized: false,
+                },
+            ),
         },
     );
     let reset = Expr::new(
@@ -14272,15 +14289,16 @@ enum PreloadKind {
     /// reader, as Rails' `Preloader` reads `_read_attribute(foreign_key)`
     /// past a method the model defines under the column's name.
     BelongsTo { fk: String, target: String, table: String, key_list: &'static str },
-    /// (fk column on the target, target class)
-    HasMany { fk: String, owner_key: String, target: String },
+    /// (fk column on the target, target class, `direct_select`: the
+    /// target's table and key helper when the batch can write its SELECT)
+    HasMany { fk: String, owner_key: String, target: String, direct: Option<String> },
     /// `has_one` — same FK-on-target batch as has_many, installing one
     /// record (or nil) per owner through the single-record preload setter.
-    HasOne { fk: String, owner_key: String, target: String },
+    HasOne { fk: String, owner_key: String, target: String, direct: Option<String> },
     /// Batched form of the through-reader join:
     /// `SELECT <t>.*, <thr>.<thr_fk> AS __src FROM <t> JOIN <thr> ON
     /// <thr>.<src_fk> = <t>.id WHERE <thr>.<thr_fk> IN (...)`.
-    Through { target: String, join: String, group_col: String, order: Option<String>, string_key: bool },
+    Through { target: String, table: String, join: String, group_col: String, order: Option<String>, string_key: bool },
     /// A through loaded hop first (`through_hop_preload_kind`): the owner's
     /// `hop` batch, then `hop_model`'s `source` batch over the hop records,
     /// or, when `apart` is `(target column, hop record's key read)`, one
@@ -14310,8 +14328,9 @@ enum PreloadKind {
     /// asking again.
     AttachedMany { attr: String, owner: String, string_key: bool },
     /// `has_rich_text :<attr>`: one `IN` over `action_text_rich_texts`,
-    /// installed through the owner's load-once setter.
-    RichText { attr: String, owner: String },
+    /// installed through the owner's load-once setter (`direct` as for
+    /// has_many, keyed by the owner's id).
+    RichText { attr: String, owner: String, direct: Option<String> },
     /// `has_markdown :<attr>`: one `IN` over `action_text_markdowns`,
     /// installed through the owner's load-once setter.
     PlainText { attr: String, owner: String },
@@ -14332,8 +14351,10 @@ fn touches_default_scoped(model: &crate::dialect::Model, assoc: &crate::dialect:
         }
         _ => return false,
     };
-    // A direct has_many / has_one batch loads through
-    // `Relation.new(<target>)`, which applies the scope itself.
+    // A direct has_many / has_one batch writes its own SELECT only when
+    // `Relation.new(<target>)` would add no condition, and loads through
+    // that Relation, which applies the scope itself, when a default scope
+    // applies (`batch_load`).
     let Some(thr) = through else {
         return matches!(assoc, Association::BelongsTo { .. }) && scoped(target);
     };
@@ -14377,7 +14398,7 @@ fn direct_preload_kind(model: &crate::dialect::Model, assoc: &crate::dialect::As
             Some(PreloadKind::BelongsTo {
                 fk: foreign_key.as_str().to_string(),
                 target: target.0.as_str().to_string(),
-                table: target_model.table.0.as_str().to_string(),
+                table: table_literal(app, target),
                 key_list: if string_key { "escape_string_list" } else { "escape_int_list" },
             })
         }
@@ -14389,6 +14410,7 @@ fn direct_preload_kind(model: &crate::dialect::Model, assoc: &crate::dialect::As
                 fk: foreign_key.as_str().to_string(),
                 owner_key: assoc.owner_key().as_str().to_string(),
                 target: target.0.as_str().to_string(),
+                direct: direct_select(app, model, assoc.owner_key().as_str(), target, foreign_key.as_str()),
             })
         }
         // Same restriction as has_many: FK-only batch. Scoped or
@@ -14399,10 +14421,108 @@ fn direct_preload_kind(model: &crate::dialect::Model, assoc: &crate::dialect::As
                 fk: foreign_key.as_str().to_string(),
                 owner_key: assoc.owner_key().as_str().to_string(),
                 target: target.0.as_str().to_string(),
+                direct: direct_select(app, model, assoc.owner_key().as_str(), target, foreign_key.as_str()),
             })
         }
         _ => None,
     }
+}
+
+/// The target's table, when a batch keyed by its owners' integer ids can
+/// write its own SELECT (`batch_load`). `None` keeps the Relation: an
+/// owner key other than `id`, whose column type the batch does not know,
+/// a uuid / string id, or a foreign key that is a `serialize … coder:`
+/// column, whose coder dumps each id before the Relation compares it, as
+/// Rails' serialized type does: the ids as they are would match no row.
+/// (An enum key needs no such test: Rails writes an id that names no label
+/// as it is, `EnumType#serialize`, as this SELECT does.) Spelled as
+/// the Relation spells it (`_table_sql`: an SQL keyword such as `values`
+/// quoted), with its double quotes escaped for the Ruby string literal the
+/// SELECT is written in.
+fn direct_select(app: &App, owner: &crate::dialect::Model, owner_key: &str, target: &ClassId, fk: &str) -> Option<String> {
+    if owner_key != "id" || string_primary_key(app, owner) {
+        return None;
+    }
+    let target_model = app.models.iter().find(|m| &m.name == target)?;
+    if crate::lower::serialize::coded_serialize_decls(target_model).iter().any(|d| d.column.as_str() == fk) {
+        return None;
+    }
+    Some(table_literal(app, target))
+}
+
+/// A class's table as the Relation spells it (`_table_sql`: the model's own
+/// table, an SQL keyword such as `values` quoted), with its double quotes
+/// escaped for the Ruby string literal a batch's SQL is written in. A class
+/// that is not an app model keeps the conventional name.
+fn table_literal(app: &App, class: &ClassId) -> String {
+    let table = app
+        .models
+        .iter()
+        .find(|m| &m.name == class)
+        .map_or_else(|| crate::naming::pluralize_snake(class.0.as_str()), |m| m.table.0.as_str().to_string());
+    crate::naming::sql_ident(&table).replace('"', "\\\"")
+}
+
+/// A has_many / has_one batch's load: the target's rows whose `fk` is one
+/// of the owners' ids.
+fn fk_batch_load(target: &str, fk: &str, table: Option<&String>) -> String {
+    let sql_where = table.map(|table| (table.as_str(), format!("{table}.\\\"{fk}\\\" IN (\" + Db.escape_int_list(keys) + \")")));
+    batch_load(target, &format!("{fk}: ids"), sql_where.as_ref().map(|(t, w)| (*t, w.as_str())))
+}
+
+/// The rich-text batch's load: the rows for one owner class and attribute
+/// name. Its SELECT writes the owner's class and the name as the
+/// Relation's hash condition does, each marked by `Relation.marked_literal`
+/// (the mark of `Relation#bind_literal`) for the adapter to bind, and the
+/// ids inline, as an IN list is.
+fn rich_text_batch_load(owner: &str, attr: &str, table: Option<&String>) -> String {
+    let hash = format!("record_type: \"{owner}\", name: \"{attr}\", record_id: ids");
+    let sql_where = table.map(|table| {
+        (
+            table.as_str(),
+            format!(
+                "{table}.\\\"record_type\\\" = \" + ActiveRecord::Relation.marked_literal(\"{owner}\") + \" \
+                 AND {table}.\\\"name\\\" = \" + ActiveRecord::Relation.marked_literal(\"{attr}\") + \" \
+                 AND {table}.\\\"record_id\\\" IN (\" + Db.escape_int_list(keys) + \")"
+            ),
+        )
+    });
+    batch_load("ActionText::RichText", &hash, sql_where.as_ref().map(|(t, w)| (*t, w.as_str())))
+}
+
+/// A batch's load of its target's rows into `loaded`: through
+/// `Relation.new(<target>).where(<hash>)`, or, when `direct` gives the
+/// table and the body of a Ruby string literal for the WHERE clause, its
+/// own SELECT of the target's columns, as the belongs_to batch writes.
+/// The SELECT runs only when that Relation would start with no condition
+/// of its own (`Relation#initialize`): no default scope and no `scoping`
+/// of the target on this thread (`_read_through_relation?`, the test the
+/// class-level reads make), and no STI type list. It then reads the
+/// Relation's rows without building one per batch. Today only an STI
+/// subclass lowered as a library class answers a type list, and no batch
+/// loads one (`lower::sti_bases`); the test keeps the batch the
+/// Relation's should a model answer one.
+///
+/// The SELECT lists the owners' keys in `keys`, the ids without the nil
+/// of an owner that has no id yet: `Db.escape_int_list` would write that
+/// nil as 0 and read the rows whose key is 0. With no key left the SELECT
+/// is not sent, as Rails' preloader skips an owner without a key.
+fn batch_load(target: &str, hash: &str, direct: Option<(&str, &str)>) -> String {
+    let relation = format!("ActiveRecord::Relation.new({target}).where({hash}).to_a");
+    let Some((table, sql_where)) = direct else {
+        return format!("    loaded = {relation}");
+    };
+    format!(
+        "    if !{target}._read_through_relation? && {target}._sti_type_names.empty?\n      \
+         keys = []\n      \
+         ids.each do |key|\n        \
+         keys << key unless key.nil?\n      \
+         end\n      \
+         if keys.length > 0\n        \
+         loaded = {target}._hydrate_all(\"SELECT \" + {target}._columns_sql + \" FROM {table} WHERE ({sql_where})\")\n      \
+         end\n    \
+         else\n      loaded = {relation}\n    end"
+    )
 }
 
 /// Rails' through preloader (`Preloader::ThroughAssociation`) for a
@@ -14497,7 +14617,6 @@ fn through_hop_preload_kind(model: &crate::dialect::Model, assoc: &crate::dialec
 /// resolving each against the app model registry and its table metadata.
 fn preload_targets(model: &crate::dialect::Model, app: &App) -> Vec<(String, PreloadKind)> {
     use crate::dialect::Association;
-    use crate::naming::pluralize_snake;
 
     let model_exists = |id: &ClassId| app.models.iter().any(|m| &m.name == id);
     // The owner's own key is a uuid / string: the batches keyed by it
@@ -14550,13 +14669,14 @@ fn preload_targets(model: &crate::dialect::Model, app: &App) -> Vec<(String, Pre
                 else {
                     continue;
                 };
-                let thr_table = pluralize_snake(thr_target.0.as_str());
-                let target_table = pluralize_snake(target.0.as_str());
+                let thr_table = table_literal(app, thr_target);
+                let target_table = table_literal(app, target);
                 let owner_type = through_owner_type_predicate(&thr_table, as_interface, &model.name);
                 out.push((
                     name.as_str().to_string(),
                     PreloadKind::Through {
                         target: target.0.as_str().to_string(),
+                        table: target_table.clone(),
                         join: format!(
                             "INNER JOIN {thr_table} ON {thr_table}.{src_fk} = {target_table}.id{owner_type}"
                         ),
@@ -14600,6 +14720,7 @@ fn preload_targets(model: &crate::dialect::Model, app: &App) -> Vec<(String, Pre
                 PreloadKind::RichText {
                     attr: attr.as_str().to_string(),
                     owner: model.name.0.as_str().to_string(),
+                    direct: direct_select(app, model, "id", &crate::lower::rich_text::record_class(), "record_id"),
                 },
             ));
         }
@@ -14700,19 +14821,28 @@ end
 "#
                 );
             }
-            PreloadKind::HasMany { fk, owner_key, target } => {
-                let collect_keys = collect_owner_keys(owner_key);
+            // An owner whose association is already loaded keeps it and is
+            // not asked for (Rails' preloader: `associate_records_to_owner`
+            // returns for a loaded owner, and its key is left out of the
+            // query); its records are still answered for the next level, as
+            // Rails answers `already_loaded_records`. As the belongs_to
+            // batch above does.
+            PreloadKind::HasMany { fk, owner_key, target, direct } => {
+                let collect_keys = collect_owner_keys(owner_key).replace('\n', "\n  ");
+                let load = fk_batch_load(target, fk, direct.as_ref());
                 let _ = write!(
                     src,
                     r#"
 def self._preload_batch_{name}(records)
   ids = []
   records.each do |r|
-{collect_keys}
+    unless r.{name}_loaded?
+  {collect_keys}
+    end
   end
   loaded = []
   if ids.length > 0
-    loaded = ActiveRecord::Relation.new({target}).where({fk}: ids).to_a
+{load}
   end
   grouped = {{}}
   loaded.each do |rec|
@@ -14721,34 +14851,48 @@ def self._preload_batch_{name}(records)
     grouped[k] << rec
   end
   records.each do |r|
-    r._preload_{name}(grouped[r.{owner_key}] || [])
+    if r.{name}_loaded?
+      r.{name}_target.each do |held|
+        loaded << held
+      end
+    else
+      r._preload_{name}(grouped[r.{owner_key}] || [])
+    end
   end
   loaded
 end
 "#
                 );
             }
-            PreloadKind::HasOne { fk, owner_key, target } => {
-                let collect_keys = collect_owner_keys(owner_key);
+            PreloadKind::HasOne { fk, owner_key, target, direct } => {
+                let collect_keys = collect_owner_keys(owner_key).replace('\n', "\n  ");
+                let load = fk_batch_load(target, fk, direct.as_ref());
                 let _ = write!(
                     src,
                     r#"
 def self._preload_batch_{name}(records)
   ids = []
   records.each do |r|
-{collect_keys}
+    unless r.{name}_loaded?
+  {collect_keys}
+    end
   end
   by_id = {{}}
   loaded = []
   if ids.length > 0
-    loaded = ActiveRecord::Relation.new({target}).where({fk}: ids).to_a
+{load}
   end
   loaded.each do |rec|
     k = rec.{fk}
     by_id[k] = rec if by_id[k].nil?
   end
   records.each do |r|
-    r._preload_{name}(by_id[r.{owner_key}])
+    if r.{name}_loaded?
+      held = r.{name}
+      loaded << held unless held.nil?
+    else
+      r._preload_{name}(by_id[r.{owner_key}])
+    end
   end
   loaded
 end
@@ -14864,9 +15008,8 @@ end
 "#
                 );
             }
-            PreloadKind::Through { target, join, group_col, order, string_key } => {
+            PreloadKind::Through { target, table, join, group_col, order, string_key } => {
                 let (key_list, to_key) = key_helpers(*string_key);
-                let table = crate::naming::pluralize_snake(target.as_str());
                 let order_sql = match order {
                     Some(o) => format!(" ORDER BY {o}"),
                     None => String::new(),
@@ -14877,7 +15020,7 @@ end
 def self._preload_batch_{name}(records)
   ids = []
   records.each do |r|
-    ids << r.id
+    ids << r.id unless r.{name}_loaded?
   end
   grouped = {{}}
   loaded = []
@@ -14892,7 +15035,13 @@ def self._preload_batch_{name}(records)
     end
   end
   records.each do |r|
-    r._preload_{name}(grouped[r.id] || [])
+    if r.{name}_loaded?
+      r.{name}_target.each do |held|
+        loaded << held
+      end
+    else
+      r._preload_{name}(grouped[r.id] || [])
+    end
   end
   loaded
 end
@@ -14982,25 +15131,31 @@ end
             // One IN over the rich-text table; a record with no row is
             // told so, which is the state the load-once reader must not
             // re-query.
-            PreloadKind::RichText { attr, owner } => {
+            PreloadKind::RichText { attr, owner, direct } => {
+                let load = rich_text_batch_load(owner, attr, direct.as_ref());
                 let _ = write!(
                     src,
                     r#"
 def self._preload_batch_{name}(records)
   ids = []
   records.each do |r|
-    ids << r.id
+    ids << r.id unless r.{name}_loaded?
   end
   by_id = {{}}
   loaded = []
   if ids.length > 0
-    loaded = ActiveRecord::Relation.new(ActionText::RichText).where(record_type: "{owner}", name: "{attr}", record_id: ids).to_a
+{load}
   end
   loaded.each do |rec|
     by_id[rec.record_id] = rec
   end
   records.each do |r|
-    r._preload_{name}(by_id[r.id])
+    if r.{name}_loaded?
+      held = r.{name}
+      loaded << held unless held.nil?
+    else
+      r._preload_{name}(by_id[r.id])
+    end
   end
   loaded
 end
@@ -15095,8 +15250,14 @@ end
     let mut joins = String::new();
     for (name, kind) in &targets {
         let (table, on) = match kind {
-            PreloadKind::BelongsTo { fk, table, .. } => (table.clone(), format!("{{t}}.id = {own}.{fk}")),
-            PreloadKind::HasOne { fk, owner_key, target } => {
+            // The target's own table, bare: the batch's `table` is spelled
+            // for the string literal its SELECT is written in
+            // (`table_literal`), and this JOIN is written through `{:?}`.
+            PreloadKind::BelongsTo { fk, target, .. } => {
+                let Some(t) = app.models.iter().find(|m| m.name.0.as_str() == target) else { continue };
+                (t.table.0.as_str().to_string(), format!("{{t}}.id = {own}.{fk}"))
+            }
+            PreloadKind::HasOne { fk, owner_key, target, .. } => {
                 let Some(t) = app.models.iter().find(|m| m.name.0.as_str() == target) else { continue };
                 (t.table.0.as_str().to_string(), format!("{{t}}.{fk} = {own}.{owner_key}"))
             }

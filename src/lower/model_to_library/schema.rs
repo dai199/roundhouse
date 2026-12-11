@@ -342,6 +342,7 @@ pub(super) fn push_schema_methods(
     through_joins: &super::associations::ThroughJoins,
     runtime_relation: super::RuntimeRelation,
     source: crate::schema::generated::GeneratedExpressionDialect,
+    keeps_defaults: bool,
 ) {
     let owner = &model.name;
 
@@ -819,7 +820,8 @@ pub(super) fn push_schema_methods(
     // (typed slots from the schema), output is the persisted model. No
     // Hash flowing through. Pattern (b) from the handoff: separate
     // class-method factories rather than overloaded initialize.
-    methods.push(synth_from_row(owner, table, model));
+    let skips_defaults = hydration_skips_defaults(model, runtime_relation) && !keeps_defaults;
+    methods.push(synth_from_row(owner, table, model, skips_defaults));
 
     // def self.from_stmt(stmt); instance = new; instance.<col> = Db.column_*(stmt, i); ...; mark_persisted!; instance; end
     //
@@ -832,7 +834,7 @@ pub(super) fn push_schema_methods(
     // column in that order (`ColumnSpec::All`). The Arel visitor only
     // routes `All`-projection hydrate sites here; a future `Named`
     // (partial/reordered) projection stays on its own inline path.
-    methods.push(synth_from_stmt(owner, table, model));
+    methods.push(synth_from_stmt(owner, table, model, skips_defaults));
 
     // (No per-model `assign_from_row`: `Base#reload` dispatches to the
     // synthesized `_adapter_reload`, which re-reads the row off a
@@ -844,7 +846,7 @@ pub(super) fn push_schema_methods(
     // lobsters emits.)
 
     // def initialize(attrs = {}); super(); per-column self.col = attrs[:col] [|| 0 for id]; end
-    methods.push(synth_initialize(owner, table, model, &inherited_belongs_to(model, models, table), through_joins, runtime_relation));
+    methods.push(synth_initialize(owner, table, model, &inherited_belongs_to(model, models, table), through_joins, runtime_relation, skips_defaults));
 
     // def id; @identifier; end / def id=(value); @identifier = value; end
     // — when the key column is not called `id` and the table has no
@@ -2407,13 +2409,51 @@ fn hydrate_attrs_const() -> Expr {
 }
 
 /// The hydration factories' `new` arguments: the sentinel when the
-/// model has a hook for it to suppress, else none — hook-free models
-/// (the whole blog fixture) keep their bare `new()`.
+/// model has a hook for it to suppress or, on the ruby family, column
+/// defaults for it to skip (`hydration_skips_defaults`), else none — a
+/// strict target's hook-free model keeps its bare `new()`.
 fn hydrate_new_args(fire_after_initialize: bool) -> Vec<Expr> {
     if fire_after_initialize { vec![hydrate_attrs_const()] } else { Vec::new() }
 }
 
-fn synth_from_row(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+/// Whether a record the hydration factories load skips the column
+/// defaults the synthesized `initialize` writes: on the ruby family, for a
+/// model whose `initialize` is the synthesized one (an app's own could
+/// write into the frozen sentinel it would be handed), and, as its caller
+/// adds, where no other app code runs in the construction
+/// (`hydration_keeps_defaults`, mod.rs). The factories pass
+/// `HYDRATE_ATTRS` and write every column right after, as Rails loads a
+/// record without its constructor's defaults. A model with a dynamic
+/// default scope keeps them too: the constructor seeds the scope's columns
+/// on a loaded record as well (`seed_dynamic_scope`, under the same test as
+/// here), through writers the app may define, which may read a column whose
+/// default would be skipped.
+fn hydration_skips_defaults(model: &Model, runtime_relation: super::RuntimeRelation) -> bool {
+    runtime_relation == super::RuntimeRelation::Present
+        && !super::associations::model_defines_instance_method(model, &Symbol::from("initialize"))
+        && !matches!(
+            crate::lower::default_scope::default_scope(model),
+            Some(crate::lower::default_scope::DefaultScope::Dynamic(_))
+        )
+}
+
+/// A column whose constructor default is a write through the same storage
+/// setter the hydration factories call with the row's value: a plain or
+/// temporal column. An enum, coded, JSON, `has_json`, array or app-written
+/// column keeps its default on a loaded record too.
+fn default_rewritten_on_load(model: &Model, col: &Column) -> bool {
+    let slot = ColumnSlot::classify(col, model);
+    !crate::dialect::enum_reads_label(model, &col.name)
+        && !model.enums.contains_key(&col.name)
+        && !slot.is_coded()
+        && !slot.is_json()
+        && !crate::lower::has_json::declares(model, &col.name)
+        && !app_defines_writer(model, &col.name)
+        && !col.array_stored
+        && hydration_setter(model, col) == col_storage_setter(col)
+}
+
+fn synth_from_row(owner: &ClassId, table: &Table, model: &Model, skips_defaults: bool) -> MethodDef {
     let row = Symbol::from("row");
     let instance = Symbol::from("instance");
     let row_class = row_class_id(owner);
@@ -2423,7 +2463,7 @@ fn synth_from_row(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
         ExprNode::Send {
             recv: Some(class_const(owner)),
             method: Symbol::from("new"),
-            args: hydrate_new_args(model_declares_after_initialize(model)),
+            args: hydrate_new_args(model_declares_after_initialize(model) || skips_defaults),
             block: None,
             parenthesized: true,
         },
@@ -2544,7 +2584,7 @@ fn synth_from_row(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
 /// No `Cast` wrapping (unlike `from_row`): `column_*` returns the exact
 /// non-nilable scalar each setter expects, so the types line up
 /// directly. Marks the instance persisted before returning it.
-fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model, skips_defaults: bool) -> MethodDef {
     let fire_after_initialize = model_declares_after_initialize(model);
     let stmt = Symbol::from("stmt");
     let instance = Symbol::from("instance");
@@ -2555,7 +2595,7 @@ fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
         ExprNode::Send {
             recv: Some(class_const(owner)),
             method: Symbol::from("new"),
-            args: hydrate_new_args(fire_after_initialize),
+            args: hydrate_new_args(fire_after_initialize || skips_defaults),
             block: None,
             parenthesized: true,
         },
@@ -3166,6 +3206,7 @@ fn synth_initialize(
     inherited: &[Association],
     through_joins: &super::associations::ThroughJoins,
     runtime_relation: super::RuntimeRelation,
+    skips_defaults: bool,
 ) -> MethodDef {
     let attrs = Symbol::from("attrs");
 
@@ -3177,7 +3218,40 @@ fn synth_initialize(
         ExprNode::Super { args: Some(Vec::new()) },
     ));
 
+    // The defaults of the columns a hydration factory writes again
+    // (`default_rewritten_on_load`) are skipped by a loaded record
+    // (`hydration_skips_defaults`): each run of such columns, in table
+    // order, goes into an `unless hydrating` block where it stands, so a
+    // built record takes every statement in the order it always did.
+    let hydrating = Symbol::from("hydrating");
+    let mut wrapped = false;
+    let mut run: Option<usize> = None;
+    let close_run = |stmts: &mut Vec<Expr>, start: usize| {
+        let body: Vec<Expr> = stmts.drain(start..).collect();
+        if !body.is_empty() {
+            stmts.push(Expr::new(
+                Span::synthetic(),
+                ExprNode::If {
+                    cond: with_ty(no_arg_send(with_ty(var_ref(hydrating.clone()), Ty::Bool), "!"), Ty::Bool),
+                    then_branch: Expr::new(Span::synthetic(), ExprNode::Seq { exprs: body }),
+                    else_branch: nil_lit(),
+                },
+            ));
+        }
+    };
     for col in &table.columns {
+        let rewritten = skips_defaults && default_rewritten_on_load(model, col);
+        match (rewritten, run) {
+            (false, Some(start)) => {
+                close_run(&mut stmts, start);
+                run = None;
+            }
+            (true, None) => {
+                run = Some(stmts.len());
+                wrapped = true;
+            }
+            _ => {}
+        }
         let lookup = Expr::new(
             Span::synthetic(),
             ExprNode::Send {
@@ -3511,6 +3585,22 @@ fn synth_initialize(
                 stmts.push(given_value_assign(col, &attrs, given));
             }
         }
+    }
+    if let Some(start) = run.take() {
+        close_run(&mut stmts, start);
+    }
+    // `hydrating = attrs.equal?(ActiveRecord::Base::HYDRATE_ATTRS)`, right
+    // after `super`, for the blocks above: a built record takes every
+    // default, a loaded one the row's values from its factory instead.
+    if wrapped {
+        let test = with_ty(bool_send(var_ref(attrs.clone()), "equal?", hydrate_attrs_const()), Ty::Bool);
+        stmts.insert(
+            1,
+            Expr::new(
+                Span::synthetic(),
+                ExprNode::Assign { target: LValue::Var { id: VarId(0), name: hydrating.clone() }, value: test },
+            ),
+        );
     }
 
     // Association-object keys: `Username.new(user: some_user)` — Rails

@@ -467,6 +467,11 @@ fn decl_for(model: &Model, column: &Symbol) -> Option<HasJsonDecl> {
     has_json_decls(&model.body).into_iter().find(|d| &d.column == column)
 }
 
+/// Whether `model` declares `has_json` over `column`.
+pub(crate) fn declares(model: &Model, column: &Symbol) -> bool {
+    decl_for(model, column).is_some()
+}
+
 fn str_lit(value: &str) -> Expr {
     super::typing::with_ty(
         sp(ExprNode::Lit { value: Literal::Str { value: value.to_string() } }),
