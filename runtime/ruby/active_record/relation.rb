@@ -4197,7 +4197,10 @@ module ActiveRecord
       elsif @joins.length > 0
         # Bare pk is ambiguous once another joined table also has
         # that column (`from("parents").joins(...).distinct.count`).
-        "#{from_source}.#{@model.primary_key}"
+        # Not the whole source when it is more than a name (`comments AS comments`): Rails qualifies by the table.
+        src = from_source.to_s
+        qualifier = src.include?(" ") || src.include?("(") ? @table : src
+        "#{qualifier}.#{@model.primary_key}"
       else
         @model.primary_key.to_s
       end
