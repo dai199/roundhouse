@@ -33,3 +33,69 @@ fn a_file_delivery_writes_what_mail_writes() {
     // Not the sink's text with a blank line: SMTP's DATA ends the message with a CRLF of its own, which the file has not.
     assert_eq!(message, format!("{RAILS_MESSAGE}\r\n"));
 }
+
+#[test]
+fn an_assigned_smtp_settings_hash_takes_mail_s_defaults_for_what_it_leaves_out() {
+    let dir = super::scratch::dir("roundhouse-smtp-sink");
+    let (port, out, mut sink) = start_sink(&dir);
+    let port = port.to_string();
+    let run = app()
+        .edit("config/environments/production.rb", ", domain: \"blog.example\" }", " }")
+        .run_ruby_env(SCRIPT, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", &port)]);
+    for _ in 0..100 {
+        if sink.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = sink.kill();
+    run.assert_passes();
+    let (commands, _) = read_session(&out);
+    // Mail's `SMTP::DEFAULTS` domain, as Rails says EHLO with it.
+    assert_eq!(commands[0], "EHLO localhost.localdomain");
+    assert_eq!(commands[1..], RAILS_COMMANDS[1..]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const COLLECTS: &str = "NoticeMailer.notice(\"ann@blog.example\").deliver_now\nraise \"not collected\" unless ActionMailer::Base.deliveries.size == 1\nputs \"collected\"\n";
+
+#[test]
+fn an_environment_of_the_app_s_own_names_its_delivery() {
+    let run = app()
+        .write("config/environments/staging.rb", "Rails.application.configure do\n  config.action_mailer.delivery_method = :test\nend\n")
+        .run_ruby_env(COLLECTS, &[("RAILS_ENV", "staging")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}
+
+#[test]
+fn an_initializer_s_delivery_method_wins_over_the_environment_s() {
+    let run = app()
+        .write("config/initializers/mail_delivery.rb", "Rails.application.config.action_mailer.delivery_method = :test\n")
+        .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}
+
+#[test]
+fn a_file_delivery_writes_each_listed_mailbox_and_encodes_header_line_breaks_as_mail_does() {
+    let run = super::action_mailer_smtp_app::file_app()
+        .write(
+            "app/mailers/edge_mailer.rb",
+            "class EdgeMailer < ApplicationMailer\n  default from: \"\\\"Zoé \\\\\\\"Q\\\\\\\" Lee\\\" <bot@blog.example>\"\n\n  def edge\n    headers[\"X-Priority\"] = \"1\\r\\nX-Evil: 2\"\n    mail(to: \"Alice <a@blog.example>, \\\"Bob, Jr\\\" <b@blog.example>\", subject: \"ok\\r\\nX-Injected: yes\", body: \"x\")\n  end\nend\n",
+        )
+        .run_ruby_env(
+            "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nEdgeMailer.edge.deliver_now\nprint Dir.children(\"tmp/mails\").sort.join(\",\") + \"\\n\" + File.read(\"tmp/mails/b@blog.example\")\n",
+            &[("RAILS_ENV", "production")],
+        );
+    run.assert_passes();
+    let (files, message) = run.stdout.split_once('\n').expect("the files, then the message");
+    assert_eq!(files, "a@blog.example,b@blog.example");
+    let message: String =
+        message.split_inclusive("\r\n").filter(|l| !l.starts_with("Date: ") && !l.starts_with("Message-ID: ")).collect();
+    // What Rails 8.1.4.1 (Mail 2.9.1) writes for the same mailer.
+    assert_eq!(
+        message,
+        "From: =?UTF-8?B?Wm/DqSAiUSIgTGVl?= <bot@blog.example>\r\nTo: Alice <a@blog.example>, \r\n \"Bob, Jr\" <b@blog.example>\r\nSubject: ok=0D=0AX-Injected: yes\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\nX-Priority: 1=0D=0AX-Evil: 2\r\n\r\nx\r\n\r\n"
+    );
+}

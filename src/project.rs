@@ -6443,8 +6443,9 @@ fn ruby_family_runtime_files(
     // programs (a top-level statement may be).
     if flavor == RubyFlavor::CRuby {
         apply_digest_gem(&mut files);
-        apply_net_smtp_gem(&mut files);
     }
+    // Not CRuby's alone: JRuby bundles net-smtp as a gem too.
+    apply_net_smtp_gem(&mut files);
     drop_solid_queue_standin(app, &mut files);
     // The overlay's entries (main.rb, config.ru, sidekiq.rb) replaced the spinel tree's.
     apply_app_initializers(&mut files, app, RequireTarget::RubyFamily)?;
@@ -12785,7 +12786,7 @@ fn spinel_files(app: &App, fixture: &Path, param_binds: bool, cruby: bool) -> Re
         for (path, content) in files.iter_mut() {
             if path == "runtime/action_mailer_delivery.rb" {
                 *content = if delivers { spinel_delivery_source(content) } else { ACTION_MAILER_DELIVERY_STUB.to_string() };
-            } else if path == "runtime/action_mailer_delivery.rbs" && !delivers {
+            } else if path == "sig/runtime/action_mailer_delivery.rbs" && !delivers {
                 *content = ACTION_MAILER_DELIVERY_STUB_RBS.to_string();
             }
         }
@@ -13702,13 +13703,19 @@ fn apply_runtime_gem_wiring(files: &mut Vec<(String, String)>, app: &App) -> Res
     apply_git_gem_load_paths(files, &needed, app.gem_lock.as_ref())
 }
 
-/// The tree holds a mailer of its own (real-blog's bare `ApplicationMailer` is none): one that may send.
+/// The tree holds a mailer that may send: a subclass of either base, or an `ApplicationMailer` that builds a mail
+/// itself (real-blog's bare one does not).
 fn app_delivers_mail(files: &[(String, String)]) -> bool {
     files.iter().any(|(p, c)| {
         p.starts_with("app/")
             && p.ends_with(".rb")
-            && !p.ends_with("/application_mailer.rb")
-            && (c.contains("< ApplicationMailer") || c.contains("< ActionMailer::Base"))
+            && if p.ends_with("/application_mailer.rb") {
+                c.contains("mail(")
+            } else {
+                ["< ApplicationMailer", "< ::ApplicationMailer", "< ActionMailer::Base", "< ::ActionMailer::Base"]
+                    .iter()
+                    .any(|base| c.contains(base))
+            }
     })
 }
 
@@ -13717,7 +13724,10 @@ fn app_delivers_mail(files: &[(String, String)]) -> bool {
 /// bodies at an unknown point of the load, which refuses time.rb's `method_defined?` guards.
 fn spinel_delivery_source(ruby: &str) -> String {
     let lazy = "      # Not at load: net-smtp is a bundled gem a Ruby may not have installed, and only an SMTP delivery needs it.\n      require \"net/smtp\"\n";
-    ruby.replacen(lazy, "", 1).replacen("require \"socket\"\n", "require \"net/smtp\"\nrequire \"socket\"\n", 1)
+    // Not the package's own constant: matz/spinel#14796 adds the `OpenSSL::VERSION` net/smtp tests before any TLS
+    // switch; drop the line once a Spinel with it is the floor.
+    let version = "OpenSSL::VERSION = \"4.0.2\" unless defined?(OpenSSL::VERSION)\n";
+    ruby.replacen(lazy, "", 1).replacen("require \"socket\"\n", &format!("require \"net/smtp\"\n{version}require \"socket\"\n"), 1)
 }
 
 /// An app with a mailer of its own may deliver through `:smtp` (runtime/ruby/action_mailer_delivery.rb), and
@@ -13728,12 +13738,12 @@ fn apply_net_smtp_gem(files: &mut Vec<(String, String)>) {
         return;
     }
     let Some((_, gemfile)) = files.iter_mut().find(|(p, _)| p == "Gemfile") else { return };
-    if gemfile.contains(DECLARATION) {
-        return;
-    }
+    let before = gemfile.clone();
     ensure_runtime_gem_declaration(gemfile, "net-smtp", DECLARATION);
-    // The scaffold lock does not list net-smtp; `bundle install` resolves the edited Gemfile fresh.
-    files.retain(|(p, _)| p != "Gemfile.lock");
+    if *gemfile != before {
+        // The scaffold lock does not list net-smtp; `bundle install` resolves the edited Gemfile fresh.
+        files.retain(|(p, _)| p != "Gemfile.lock");
+    }
 }
 
 /// `Digest::BLAKE3` is the digest gem's from 3.3.0; the digest Ruby 4.0

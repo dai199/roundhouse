@@ -15075,7 +15075,8 @@ pub(super) enum TimeFormatSource {
 /// `Routes.default_url_options` is `Rails.application.config
 /// .action_mailer.default_url_options`) becomes a `Rails::Application`
 /// reader answering what the running environment's file assigned, over
-/// application.rb and the initializers. Only a READ setting is lifted:
+/// application.rb, or what an initializer assigned, in every environment.
+/// Only a READ setting is lifted:
 /// every other framework assignment configures machinery the emit replaces.
 fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut App) {
     let mut reads = framework_config_reads(app);
@@ -15083,20 +15084,28 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
     for leaf in ["delivery_method", "smtp_settings", "raise_delivery_errors", "perform_deliveries"] {
         reads.insert(("action_mailer".to_string(), leaf.to_string()));
     }
-    let mut sources: Vec<(String, Vec<u8>)> = Vec::new();
-    for path in [dir.join("config/application.rb")] {
-        if let Ok(bytes) = vfs.read(&path) {
-            sources.push((path.display().to_string(), bytes));
-        }
-    }
+    let application_rb = dir.join("config/application.rb");
+    let application = vfs.read(&application_rb).ok().map(|bytes| (application_rb.display().to_string(), bytes));
+    let mut initializers: Vec<(String, Vec<u8>)> = Vec::new();
     let init_dir = dir.join("config/initializers");
     if vfs.is_dir(&init_dir) {
         for entry in read_rb_files(vfs, &init_dir).unwrap_or_default() {
             if let Ok(bytes) = vfs.read(&entry) {
-                sources.push((entry.display().to_string(), bytes));
+                initializers.push((entry.display().to_string(), bytes));
             }
         }
     }
+    let env_dir = dir.join("config/environments");
+    let mut environments: Vec<(String, std::path::PathBuf)> = if vfs.is_dir(&env_dir) {
+        read_rb_files(vfs, &env_dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| Some((path.file_stem()?.to_str()?.to_string(), path)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    environments.sort();
     let mut assignments: Vec<(Vec<String>, String)> = Vec::new();
     for (framework, leaf) in reads {
 
@@ -15108,11 +15117,15 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
                 .last()
                 .map(|(_, value)| value)
         };
-        let base = sources.iter().filter_map(|(path, bytes)| assigned(bytes, path)).last();
+        // Not under the environment's assignment: Rails loads config/initializers after config/environments.
+        if let Some(value) = initializers.iter().filter_map(|(path, bytes)| assigned(bytes, path)).last() {
+            assignments.push((wanted.to_vec(), value));
+            continue;
+        }
+        let base = application.as_ref().and_then(|(path, bytes)| assigned(bytes, path));
         let mut arms = String::new();
-        for env in ["development", "production", "test"] {
-            let file = dir.join(format!("config/environments/{env}.rb"));
-            let Ok(bytes) = vfs.read(&file) else { continue };
+        for (env, file) in &environments {
+            let Ok(bytes) = vfs.read(file) else { continue };
             // Not the assignment alone: ActionMailer's railtie adds `protocol: "https"` (`||=`) where `force_ssl` is on, whoever assigned the options.
             let force_ssl = framework == "action_mailer"
                 && leaf == "default_url_options"

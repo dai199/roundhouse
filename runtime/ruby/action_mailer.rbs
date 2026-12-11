@@ -52,10 +52,12 @@ module ActionMailer
     def self.written: (untyped value) -> Array[String]?
     def envelope_to: () -> Array[String]
     def encoded: (String date, String message_id, String boundary) -> String
-    def self.encoded_part: (String body, String mime) -> String
+    def self.encoded_part: (String body, String mime, String added) -> String
     def self.seven_bit?: (String text) -> bool
     def self.quoted_printable_cost: (String text) -> Float
-    def self.encoded_words_q: (String text) -> String
+    def self.unstructured: (String name, String value) -> String
+    def self.q_word: (String word) -> String
+    def self.mailboxes: (String text) -> Array[String]
     def self.encoded_address: (String item) -> String
     def body: () -> String
     def multipart?: () -> bool

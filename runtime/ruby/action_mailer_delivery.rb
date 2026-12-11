@@ -4,6 +4,7 @@
 require "socket"
 require "securerandom"
 require "open3"
+require "fileutils"
 
 # Mail's error for a sendmail that exits non-zero, which an app may rescue by name.
 module Mail
@@ -33,14 +34,44 @@ module ActionMailer
       nil
     end
 
-    # Mail's SMTP delivery: STARTTLS when the server offers it and `enable_starttls_auto` is on, then the
-    # authentication the settings name.
-    def self.smtp(settings, text, from, to)
+    # Mail's `SMTP::DEFAULTS`, under an assigned `smtp_settings` hash as Mail merges it.
+    SMTP_DEFAULTS = { address: "localhost", port: 25, domain: "localhost.localdomain", open_timeout: 5, read_timeout: 5 }
+
+    # Mail's SMTP delivery: implicit TLS under `tls`/`ssl`, else STARTTLS as `enable_starttls` and
+    # `enable_starttls_auto` choose (`:auto` when neither is given), then the authentication the settings name.
+    def self.smtp(given, text, from, to)
       # Not at load: net-smtp is a bundled gem a Ruby may not have installed, and only an SMTP delivery needs it.
       require "net/smtp"
+      settings = SMTP_DEFAULTS.merge(given)
+      tls = settings[:tls] || settings[:ssl]
+      always = settings[:enable_starttls]
+      auto = settings[:enable_starttls_auto]
+      if tls && (always || auto)
+        raise ArgumentError, ":enable_starttls and :tls are mutually exclusive. Set :tls if you're on an SMTPS connection. Set :enable_starttls if you're on an SMTP connection and using STARTTLS for secure TLS upgrade."
+      end
       smtp = Net::SMTP.new(settings[:address].to_s, settings[:port].to_i)
-      # Not left to Net::SMTP's own `:auto`: Mail turns STARTTLS off unless `enable_starttls_auto` is set.
-      smtp.disable_starttls unless settings[:enable_starttls_auto] == true
+      if tls
+        smtp.disable_starttls
+        smtp.enable_tls(Delivery.ssl_context(settings))
+      else
+        smtp.disable_tls
+        mode = if always
+          always == :auto ? :auto : :always
+        elsif !auto.nil?
+          auto ? :auto : :off
+        else
+          always.nil? ? :auto : :off
+        end
+        if mode == :always
+          smtp.enable_starttls(Delivery.ssl_context(settings))
+        elsif mode == :auto
+          smtp.enable_starttls_auto(Delivery.ssl_context(settings))
+        else
+          smtp.disable_starttls
+        end
+      end
+      smtp.open_timeout = settings[:open_timeout].to_i unless settings[:open_timeout].nil?
+      smtp.read_timeout = settings[:read_timeout].to_i unless settings[:read_timeout].nil?
       user = settings[:user_name]
       domain = settings[:domain].to_s
       started = if user.nil?
@@ -55,6 +86,29 @@ module ActionMailer
         started.finish
       end
       nil
+    end
+
+    # Mail's `ssl_context`: Net::SMTP's default context with the settings' verify mode and CA locations.
+    def self.ssl_context(settings)
+      context = Net::SMTP.default_ssl_context
+      mode = settings[:openssl_verify_mode]
+      unless mode.nil?
+        # Not `OpenSSL::SSL.const_get`: the names Mail accepts are these, and a constant read by name is not typed.
+        context.verify_mode = if mode.is_a?(Integer)
+          mode
+        else
+          case mode.to_s.upcase
+          when "NONE" then OpenSSL::SSL::VERIFY_NONE
+          when "PEER" then OpenSSL::SSL::VERIFY_PEER
+          when "FAIL_IF_NO_PEER_CERT" then OpenSSL::SSL::VERIFY_FAIL_IF_NO_PEER_CERT
+          when "CLIENT_ONCE" then OpenSSL::SSL::VERIFY_CLIENT_ONCE
+          else raise NameError, "uninitialized constant OpenSSL::SSL::VERIFY_" + mode.to_s.upcase
+          end
+        end
+      end
+      context.ca_path = settings[:ca_path].to_s unless settings[:ca_path].nil?
+      context.ca_file = settings[:ca_file].to_s unless settings[:ca_file].nil?
+      context
     end
 
     # Mail's sendmail delivery: `/usr/sbin/sendmail -i -f <from> -- <to…>`, the message on its stdin with LF lines,
@@ -74,8 +128,8 @@ module ActionMailer
     def self.file(text, to)
       tmp = File.join(Rails.root.to_s, "tmp")
       dir = File.join(tmp, "mails")
-      Dir.mkdir(tmp) unless Dir.exist?(tmp)
-      Dir.mkdir(dir) unless Dir.exist?(dir)
+      # Not `Dir.mkdir` after `Dir.exist?`: another process delivering at once may create it in between.
+      FileUtils.mkdir_p(dir)
       to.uniq.each { |address| File.write(File.join(dir, File.basename(address)), text + "\r\n\r\n", mode: "a") }
       nil
     end

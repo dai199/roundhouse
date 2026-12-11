@@ -91,16 +91,44 @@ module ActionMailer
       end
     end
 
-    # `"Name <a@example.com>"` → `"a@example.com"`; nil stays nil.
+    # `"Name <a@example.com>, b@example.com"` → `["a@example.com", "b@example.com"]`; nil stays nil.
     def self.addresses(value)
-      return nil if value.nil?
-      list = value.is_a?(Array) ? value : [value]
-      list.map do |item|
-        text = item.to_s
+      list = Message.written(value)
+      return nil if list.nil?
+      list.map do |text|
         open = text.index("<")
         close = text.index(">")
-        open.nil? || close.nil? || close < open ? text.strip : text[open + 1, close - open - 1].to_s
+        open.nil? || close.nil? || close < open ? text : text[open + 1, close - open - 1].to_s
       end
+    end
+
+    # A header's mailboxes: split at each comma outside a quoted name or an angle address, each stripped.
+    def self.mailboxes(text)
+      out = []
+      current = ""
+      quoted = false
+      angled = false
+      escaped = false
+      text.chars.each do |c|
+        if escaped
+          escaped = false
+        elsif quoted && c == "\\"
+          escaped = true
+        elsif c == "\""
+          quoted = !quoted
+        elsif !quoted && c == "<"
+          angled = true
+        elsif !quoted && c == ">"
+          angled = false
+        elsif !quoted && !angled && c == ","
+          out << current.strip
+          current = ""
+          next
+        end
+        current = current + c
+      end
+      out << current.strip
+      out.reject(&:empty?)
     end
 
     def to
@@ -159,11 +187,13 @@ module ActionMailer
       list.nil? ? nil : list.join(", ")
     end
 
-    # The addresses as given, each stripped; nil stays nil.
+    # The mailboxes as given, a comma-separated list split, each stripped; nil stays nil.
     def self.written(value)
       return nil if value.nil?
       list = value.is_a?(Array) ? value : [value]
-      list.map { |item| item.to_s.strip }
+      out = []
+      list.each { |item| Message.mailboxes(item.to_s).each { |box| out << box } }
+      out
     end
 
     # Every address the mail goes to, as Mail's `smtp_envelope_to` answers it: To, then Cc, then Bcc.
@@ -183,31 +213,33 @@ module ActionMailer
       end
       out = out + "Message-ID: <" + message_id + ">\r\n"
       subject = @subject
-      out = out + "Subject: " + Message.encoded_words_q(subject.to_s) + "\r\n" unless subject.nil?
-      @headers.each { |name, value| out = out + name.to_s + ": " + value.to_s + "\r\n" }
+      out = out + Message.unstructured("Subject", subject.to_s) unless subject.nil?
       out = out + "MIME-Version: 1.0\r\n"
+      # Not beside the Subject: Mail sorts a field it does not know after every one it does.
+      added = ""
+      @headers.each { |name, value| added = added + Message.unstructured(name.to_s, value.to_s) }
       if multipart?
-        out = out + "Content-Type: multipart/alternative;\r\n boundary=\"" + boundary + "\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n"
-        out = out + "\r\n--" + boundary + "\r\n" + Message.encoded_part(@text_body.to_s, "text/plain")
-        out = out + "\r\n--" + boundary + "\r\n" + Message.encoded_part(@html_body.to_s, "text/html")
+        out = out + "Content-Type: multipart/alternative;\r\n boundary=\"" + boundary + "\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n" + added + "\r\n"
+        out = out + "\r\n--" + boundary + "\r\n" + Message.encoded_part(@text_body.to_s, "text/plain", "")
+        out = out + "\r\n--" + boundary + "\r\n" + Message.encoded_part(@html_body.to_s, "text/html", "")
         out + "\r\n--" + boundary + "--\r\n"
       else
-        out + Message.encoded_part(@body.to_s, @html_body.nil? ? "text/plain" : "text/html")
+        out + Message.encoded_part(@body.to_s, @html_body.nil? ? "text/plain" : "text/html", added)
       end
     end
 
     # One body with its Content-Type and Content-Transfer-Encoding headers, encoded as Mail negotiates it: 7bit for
     # ASCII lines of at most 998 bytes, else the cheaper of quoted-printable and base64 (quoted-printable on a tie).
-    def self.encoded_part(body, mime)
+    def self.encoded_part(body, mime, added)
       head = "Content-Type: " + mime + ";\r\n charset=UTF-8\r\n"
-      text = body.gsub("\r\n", "\n")
+      text = body.gsub("\r\n", "\n").gsub("\r", "\n")
       if Message.seven_bit?(text)
-        return head + "Content-Transfer-Encoding: 7bit\r\n\r\n" + text.gsub("\n", "\r\n")
+        return head + "Content-Transfer-Encoding: 7bit\r\n" + added + "\r\n" + text.gsub("\n", "\r\n")
       end
       if Message.quoted_printable_cost(text) <= 4.0 / 3
-        return head + "Content-Transfer-Encoding: quoted-printable\r\n\r\n" + [text].pack("M").gsub("\n", "\r\n")
+        return head + "Content-Transfer-Encoding: quoted-printable\r\n" + added + "\r\n" + [text].pack("M").gsub("\n", "\r\n")
       end
-      head + "Content-Transfer-Encoding: base64\r\n\r\n" + [text].pack("m").gsub("\n", "\r\n")
+      head + "Content-Transfer-Encoding: base64\r\n" + added + "\r\n" + [text].pack("m").gsub("\n", "\r\n")
     end
 
     def self.seven_bit?(text)
@@ -220,20 +252,48 @@ module ActionMailer
       ((text.bytesize - plain) * 3 + plain).to_f / text.bytesize
     end
 
-    # A header value as Mail writes it: as given when ASCII, else one `=?UTF-8?Q?…?=` word, a space as `_`.
-    def self.encoded_words_q(text)
-      return text if text.ascii_only?
-      word = ""
-      text.bytes.each do |b|
-        word = word + if b == 32
-          "_"
-        elsif b > 32 && b < 127 && b != 61 && b != 63 && b != 95
-          b.chr
+    # An unstructured header as Mail's UnstructuredField writes it: its words folded to 78 columns with the name, a
+    # non-ASCII value as one Q word per line, CR and LF as `=0D` and `=0A`; none when the value is empty.
+    def self.unstructured(name, value)
+      return "" if value.empty?
+      encode = !value.ascii_only?
+      words = []
+      value.split(/[ \t]/).each_with_index do |word, i|
+        word = " " + word if encode && i > 0
+        if encode && word.ascii_only?
+          word.scan(/.{7}|.+$/).each { |piece| words << piece }
         else
-          "=" + b.to_s(16).upcase.rjust(2, "0")
+          words << word
         end
       end
-      "=?UTF-8?Q?" + word + "?="
+      lines = []
+      prepend = name.length + 2
+      until words.empty?
+        limit = encode ? 78 - prepend - 12 : 78 - prepend
+        line = ""
+        first = true
+        until words.empty?
+          word = words.first.to_s
+          word = Message.q_word(word) if encode
+          word = word.gsub("\r", "=0D").gsub("\n", "=0A")
+          break if !line.empty? && line.length + word.length + 1 > limit
+          words.shift
+          if first
+            first = false
+          elsif !encode
+            line = line + " "
+          end
+          line = line + word
+        end
+        lines << (encode ? "=?UTF-8?Q?" + line + "?=" : line)
+        prepend = 0
+      end
+      name + ": " + lines.join("\r\n ") + "\r\n"
+    end
+
+    # Mail's Q encoding of one word: quoted-printable, with `"()?_` escaped and a space as `_`.
+    def self.q_word(word)
+      [word].pack("M").gsub("=\n", "").gsub("\"", "=22").gsub("(", "=28").gsub(")", "=29").gsub("?", "=3F").gsub("_", "=5F").gsub(" ", "_")
     end
 
     # `Name <a@example.com>` with a non-ASCII name as one `=?UTF-8?B?…?=` word, as Mail writes an address.
@@ -241,6 +301,8 @@ module ActionMailer
       open = item.index("<")
       return item if open.nil? || item.ascii_only?
       name = item[0, open].to_s.strip
+      # Not encoded with its quotes: Mail encodes the display name a quoted string stands for.
+      name = name[1, name.length - 2].to_s.gsub(/\\(.)/, "\\1") if name.length >= 2 && name.start_with?("\"") && name.end_with?("\"")
       "=?UTF-8?B?" + [name].pack("m0") + "?= " + item[open, item.length - open].to_s
     end
 
