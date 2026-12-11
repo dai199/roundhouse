@@ -159,6 +159,7 @@ module ActiveRecord
     def self._find_primary_key_input: (Integer | Float | String | nil id) -> Base?
     def self._cast_primary_key: (Integer | Float | String | nil id) -> (Integer | String | nil)
     def self.connection: () -> Connection
+    def self.generate_unique_secure_token: (?Integer length) -> String
     def self.lease_connection: () -> Connection
     def self.connection_handler: () -> ConnectionAdapters::ConnectionHandler
     def self.with_connection: (?prevent_permanent_checkout: bool) { (Connection) -> untyped } -> untyped

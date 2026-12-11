@@ -1858,7 +1858,10 @@ that positional argument (`lower::secure_token::rewrite_node`). Only a
 receiver that holds nothing but models without their own generator is
 respelled; one that may hold such a model besides (untyped, or a union
 with a model that defines its own) keeps the keyword and is reported
-as unsupported (`lower::secure_token::diagnose`).
+as unsupported (`lower::secure_token::diagnose`). The method lives in
+`active_record/connection.rb`, the Ruby family's: no strict runtime has
+`SecureRandom`, so on a strict target each call that may reach it is
+reported as unsupported instead.
 
 **Why it matters that this expands at all.** A dropped
 `has_secure_token` is not an absent method, it is a wrong column value:

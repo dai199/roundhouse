@@ -329,3 +329,21 @@ fn assert_check_clean_and_passes(app: impl Fn() -> emit_and_run::Overlay) {
     assert!(errors.is_empty(), "check: {errors:?}");
     app().run_test("test/models/article_test.rb").assert_passes();
 }
+
+/// No strict runtime has `SecureRandom`, so the generator lives in the Ruby family's `connection.rb`: a strict target
+/// reports each call that may reach it, and its runtime, which every app's tree carries, compiles without it.
+#[test]
+fn a_strict_target_reports_the_generator_its_runtime_lacks() {
+    let overlay = || {
+        emit_and_run::real_blog().edit(
+            "app/models/article.rb",
+            "  has_many :comments, dependent: :destroy\n",
+            "  has_many :comments, dependent: :destroy\n\n  def self.mint_secret = generate_unique_secure_token(length: 32)\n",
+        )
+    };
+    let (_, errors) = overlay().emit(roundhouse::project::BuildTarget::Rust);
+    assert!(errors.iter().any(|e| e.contains("generate_unique_secure_token")), "{errors:?}");
+    let (emitted, _) = emit_and_run::real_blog().emit(roundhouse::project::BuildTarget::Rust);
+    let base = std::fs::read_to_string(emitted.join("src/active_record_base.rs")).expect("the Rust runtime's Base");
+    assert!(!base.contains("SecureRandom"), "the strict runtime calls SecureRandom");
+}

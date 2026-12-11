@@ -307,6 +307,29 @@ pub(crate) fn diagnose(app: &crate::app::App) -> Vec<crate::diagnostic::Diagnost
     out
 }
 
+/// The calls that may reach Rails' generator, as [`diagnose`] reads them, whatever their arguments: the method lives in
+/// the Ruby family's `connection.rb`, so a strict target reports each one (`project::report_unsupported_bundled_constants`).
+pub(crate) fn rails_generator_calls(app: &crate::app::App) -> Vec<Span> {
+    fn collect(expr: &Expr, owner: Option<&ClassId>, generators: &Generators, out: &mut Vec<Span>) {
+        if let ExprNode::Send { recv, method, .. } = &*expr.node
+            && method.as_str() == "generate_unique_secure_token"
+            && match named_receiver(recv) {
+                Some(r) => may_reach_rails(r, generators),
+                None => owner.is_some_and(|o| generators.unshadowed.contains(o)),
+            }
+        {
+            out.push(expr.span);
+        }
+        expr.node.for_each_child(&mut |c| collect(c, owner, generators, out));
+    }
+    let generators = Generators::of(app);
+    let mut out = Vec::new();
+    super::for_each_owned_hook_body_ref(app, &mut |owner, body| collect(body, owner, &generators, &mut out));
+    super::for_each_forwarding_root_ref(app, &mut |body| collect(body, None, &generators, &mut out));
+    super::for_each_non_forwarding_body_ref(app, &mut |body| collect(body, None, &generators, &mut out));
+    out
+}
+
 /// Whether `recv` may be a class whose generator is Rails': untyped,
 /// or naming one in any variant.
 fn may_reach_rails(recv: &Expr, generators: &Generators) -> bool {
