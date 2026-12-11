@@ -740,6 +740,21 @@ pub(crate) fn default_applied_ivar(name: &Symbol) -> Symbol {
     Symbol::from(format!("{}_default_applied", name.as_str()))
 }
 
+/// The default-applying read of an `attribute` whose reader the model defines itself: what `[]` reads there.
+pub(crate) fn stored_reader_name(name: &Symbol) -> Symbol {
+    Symbol::from(format!("__stored_{}", name.as_str()))
+}
+
+/// Whether `[]` reads `name` through `stored_reader_name`: a declared default beside the model's own reader, with
+/// the writer generated (a model-defined writer keeps the plain read, as `push_attribute_api_methods` generates no
+/// default there).
+pub(crate) fn reads_through_stored_reader(model: &Model, name: &Symbol) -> bool {
+    let setter = Symbol::from(format!("{}=", name.as_str()));
+    source_defines_reader(model, name)
+        && attribute_api_defaults(&model.body).iter().any(|(n, _)| n == name)
+        && !crate::lower::model_to_library::model_defines_instance_method(model, &setter)
+}
+
 /// The class method that answers a model attribute's default.
 pub(crate) fn default_method_name(name: &Symbol) -> Symbol {
     Symbol::from(format!("__default_{}", name.as_str()))
@@ -802,10 +817,12 @@ pub(super) fn push_attribute_api_methods(methods: &mut Vec<MethodDef>, model: &M
         // not. The default-applying reader would replace it (only a bare
         // `@name` read yields to a source `def`), so that attribute keeps
         // the plain reader instead.
+        // Beside a reader the model defines itself, the default-applying read goes under its own name: Rails applies the
+        // default to the attribute's storage, which `[]` and `read_attribute` read (`stored_reader_name`).
+        let reader_name = if source_defines_reader(model, &name) { stored_reader_name(&name) } else { name.clone() };
         if let Some(default) = &default
-            && !methods.iter().any(|m| m.name == name)
+            && !methods.iter().any(|m| m.name == reader_name)
             && !methods.iter().any(|m| m.name == setter)
-            && !source_defines_reader(model, &name)
         {
             let applied = default_applied_ivar(&name);
             let default_method = default_method_name(&name);
@@ -867,7 +884,7 @@ pub(super) fn push_attribute_api_methods(methods: &mut Vec<MethodDef>, model: &M
                 unsupported_formals: None,
                 has_anonymous_block: false,
                 name_span: crate::span::Span::synthetic(),
-                name: name.clone(),
+                name: reader_name.clone(),
                 receiver: MethodReceiver::Instance,
                 params: Vec::new(),
                 body: Expr::new(
