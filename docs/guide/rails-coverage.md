@@ -131,13 +131,14 @@ diagnostic corpus until its independent framework and Spinel gaps close.
 
 | | Blog tier (all targets) | Campfire tier (ruby, spinel) |
 |---|---|---|
-| Attributes | From `db/schema.rb` (migrations as fallback), typed per column; `id`, timestamps, defaults, nullability | + `enum`, `serialize`/`has_json` columns, `has_secure_token`, `has_secure_password` (real bcrypt) |
+| Attributes | From `db/schema.rb` (migrations as fallback), typed per column; `id`, timestamps, defaults, nullability | + `enum`, `serialize`/`has_json` columns, `store_accessor` over a `json`/`jsonb` or `store …, coder: JSON` column (reader and writer per key; not the per-key dirty methods), `has_secure_token`, `has_secure_password` (real bcrypt); `alias_attribute` of a column (reader, writer and predicate, and the alias, by Symbol or String, in a condition (a nested one's too), order, pluck, calculation, attribute read, `update_all`/`update_counters` or insert/upsert row, counter name, association scope or `uniqueness:` rule; not its dirty methods, nor an insert's or upsert's `unique_by:`/`update_only:`/`returning:`) |
+
 | Associations | `belongs_to`, `has_many` (with `dependent:`), `has_one`; association readers, builders, `<assoc>_ids` | + `has_many :through`, polymorphic, `touch:`, `has_one_attached`/`has_many_attached`, `has_rich_text` |
 | Validations | `presence` (a NOT NULL integer column with no default reads nil until it is assigned, as in Rails; on a NOT NULL float, decimal or reference column with no default, or one the model writes through its own `<col>=`, it is a reported gap on every target), `absence`, `length` (min/max), `numericality` (bounds, `only_integer`), `format`, `inclusion`, `uniqueness` (`scope:`, `case_sensitive:`, `allow_nil:`/`allow_blank:`; a strict target probes each rule with one `SELECT 1 … LIMIT 1`, and one over a temporal, JSON, enum, array or polymorphic column is a reported gap there); `errors`, `full_messages`, `valid?` | + custom `validate` methods, conditional `if:`/`unless:`, `confirmation` (`case_sensitive:`; the `<attr>_confirmation` accessor where the model has none), and each `validates_<kind>_of` form as the `validates` call Rails makes of it (`validates_comparison_of`'s `comparison:` rule is a reported gap) |
 | Callbacks | `after_create_commit` and the Turbo `broadcasts_to` family | + `before_save`/`after_save`, `before_destroy`, `after_touch`, STI-aware callback inheritance |
 | Queries | `where` (hash and string), `order`, `limit`, `find`, `find_by`, `first`/`last`, `count`, `exists?`, `includes`, `pluck`, named `scope`s — folded to SQL by the Arel builder | + `joins`, `left_joins`, `group`/`count`, `select`, `distinct`, `or`, `none`, `find_or_create_by`, `insert_all`, `update_all`, `in_batches`, `sum`; a live `Relation` for chains the builder can't fold |
 | Persistence | `create`, `save`, `update`, `destroy`, `new`/`build` | + `destroy!`, `increment!`, `update_columns`, transactions, dirty tracking predicates |
-| STI | — | `type` column dispatch, subclass scopes, `is_a?` on records |
+| STI | — | `type` column dispatch, subclass scopes, `is_a?` on records; a subclass's own `validates` and bare-symbol callbacks (a class-body declaration nothing models is reported) |
 
 ### SQL identifier boundary
 

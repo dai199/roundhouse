@@ -413,9 +413,17 @@ fn includes_enumerable(
         || lc.parent.as_ref().is_some_and(|p| includes_enumerable(classes, p, seen))
 }
 
+const ENUMERABLE_BLOCK_METHODS: &[&str] = &[
+    "each", "any?", "all?", "none?", "one?", "count", "find", "detect", "select", "filter", "reject", "map", "collect",
+    "flat_map", "sum", "min_by", "max_by", "sort_by", "group_by", "partition", "each_with_index", "each_with_object",
+    "find_index", "inject", "reduce", "filter_map", "index_by",
+];
+
 fn expand_delegates_with(lc: &mut LibraryClass, enumerable: bool) -> Vec<MethodDef> {
-    // Enumerable calls `each` with a block, a call no source site of the class shows.
-    let implicit_block: &[&str] = if enumerable { &["each"] } else { &[] };
+    // Enumerable calls `each` with a block, a call no source site of the class shows; a delegate replacing one of
+    // Enumerable's own block-taking methods is called with one from outside the class (lobsters' `CommentVoteHydrator`
+    // delegates `any?`, which the controller calls with a block).
+    let implicit_block: &[&str] = if enumerable { ENUMERABLE_BLOCK_METHODS } else { &[] };
     let nil_errors = lc.data_define().is_some() || matches!(lc.origin, Some(crate::dialect::LibraryClassOrigin::DataFactory { .. }));
     expand_delegates(
         &lc.name,
@@ -444,7 +452,11 @@ pub(super) fn expand_delegates(
     nil_errors: bool,
 ) -> Vec<MethodDef> {
     let mut called_with_args = names_called_with_arguments(methods, additional_method_bodies);
+    // Not over the class's own calls: one with arguments (`count(2)`) keeps the forwarder its arity gives.
     for name in implicit_block {
+        if called_with_args.get(*name).is_some_and(|calls| calls.positional_arities.iter().any(|n| *n > 0)) {
+            continue;
+        }
         let calls = called_with_args.entry(name.to_string()).or_default();
         calls.positional_arities.insert(0);
         calls.has_block = true;

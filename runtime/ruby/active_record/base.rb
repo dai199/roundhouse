@@ -1111,6 +1111,11 @@ module ActiveRecord
     def _note_hydrated
     end
 
+    # Called by `reload` after the row is read back: Rails' reload drops the record's Dirty state. Empty here for the
+    # reason `_note_hydrated` is; the ruby-family reopen in connection.rb holds the real one.
+    def _note_reloaded
+    end
+
     # The argument-taking half of the ActiveModel::Dirty read surface,
     # for call sites that name the attribute at runtime rather than in
     # the method name (`saved_change_to_attribute?(:url)`,
@@ -1233,8 +1238,20 @@ module ActiveRecord
       changes_to_save.keys
     end
 
+    # `changed_attributes`: nothing is pending here (see `changes_to_save`), so it is empty. The ruby family's
+    # connection.rb reopen holds the real one.
+    def changed_attributes
+      {}
+    end
+
     def has_changes_to_save?
       changed?
+    end
+
+    # Rails' `changes_applied`, which a caller that wrote the row itself (`update_all`) runs: what is pending becomes
+    # the last save's changes, and nothing is pending. The same step `save` takes after its write.
+    def changes_applied
+      __track_saved_changes(false)
     end
 
     def attribute_was(name)
@@ -1404,6 +1421,7 @@ module ActiveRecord
       # rather than awaiting the receiver Send. Returns self on
       # success, self unchanged when the row has been deleted.
       _adapter_reload
+      _note_reloaded
       self
     end
 

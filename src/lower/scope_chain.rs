@@ -2867,7 +2867,9 @@ pub fn mentions_assoc_lookup(expr: &Expr, assocs: &AssocRegistry) -> bool {
             let is_held_update = method.as_str() == "update"
                 && block.is_none()
                 && matches!(args.as_slice(), [a] if matches!(&*a.node, ExprNode::Hash { .. }));
-            if is_where || is_held_update || method.as_str().starts_with("find_by_") && block.is_none()
+            // Not a bare `count`: the loaded Array answers that the same, where `count(column)` is the Array's own `count(obj)`.
+            let counts_column = method.as_str() == "count" && args.len() == 1 && block.is_none();
+            if is_where || is_held_update || counts_column || method.as_str().starts_with("find_by_") && block.is_none()
                 || is_relation_terminal(method.as_str(), args, block.as_ref())
                     && matches!(
                         method.as_str(),
@@ -3537,7 +3539,7 @@ fn is_relation_terminal(name: &str, args: &[Expr], block: Option<&Expr>) -> bool
 /// A block form is excluded: `first { … }` is Enumerable#detect, a
 /// different method again.
 pub(crate) fn counted_terminal(method: &Symbol, args: &[Expr], block: Option<&Expr>) -> Option<Symbol> {
-    crate::catalog::counted_relation_terminal(method.as_str(), args.len(), block.is_some())
+    crate::catalog::relation_terminal_rename(method.as_str(), args.len(), block.is_some())
         .map(Symbol::from)
 }
 
@@ -4230,14 +4232,7 @@ fn lower_relation_args(
     if matches!(canonical, "order" | "reorder")
         && args.iter().any(|a| matches!(&*a.node, ExprNode::Array { .. }))
     {
-        let mut flat = Vec::with_capacity(args.len());
-        for arg in args.drain(..) {
-            match &*arg.node {
-                ExprNode::Array { elements, .. } => flat.extend(elements.iter().cloned()),
-                _ => flat.push(arg),
-            }
-        }
-        *args = flat;
+        super::column_lists::flatten_array_args(args);
     }
     match canonical {
         "joins" | "left_outer_joins" | "left_joins" => {

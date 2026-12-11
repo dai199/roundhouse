@@ -110,10 +110,18 @@ pub struct App {
     /// (#617). Set for the Ruby family: Spinel trusts the RBS it ships.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pins_unresolved_params: bool,
+    /// `lower::ractor_shareable` rewrote `Ractor.make_shareable` and
+    /// `&Ractor.shareable_proc` for a target without `Ractor`, so the
+    /// analysis reports one it missed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ractor_lowered: bool,
     /// Framework calls still use their lowered ABI; native argument
     /// preservation requires a source library declaration.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_library_keywords: bool,
+    /// A row a `select` narrowed notes the columns it left out (`_note_unloaded`); the strict targets load every column.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial_rows: bool,
     /// `Data.define` subclass `initialize` `super(..., **rest)` rejects unknown
     /// keywords at runtime (Ruby/JRuby). False on Spinel until Spinel enforces
     /// unknown keywords through `super` into `Data#initialize`.
@@ -1489,7 +1497,9 @@ impl App {
             models: Vec::new(),
             library_classes: Vec::new(),
             pins_unresolved_params: false,
+            ractor_lowered: false,
             native_library_keywords: false,
+            partial_rows: false,
             native_data_super_keywords: false,
             file_programs: Vec::new(),
             boot_gem_entries: Vec::new(),

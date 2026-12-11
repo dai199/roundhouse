@@ -358,6 +358,10 @@ mod action_text_sanitize;
 mod sqlite3_batch_transaction_contract;
 #[path = "spinel_toolchain/sqlite3_batch_transaction.rs"]
 mod sqlite3_batch_transaction;
+#[path = "support/update_all_sql_literal.rs"]
+mod update_all_sql_literal_contract;
+#[path = "spinel_toolchain/update_all_sql_literal.rs"]
+mod update_all_sql_literal;
 #[path = "support/campfire_caches.rs"]
 mod campfire_caches_contract;
 #[path = "spinel_toolchain/campfire_caches.rs"]
@@ -1102,14 +1106,26 @@ mod application_message_verifier_native;
 mod dirty_will_change_contract;
 #[path = "spinel_toolchain/dirty_will_change.rs"]
 mod dirty_will_change;
+#[path = "support/dirty_changed_attributes.rs"]
+mod dirty_changed_attributes_contract;
+#[path = "spinel_toolchain/dirty_changed_attributes.rs"]
+mod dirty_changed_attributes;
 #[path = "support/keyword_splat_beside_keywords.rs"]
 mod keyword_splat_beside_keywords_contract;
 #[path = "spinel_toolchain/keyword_splat_beside_keywords.rs"]
 mod keyword_splat_beside_keywords;
+#[path = "support/dirty_changes_applied.rs"]
+mod dirty_changes_applied_contract;
+#[path = "spinel_toolchain/dirty_changes_applied.rs"]
+mod dirty_changes_applied;
 #[path = "support/forwarding_spinel_native.rs"]
 mod forwarding_spinel_native;
 #[path = "spinel_toolchain/forwarding_spinel_native.rs"]
 mod forwarding_spinel_native_tests;
+#[path = "support/dirty_reload.rs"]
+mod dirty_reload_contract;
+#[path = "spinel_toolchain/dirty_reload.rs"]
+mod dirty_reload;
 #[path = "spinel_toolchain/view_url_request_host.rs"]
 mod view_url_request_host;
 #[path = "support/form_field_empty_value_app.rs"]
@@ -1154,3 +1170,47 @@ mod relation_block_select;
 mod const_class_eval_defs_contract;
 #[path = "spinel_toolchain/const_class_eval_defs.rs"]
 mod const_class_eval_defs;
+#[path = "support/route_param_suffix_app.rs"]
+mod route_param_suffix_app;
+#[path = "spinel_toolchain/route_param_suffix.rs"]
+mod route_param_suffix;
+#[path = "support/button_to_get_app.rs"]
+mod button_to_get_app;
+#[path = "spinel_toolchain/button_to_get.rs"]
+mod button_to_get;
+#[path = "support/ivar_yield_helper_app.rs"]
+mod ivar_yield_helper_app;
+#[path = "spinel_toolchain/ivar_yield_helper.rs"]
+mod ivar_yield_helper;
+#[path = "support/bare_render_app.rs"]
+mod bare_render_app;
+#[path = "spinel_toolchain/bare_render.rs"]
+mod bare_render;
+#[path = "support/count_column_app.rs"]
+mod count_column_app;
+#[path = "spinel_toolchain/count_column.rs"]
+mod count_column;
+#[path = "support/delegate_block_app.rs"]
+mod delegate_block_app;
+#[path = "spinel_toolchain/delegate_block.rs"]
+mod delegate_block;
+#[path = "support/as_json_only_list_app.rs"]
+mod as_json_only_list_app;
+#[path = "spinel_toolchain/as_json_only_list.rs"]
+mod as_json_only_list;
+#[path = "support/rescue_from_env_guard_app.rs"]
+mod rescue_from_env_guard_app;
+#[path = "spinel_toolchain/rescue_from_env_guard.rs"]
+mod rescue_from_env_guard;
+#[path = "support/url_options_hash_local_app.rs"]
+mod url_options_hash_local_app;
+#[path = "spinel_toolchain/url_options_hash_local.rs"]
+mod url_options_hash_local;
+#[path = "support/as_json_keyword_call_app.rs"]
+mod as_json_keyword_call_app;
+#[path = "spinel_toolchain/as_json_keyword_call.rs"]
+mod as_json_keyword_call;
+#[path = "support/filter_ivar_type_app.rs"]
+mod filter_ivar_type_app;
+#[path = "spinel_toolchain/filter_ivar_type.rs"]
+mod filter_ivar_type;

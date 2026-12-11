@@ -169,8 +169,14 @@ mod interval_columns;
 mod branch_local_join;
 #[path = "emit_and_run/utc_zone_time.rs"]
 mod utc_zone_time;
+#[path = "emit_and_run/sti_subclass.rs"]
+mod sti_subclass;
 #[path = "emit_and_run/model_body_unknown_call.rs"]
 mod model_body_unknown_call;
+#[path = "emit_and_run/alias_attribute.rs"]
+mod alias_attribute;
+#[path = "emit_and_run/store_accessor.rs"]
+mod store_accessor;
 #[path = "emit_and_run/rspec_specs.rs"]
 mod rspec_specs;
 #[path = "emit_and_run/mocha_app_answers.rs"]
@@ -185,18 +191,44 @@ mod discard;
 mod callback_abort;
 #[path = "emit_and_run/dirty_clear_restore.rs"]
 mod dirty_clear_restore;
+#[path = "emit_and_run/job_argument_string_cruby.rs"]
+mod job_argument_string_cruby;
+#[path = "emit_and_run/sanitize_to_id_cruby.rs"]
+mod sanitize_to_id_cruby;
+#[path = "emit_and_run/attachment_preload_objects.rs"]
+mod attachment_preload_objects;
+#[path = "emit_and_run/sanitize_sql_cruby.rs"]
+mod sanitize_sql_cruby;
+#[path = "emit_and_run/errors_created_on_first_read.rs"]
+mod errors_created_on_first_read;
 #[path = "support/dirty_will_change.rs"]
 mod dirty_will_change_contract;
 #[path = "emit_and_run/dirty_will_change.rs"]
 mod dirty_will_change;
+#[path = "support/dirty_changed_attributes.rs"]
+mod dirty_changed_attributes_contract;
+#[path = "emit_and_run/dirty_changed_attributes.rs"]
+mod dirty_changed_attributes;
 #[path = "emit_and_run/partial_writes.rs"]
 mod partial_writes;
+#[path = "emit_and_run/hydration_baseline.rs"]
+mod hydration_baseline;
+#[path = "emit_and_run/integer_in_list.rs"]
+mod integer_in_list;
+#[path = "support/dirty_changes_applied.rs"]
+mod dirty_changes_applied_contract;
+#[path = "emit_and_run/dirty_changes_applied.rs"]
+mod dirty_changes_applied;
 #[path = "emit_and_run/will_save_change_to_attribute.rs"]
 mod will_save_change_to_attribute;
 #[path = "emit_and_run/pundit_source.rs"]
 mod pundit_source;
 #[path = "emit_and_run/constantize_by_name.rs"]
 mod constantize_by_name;
+#[path = "support/dirty_reload.rs"]
+mod dirty_reload_contract;
+#[path = "emit_and_run/dirty_reload.rs"]
+mod dirty_reload;
 #[path = "emit_and_run/ancestry_source.rs"]
 mod ancestry_source;
 #[path = "emit_and_run/acts_as_follower_source.rs"]
@@ -662,6 +694,10 @@ mod sti_global_id;
 mod sqlite3_batch_transaction_contract;
 #[path = "emit_and_run/sqlite3_batch_transaction.rs"]
 mod sqlite3_batch_transaction;
+#[path = "support/update_all_sql_literal.rs"]
+mod update_all_sql_literal_contract;
+#[path = "emit_and_run/update_all_sql_literal.rs"]
+mod update_all_sql_literal;
 #[path = "emit_and_run/global_id_app.rs"]
 mod global_id_app;
 #[path = "support/bind_record_id_app.rs"]
@@ -21439,6 +21475,8 @@ mod value_seq_order;
 mod typescript_error_class;
 #[path = "emit_and_run/class_macros.rs"]
 mod class_macros;
+#[path = "emit_and_run/class_macro_locals.rs"]
+mod class_macro_locals;
 #[path = "emit_and_run/accessor_override.rs"]
 mod accessor_override;
 #[path = "emit_and_run/reset_counters.rs"]
@@ -21637,6 +21675,8 @@ mod active_model_keyword_super;
 mod arguments_deserialize;
 #[path = "emit_and_run/i18n_config.rs"]
 mod i18n_config;
+#[path = "emit_and_run/presence_in_available_locales.rs"]
+mod presence_in_available_locales;
 #[path = "emit_and_run/computed_class_constants.rs"]
 mod computed_class_constants;
 #[path = "emit_and_run/guarded_absent_constant.rs"]
@@ -23725,6 +23765,12 @@ mod application_message_verifier_runs;
 mod typed_store_rails_contract;
 #[path = "emit_and_run/typed_store_rails.rs"]
 mod typed_store_rails;
+#[path = "emit_and_run/image_tag_split.rs"]
+mod image_tag_split;
+#[path = "emit_and_run/relation_list_copies.rs"]
+mod relation_list_copies;
+#[path = "emit_and_run/route_query_one_key.rs"]
+mod route_query_one_key;
 #[path = "support/serialize_coder_where.rs"]
 mod serialize_coder_where_contract;
 #[path = "emit_and_run/serialize_coder_where.rs"]
@@ -23792,9 +23838,61 @@ mod setter_assignment_value;
 mod required_ignored_lib_file_contract;
 #[path = "emit_and_run/required_ignored_lib_file.rs"]
 mod required_ignored_lib_file;
+#[path = "emit_and_run/redirect_to_param_record.rs"]
+mod redirect_to_param_record;
+#[path = "emit_and_run/to_param_macro.rs"]
+mod to_param_macro;
 #[path = "support/const_class_eval_defs.rs"]
 mod const_class_eval_defs_contract;
 #[path = "emit_and_run/const_class_eval_defs.rs"]
 mod const_class_eval_defs;
+#[path = "emit_and_run/spaceship_as_integer.rs"]
+mod spaceship_as_integer;
 #[path = "emit_and_run/previously_was_unchanged_column.rs"]
 mod previously_was_unchanged_column;
+#[path = "support/route_param_suffix_app.rs"]
+mod route_param_suffix_app;
+#[path = "emit_and_run/route_param_suffix.rs"]
+mod route_param_suffix;
+#[path = "support/button_to_get_app.rs"]
+mod button_to_get_app;
+#[path = "emit_and_run/button_to_get.rs"]
+mod button_to_get;
+#[path = "support/ivar_yield_helper_app.rs"]
+mod ivar_yield_helper_app;
+#[path = "emit_and_run/ivar_yield_helper.rs"]
+mod ivar_yield_helper;
+#[path = "support/bare_render_app.rs"]
+mod bare_render_app;
+#[path = "emit_and_run/bare_render.rs"]
+mod bare_render;
+#[path = "support/count_column_app.rs"]
+mod count_column_app;
+#[path = "emit_and_run/count_column.rs"]
+mod count_column;
+#[path = "support/delegate_block_app.rs"]
+mod delegate_block_app;
+#[path = "emit_and_run/delegate_block.rs"]
+mod delegate_block;
+#[path = "support/as_json_only_list_app.rs"]
+mod as_json_only_list_app;
+#[path = "emit_and_run/as_json_only_list.rs"]
+mod as_json_only_list;
+#[path = "support/rescue_from_env_guard_app.rs"]
+mod rescue_from_env_guard_app;
+#[path = "emit_and_run/rescue_from_env_guard.rs"]
+mod rescue_from_env_guard;
+#[path = "support/url_options_hash_local_app.rs"]
+mod url_options_hash_local_app;
+#[path = "emit_and_run/url_options_hash_local.rs"]
+mod url_options_hash_local;
+#[path = "support/as_json_keyword_call_app.rs"]
+mod as_json_keyword_call_app;
+#[path = "emit_and_run/as_json_keyword_call.rs"]
+mod as_json_keyword_call;
+#[path = "support/filter_ivar_type_app.rs"]
+mod filter_ivar_type_app;
+#[path = "emit_and_run/filter_ivar_type.rs"]
+mod filter_ivar_type;
+#[path = "emit_and_run/ractor_shareable.rs"]
+mod ractor_shareable;

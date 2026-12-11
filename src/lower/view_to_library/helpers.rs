@@ -933,6 +933,8 @@ pub(crate) fn button_to_wrapper_markup(
     // Remaining entries become `<button>` attributes.
     let button_opts = opts_entries;
 
+    // Rails' GET form carries neither a method override nor the token (`button_to_html` reads a computed one).
+    let get = super::form_with::is_get(&method_expr);
     let token_input = super::form_with::csrf_token_input_for(&url_expr, &method_expr);
     let mut parts: Vec<InterpPart> = Vec::new();
     // <form action="<href>" method="post" class="<form_class>">
@@ -943,7 +945,7 @@ pub(crate) fn button_to_wrapper_markup(
         expr: view_helpers_call("html_escape", vec![url_expr]),
     });
     parts.push(InterpPart::Text {
-        value: "\" method=\"post\" class=\"".to_string(),
+        value: format!("\" method=\"{}\" class=\"", if get { "get" } else { "post" }),
     });
     parts.push(InterpPart::Expr {
         expr: view_helpers_call("html_escape", vec![form_class_expr]),
@@ -963,12 +965,11 @@ pub(crate) fn button_to_wrapper_markup(
     parts.push(InterpPart::Text {
         value: ">".to_string(),
     });
-    let suffix = vec![
-        InterpPart::Text { value: "</button>".to_string() },
-        // CSRF authenticity_token hidden input.
-        InterpPart::Expr { expr: token_input },
-        InterpPart::Text { value: "</form>".to_string() },
-    ];
+    let mut suffix = vec![InterpPart::Text { value: "</button>".to_string() }];
+    if !get {
+        suffix.push(InterpPart::Expr { expr: token_input });
+    }
+    suffix.push(InterpPart::Text { value: "</form>".to_string() });
     (parts, suffix)
 }
 

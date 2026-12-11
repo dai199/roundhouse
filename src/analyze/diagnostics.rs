@@ -1257,6 +1257,7 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
     out.extend(super::database_identity::diagnose(app));
     out.extend(crate::lower::model_to_library::encrypts_diagnostics(app));
     out.extend(crate::lower::model_to_library::unrolled_loop_diagnostics(app));
+    out.extend(crate::lower::secure_token::diagnose(app));
     out.extend(route_guard_untyped_sends(app));
     // A support file the class ingest left out, at what failed it.
     out.extend(app.ingest_drops.iter().map(|drop| Diagnostic::ingest_unsupported(drop.span, drop.message.clone())));
@@ -1379,6 +1380,8 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
         )
     }));
     out.extend(overridden_synthesized_accessors(app));
+    // An attribute alias named in a query or an attribute read on a receiver its model isn't known for.
+    out.extend(crate::lower::alias_attribute_keys::unresolved(app));
     out.extend(runtime_defined_surfaces(app));
     // Model class-body statements no pass lowers: their effect would be
     // dropped from the output, so each is an error, not an emit warning.
@@ -1935,7 +1938,10 @@ pub fn unknown_receiver_sends(app: &App, classes: &HashMap<ClassId, ClassInfo>) 
                 && !unknown
                 && is_unknown_ty(expr.ty.as_ref())
                 && !method_registered_on(classes, r.ty.as_ref(), method);
+            // `Ractor.make_shareable` and `Ractor.shareable_proc` the analysis read as written (`BodyTyper::ractor_written`).
+            let ractor = matches!(&r.ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "Ractor");
             if (gradual || known_receiver || unknown)
+                && !ractor
                 && expr.diagnostic().is_none()
                 && !expr.span.is_synthetic()
             {

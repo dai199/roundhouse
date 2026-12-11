@@ -6467,23 +6467,16 @@ fn rewrite_helper_calls(
                 && matches!(&*r.node, ExprNode::Const { path }
                     if path.last().map(|s| s.as_str() == "RouteHelpers").unwrap_or(false)) =>
         {
-            match args.last().map(|a| &*a.node) {
-                Some(ExprNode::Hash { entries, kwargs: true }) if entries.len() == 1 => {
-                    match &*entries[0].0.node {
-                        ExprNode::Lit { value: crate::expr::Literal::Sym { value } }
-                            if value.as_str() == "params" =>
-                        {
-                            Some(entries[0].1.clone())
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
+            args.last().and_then(|last| {
+                let query = crate::lower::controller_to_library::rewrites::route_helper_query_splat_value(last);
+                (!std::ptr::eq(query, last)).then(|| {
+                    (query.clone(), crate::lower::controller_to_library::rewrites::route_helper_query_splat_anchor(last).cloned())
+                })
+            })
         }
         _ => None,
     };
-    if let Some(query) = params_query {
+    if let Some((query, anchor)) = params_query {
         let span = expr.span;
         let node = std::mem::replace(&mut *expr.node, ExprNode::Seq { exprs: vec![] });
         let ExprNode::Send { recv, method, mut args, block, parenthesized } = node else {
@@ -6491,26 +6484,7 @@ fn rewrite_helper_calls(
         };
         args.pop();
         let call = Expr::new(span, ExprNode::Send { recv, method, args, block, parenthesized });
-        let suffix = Expr::new(
-            span,
-            ExprNode::Send {
-                recv: Some(Expr::new(
-                    span,
-                    ExprNode::Const { path: vec![Symbol::from("RouteHelpers")] },
-                )),
-                method: Symbol::from("query_suffix"),
-                args: vec![query],
-                block: None,
-                parenthesized: true,
-            },
-        );
-        *expr.node = ExprNode::Send {
-            recv: Some(call),
-            method: Symbol::from("+"),
-            args: vec![suffix],
-            block: None,
-            parenthesized: false,
-        };
+        *expr = crate::lower::controller_to_library::rewrites::query_suffix_after(call, query, anchor, span);
         expr.ty = Some(crate::ty::Ty::Str);
     }
 
@@ -6954,31 +6928,56 @@ fn url_for_options_of(stem: &str, mut args: Vec<Expr>, owner: Option<Expr>) -> E
     if let Some(last) = args.last_mut()
         && let ExprNode::Hash { entries, kwargs: true } = &mut *last.node
     {
-        for key in ["protocol", "port"] {
-            if let Some(i) = entries.iter().position(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == key)) {
-                taken.push(entries.remove(i));
-            }
-        }
+        let is_url_key = |k: &Expr| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if matches!(value.as_str(), "host" | "protocol" | "port"));
+        let (url, rest): (Vec<(Expr, Expr)>, Vec<(Expr, Expr)>) = std::mem::take(entries).into_iter().partition(|(k, _)| is_url_key(k));
+        taken = url;
+        *entries = rest;
         if entries.is_empty() {
             args.pop();
         }
     }
-    let path_call = synth(ExprNode::Send {
+    // Not left on the path helper: a `params:` splat (with its `anchor:`) is the query and the fragment, which the
+    // generated helper takes no parameter for.
+    let splat = args.last().and_then(|last| {
+        let query = crate::lower::controller_to_library::rewrites::route_helper_query_splat_value(last);
+        (!std::ptr::eq(query, last))
+            .then(|| (query.clone(), crate::lower::controller_to_library::rewrites::route_helper_query_splat_anchor(last).cloned()))
+    });
+    if splat.is_some() {
+        args.pop();
+    }
+    let mut path_call = synth(ExprNode::Send {
         recv: Some(synth(ExprNode::Const { path: vec![Symbol::from("RouteHelpers")] })),
         method: Symbol::from(format!("{stem}_path")),
         args,
         block: None,
         parenthesized: true,
     });
+    if let Some((query, anchor)) = splat {
+        let span = path_call.span;
+        path_call = crate::lower::controller_to_library::rewrites::query_suffix_after(path_call, query, anchor, span);
+        path_call.ty = Some(crate::ty::Ty::Str);
+    }
     let mut options = synth(ExprNode::Send { recv: owner, method: Symbol::from("default_url_options"), args: vec![], block: None, parenthesized: false });
-    if !taken.is_empty() {
-        options = synth(ExprNode::Send {
-            recv: Some(options),
-            method: Symbol::from("merge"),
-            args: vec![synth(ExprNode::Hash { entries: taken, kwargs: false })],
-            block: None,
-            parenthesized: true,
-        });
+    // A value read off a Hash (`options[:host]`) is nil where the Hash has none, and Rails' `url_for` then keeps
+    // `default_url_options`'; a nil written at the call (`port: nil`) clears the default, so only the reads compact.
+    let read_off = |v: &Expr| matches!(&*v.node, ExprNode::Send { recv: Some(_), method, args, .. }
+        if method.as_str() == "[]" && matches!(args.as_slice(), [k] if matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } })));
+    let merge = |options: Expr, given: Expr| synth(ExprNode::Send {
+        recv: Some(options),
+        method: Symbol::from("merge"),
+        args: vec![given],
+        block: None,
+        parenthesized: true,
+    });
+    // Not grouped into one written and one read Hash: each value is evaluated where the call wrote it.
+    for entry in taken {
+        let read = read_off(&entry.1);
+        let mut given = synth(ExprNode::Hash { entries: vec![entry], kwargs: false });
+        if read {
+            given = synth(ExprNode::Send { recv: Some(given), method: Symbol::from("compact"), args: vec![], block: None, parenthesized: false });
+        }
+        options = merge(options, given);
     }
     let mut call = synth(ExprNode::Send {
         recv: Some(synth(ExprNode::Const { path: vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")] })),
@@ -7398,9 +7397,20 @@ pub(crate) fn apply_duration_lowering(lcs: &mut [LibraryClass], app: &App) {
 /// looks scalar" would have to enumerate those instead, and would wrap
 /// the next unfamiliar shape by default.
 pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
+    route_param_lowering(lcs, app, false);
+}
+
+/// `apply_route_param_lowering` over the classes a test file lowers to. A
+/// test's route helper fills a segment as its controller's does, so every
+/// class here reads the controller's own-`to_param` segment table.
+pub(crate) fn apply_test_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
+    route_param_lowering(lcs, app, true);
+}
+
+fn route_param_lowering(lcs: &mut [LibraryClass], app: &App, tests: bool) {
     let all_models: crate::det::HashSet<String> =
         app.models.iter().map(|m| m.name.0.as_str().to_string()).collect();
-    let slug_models = models_overriding_to_param(app);
+    let slug_models = crate::lower::routes::own_to_param_models(&app.models);
     let assoc_targets = singular_association_targets(app);
     let owned_assocs = owned_singular_associations(app);
     let collection_targets = collection_association_targets(app);
@@ -7444,6 +7454,7 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
         helper_param_tys,
         helper_keyword_tys,
         integer_columns: &integer_columns,
+        own_to_param_segments: None,
         controller_names: app
             .controllers
             .iter()
@@ -7536,6 +7547,8 @@ pub(crate) fn apply_route_param_lowering(lcs: &mut [LibraryClass], app: &App) {
         .collect();
     for (lc, scope) in lcs.iter_mut().zip(scopes) {
         sig.own_methods = scope;
+        sig.own_to_param_segments =
+            (tests || controller_classes.contains(lc.name.0.as_str())).then_some(&route_helpers.own_to_param_segments);
         sig.self_model = Some(lc.name.0.as_str().to_string())
             .filter(|n| all_models.contains(n));
         for m in &mut lc.methods {
@@ -7676,18 +7689,6 @@ fn record_answering_class_methods(app: &App) -> crate::det::HashMap<String, Stri
     out
 }
 
-/// Model names (`Tag`, `User`) whose class defines its own `to_param`.
-fn models_overriding_to_param(app: &App) -> crate::det::HashSet<String> {
-    app.models
-        .iter()
-        .filter(|m| {
-            m.body.iter().any(|item| matches!(item, crate::dialect::ModelBodyItem::Method { method, .. }
-                if method.name.as_str() == "to_param"))
-        })
-        .map(|m| m.name.0.as_str().to_string())
-        .collect()
-}
-
 /// `(model, column)` for each integer column of a model's table: what
 /// `comment.article_id` reads, where a view body still carries `Ty::Var`.
 fn integer_columns(app: &App) -> crate::det::HashSet<(String, String)> {
@@ -7812,7 +7813,7 @@ type RouteHelperTypes = (crate::det::HashMap<String, Vec<crate::ty::Ty>>, Helper
 /// and of each query keyword by name.
 ///
 /// Read off the SAME builder the emit ships
-/// (`lower_routes_to_library_functions`), not re-derived from the route
+/// (`lower_ruby_family_route_helpers`), not re-derived from the route
 /// table: `param_ty`'s slug rule reads call-site evidence, and a second
 /// copy of that reasoning here would drift the first time either moved.
 /// The route helpers are `LibraryFunction`s and never appear in the
@@ -7840,12 +7841,13 @@ struct RouteHelpers {
     names: crate::det::HashSet<Symbol>,
     /// The `RouteHelpers` helpers' parameter types.
     types: RouteHelperTypes,
+    own_to_param_segments: crate::det::HashMap<String, Vec<bool>>,
 }
 
 fn build_route_helpers(app: &App) -> RouteHelpers {
     #[cfg(test)]
     lookup_tests::ROUTE_HELPER_BUILDS.with(|n| n.set(n.get() + 1));
-    let functions = crate::lower::routes_to_library::lower_routes_to_library_functions(app);
+    let functions = crate::lower::routes_to_library::lower_ruby_family_route_helpers(app);
     let names = functions.iter().map(|f| f.name.clone()).collect();
     let mut out = crate::det::HashMap::default();
     let mut keywords: HelperKeywordTys = crate::det::HashMap::default();
@@ -7870,7 +7872,11 @@ fn build_route_helpers(app: &App) -> RouteHelpers {
                 .collect(),
         );
     }
-    RouteHelpers { names, types: (out, keywords) }
+    RouteHelpers {
+        names,
+        types: (out, keywords),
+        own_to_param_segments: crate::lower::routes::own_to_param_segments(app),
+    }
 }
 
 pub(crate) struct RecordSignals<'a> {
@@ -7891,6 +7897,10 @@ pub(crate) struct RecordSignals<'a> {
     helper_keyword_tys: &'a HelperKeywordTys,
     /// `(model, column)` for each integer column (`integer_columns`).
     integer_columns: &'a crate::det::HashSet<(String, String)>,
+    /// In a controller or a test, the id segments the controller lowering
+    /// leaves a record whole at (`routes::own_to_param_segments`); `None`
+    /// elsewhere.
+    own_to_param_segments: Option<&'a crate::det::HashMap<String, Vec<bool>>>,
     /// Controller class names (last path segment), so a class-side
     /// respelling (`ApplicationController.last_room_visited`) is
     /// recognized as the controller-method read it is.
@@ -7951,6 +7961,20 @@ fn rewrite_route_params(expr: &mut Expr, sig: &RecordSignals<'_>) {
             *arg = r.clone();
         }
         let Some(model) = arg_record_model(arg, sig) else {
+            // A record no signal here names (`@record`, which a helper method
+            // the action or test calls assigns) at a segment its model fills
+            // with its own `to_param`. The controller lowering projects such an
+            // argument to `.id` at an id segment and leaves it whole at this
+            // one, so it takes `to_param`, which every record answers.
+            use crate::lower::controller_to_library::rewrites::{passes_a_record, read_of};
+            let own_to_param_segment = sig
+                .own_to_param_segments
+                .and_then(|t| t.get(helper.as_str()))
+                .is_some_and(|segs| segs.get(idx) == Some(&true));
+            if own_to_param_segment && passes_a_record(arg) {
+                *arg = crate::lower::typing::with_ty(read_of(arg, "to_param"), Ty::Str);
+                continue;
+            }
             // The record may ALREADY be projected: the view lowerer's
             // `rewrite_path_arg` turns a local record into `<local>.id`
             // long before this pass runs, so by here the argument is a
@@ -11325,21 +11349,10 @@ fn emit_library_class_decl_inner(
             .filter(|call| !is_preserved_external_include(call) && !in_body(call))
             .collect()
     } else {
-        let mut picked = app_extension_calls(lc, app, classes);
-        picked.extend(gem_include_macro_calls(lc));
-        // A call of a class method an ancestor of the program's defines (a Concern's `class_methods` its parent took):
-        // Ruby runs it as the body loads, and the method is in this tree. Not the class's own, written after the call here.
-        picked.extend(lc.unknown_calls.iter().filter(|call| inherited_class_method_call(app, classes, lc, call)));
-        // Source order, each call once: `span_method` prepends its wrapper,
-        // and an app macro written after it may read the ancestors.
-        let own: Vec<&Expr> =
-            lc.unknown_calls.iter().filter(|call| picked.iter().any(|p| std::ptr::eq(*p, *call))).collect();
-        let mut replayed = own.clone();
-        replayed.retain(|call| !in_body(call));
-        for call in dropped_class_body_calls(lc, app, classes, &constant_calls, ordered_body, &replayed_in_place) {
+        for call in &dropped {
             report_dropped_class_body_call(lc, call);
         }
-        replayed
+        replayed_class_body_calls(lc, app, classes).into_iter().filter(|call| !in_body(call)).collect()
     };
     for call in &replayed {
         nested.borrow_mut().write_expr(&mut s, depth, lc, call);
@@ -12137,6 +12150,26 @@ fn replays_foreign_class_body(lc: &LibraryClass, app: &App, classes: &[LibraryCl
     })
 }
 
+/// The class-body calls of `lc` that the Ruby emit writes back, in source order (`span_method` prepends its wrapper,
+/// and an app macro written after it may read the ancestors): an app module's `extend` and the calls to its methods, a
+/// gem `include`'s macros, and a call of a class method an ancestor of the program's defines (a Concern's
+/// `class_methods` its parent took), which Ruby runs as the body loads. Not the class's own, written after the call.
+/// `check` asks it too (`unclaimed::subclasses`), so the two agree on what is dropped.
+pub(crate) fn replayed_class_body_calls<'a>(lc: &'a LibraryClass, app: &App, classes: &'a [LibraryClass]) -> Vec<&'a Expr> {
+    let mut picked = app_extension_calls(lc, app, classes);
+    picked.extend(gem_include_macro_calls(lc));
+    picked.extend(lc.unknown_calls.iter().filter(|call| inherited_class_method_call(app, classes, lc, call)));
+    lc.unknown_calls.iter().filter(|call| picked.iter().any(|p| std::ptr::eq(*p, *call))).collect()
+}
+
+/// A class-body call of `lc` that isn't written back but that a pass models, so it isn't dropped.
+pub(crate) fn models_class_body_call(app: &App, lc: &LibraryClass, call: &Expr) -> bool {
+    is_preserved_external_include(call)
+        || crate::lower::job_payload::modelled_class_body_call(app, lc, call)
+        || crate::lower::sti_scope::models_class_body_setting(app, lc, call)
+        || crate::ingest::inherited_alias::carried_by_copy(lc, call)
+}
+
 /// The class-body calls of a class whose body this tree already models
 /// (one `replays_foreign_class_body` says is not a gem's — the caller
 /// only reaches this function in that `else` branch) that only the
@@ -12328,22 +12361,11 @@ fn dropped_class_body_calls<'a>(
         constant_calls.iter().any(|kept| std::ptr::eq(*kept, call))
             || (ordered_body && replayed_in_place.iter().any(|kept| std::ptr::eq(*kept, call)))
     };
-    let mut picked = app_extension_calls(lc, app, classes);
-    picked.extend(gem_include_macro_calls(lc));
-    picked.extend(lc.unknown_calls.iter().filter(|call| inherited_class_method_call(app, classes, lc, call)));
-    // A payload job's `queue_as`, `discard_on
-    // ActiveJob::DeserializationError` and, under `:sidekiq`, its
-    // literal handlers and `sidekiq_options` are not dropped: the
-    // plan carries them (`lower::job_payload`).
+    let replayed = replayed_class_body_calls(lc, app, classes);
     lc.unknown_calls
         .iter()
         .filter(|call| {
-            !in_body(*call)
-                && !picked.iter().any(|p| std::ptr::eq(*p, *call))
-                && !is_preserved_external_include(call)
-                && !crate::lower::job_payload::modelled_class_body_call(app, lc, call)
-                && !crate::lower::sti_scope::models_class_body_setting(app, lc, call)
-                && !crate::ingest::inherited_alias::carried_by_copy(lc, call)
+            !in_body(*call) && !replayed.iter().any(|p| std::ptr::eq(*p, *call)) && !models_class_body_call(app, lc, call)
         })
         .collect()
 }
@@ -15033,6 +15055,10 @@ end
             // this query and the proxy's own cannot disagree about the
             // row shape; two typed hashes (attachment id, blob) rather
             // than one hash of rows so every value keeps its own type.
+            // What every proxy of the batch is given but its record's id
+            // is built once: the variants before the loop (Rails builds
+            // them once, on the attachment's reflection), the two names
+            // as frozen literals. Per record, the proxy alone.
             PreloadKind::Attached { attr, owner, variations, string_key } => {
                 let (key_list, to_key) = key_helpers(*string_key);
                 let _ = write!(
@@ -15052,8 +15078,9 @@ def self._preload_batch_{name}(records)
       blobs[rid] = ActiveStorage::Blob.from_row(row)
     end
   end
+  variants = {variations}
   records.each do |r|
-    att = ActiveStorage::Attached.new("{owner}", r.id, "{attr}", {variations})
+    att = ActiveStorage::Attached.new("{owner}".freeze, r.id, "{attr}".freeze, variants)
     found = att_ids[r.id]
     if found.nil?
       att._preload_row(0, nil)
@@ -15067,6 +15094,7 @@ end
 "#
                 );
             }
+            // The names frozen, as for one attachment above.
             PreloadKind::AttachedMany { attr, owner, string_key } => {
                 let (key_list, to_key) = key_helpers(*string_key);
                 let _ = write!(
@@ -15090,7 +15118,7 @@ def self._preload_batch_{name}(records)
     end
   end
   records.each do |r|
-    many = ActiveStorage::AttachedMany.new("{owner}", r.id, "{attr}")
+    many = ActiveStorage::AttachedMany.new("{owner}".freeze, r.id, "{attr}".freeze)
     found = rows_by[r.id]
     many._preload_rows(found.nil? ? [] : found)
     r._preload_{name}(many)

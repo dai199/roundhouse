@@ -3819,6 +3819,8 @@ end
     super::acts_as_votable::expand_acts_as_votable(&mut app)?;
     // After the splice: `include Discard::Model` can arrive through a concern.
     super::discard::expand_discard_models(&mut app)?;
+    // After the splice (a concern's `included do` can write it), before a concern's own `to_param` is copied in.
+    super::to_param_macro::expand_to_param_macros(&mut app);
     // After the splice for the same reason; reads the initializers for an
     // `ActsAsTenant.configure` it does not model.
     {
@@ -3883,6 +3885,7 @@ end
     super::form_partial_record::add(&mut app);
     super::yield_partials::specialize(&mut app);
     super::computed_partials::dispatch(&mut app);
+    super::ivar_yield_helpers::splice(&mut app);
     super::current_page::lower_current_page(&mut app);
     super::time_tag::lower_time_tags(&mut app);
     // The real drain, now that every pass re-ingesting synthesized
@@ -4025,6 +4028,10 @@ end
     // After the concern splices, which copy items in unfolded.
     super::lock_versions::fold_lock_versions(&mut app);
     super::gem_hooks::view_component_templates(&mut app, vfs);
+    // After the concern splice, which carries an `included do`'s declarations into each includer; before analysis,
+    // which types the accessors and the alias's methods as the model's own.
+    super::store_accessor::expand(&mut app);
+    super::alias_attribute::expand(&mut app);
     // Before analysis too, so `check` types the recount the emit writes (`Origin.reset_counters(id, :stories)`), rather than reporting a method the lowering answers.
     crate::lower::reset_counters::apply_reset_counters_lowering(&mut app);
     // Before analysis, so the controller a functional test builds and the
