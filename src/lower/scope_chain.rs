@@ -2086,6 +2086,20 @@ pub(crate) fn build_assoc_registry_for_app(app: &crate::App) -> AssocRegistry {
                 continue;
             }
             if let Some(table) = reg.tables.get(parent).cloned() {
+                // Not a subclass that defines an inherited association's reader or writer itself (`def comments`): its
+                // own method answers, so the declaring model's held rewrites must not stand in for it.
+                let lineage_assocs = std::iter::successors(Some(parent), |class| reg.model_parents.get(*class))
+                    .take(reg.model_parents.len() + 1)
+                    .filter_map(|class| app.models.iter().find(|m| &m.name == class))
+                    .flat_map(|m| m.associations().map(|a| a.name().as_str().to_string()))
+                    .collect::<Vec<_>>();
+                let overrides = lc.methods.iter().any(|m| {
+                    matches!(m.receiver, crate::dialect::MethodReceiver::Instance)
+                        && lineage_assocs.iter().any(|a| m.name.as_str() == a || m.name.as_str().strip_suffix('=') == Some(a.as_str()))
+                });
+                if overrides {
+                    continue;
+                }
                 reg.tables.insert(lc.name.clone(), table);
                 reg.model_parents.insert(lc.name.clone(), parent.clone());
                 grew = true;
