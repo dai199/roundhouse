@@ -115,13 +115,11 @@ for suite in "${parallel[@]}"; do
   if compgen -G "$tmp/collect/$suite/*.json" > /dev/null; then sharing=$(( sharing + 1 )); fi
 done
 echo "collected $(ls "$tmp/collect-all" | wc -l) cases from $sharing suites in $(( $(date +%s) - start ))s"
-# Half the cores each for the bundle build and the suites beside it, not all of them twice: their compiles' cc1 filled the 16 GB runner.
-half=$(( $(nproc) / 2 > 0 ? $(nproc) / 2 : 1 ))
 export RH_SPINEL_BUNDLE="$tmp/bundles"
 mkdir -p "$RH_SPINEL_BUNDLE"
 if [ "$sharing" -gt 0 ]; then
   (
-    RH_SPINEL_BUNDLE_COLLECT="$tmp/collect-all" RH_SPINEL_BUNDLE_OUT="$RH_SPINEL_BUNDLE" RH_SPINEL_BUNDLE_WORKERS="$half" \
+    RH_SPINEL_BUNDLE_COLLECT="$tmp/collect-all" RH_SPINEL_BUNDLE_OUT="$RH_SPINEL_BUNDLE" \
       timeout -k 15 "$(( deadline - $(date +%s) > 1 ? deadline - $(date +%s) : 1 ))" "$(exe spinel_bundle)" --ignored --exact spinel_bundle_build --nocapture \
       > "$tmp/logs/spinel_bundle.log" 2>&1
     # Not left to spinel_bundle_build: stopped or panicking, it never marks itself, and its suites' cases would wait on it.
@@ -133,7 +131,7 @@ if [ "$sharing" -gt 0 ]; then
   # Not before the build ends: each case waits only on its own group, so the suites start once the groups are named.
   until [ -e "$RH_SPINEL_BUNDLE/pending.json" ] || ! kill -0 "$builder" 2> /dev/null; do sleep 1; done
 fi
-printf '%s\n' "${parallel[@]}" | { grep . || true; } | xargs -r -P "$half" -I{} bash -c 'run_suite {}' || status=1
+printf '%s\n' "${parallel[@]}" | { grep . || true; } | xargs -r -P "$(nproc)" -I{} bash -c 'run_suite {}' || status=1
 [ -z "${builder:-}" ] || wait "$builder"
 for suite in "${serial[@]}"; do run_suite "$suite" || status=1; done
 echo "finished in $(( $(date +%s) - start ))s"
