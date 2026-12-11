@@ -36,4 +36,9 @@ fn a_token_whose_last_definition_takes_an_argument_raises_in_the_spinel_tree() {
         text.contains("raise ArgumentError, \"wrong number of arguments (given 0, expected 1)\" if meth == \"nickname\""),
         "the token's call does not raise as Ruby's send does"
     );
+    assert!(text.contains("raise ArgumentError, \"wrong number of arguments (given 0, expected 1)\" if meth == \"styled\""), "an optional keyword counted as a positional");
+    assert!(
+        text.contains("raise ArgumentError, \"wrong number of arguments (given 0, expected 1; required keyword: key)\" if meth == \"keyed\""),
+        "a required keyword left out of the message"
+    );
 }

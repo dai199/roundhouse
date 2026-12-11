@@ -541,7 +541,8 @@ module I18n
         i += 2
       elsif c == "%" && text[i + 1, 1].to_s == "{"
         close = text.index("}", i)
-        if close.nil?
+        # Not every `%{…}`: i18n's interpolation names are `[\w|]+`, and any other text there is left as written.
+        if close.nil? || !text[i + 2, close - i - 2].to_s.match?(/\A[\w|]+\z/)
           out = out + c
           i += 1
         else

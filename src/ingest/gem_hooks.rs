@@ -1958,8 +1958,12 @@ fn zero_arity_error(m: &crate::dialect::MethodDef) -> Option<String> {
     if m.unsupported_formals.is_some() {
         return None;
     }
-    let positional: Vec<&crate::dialect::Param> = m.params.iter().filter(|p| !p.keyword && !p.forwarding).collect();
+    // Not a flattened keyword slot (`style: nil`, `**opts` read positionally by the ingest): Ruby counts neither.
+    let positional: Vec<&crate::dialect::Param> =
+        m.params.iter().filter(|p| !p.keyword && !p.forwarding && !p.from_keyword && !p.from_kwrest).collect();
     let required = positional.iter().filter(|p| p.default.is_none() && !p.rest).count();
+    let keywords: Vec<String> =
+        m.params.iter().filter(|p| p.keyword && p.default.is_none() && !p.rest).map(|p| p.name.as_str().to_string()).collect();
     if required > 0 {
         let optional = positional.iter().filter(|p| p.default.is_some()).count();
         let expected = if positional.iter().any(|p| p.rest) {
@@ -1969,14 +1973,17 @@ fn zero_arity_error(m: &crate::dialect::MethodDef) -> Option<String> {
         } else {
             required.to_string()
         };
-        return Some(format!("wrong number of arguments (given 0, expected {expected})"));
+        let keyword_note = match keywords.len() {
+            0 => String::new(),
+            1 => format!("; required keyword: {}", keywords[0]),
+            _ => format!("; required keywords: {}", keywords.join(", ")),
+        };
+        return Some(format!("wrong number of arguments (given 0, expected {expected}{keyword_note})"));
     }
-    let keywords: Vec<String> =
-        m.params.iter().filter(|p| p.keyword && p.default.is_none() && !p.rest).map(|p| format!(":{}", p.name.as_str())).collect();
     match keywords.len() {
         0 => None,
-        1 => Some(format!("missing keyword: {}", keywords[0])),
-        _ => Some(format!("missing keywords: {}", keywords.join(", "))),
+        1 => Some(format!("missing keyword: :{}", keywords[0])),
+        _ => Some(format!("missing keywords: {}", keywords.iter().map(|k| format!(":{k}")).collect::<Vec<_>>().join(", "))),
     }
 }
 

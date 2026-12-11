@@ -5,7 +5,7 @@
 
 use super::emit_and_run;
 
-const EN_YML: &str = "en:\n  probe:\n    greetings:\n      - \"Hi %{name}\"\n      - \"Bye\"\n    numbers:\n      - 1\n      - 2\n  menu:\n    title: \"Title\"\n";
+const EN_YML: &str = "en:\n  probe:\n    greetings:\n      - \"Hi %{name}\"\n      - \"Bye\"\n      - \"Lit %{not-a-key}\"\n    numbers:\n      - 1\n      - 2\n  menu:\n    title: \"Title\"\n";
 const PL_YML: &str = "pl:\n  menu:\n    items:\n      - \"A\"\n";
 
 pub fn app() -> emit_and_run::Overlay {
@@ -25,7 +25,7 @@ pub fn app() -> emit_and_run::Overlay {
 }
 
 pub const SCRIPT: &str = r##"got = Article.lookup_with("probe.greetings", "Ada")
-raise "greetings #{got.inspect}" unless got == ["Hi Ada", "Bye"]
+raise "greetings #{got.inspect}" unless got == ["Hi Ada", "Bye", "Lit %{not-a-key}"]
 I18n.enforce_available_locales = false
 I18n.locale = :xx
 I18n.enforce_available_locales = true

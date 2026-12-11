@@ -218,15 +218,23 @@ fn parent_accessors<'a>(parent: &'a Model, name: &Symbol) -> Option<Vec<&'a Mode
         .filter(|i| matches!(i, ModelBodyItem::Method { method, .. }
             if method.receiver == crate::dialect::MethodReceiver::Instance && (method.name == *name || method.name.as_str() == writer)))
         .collect();
-    let calls_super = accessors.iter().any(|i| matches!(i, ModelBodyItem::Method { method, .. } if contains_super(&method.body)));
-    (!calls_super).then_some(accessors)
+    // Not one that reads a constant by its bare name either: copied into the child it would resolve in the child's scope.
+    let unsafe_copy = accessors.iter().any(|i| {
+        matches!(i, ModelBodyItem::Method { method, .. } if contains_super(&method.body) || reads_bare_constant(&method.body))
+    });
+    (!unsafe_copy).then_some(accessors)
 }
 
 /// The parent's own accessors of each attribute the child inherits, where the child defines no method by that name.
 fn inherited_accessors(parent: &Model, child: &Model, own_attributes: &[Symbol]) -> Vec<ModelBodyItem> {
+    let declared_readers = crate::lower::model_to_library::markers::attr_declared(child, true);
+    let declared_writers = crate::lower::model_to_library::markers::attr_declared(child, false);
+    // Not a `def` alone: an accessor the child declares (`attr_reader :region`) is its own method too.
     let child_defines = |name: &Symbol| {
         child.body.iter().any(|i| matches!(i, ModelBodyItem::Method { method, .. }
             if method.receiver == crate::dialect::MethodReceiver::Instance && method.name == *name))
+            || declared_readers.contains(name)
+            || name.as_str().strip_suffix('=').is_some_and(|base| declared_writers.iter().any(|w| w.as_str() == base))
     };
     attribute_names(&parent.body)
         .into_iter()
@@ -236,6 +244,12 @@ fn inherited_accessors(parent: &Model, child: &Model, own_attributes: &[Symbol])
         .filter(|i| matches!(i, ModelBodyItem::Method { method, .. } if !child_defines(&method.name)))
         .cloned()
         .collect()
+}
+
+fn reads_bare_constant(expr: &crate::expr::Expr) -> bool {
+    let mut found = matches!(&*expr.node, ExprNode::Const { path } if path.len() == 1);
+    expr.node.for_each_child(&mut |c| found = found || reads_bare_constant(c));
+    found
 }
 
 fn contains_super(expr: &crate::expr::Expr) -> bool {

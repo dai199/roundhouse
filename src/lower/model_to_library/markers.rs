@@ -427,6 +427,25 @@ pub(crate) fn declared_attr_names(model: &Model) -> Vec<Symbol> {
     out
 }
 
+/// The names `attr_reader`/`attr_accessor` (readers) or `attr_writer`/`attr_accessor` (writers) declare.
+pub(crate) fn attr_declared(model: &Model, readers: bool) -> Vec<Symbol> {
+    let mut out: Vec<Symbol> = Vec::new();
+    for item in &model.body {
+        let ModelBodyItem::Unknown { expr, .. } = item else { continue };
+        let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node else { continue };
+        let wanted = match method.as_str() {
+            "attr_accessor" => true,
+            "attr_reader" => readers,
+            "attr_writer" => !readers,
+            _ => false,
+        };
+        if wanted {
+            out.extend(accessor_names(model, args));
+        }
+    }
+    out
+}
+
 pub(crate) fn readonly_attr_types(model: &Model) -> crate::det::HashMap<Symbol, Ty> {
     let mut readers = crate::det::HashSet::default();
     let mut writers = crate::det::HashSet::default();
@@ -741,18 +760,18 @@ pub(crate) fn default_applied_ivar(name: &Symbol) -> Symbol {
 }
 
 /// The default-applying read of an `attribute` whose reader the model defines itself: what `[]` reads there.
-pub(crate) fn stored_reader_name(name: &Symbol) -> Symbol {
-    Symbol::from(format!("__stored_{}", name.as_str()))
+pub(crate) fn stored_reader_name(model: &Model, name: &Symbol) -> Symbol {
+    // Not a name the model defines itself: its method would answer there, and the default would be read from nowhere.
+    let mut stored = format!("__stored_{}", name.as_str());
+    while crate::lower::model_to_library::model_defines_instance_method(model, &Symbol::from(stored.as_str())) {
+        stored.push('_');
+    }
+    Symbol::from(stored)
 }
 
-/// Whether `[]` reads `name` through `stored_reader_name`: a declared default beside the model's own reader, with
-/// the writer generated (a model-defined writer keeps the plain read, as `push_attribute_api_methods` generates no
-/// default there).
+/// Whether `[]` reads `name` through `stored_reader_name`: a declared default beside the model's own reader.
 pub(crate) fn reads_through_stored_reader(model: &Model, name: &Symbol) -> bool {
-    let setter = Symbol::from(format!("{}=", name.as_str()));
-    source_defines_reader(model, name)
-        && attribute_api_defaults(&model.body).iter().any(|(n, _)| n == name)
-        && !crate::lower::model_to_library::model_defines_instance_method(model, &setter)
+    source_defines_reader(model, name) && attribute_api_defaults(&model.body).iter().any(|(n, _)| n == name)
 }
 
 /// The class method that answers a model attribute's default.
@@ -819,10 +838,14 @@ pub(super) fn push_attribute_api_methods(methods: &mut Vec<MethodDef>, model: &M
         // the plain reader instead.
         // Beside a reader the model defines itself, the default-applying read goes under its own name: Rails applies the
         // default to the attribute's storage, which `[]` and `read_attribute` read (`stored_reader_name`).
-        let reader_name = if source_defines_reader(model, &name) { stored_reader_name(&name) } else { name.clone() };
+        let reader_name = if source_defines_reader(model, &name) { stored_reader_name(model, &name) } else { name.clone() };
+        // A writer the model has of its own (`attr_writer :nick`) does not stop the stored read: that writer is not the
+        // attribute's, so the default is set on the storage directly.
+        let own_writer = methods.iter().any(|m| m.name == setter);
         if let Some(default) = &default
             && !methods.iter().any(|m| m.name == reader_name)
-            && !methods.iter().any(|m| m.name == setter)
+            && (reader_name != name || !own_writer)
+            && (reader_name == name || reads_through_stored_reader(model, &name))
         {
             let applied = default_applied_ivar(&name);
             let default_method = default_method_name(&name);
@@ -857,16 +880,29 @@ pub(super) fn push_attribute_api_methods(methods: &mut Vec<MethodDef>, model: &M
                 Span::synthetic(),
                 ExprNode::Send { recv: Some(class_of_self), method: default_method, args: vec![], block: None, parenthesized: false },
             );
-            let apply = Expr::new(
-                Span::synthetic(),
-                ExprNode::Send {
-                    recv: Some(Expr::new(Span::synthetic(), ExprNode::SelfRef)),
-                    method: setter.clone(),
-                    args: vec![read_default],
-                    block: None,
-                    parenthesized: false,
-                },
-            );
+            let apply = if own_writer {
+                let assign = |target: Symbol, value: Expr| Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name: target }, value });
+                Expr::new(
+                    Span::synthetic(),
+                    ExprNode::Seq {
+                        exprs: vec![
+                            assign(name.clone(), read_default),
+                            assign(applied.clone(), Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value: true } })),
+                        ],
+                    },
+                )
+            } else {
+                Expr::new(
+                    Span::synthetic(),
+                    ExprNode::Send {
+                        recv: Some(Expr::new(Span::synthetic(), ExprNode::SelfRef)),
+                        method: setter.clone(),
+                        args: vec![read_default],
+                        block: None,
+                        parenthesized: false,
+                    },
+                )
+            };
             let not_applied = Expr::new(
                 Span::synthetic(),
                 ExprNode::Send {

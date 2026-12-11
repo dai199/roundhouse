@@ -4426,7 +4426,7 @@ fn self_read(name: &Symbol) -> Expr {
 /// default-applying read when the attribute declares a default.
 fn attribute_storage_read(model: &Model, name: &Symbol) -> Expr {
     if super::markers::reads_through_stored_reader(model, name) {
-        self_read(&super::markers::stored_reader_name(name))
+        self_read(&super::markers::stored_reader_name(model, name))
     } else if super::markers::source_defines_reader(model, name) {
         Expr::new(Span::synthetic(), ExprNode::Ivar { name: name.clone() })
     } else {
