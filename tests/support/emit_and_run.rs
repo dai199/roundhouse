@@ -1409,7 +1409,12 @@ pub mod bundle {
         std::fs::create_dir_all(out.join("done")).expect("bundle done dir");
         let pending: Vec<&str> = chunks.iter().filter(|c| c.len() > 1).flatten().map(|c| c.key.as_str()).collect();
         write_atomic(&out.join("pending.json"), serde_json::to_string(&pending).unwrap().as_bytes());
-        let workers = std::thread::available_parallelism().map_or(2, |n| n.get());
+        // Not always every core: CI runs this beside as many tests again, and each build's cc1 takes 1.5 to 4 GB.
+        let workers = std::env::var("RH_SPINEL_BUNDLE_WORKERS")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get()));
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..workers {
