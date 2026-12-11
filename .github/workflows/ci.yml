@@ -1110,14 +1110,7 @@ jobs:
           CI_SPINEL_TIMINGS: ${{ needs.plan.outputs.spinel-timings }}
           CI_SPINEL_TIMINGS_OUT: ${{ runner.temp }}/spinel-timings/framework-${{ matrix.shard }}.jsonl
           CI_SPINEL_FRAMEWORK_BUDGET: ${{ matrix.budget }}
-        run: |
-          # Into this step's own log, not a file: a runner that is shut down mid-step uploads nothing, and its live log is all that stays.
-          ( while sleep 30; do
-              echo "mem: $(free -m | awk 'NR==2{printf "used %d/%d MiB, available %d", $3, $2, $7} NR==3{printf ", swap used %d/%d", $3, $2}') load $(cut -d' ' -f1 /proc/loadavg) top: $(ps -eo rss=,comm= --sort=-rss | head -5 | awk '{printf "%s %dM; ", $2, $1/1024}')"
-            done ) &
-          mem_log=$!
-          trap 'kill "$mem_log" 2>/dev/null || true' EXIT
-          scripts/ci-spinel-framework.sh
+        run: scripts/ci-spinel-framework.sh
       # Not !cancelled(): a job past its limit reads as cancelled, and its finished suites' seconds still count.
       - name: Upload recorded test seconds
         if: ${{ always() }}
