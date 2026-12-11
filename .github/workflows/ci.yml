@@ -1090,6 +1090,10 @@ jobs:
       - name: Stage spinel binaries
         run: |
           chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
+          # Not spinel's own split (nproc cc1 per large unit), as in spinel-toolchain: it beside the parallel suites and the bundle build filled the 16 GB runner.
+          mv spinel-dist/spinel spinel-dist/spinel-unsplit
+          printf '#!/bin/sh\nexec "%s" --jobs=1 "$@"\n' "$PWD/spinel-dist/spinel-unsplit" > spinel-dist/spinel
+          chmod +x spinel-dist/spinel
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
       # Full runs select all native suites; targeted runs select their owners.
       # Continue after a failing suite without losing its failure status.
@@ -1105,7 +1109,14 @@ jobs:
           CI_SPINEL_TIMINGS: ${{ needs.plan.outputs.spinel-timings }}
           CI_SPINEL_TIMINGS_OUT: ${{ runner.temp }}/spinel-timings/framework-${{ matrix.shard }}.jsonl
           CI_SPINEL_FRAMEWORK_BUDGET: ${{ matrix.budget }}
-        run: scripts/ci-spinel-framework.sh
+        run: |
+          # Into this step's own log, not a file: a runner that is shut down mid-step uploads nothing, and its live log is all that stays.
+          ( while sleep 30; do
+              echo "mem: $(free -m | awk 'NR==2{printf "used %d/%d MiB, available %d", $3, $2, $7} NR==3{printf ", swap used %d/%d", $3, $2}') load $(cut -d' ' -f1 /proc/loadavg) top: $(ps -eo rss=,comm= --sort=-rss | head -5 | awk '{printf "%s %dM; ", $2, $1/1024}')"
+            done ) &
+          mem_log=$!
+          trap 'kill "$mem_log" 2>/dev/null || true' EXIT
+          scripts/ci-spinel-framework.sh
       # Not !cancelled(): a job past its limit reads as cancelled, and its finished suites' seconds still count.
       - name: Upload recorded test seconds
         if: ${{ always() }}
