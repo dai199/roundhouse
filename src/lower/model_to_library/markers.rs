@@ -773,7 +773,7 @@ fn nilable_bool() -> Ty {
 }
 
 /// Does the model body `def name` as an instance method?
-fn source_defines_reader(model: &Model, name: &Symbol) -> bool {
+pub(super) fn source_defines_reader(model: &Model, name: &Symbol) -> bool {
     model.body.iter().any(|item| {
         matches!(item, crate::dialect::ModelBodyItem::Method { method, .. }
             if method.name == *name && method.receiver == MethodReceiver::Instance)

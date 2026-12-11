@@ -1188,12 +1188,16 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
+#[path = "support/attribute_api_names_app.rs"]
+mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
 mod has_many_new_attrs_app;
 #[path = "spinel_toolchain/has_many_new_attrs.rs"]
 mod has_many_new_attrs;
 #[path = "spinel_toolchain/count_column.rs"]
 mod count_column;
+#[path = "spinel_toolchain/attribute_api_attribute_names.rs"]
+mod attribute_api_attribute_names;
 #[path = "support/delegate_block_app.rs"]
 mod delegate_block_app;
 #[path = "spinel_toolchain/delegate_block.rs"]

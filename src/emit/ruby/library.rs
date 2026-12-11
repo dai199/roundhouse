@@ -9001,8 +9001,9 @@ fn is_parse_db_time_body(body: &Expr) -> bool {
 /// non-nilable fields — but on the Ruby tree that turns NULL into 0/""
 /// and breaks Rails semantics: `group_by(&:invited_by_user_id)[nil]`
 /// finds no root users (the /u tree renders empty), `banned_at?` is
-/// true for everyone. For NULLABLE, non-primary-key columns, rewrite
-/// the slot assign to `row["col"].nil? ? nil : <original coercion>`.
+/// true for everyone. For NULLABLE columns, and the primary key a
+/// `select` may leave out, rewrite the slot assign to
+/// `row["col"].nil? ? nil : <original coercion>`.
 ///
 /// The fk 0-sentinel convention stays (belongs_to writers store 0 for
 /// nil); readers' `@fk == 0` guards are WIDENED to `@fk.nil? || @fk ==
@@ -9020,16 +9021,19 @@ pub(crate) fn apply_hydration_nil_lowering(lcs: &mut [LibraryClass], app: &App) 
             .filter(|c| c.nullable && !c.primary_key && c.name.as_str() != "id")
             .map(|c| c.name.clone())
             .collect();
-        if nullable.is_empty() {
-            continue;
-        }
+        // Not the 0 sentinel for a primary key a `select` left out: Rails answers nil there.
+        let mut read_nil = nullable.clone();
+        read_nil.extend(table.columns.iter().filter(|c| c.primary_key || c.name.as_str() == "id").map(|c| c.name.clone()));
         let row_id = ClassId(Symbol::from(format!("{}Row", model.name.0.as_str())));
         if let Some(row_lc) = lcs.iter_mut().find(|lc| lc.name == row_id) {
             for m in &mut row_lc.methods {
                 if m.name.as_str() == "from_raw" {
-                    nil_guard_from_raw_slots(&mut m.body, &nullable);
+                    nil_guard_from_raw_slots(&mut m.body, &read_nil);
                 }
             }
+        }
+        if nullable.is_empty() {
+            continue;
         }
         let nullable_fks: BTreeSet<Symbol> = nullable
             .iter()
