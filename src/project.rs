@@ -15662,9 +15662,9 @@ fn spin_shape(files: Vec<(String, String)>) -> Result<Vec<(String, String)>, Str
     // façade: it reopens the façade's classes, and the real ones are the
     // package's. Manifest below, git form (matz/spin-index#10/#11).
     // Not the sending deliveries on Spinel yet: inside an app, net/smtp's `TCPSocket.open` compiles to a
-    // private-method raise (a standalone Net::SMTP sends), so a build would fail at run time rather than send; and an
-    // app with no mailer of its own would pay for net/smtp and openssl anyway. Lift this once that dispatch is fixed,
-    // keeping the stub for an app with no mailer.
+    // private-method raise (matz/spinel#14782; a standalone Net::SMTP sends), so a build would fail at run time rather
+    // than send; and an app with no mailer of its own would pay for net/smtp and openssl anyway. Lift this once #14782
+    // is fixed, keeping the stub for an app with no mailer.
     for (path, content) in files.iter_mut() {
         if path == "runtime/action_mailer_delivery.rb" {
             *content = ACTION_MAILER_DELIVERY_STUB.to_string();
