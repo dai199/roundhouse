@@ -286,6 +286,15 @@ impl Overlay {
         self.run_spinel_with_flags(&script, &[])
     }
 
+    /// [`Overlay::run_spinel_with_db`] with more environment for the native consumer, as [`Overlay::run_spinel_env`].
+    #[allow(dead_code)]
+    pub fn run_spinel_with_db_env(self, script: &str, env: &[(&str, &str)]) -> Run {
+        let script = format!(
+            "Db.configure(\":memory:\")\nSchema.statements.each {{ |sql| Db.exec(sql) }}\nActiveRecord.adapter = SqliteAdapter\n{script}"
+        );
+        self.run_spinel_env(&script, env)
+    }
+
     /// Also enforce the emitted sidecars, as the shipped Makefile does.
     pub fn run_spinel_with_rbs(self, script: &str) -> Run {
         self.run_spinel_with_flags(script, &["--rbs", "."])

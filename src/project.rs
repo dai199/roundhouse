@@ -12778,6 +12778,19 @@ fn spinel_files(app: &App, fixture: &Path, param_binds: bool, cruby: bool) -> Re
     rewrite_carried_requires(&mut files, app, |_| None);
     drop_solid_queue_standin(app, &mut files);
     apply_app_initializers(&mut files, app, RequireTarget::Spinel)?;
+    // Not the sending deliveries on Spinel yet: inside an app, net/smtp's `TCPSocket.open` compiles to a
+    // private-method raise (matz/spinel#14782; a standalone Net::SMTP sends), so a build would fail at run time rather
+    // than send; and an app with no mailer of its own would pay for net/smtp and openssl anyway. Lift this once #14782
+    // is fixed, keeping the stub for an app with no mailer.
+    if !cruby {
+        for (path, content) in files.iter_mut() {
+            if path == "runtime/action_mailer_delivery.rb" {
+                *content = ACTION_MAILER_DELIVERY_STUB.to_string();
+            } else if path == "runtime/action_mailer_delivery.rbs" {
+                *content = ACTION_MAILER_DELIVERY_STUB_RBS.to_string();
+            }
+        }
+    }
     Ok((files, test_stems))
 }
 
@@ -15661,17 +15674,6 @@ fn spin_shape(files: Vec<(String, String)>) -> Result<Vec<(String, String)>, Str
     // The spinel read-path reopen (nokogiri_spinel.rb) goes with the
     // façade: it reopens the façade's classes, and the real ones are the
     // package's. Manifest below, git form (matz/spin-index#10/#11).
-    // Not the sending deliveries on Spinel yet: inside an app, net/smtp's `TCPSocket.open` compiles to a
-    // private-method raise (matz/spinel#14782; a standalone Net::SMTP sends), so a build would fail at run time rather
-    // than send; and an app with no mailer of its own would pay for net/smtp and openssl anyway. Lift this once #14782
-    // is fixed, keeping the stub for an app with no mailer.
-    for (path, content) in files.iter_mut() {
-        if path == "runtime/action_mailer_delivery.rb" {
-            *content = ACTION_MAILER_DELIVERY_STUB.to_string();
-        } else if path == "runtime/action_mailer_delivery.rbs" {
-            *content = ACTION_MAILER_DELIVERY_STUB_RBS.to_string();
-        }
-    }
     let needs_nokogiri = files
         .iter()
         .any(|(p, c)| {
