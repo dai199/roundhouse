@@ -353,6 +353,7 @@ pub(super) fn push_schema_methods(
     through_joins: &super::associations::ThroughJoins,
     runtime_relation: super::RuntimeRelation,
     source: crate::schema::generated::GeneratedExpressionDialect,
+    keeps_defaults: bool,
 ) {
     let owner = &model.name;
 
@@ -447,7 +448,10 @@ pub(super) fn push_schema_methods(
         // calls `super` wants the generated one, which has no other name
         // to reach it by yet, so the generated predicate stays there.
         if !own_column_predicate(model, col) {
-            methods.push(synth_column_predicate(owner, col));
+            // The model's own reader, where the predicate can ask it: a strict target types the call again from a
+            // registry that doesn't know an unsigned reader's answer, and reads the stored value instead.
+            let own = (runtime_relation == super::RuntimeRelation::Present).then(|| own_reader_ty(model, col)).flatten();
+            methods.push(synth_column_predicate(owner, col, own));
         }
         // `<col>_previously_changed?` and `saved_change_to_<col>?`
         // (ActiveModel::Dirty subset) — both read the runtime Base's
@@ -882,7 +886,8 @@ pub(super) fn push_schema_methods(
     // (typed slots from the schema), output is the persisted model. No
     // Hash flowing through. Pattern (b) from the handoff: separate
     // class-method factories rather than overloaded initialize.
-    methods.push(synth_from_row(owner, table, model));
+    let skips_defaults = hydration_skips_defaults(model, runtime_relation) && !keeps_defaults;
+    methods.push(synth_from_row(owner, table, model, skips_defaults));
 
     // def self.from_stmt(stmt); instance = new; instance.<col> = Db.column_*(stmt, i); ...; mark_persisted!; instance; end
     //
@@ -895,7 +900,7 @@ pub(super) fn push_schema_methods(
     // column in that order (`ColumnSpec::All`). The Arel visitor only
     // routes `All`-projection hydrate sites here; a future `Named`
     // (partial/reordered) projection stays on its own inline path.
-    methods.push(synth_from_stmt(owner, table, model));
+    methods.push(synth_from_stmt(owner, table, model, skips_defaults));
 
     // (No per-model `assign_from_row`: `Base#reload` dispatches to the
     // synthesized `_adapter_reload`, which re-reads the row off a
@@ -907,7 +912,7 @@ pub(super) fn push_schema_methods(
     // lobsters emits.)
 
     // def initialize(attrs = {}); super(); per-column self.col = attrs[:col] [|| 0 for id]; end
-    methods.push(synth_initialize(owner, table, model, &inherited_belongs_to(model, models, table), through_joins, runtime_relation));
+    methods.push(synth_initialize(owner, table, model, &inherited_belongs_to(model, models, table), through_joins, runtime_relation, skips_defaults));
 
     // def id; @identifier; end / def id=(value); @identifier = value; end
     // — when the key column is not called `id` and the table has no
@@ -1262,53 +1267,75 @@ fn instance_method_calls_super(model: &Model, name: &Symbol) -> bool {
     })
 }
 
-fn synth_column_predicate(owner: &ClassId, col: &Column) -> MethodDef {
-    let col_ty = ty_of_column(&col.col_type);
-    // The ivar's real type — nullable columns hold nil, and the
-    // comparison below has to be against the value a strict target
-    // actually stores (comparing an `Option<String>` to `""` doesn't
-    // typecheck). `to_s` before the comparison keeps the Ruby reading
-    // identical (`nil.to_s == ""`) and gives strict targets a scalar.
-    let slot_ty = super::ty_of_column_slot(col);
+/// The predicate asks what Rails' `query_attribute` asks, the reader (`public_send`): the model's own, whose answer
+/// is `own`, read once into `value` and cast by that type (a zero number is false, blank text is false); otherwise
+/// the stored value, cast by the column's.
+fn synth_column_predicate(owner: &ClassId, col: &Column, own: Option<Ty>) -> MethodDef {
+    let reads_own = own.is_some();
+    let col_ty = own.as_ref().map_or_else(|| ty_of_column(&col.col_type), |ty| ty.clone().strip_nil());
+    // The value's real type: a nullable column's ivar holds nil, and the comparison below has to be against what a
+    // strict target actually holds (comparing an `Option<String>` to `""` doesn't typecheck).
+    let slot_ty = own.unwrap_or_else(|| super::ty_of_column_slot(col));
     let nilable = matches!(slot_ty, Ty::Union { .. });
+    let value = Symbol::from("value");
+    let read = |ty: Ty| if reads_own { with_ty(var_ref(value.clone()), ty) } else { col_ivar(col, ty) };
+    let not = |test: Expr| with_ty(no_arg_send(with_ty(test, Ty::Bool), "!"), Ty::Bool);
+    // `!value.nil?` — a typed presence test.
+    let not_nil = || not(no_arg_send(read(slot_ty.clone()), "nil?"));
     // The nil-excluded value. `Cast` is the IR's narrowing bridge: the
     // ruby family unwraps it to the bare read, Crystal renders `.as(T)`,
     // rust unwraps the Option — all guarded by the `!nil?` conjunct
-    // that precedes it, which short-circuits in every target.
+    // that precedes it, which short-circuits in every target. Sound only
+    // because both read the same value: the ivar, or the one local.
     let scalar_read = |ty: Ty| {
-        let read = col_ivar(col, if nilable { slot_ty.clone() } else { ty.clone() });
         if nilable {
             with_ty(
-                Expr::new(Span::synthetic(), ExprNode::Cast { value: read, target_ty: ty.clone() }),
+                Expr::new(Span::synthetic(), ExprNode::Cast { value: read(slot_ty.clone()), target_ty: ty.clone() }),
                 ty,
             )
         } else {
-            read
+            read(ty)
         }
     };
     let body = match &col_ty {
         // Boolean: the value's truthiness (`when true then true; false/nil
-        // then false`).
-        Ty::Bool => col_ivar(col, Ty::Bool),
+        // then false`). A reader that may answer nil is asked first whether it does.
+        Ty::Bool if nilable && reads_own => and_bool(not_nil(), scalar_read(Ty::Bool)),
+        Ty::Bool => read(Ty::Bool),
         // Numeric: present AND non-zero (`!value.zero?`). `0` → false.
-        // Numeric: present AND non-zero. A nullable numeric compares
-        // its `to_s` against "0" for the same typecheck reason — the
-        // nil case is already excluded by the first conjunct.
         Ty::Int | Ty::Float => and_bool(
-            not_nil(col, &slot_ty),
+            not_nil(),
             bool_send(scalar_read(col_ty.clone()), "!=", lit_int(0)),
         ),
         // String (and Date/DateTime/Time, which store as text →
         // `ty_of_column` Str): present AND non-empty (`!value.blank?`).
         // `""` → false — correct for a NULL datetime too, since
-        // `column_text` hydrates SQL NULL as `""`, never `nil`. The `?`
-        // predicate reads the stored text, not the `Time` reader.
+        // `column_text` hydrates SQL NULL as `""`, never `nil`. Without a
+        // reader of the model's own, the `?` predicate reads the stored
+        // text, not the `Time` reader. A reader's text, asked only on the
+        // ruby family, is `blank?` as Rails reads it, whitespace alone
+        // included; `to_s` as `allow_blank:` reads it, since a reader of the
+        // column's ivar answers what the uncast writer stored there (`5`).
+        // The stored text, on every target, only compares with `""`:
+        // whitespace alone there still answers true, where Rails answers
+        // false.
+        Ty::Str if reads_own => {
+            let text = with_ty(no_arg_send(scalar_read(Ty::Str), "to_s"), Ty::Str);
+            and_bool(not_nil(), not(super::validations::whitespace(text)))
+        }
         Ty::Str => and_bool(
-            not_nil(col, &slot_ty),
+            not_nil(),
             bool_send(scalar_read(Ty::Str), "!=", lit_str(String::new())),
         ),
         // Everything else (binary, json, references): present (`!nil?`).
-        _ => not_nil(col, &slot_ty),
+        _ => not_nil(),
+    };
+    let body = if reads_own {
+        let reader = with_ty(no_arg_send(self_of(owner), col.name.as_str()), slot_ty.clone());
+        let bind = Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: value }, value: reader });
+        with_ty(seq(vec![with_ty(bind, slot_ty), body]), Ty::Bool)
+    } else {
+        body
     };
     MethodDef {
         visibility: crate::dialect::MethodVisibility::Public,
@@ -1327,6 +1354,27 @@ fn synth_column_predicate(owner: &ClassId, col: &Column) -> MethodDef {
         mutates_self: false,
         block_param: None,
     }
+}
+
+/// What the model's own reader of `col` answers (its last `def`): its declared return, or the types the analyzer
+/// gave each of its value tails ([`crate::analyze::value_tails`]; the body's own type isn't kept past analysis). None
+/// where a `return` may answer something else, or where the answer, nil aside, isn't one type the predicate casts
+/// (Boolean, Integer, Float or String): an untyped arm, or a union such as `String | false`, has no one cast.
+fn own_reader_ty(model: &Model, col: &Column) -> Option<Ty> {
+    let reader = model.methods().filter(|m| m.name == col.name && m.receiver == MethodReceiver::Instance).last()?;
+    let ty = match &reader.signature {
+        Some(Ty::Fn(f)) => (*f.ret).clone(),
+        _ if super::contains_return(&reader.body) => return None,
+        _ => crate::analyze::value_tails(&reader.body)?
+            .into_iter()
+            .try_fold(Ty::Bottom, |ty, tail| Some(crate::analyze::union_of(ty, tail.ty.clone()?)))?,
+    };
+    matches!(ty.clone().strip_nil(), Ty::Bool | Ty::Int | Ty::Float | Ty::Str).then_some(ty)
+}
+
+/// `self`, typed as the model's instance.
+fn self_of(owner: &ClassId) -> Expr {
+    with_ty(self_ref(), Ty::Class { id: owner.clone(), args: vec![].into() })
 }
 
 /// A typed storage-ivar read for a column (`@col`, or `@col_raw` for a
@@ -1518,12 +1566,6 @@ fn no_arg_send(recv: Expr, method: &str) -> Expr {
             parenthesized: false,
         },
     )
-}
-
-/// `!@col.nil?` — a typed presence test.
-fn not_nil(col: &Column, ty: &Ty) -> Expr {
-    let nil_q = with_ty(no_arg_send(col_ivar(col, ty.clone()), "nil?"), Ty::Bool);
-    with_ty(no_arg_send(nil_q, "!"), Ty::Bool)
 }
 
 /// `recv <op> arg` — a binary-operator Send typed `Bool` (used for `!=`).
@@ -2433,13 +2475,51 @@ fn hydrate_attrs_const() -> Expr {
 }
 
 /// The hydration factories' `new` arguments: the sentinel when the
-/// model has a hook for it to suppress, else none — hook-free models
-/// (the whole blog fixture) keep their bare `new()`.
+/// model has a hook for it to suppress or, on the ruby family, column
+/// defaults for it to skip (`hydration_skips_defaults`), else none — a
+/// strict target's hook-free model keeps its bare `new()`.
 fn hydrate_new_args(fire_after_initialize: bool) -> Vec<Expr> {
     if fire_after_initialize { vec![hydrate_attrs_const()] } else { Vec::new() }
 }
 
-fn synth_from_row(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+/// Whether a record the hydration factories load skips the column
+/// defaults the synthesized `initialize` writes: on the ruby family, for a
+/// model whose `initialize` is the synthesized one (an app's own could
+/// write into the frozen sentinel it would be handed), and, as its caller
+/// adds, where no other app code runs in the construction
+/// (`hydration_keeps_defaults`, mod.rs). The factories pass
+/// `HYDRATE_ATTRS` and write every column right after, as Rails loads a
+/// record without its constructor's defaults. A model with a dynamic
+/// default scope keeps them too: the constructor seeds the scope's columns
+/// on a loaded record as well (`seed_dynamic_scope`, under the same test as
+/// here), through writers the app may define, which may read a column whose
+/// default would be skipped.
+fn hydration_skips_defaults(model: &Model, runtime_relation: super::RuntimeRelation) -> bool {
+    runtime_relation == super::RuntimeRelation::Present
+        && !super::associations::model_defines_instance_method(model, &Symbol::from("initialize"))
+        && !matches!(
+            crate::lower::default_scope::default_scope(model),
+            Some(crate::lower::default_scope::DefaultScope::Dynamic(_))
+        )
+}
+
+/// A column whose constructor default is a write through the same storage
+/// setter the hydration factories call with the row's value: a plain or
+/// temporal column. An enum, coded, JSON, `has_json`, array or app-written
+/// column keeps its default on a loaded record too.
+fn default_rewritten_on_load(model: &Model, col: &Column) -> bool {
+    let slot = ColumnSlot::classify(col, model);
+    !crate::dialect::enum_reads_label(model, &col.name)
+        && !model.enums.contains_key(&col.name)
+        && !slot.is_coded()
+        && !slot.is_json()
+        && !crate::lower::has_json::declares(model, &col.name)
+        && !app_defines_writer(model, &col.name)
+        && !col.array_stored
+        && hydration_setter(model, col) == col_storage_setter(col)
+}
+
+fn synth_from_row(owner: &ClassId, table: &Table, model: &Model, skips_defaults: bool) -> MethodDef {
     let row = Symbol::from("row");
     let instance = Symbol::from("instance");
     let row_class = row_class_id(owner);
@@ -2449,7 +2529,7 @@ fn synth_from_row(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
         ExprNode::Send {
             recv: Some(class_const(owner)),
             method: Symbol::from("new"),
-            args: hydrate_new_args(model_declares_after_initialize(model)),
+            args: hydrate_new_args(model_declares_after_initialize(model) || skips_defaults),
             block: None,
             parenthesized: true,
         },
@@ -2570,7 +2650,7 @@ fn synth_from_row(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
 /// No `Cast` wrapping (unlike `from_row`): `column_*` returns the exact
 /// non-nilable scalar each setter expects, so the types line up
 /// directly. Marks the instance persisted before returning it.
-fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model, skips_defaults: bool) -> MethodDef {
     let fire_after_initialize = model_declares_after_initialize(model);
     let stmt = Symbol::from("stmt");
     let instance = Symbol::from("instance");
@@ -2581,7 +2661,7 @@ fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
         ExprNode::Send {
             recv: Some(class_const(owner)),
             method: Symbol::from("new"),
-            args: hydrate_new_args(fire_after_initialize),
+            args: hydrate_new_args(fire_after_initialize || skips_defaults),
             block: None,
             parenthesized: true,
         },
@@ -3192,6 +3272,7 @@ fn synth_initialize(
     inherited: &[Association],
     through_joins: &super::associations::ThroughJoins,
     runtime_relation: super::RuntimeRelation,
+    skips_defaults: bool,
 ) -> MethodDef {
     let attrs = Symbol::from("attrs");
 
@@ -3203,7 +3284,40 @@ fn synth_initialize(
         ExprNode::Super { args: Some(Vec::new()) },
     ));
 
+    // The defaults of the columns a hydration factory writes again
+    // (`default_rewritten_on_load`) are skipped by a loaded record
+    // (`hydration_skips_defaults`): each run of such columns, in table
+    // order, goes into an `unless hydrating` block where it stands, so a
+    // built record takes every statement in the order it always did.
+    let hydrating = Symbol::from("hydrating");
+    let mut wrapped = false;
+    let mut run: Option<usize> = None;
+    let close_run = |stmts: &mut Vec<Expr>, start: usize| {
+        let body: Vec<Expr> = stmts.drain(start..).collect();
+        if !body.is_empty() {
+            stmts.push(Expr::new(
+                Span::synthetic(),
+                ExprNode::If {
+                    cond: with_ty(no_arg_send(with_ty(var_ref(hydrating.clone()), Ty::Bool), "!"), Ty::Bool),
+                    then_branch: Expr::new(Span::synthetic(), ExprNode::Seq { exprs: body }),
+                    else_branch: nil_lit(),
+                },
+            ));
+        }
+    };
     for col in &table.columns {
+        let rewritten = skips_defaults && default_rewritten_on_load(model, col);
+        match (rewritten, run) {
+            (false, Some(start)) => {
+                close_run(&mut stmts, start);
+                run = None;
+            }
+            (true, None) => {
+                run = Some(stmts.len());
+                wrapped = true;
+            }
+            _ => {}
+        }
         let lookup = Expr::new(
             Span::synthetic(),
             ExprNode::Send {
@@ -3537,6 +3651,22 @@ fn synth_initialize(
                 stmts.push(given_value_assign(col, &attrs, given));
             }
         }
+    }
+    if let Some(start) = run.take() {
+        close_run(&mut stmts, start);
+    }
+    // `hydrating = attrs.equal?(ActiveRecord::Base::HYDRATE_ATTRS)`, right
+    // after `super`, for the blocks above: a built record takes every
+    // default, a loaded one the row's values from its factory instead.
+    if wrapped {
+        let test = with_ty(bool_send(var_ref(attrs.clone()), "equal?", hydrate_attrs_const()), Ty::Bool);
+        stmts.insert(
+            1,
+            Expr::new(
+                Span::synthetic(),
+                ExprNode::Assign { target: LValue::Var { id: VarId(0), name: hydrating.clone() }, value: test },
+            ),
+        );
     }
 
     // Association-object keys: `Username.new(user: some_user)` — Rails

@@ -1500,13 +1500,18 @@ fn every_runtime_method_body_concretely_typed() {
     // (1161): the untyped original is tested for an Array and copied
     // (+3 in active_record/connection.rb, all in `changed_attributes`).
     // The ceiling is the measure.
+    // MEASURED 1152 on a preload batch's own SELECT (1151): the batch
+    // marks its rich-text conditions through `Relation.marked_literal`,
+    // the class-level form of `Relation#bind_literal`, whose `val` is
+    // untyped as the instance method's is (+1 in active_record/relation.rb).
     // MEASURED 1164 on an `attribute` name in `_as_json_only` (1159): the
     // value is read once into a local, through the attribute's public
     // reader (`_attribute_api_read`, untyped) for a declared name, and
     // tested for a Time before it is written, where it was written as read
     // (+5 in active_record/connection.rb). The ceiling is the measure.
     // MEASURED 1169 on merging main e7be1d3481 (main's 1164, this branch's +5 above). The ceiling is the measure.
-    const CEILING: usize = 1169;
+    // MEASURED 1170 on merging main e033b22905 (main's 1165, this branch's +5 above). The ceiling is the measure.
+    const CEILING: usize = 1170;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
