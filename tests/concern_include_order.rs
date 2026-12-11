@@ -1699,6 +1699,36 @@ fn an_included_hooks_alias_method_gives_way_to_the_includers_later_alias_method(
 
 const HOOK_ALIAS_SETTER: (&str, &str) = ("hook_alias_setter", "module HookAliasSetter\n  extend ActiveSupport::Concern\n\n  def discard(value)\n    \"discarded\"\n  end\n\n  included do\n    alias_method :value=, :discard\n  end\nend\n");
 
+/// `attr_reader :label`, then `def label` ("old") and `alias saved label`
+/// ahead of the include, and a later `def value` ("own"): `saved` took the
+/// def, not the reader, and the hook aliased the concern's `value`, so
+/// `label` is `"real"` (#2425).
+#[test]
+fn an_included_hooks_alias_method_over_a_redefined_reader_copies_at_the_hook() {
+    single_case(&[HOOK_ALIAS_LABELED], "  attr_reader :label\n\n  def label\n    \"old\"\n  end\n\n  alias saved label\n\n  include HookAliasLabeled\n\n  def value\n    \"own\"\n  end\n", "label", "real");
+}
+
+/// The same, read through `saved`: the def it took, `"old"` (#2425).
+#[test]
+fn an_alias_of_a_def_over_a_reader_keeps_the_def() {
+    single_case(&[HOOK_ALIAS_LABELED], "  attr_reader :label\n\n  def label\n    \"old\"\n  end\n\n  alias saved label\n\n  include HookAliasLabeled\n\n  def value\n    \"own\"\n  end\n", "saved", "old");
+}
+
+/// `attr_writer :value` ahead of the include whose hook aliases `value=` to
+/// `discard`: the hook's setter replaces the writer, so `@value` stays
+/// `"unset"` (#2425).
+#[test]
+fn an_included_hooks_setter_alias_replaces_the_includers_earlier_writer() {
+    single_case(&[HOOK_ALIAS_SETTER], "  attr_writer :value\n\n  include HookAliasSetter\n\n  def written\n    @value = \"unset\"\n    self.value = \"set\"\n    @value\n  end\n", "written", "unset");
+}
+
+/// The same with `attr_accessor :value`: its writer is replaced, and its
+/// reader stays, `"unset"` (#2425).
+#[test]
+fn an_included_hooks_setter_alias_replaces_the_includers_earlier_accessors_writer() {
+    single_case(&[HOOK_ALIAS_SETTER], "  attr_accessor :value\n\n  include HookAliasSetter\n\n  def written\n    @value = \"unset\"\n    self.value = \"set\"\n    value\n  end\n", "written", "unset");
+}
+
 /// The controller's `attr_accessor :value`, written after the `include`,
 /// defines `value=` over the hook's alias of it: the setter assigns
 /// `@value`, `"set"`, where the alias would leave it `"unset"` (#2349).
