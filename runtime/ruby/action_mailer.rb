@@ -6,10 +6,9 @@
 # delivery routes through delivery-method plugins). This runtime keeps
 # the statically-resolvable core: `mail(opts)` builds a Message value
 # object from the header options, and `deliver_now`/`deliver_later`
-# append it to `ActionMailer::Base.deliveries` — Rails' :test delivery
-# method, which is also what emitted tests will assert against. No
-# SMTP; single-process apps that need real delivery get it as a
-# per-target adapter later.
+# hand it to the environment's delivery method: `:test` appends it to
+# `ActionMailer::Base.deliveries` (what emitted tests assert against),
+# `:smtp`, `:sendmail` and `:file` send it (runtime/ruby/action_mailer_delivery.rb).
 #
 # The class-side call idiom is grounded at emit
 # (`apply_mailer_class_side_lowering` synthesizes `def self.notify` →
@@ -19,6 +18,8 @@
 # A mailer action's templates are rendered at compile time into the
 # parts `mail` receives (`lower::mailer_templates`), with the class's
 # `default` headers merged under the action's own.
+require_relative "action_mailer_delivery"
+
 module ActionMailer
   # One built mail. Header values are stored verbatim from the mail()
   # opts — raw SQL-style honesty: the corpus interpolates arbitrary
@@ -69,6 +70,8 @@ module ActionMailer
       @cc = Message.addresses(opts[:cc])
       @bcc = Message.addresses(opts[:bcc])
       @reply_to = Message.addresses(opts[:reply_to])
+      # Not the bare addresses alone: the headers a delivery writes keep a display name as given (`Bot <bot@x>`).
+      @written = { "To" => Message.written(opts[:to]), "From" => Message.written(opts[:from]), "Cc" => Message.written(opts[:cc]), "Reply-To" => Message.written(opts[:reply_to]) }
       @subject = opts[:subject]
       @headers = {}
       @mailer = nil
@@ -156,6 +159,91 @@ module ActionMailer
       list.nil? ? nil : list.join(", ")
     end
 
+    # The addresses as given, each stripped; nil stays nil.
+    def self.written(value)
+      return nil if value.nil?
+      list = value.is_a?(Array) ? value : [value]
+      list.map { |item| item.to_s.strip }
+    end
+
+    # Every address the mail goes to, as Mail's `smtp_envelope_to` answers it: To, then Cc, then Bcc.
+    def envelope_to
+      out = []
+      [@to, @cc, @bcc].each { |list| list.each { |a| out << a } unless list.nil? }
+      out
+    end
+
+    # The mail as Mail's `encoded` writes it, CRLF-terminated: its headers in Mail's order, then the body, or the
+    # multipart/alternative of its text and html parts. `date`, `message_id` and `boundary` are the delivery's.
+    def encoded(date, message_id, boundary)
+      out = "Date: " + date + "\r\n"
+      ["From", "Reply-To", "To", "Cc"].each do |name|
+        list = @written[name]
+        out = out + name + ": " + list.map { |item| Message.encoded_address(item) }.join(", \r\n ") + "\r\n" unless list.nil? || list.empty?
+      end
+      out = out + "Message-ID: <" + message_id + ">\r\n"
+      subject = @subject
+      out = out + "Subject: " + Message.encoded_words_q(subject.to_s) + "\r\n" unless subject.nil?
+      @headers.each { |name, value| out = out + name.to_s + ": " + value.to_s + "\r\n" }
+      out = out + "MIME-Version: 1.0\r\n"
+      if multipart?
+        out = out + "Content-Type: multipart/alternative;\r\n boundary=\"" + boundary + "\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n"
+        out = out + "\r\n--" + boundary + "\r\n" + Message.encoded_part(@text_body.to_s, "text/plain")
+        out = out + "\r\n--" + boundary + "\r\n" + Message.encoded_part(@html_body.to_s, "text/html")
+        out + "\r\n--" + boundary + "--\r\n"
+      else
+        out + Message.encoded_part(@body.to_s, @html_body.nil? ? "text/plain" : "text/html")
+      end
+    end
+
+    # One body with its Content-Type and Content-Transfer-Encoding headers, encoded as Mail negotiates it: 7bit for
+    # ASCII lines of at most 998 bytes, else the cheaper of quoted-printable and base64 (quoted-printable on a tie).
+    def self.encoded_part(body, mime)
+      head = "Content-Type: " + mime + ";\r\n charset=UTF-8\r\n"
+      text = body.gsub("\r\n", "\n")
+      if Message.seven_bit?(text)
+        return head + "Content-Transfer-Encoding: 7bit\r\n\r\n" + text.gsub("\n", "\r\n")
+      end
+      if Message.quoted_printable_cost(text) <= 4.0 / 3
+        return head + "Content-Transfer-Encoding: quoted-printable\r\n\r\n" + [text].pack("M").gsub("\n", "\r\n")
+      end
+      head + "Content-Transfer-Encoding: base64\r\n\r\n" + [text].pack("m").gsub("\n", "\r\n")
+    end
+
+    def self.seven_bit?(text)
+      text.ascii_only? && text.split("\n").all? { |line| line.bytesize <= 998 }
+    end
+
+    # Mail's `QuotedPrintable.cost`: a byte that needs no escape costs one, any other three, per byte of the text.
+    def self.quoted_printable_cost(text)
+      plain = text.count("\t\n\r -<>-~")
+      ((text.bytesize - plain) * 3 + plain).to_f / text.bytesize
+    end
+
+    # A header value as Mail writes it: as given when ASCII, else one `=?UTF-8?Q?…?=` word, a space as `_`.
+    def self.encoded_words_q(text)
+      return text if text.ascii_only?
+      word = ""
+      text.bytes.each do |b|
+        word = word + if b == 32
+          "_"
+        elsif b > 32 && b < 127 && b != 61 && b != 63 && b != 95
+          b.chr
+        else
+          "=" + b.to_s(16).upcase.rjust(2, "0")
+        end
+      end
+      "=?UTF-8?Q?" + word + "?="
+    end
+
+    # `Name <a@example.com>` with a non-ASCII name as one `=?UTF-8?B?…?=` word, as Mail writes an address.
+    def self.encoded_address(item)
+      open = item.index("<")
+      return item if open.nil? || item.ascii_only?
+      name = item[0, open].to_s.strip
+      "=?UTF-8?B?" + [name].pack("m0") + "?= " + item[open, item.length - open].to_s
+    end
+
     def body
       @body
     end
@@ -192,7 +280,7 @@ module ActionMailer
     # mail) is not collected and answers nil.
     def __push
       return nil if @null
-      ActionMailer::Base.deliveries.push(self) if @perform_deliveries
+      ActionMailer::Base.__deliver_message(self) if @perform_deliveries
       self
     end
 
@@ -243,6 +331,24 @@ module ActionMailer
     # Not each mailer's own: Rails' test delivery log is one, which every mailer's `deliveries` answers.
     def self.__deliveries
       @deliveries ||= []
+    end
+
+    # Sends `mail` as the environment's `config.action_mailer` says: `:test` collects it, another method sends it, and
+    # a failure raises unless `raise_delivery_errors` is off.
+    def self.__deliver_message(mail)
+      app = Rails.application
+      return nil unless app.action_mailer_perform_deliveries
+      method = app.action_mailer_delivery_method
+      if method == :test
+        ActionMailer::Base.deliveries.push(mail)
+        return nil
+      end
+      begin
+        ActionMailer::Delivery.deliver(method, mail, app.action_mailer_smtp_settings)
+      rescue StandardError => e
+        raise e if app.action_mailer_raise_delivery_errors
+      end
+      nil
     end
 
     # The mail is kept as `message`, for the after callbacks; headers

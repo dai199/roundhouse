@@ -7,7 +7,7 @@ use super::data_paths_contract as contract;
 /// environment's value; each as Rails 8.1 answers it.
 #[test]
 fn lobsters_data_path_constructs_run_after_emission() {
-    let run = contract::overlay().run_ruby(contract::ASSERTIONS);
+    let run = contract::overlay().run_ruby_development(contract::ASSERTIONS);
     run.assert_passes();
     assert!(run.stdout.contains("data paths contract passed"), "{}", run.stdout);
 }

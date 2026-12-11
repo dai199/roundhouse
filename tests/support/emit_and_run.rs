@@ -232,6 +232,12 @@ impl Overlay {
         self.run_ruby_env(script, &[])
     }
 
+    /// [`Overlay::run_ruby`] in the development environment, for a script about what that environment's settings do
+    /// (a script otherwise runs as a test does, under `RAILS_ENV=test`).
+    pub fn run_ruby_development(self, script: &str) -> Run {
+        self.run_ruby_env(script, &[("RAILS_ENV", "development")])
+    }
+
     /// [`Overlay::run_ruby`] with more environment for the process, such
     /// as `RUBYLIB` naming a gem the emitted tree loads natively.
     pub fn run_ruby_env(self, script: &str, env: &[(&str, &str)]) -> Run {
@@ -248,6 +254,9 @@ impl Overlay {
             .arg(&script)
             .current_dir(&emitted)
             .env("BLOG_DB", ":memory:")
+            // Not development: a script stands for a test run, which Rails runs in the test environment (its mails
+            // collected by `config.action_mailer.delivery_method = :test`, not sent).
+            .env("RAILS_ENV", "test")
             // A variable a test's guard reads, unset unless the test sets it.
             .env_remove("SHELF_SLUG")
             .envs(env.iter().copied())
@@ -280,6 +289,17 @@ impl Overlay {
     /// Also enforce the emitted sidecars, as the shipped Makefile does.
     pub fn run_spinel_with_rbs(self, script: &str) -> Run {
         self.run_spinel_with_flags(script, &["--rbs", "."])
+    }
+
+    /// [`Overlay::run_spinel`] with more environment for the native consumer (`RAILS_ENV`, a port it reads): its own
+    /// build, not a bundle's, whose shared run takes no environment of its own.
+    #[allow(dead_code)]
+    pub fn run_spinel_env(self, script: &str, env: &[(&str, &str)]) -> Run {
+        let script = &to_completion(script);
+        let (emitted, errors) = self.emit_tree(BuildTarget::Spinel);
+        std::fs::write(emitted.join("contract.rb"), format!("require_relative \"boot\"\n{script}"))
+            .expect("write native consumer");
+        compile_and_run_contract_env(emitted, errors, &[], env).expecting_completion()
     }
 
     fn run_spinel_with_flags(self, script: &str, flags: &[&str]) -> Run {
@@ -426,6 +446,10 @@ fn emitted_from(emitted: &Path, written: &[String]) -> (Vec<String>, HashSet<Str
 
 /// Compile `contract.rb` in the emitted tree with spinel and run the binary.
 fn compile_and_run_contract(emitted: PathBuf, errors: Vec<String>, flags: &[&str]) -> Run {
+    compile_and_run_contract_env(emitted, errors, flags, &[])
+}
+
+fn compile_and_run_contract_env(emitted: PathBuf, errors: Vec<String>, flags: &[&str], env: &[(&str, &str)]) -> Run {
     let compiler = std::env::var("SPINEL").unwrap_or_else(|_| "spinel".into());
     let command = std::iter::once(compiler.as_str()).chain(flags.iter().copied())
         .chain(["contract.rb", "-o", "contract"]).collect::<Vec<_>>().join(" ");
@@ -436,8 +460,9 @@ fn compile_and_run_contract(emitted: PathBuf, errors: Vec<String>, flags: &[&str
     if !compiled.status.success() {
         return Run::new(command, emitted, errors, compiled);
     }
-    let output = Command::new(emitted.join("contract")).current_dir(&emitted)
-        .output().expect("run native consumer");
+    // As `run_ruby`'s script, the consumer runs as a test does.
+    let output = Command::new(emitted.join("contract")).current_dir(&emitted).env("RAILS_ENV", "test")
+        .envs(env.iter().copied()).output().expect("run native consumer");
     Run::new(format!("{command} && ./contract"), emitted, errors, output)
 }
 
@@ -1133,7 +1158,7 @@ pub mod bundle {
         copy_tree(&dir.join(&group), &emitted);
         // Not one spawn: another test thread's fork can still hold the copied binary open for writing, and Linux refuses to run it then.
         let output = (0..100)
-            .find_map(|_| match Command::new(emitted.join("contract")).arg(case.to_string()).current_dir(&emitted).output() {
+            .find_map(|_| match Command::new(emitted.join("contract")).arg(case.to_string()).current_dir(&emitted).env("RAILS_ENV", "test").output() {
                 Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                     None

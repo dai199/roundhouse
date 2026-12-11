@@ -1523,7 +1523,11 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1167 on merging main e033b22905 (main's 1165, this branch's +2). The ceiling is the measure.
     // MEASURED 1172 on merging main d975d60c5c (main's 1170, this branch's +2). The ceiling is the measure.
     // MEASURED 1173 on merging main 9dbd9f4746 (main's 1171, this branch's +2). The ceiling is the measure.
-    const CEILING: usize = 1173;
+    // MEASURED 1187 on ActionMailer's delivery (1173): the delivery reads the environment's `smtp_settings`, a Hash of
+    // mixed values Rails takes as given (`address`, `port`, `user_name`, …), and the new action_mailer_delivery.rb
+    // holds those reads (9); the encoder's header and body reads in action_mailer.rb add the rest. The ceiling is the
+    // measure.
+    const CEILING: usize = 1187;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

@@ -979,6 +979,19 @@ pub(in crate::analyze) fn register(classes: &mut HashMap<ClassId, ClassInfo>) {
         ("get", http_response.clone()),
         ("post", http_response.clone()),
     ]);
+    // `Net::SMTP` — CRuby's net-smtp and spinel's `packages/net/net/smtp.rb` (a port of it), for ActionMailer's
+    // `:smtp` delivery (runtime/ruby/action_mailer_delivery.rb). Only the non-block session it uses: `start` without a
+    // block answers the session, `send_message` its response, and the STARTTLS switch nil.
+    let smtp = Ty::Class { id: ClassId(Symbol::from("Net::SMTP")), args: vec![].into() };
+    register_stdlib_class(classes, "Net::SMTP::Response", &[], &[("status", Ty::Str), ("string", Ty::Str), ("success?", Ty::Bool)]);
+    register_stdlib_class(classes, "Net::SMTP", &[], &[
+        ("start", smtp),
+        ("send_message", Ty::Class { id: ClassId(Symbol::from("Net::SMTP::Response")), args: vec![].into() }),
+        ("finish", Ty::Nil),
+        ("disable_starttls", Ty::Nil),
+        ("started?", Ty::Bool),
+    ]);
+    register_stdlib_class(classes, "Socket", &[("gethostname", Ty::Str)], &[]);
     // The EXCEPTION FAMILY. A `rescue => e` binds `e` as
     // `Class{StandardError}` (see `analyze::body`'s rescue arm) and a
     // `rescue Foo => e` binds the class named — and nothing registered

@@ -12421,6 +12421,7 @@ fn spinel_files(app: &App, fixture: &Path, param_binds: bool, cruby: bool) -> Re
         "action_controller",
         "action_dispatch",
         "action_mailer",
+        "action_mailer_delivery",
         "active_job",
         "gem_facades",
         "bcrypt_facade",
