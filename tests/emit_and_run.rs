@@ -690,6 +690,10 @@ mod concern_guarded_filter;
 mod before_action_return;
 #[path = "emit_and_run/sti_global_id.rs"]
 mod sti_global_id;
+#[path = "emit_and_run/sti_has_many.rs"]
+mod sti_has_many;
+#[path = "support/sti_has_many_app.rs"]
+mod sti_has_many_app;
 #[path = "support/sqlite3_batch_transaction.rs"]
 mod sqlite3_batch_transaction_contract;
 #[path = "emit_and_run/sqlite3_batch_transaction.rs"]

@@ -2075,6 +2075,39 @@ pub(crate) fn build_assoc_registry_for_app(app: &crate::App) -> AssocRegistry {
             reg.runtime_scopes.insert((model.name.clone(), name));
         }
     }
+    // Not models alone: an STI subclass of a model is a library class here, and it reads its parent's associations
+    // (`FeaturedArticle#comments`) on the parent's table.
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for lc in &app.library_classes {
+            let Some(parent) = lc.parent.as_ref() else { continue };
+            if reg.tables.contains_key(&lc.name) || lc.is_module {
+                continue;
+            }
+            if let Some(table) = reg.tables.get(parent).cloned() {
+                // Not a subclass that defines an inherited association's reader or writer itself (`def comments`): its
+                // own method answers, so the declaring model's held rewrites must not stand in for it.
+                let lineage_assocs = std::iter::successors(Some(parent), |class| reg.model_parents.get(*class))
+                    .take(reg.model_parents.len() + 1)
+                    .filter_map(|class| app.models.iter().find(|m| &m.name == class))
+                    .flat_map(|m| m.associations().map(|a| a.name().as_str().to_string()))
+                    .collect::<Vec<_>>();
+                // An included module's method stands between the subclass and its parent too.
+                let included = lc.includes.iter().filter_map(|m| app.library_classes.iter().find(|c| c.is_module && &c.name == m));
+                let overrides = std::iter::once(lc).chain(included).flat_map(|c| c.methods.iter()).any(|m| {
+                    matches!(m.receiver, crate::dialect::MethodReceiver::Instance)
+                        && lineage_assocs.iter().any(|a| m.name.as_str() == a || m.name.as_str().strip_suffix('=') == Some(a.as_str()))
+                });
+                if overrides {
+                    continue;
+                }
+                reg.tables.insert(lc.name.clone(), table);
+                reg.model_parents.insert(lc.name.clone(), parent.clone());
+                grew = true;
+            }
+        }
+    }
     reg
 }
 
