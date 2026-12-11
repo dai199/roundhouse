@@ -4123,18 +4123,22 @@ fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model, models: &[
         }
     }
     let mut seen: Vec<Symbol> = Vec::new();
-    for assoc in lineage.iter().flat_map(|m| m.associations()) {
-        if seen.contains(assoc.name()) {
-            continue;
-        }
-        seen.push(assoc.name().clone());
-        let n = assoc.name().as_str();
-        key.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
-        key.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));
-        if let crate::dialect::Association::HasMany { through, .. } = assoc {
-            key.push(assign(Symbol::from(format!("__held_{n}")), nil_lit()));
-            if through.is_some() {
-                key.push(assign(Symbol::from(format!("{n}_stale")), bool_lit(false)));
+    for m in &lineage {
+        let through_joins = super::associations::ThroughJoins::decide(m, models);
+        for assoc in m.associations() {
+            if seen.contains(assoc.name()) {
+                continue;
+            }
+            seen.push(assoc.name().clone());
+            let n = assoc.name().as_str();
+            key.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
+            key.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));
+            if let crate::dialect::Association::HasMany { .. } = assoc {
+                key.push(assign(Symbol::from(format!("__held_{n}")), nil_lit()));
+                // Not every `:through`: a nested one is read-only in Rails and has no writer, so no flag to reset.
+                if through_joins.writer(assoc.name()) {
+                    key.push(assign(Symbol::from(format!("{n}_stale")), bool_lit(false)));
+                }
             }
         }
     }
