@@ -171,6 +171,8 @@ mod utc_zone_time;
 mod sti_subclass;
 #[path = "emit_and_run/model_body_unknown_call.rs"]
 mod model_body_unknown_call;
+#[path = "emit_and_run/alias_attribute.rs"]
+mod alias_attribute;
 #[path = "emit_and_run/store_accessor.rs"]
 mod store_accessor;
 #[path = "emit_and_run/rspec_specs.rs"]
