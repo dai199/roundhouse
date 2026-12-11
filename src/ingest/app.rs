@@ -3886,6 +3886,7 @@ end
     super::yield_partials::specialize(&mut app);
     super::computed_partials::dispatch(&mut app);
     super::ivar_yield_helpers::splice(&mut app);
+    super::gem_hooks::fold_faker_parse(&mut app);
     super::current_page::lower_current_page(&mut app);
     super::time_tag::lower_time_tags(&mut app);
     // The real drain, now that every pass re-ingesting synthesized

@@ -23410,6 +23410,10 @@ mod json_update_columns_app;
 mod json_update_columns;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/faker_shape_gem.rs"]
+mod faker_shape_gem;
+#[path = "emit_and_run/faker_shape_gem.rs"]
+mod faker_shape_gem_test;
 #[path = "emit_and_run/extension_gem_package.rs"]
 mod extension_gem_package;
 #[path = "support/json_held_values_app.rs"]
@@ -23894,6 +23898,10 @@ mod count_column_app;
 mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
 mod has_many_new_attrs_app;
+#[path = "emit_and_run/has_many_push_answer.rs"]
+mod has_many_push_answer;
+#[path = "support/has_many_push_answer_app.rs"]
+mod has_many_push_answer_app;
 #[path = "emit_and_run/has_many_new_attrs.rs"]
 mod has_many_new_attrs;
 #[path = "emit_and_run/count_column.rs"]
