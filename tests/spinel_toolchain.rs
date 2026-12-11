@@ -468,6 +468,10 @@ mod gem_nested_once_contract;
 mod gem_nested_once;
 #[path = "support/stdlib_singleton.rs"]
 mod stdlib_singleton_contract;
+#[path = "spinel_toolchain/sti_has_many.rs"]
+mod sti_has_many;
+#[path = "support/sti_has_many_app.rs"]
+mod sti_has_many_app;
 #[path = "spinel_toolchain/stdlib_singleton.rs"]
 mod stdlib_singleton;
 #[path = "support/mutable_literals.rs"]
@@ -1188,16 +1192,16 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
-#[path = "support/sti_has_many_app.rs"]
-mod sti_has_many_app;
-#[path = "spinel_toolchain/sti_has_many.rs"]
-mod sti_has_many;
+#[path = "support/attribute_api_names_app.rs"]
+mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
 mod has_many_new_attrs_app;
 #[path = "spinel_toolchain/has_many_new_attrs.rs"]
 mod has_many_new_attrs;
 #[path = "spinel_toolchain/count_column.rs"]
 mod count_column;
+#[path = "spinel_toolchain/attribute_api_attribute_names.rs"]
+mod attribute_api_attribute_names;
 #[path = "support/delegate_block_app.rs"]
 mod delegate_block_app;
 #[path = "spinel_toolchain/delegate_block.rs"]
