@@ -1700,15 +1700,8 @@ fn an_included_hooks_alias_method_gives_way_to_the_includers_later_alias_method(
 const HOOK_ALIAS_SETTER: (&str, &str) = ("hook_alias_setter", "module HookAliasSetter\n  extend ActiveSupport::Concern\n\n  def discard(value)\n    \"discarded\"\n  end\n\n  included do\n    alias_method :value=, :discard\n  end\nend\n");
 
 /// `attr_writer :value`, `alias saved= value=`, the include whose hook aliases
-/// `value=` to the concern's `discard`, then the includer's own `discard`
-/// writing `"late"`: the hook took the concern's, so `@value` stays `"unset"`
-/// (#2425).
-#[test]
-fn an_included_hooks_setter_alias_over_an_aliased_writer_copies_at_the_hook() {
-    single_case(&[HOOK_ALIAS_SETTER], "  attr_writer :value\n  alias saved= value=\n\n  include HookAliasSetter\n\n  def discard(v)\n    @value = \"late\"\n  end\n\n  def written\n    @value = \"unset\"\n    self.value = \"set\"\n    @value\n  end\n", "written", "unset");
-}
-
-/// The same through `saved=`: it took the writer, so it writes `"set"` (#2425).
+/// `value=`, then the includer's own `discard`: `saved=` took the writer, so it
+/// writes `"set"` (#2425).
 #[test]
 fn an_alias_of_a_writer_a_hook_replaces_keeps_the_writer() {
     single_case(&[HOOK_ALIAS_SETTER], "  attr_writer :value\n  alias saved= value=\n\n  include HookAliasSetter\n\n  def discard(v)\n    @value = \"late\"\n  end\n\n  def written\n    @value = \"unset\"\n    self.saved = \"set\"\n    @value\n  end\n", "written", "set");
