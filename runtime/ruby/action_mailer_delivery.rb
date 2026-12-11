@@ -70,8 +70,8 @@ module ActionMailer
           smtp.disable_starttls
         end
       end
-      smtp.open_timeout = settings[:open_timeout].to_i unless settings[:open_timeout].nil?
-      smtp.read_timeout = settings[:read_timeout].to_i unless settings[:read_timeout].nil?
+      smtp.open_timeout = settings[:open_timeout].to_f unless settings[:open_timeout].nil?
+      smtp.read_timeout = settings[:read_timeout].to_f unless settings[:read_timeout].nil?
       user = settings[:user_name]
       domain = settings[:domain].to_s
       started = if user.nil?

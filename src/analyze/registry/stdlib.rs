@@ -996,8 +996,8 @@ pub(in crate::analyze) fn register(classes: &mut HashMap<ClassId, ClassInfo>) {
         ("enable_tls", kept.clone()),
         ("enable_starttls", kept.clone()),
         ("enable_starttls_auto", kept),
-        ("open_timeout=", Ty::Int),
-        ("read_timeout=", Ty::Int),
+        ("open_timeout=", Ty::Float),
+        ("read_timeout=", Ty::Float),
         ("started?", Ty::Bool),
     ]);
     register_stdlib_class(classes, "OpenSSL::SSL::SSLContext", &[], &[("verify_mode=", Ty::Int), ("ca_path=", Ty::Str), ("ca_file=", Ty::Str)]);

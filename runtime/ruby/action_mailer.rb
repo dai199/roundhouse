@@ -161,6 +161,12 @@ module ActionMailer
     end
 
     def add_header(name, value)
+      # Not an added header: Mail's `headers["Bcc"]` names the Bcc, which goes to the envelope and never the message.
+      if name.to_s.downcase == "bcc"
+        given = Message.addresses(value)
+        @bcc = (@bcc || []) + given unless given.nil?
+        return value
+      end
       @headers[name] = value
       value
     end
@@ -209,7 +215,13 @@ module ActionMailer
       out = "Date: " + date + "\r\n"
       ["From", "Reply-To", "To", "Cc"].each do |name|
         list = @written[name]
-        out = out + name + ": " + list.map { |item| Message.encoded_address(item) }.join(", \r\n ") + "\r\n" unless list.nil? || list.empty?
+        next if list.nil? || list.empty?
+        # Not as addresses: Mail parses no address out of a line break and writes the field unstructured, =0D=0A.
+        if list.any? { |item| item.include?("\r") || item.include?("\n") }
+          out = out + Message.unstructured(name, list.join(", "))
+        else
+          out = out + name + ": " + list.map { |item| Message.encoded_address(item) }.join(", \r\n ") + "\r\n"
+        end
       end
       out = out + "Message-ID: <" + message_id + ">\r\n"
       subject = @subject

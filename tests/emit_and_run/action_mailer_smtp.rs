@@ -57,6 +57,30 @@ fn an_assigned_smtp_settings_hash_takes_mail_s_defaults_for_what_it_leaves_out()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn an_smtp_settings_hash_reading_the_configure_block_s_locals_sends_with_them() {
+    let dir = super::scratch::dir("roundhouse-smtp-sink");
+    let (port, out, mut sink) = start_sink(&dir);
+    let port = port.to_string();
+    let run = app()
+        .edit(
+            "config/environments/production.rb",
+            "  config.action_mailer.smtp_settings = { address: \"127.0.0.1\", port: Integer(ENV.fetch(\"SMTP_SINK_PORT\"))",
+            "  sink_host = \"127.0.0.1\"\n  sink = { host: sink_host, port: Integer(ENV.fetch(\"SMTP_SINK_PORT\")) }\n  config.action_mailer.smtp_settings = { address: sink[:host], port: sink[:port]",
+        )
+        .run_ruby_env(SCRIPT, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", &port)]);
+    for _ in 0..100 {
+        if sink.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = sink.kill();
+    run.assert_passes();
+    assert_eq!(read_session(&out).0, RAILS_COMMANDS);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const COLLECTS: &str = "NoticeMailer.notice(\"ann@blog.example\").deliver_now\nraise \"not collected\" unless ActionMailer::Base.deliveries.size == 1\nputs \"collected\"\n";
 
 #[test]
@@ -82,7 +106,7 @@ fn a_file_delivery_writes_each_listed_mailbox_and_encodes_header_line_breaks_as_
     let run = super::action_mailer_smtp_app::file_app()
         .write(
             "app/mailers/edge_mailer.rb",
-            "class EdgeMailer < ApplicationMailer\n  default from: \"\\\"Zoé \\\\\\\"Q\\\\\\\" Lee\\\" <bot@blog.example>\"\n\n  def edge\n    headers[\"X-Priority\"] = \"1\\r\\nX-Evil: 2\"\n    mail(to: \"Alice <a@blog.example>, \\\"Bob, Jr\\\" <b@blog.example>\", subject: \"ok\\r\\nX-Injected: yes\", body: \"x\")\n  end\nend\n",
+            "class EdgeMailer < ApplicationMailer\n  default from: \"\\\"Zoé \\\\\\\"Q\\\\\\\" Lee\\\" <bot@blog.example>\"\n\n  def edge\n    headers[\"X-Priority\"] = \"1\\r\\nX-Evil: 2\"\n    headers(\"Bcc\" => \"audit@blog.example\")\n    mail(to: \"Alice <a@blog.example>, \\\"Bob, Jr\\\" <b@blog.example>\", reply_to: \"ok@blog.example\\r\\nX-Injected: yes\", subject: \"ok\\r\\nX-Injected: yes\", body: \"x\")\n  end\nend\n",
         )
         .run_ruby_env(
             "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nEdgeMailer.edge.deliver_now\nprint Dir.children(\"tmp/mails\").sort.join(\",\") + \"\\n\" + File.read(\"tmp/mails/b@blog.example\")\n",
@@ -90,12 +114,12 @@ fn a_file_delivery_writes_each_listed_mailbox_and_encodes_header_line_breaks_as_
         );
     run.assert_passes();
     let (files, message) = run.stdout.split_once('\n').expect("the files, then the message");
-    assert_eq!(files, "a@blog.example,b@blog.example");
+    assert_eq!(files, "a@blog.example,audit@blog.example,b@blog.example");
     let message: String =
         message.split_inclusive("\r\n").filter(|l| !l.starts_with("Date: ") && !l.starts_with("Message-ID: ")).collect();
     // What Rails 8.1.4.1 (Mail 2.9.1) writes for the same mailer.
     assert_eq!(
         message,
-        "From: =?UTF-8?B?Wm/DqSAiUSIgTGVl?= <bot@blog.example>\r\nTo: Alice <a@blog.example>, \r\n \"Bob, Jr\" <b@blog.example>\r\nSubject: ok=0D=0AX-Injected: yes\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\nX-Priority: 1=0D=0AX-Evil: 2\r\n\r\nx\r\n\r\n"
+        "From: =?UTF-8?B?Wm/DqSAiUSIgTGVl?= <bot@blog.example>\r\nReply-To: ok@blog.example=0D=0AX-Injected: yes\r\nTo: Alice <a@blog.example>, \r\n \"Bob, Jr\" <b@blog.example>\r\nSubject: ok=0D=0AX-Injected: yes\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\nX-Priority: 1=0D=0AX-Evil: 2\r\n\r\nx\r\n\r\n"
     );
 }

@@ -15232,8 +15232,30 @@ fn framework_config_reads(app: &App) -> std::collections::BTreeSet<(String, Stri
 }
 
 fn config_assignments(source: &[u8], file: &str, framework: bool) -> Vec<(Vec<String>, String)> {
+    struct Reads(std::collections::BTreeSet<String>);
+    impl<'pr> ruby_prism::Visit<'pr> for Reads {
+        fn visit_local_variable_read_node(&mut self, node: &ruby_prism::LocalVariableReadNode<'pr>) {
+            self.0.insert(super::util::constant_id_str(&node.name()).to_string());
+        }
+    }
+    fn reads(node: &ruby_prism::Node<'_>) -> std::collections::BTreeSet<String> {
+        let mut found = Reads(Default::default());
+        ruby_prism::Visit::visit(&mut found, node);
+        found.0
+    }
     fn walk(stmts: Vec<ruby_prism::Node<'_>>, src: &str, framework: bool, out: &mut Vec<(Vec<String>, String)>) {
+        // The scope's local writes so far: an assigned value that reads one is lifted with the writes it needs.
+        let mut locals: Vec<(String, String, std::collections::BTreeSet<String>)> = Vec::new();
         for stmt in stmts {
+            if let Some(write) = stmt.as_local_variable_write_node() {
+                let loc = stmt.location();
+                locals.push((
+                    super::util::constant_id_str(&write.name()).to_string(),
+                    src[loc.start_offset()..loc.end_offset()].to_string(),
+                    reads(&write.value()),
+                ));
+                continue;
+            }
             // Config lines sit at the top level of an initializer and
             // inside the Application class body; descend through both
             // rather than the whole expression tree, which is where
@@ -15279,10 +15301,18 @@ fn config_assignments(source: &[u8], file: &str, framework: bool) -> Vec<(Vec<St
             let loc = value.location();
             let mut path = prefix;
             path.push(base.to_string());
-            out.push((
-                path,
-                src[loc.start_offset()..loc.end_offset()].to_string(),
-            ));
+            // Not the value alone: a local it reads is the configure block's, which the lifted reader does not see.
+            let mut needed = reads(&value);
+            let mut prelude: Vec<&str> = Vec::new();
+            for (name, write, its_reads) in locals.iter().rev() {
+                if needed.contains(name) {
+                    needed.extend(its_reads.iter().cloned());
+                    prelude.push(write);
+                }
+            }
+            prelude.reverse();
+            let text = &src[loc.start_offset()..loc.end_offset()];
+            out.push((path, prelude.iter().map(|w| format!("{w}\n")).collect::<String>() + text));
         }
     }
 
