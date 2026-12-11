@@ -93,6 +93,8 @@ learn_body = lambda do |r, c|
     ci = context_ids.(ct)
     return unless ri.length == ci.length && ri.map(&:first) == ci.map(&:first)
     shared = ri.map(&:last) & ci.map(&:last)
+    # Not a carried pair for an id both pages name: the record is the same on both sides here, so the pair is wrong.
+    shared.each { |id| conflicts << id if map.key?(id) && map[id] != id }
     ri.zip(ci).each do |(_, a), (_, b)|
       # Not an id both pages name: that record is on both sides, so a pair by position would only be a reordering.
       next if a == b || shared.include?(a) || shared.include?(b)
