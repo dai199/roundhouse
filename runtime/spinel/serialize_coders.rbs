@@ -1,0 +1,29 @@
+module RoundhouseJsonColumn
+  def self.checked_array: (untyped value, String action) -> Array[untyped]?
+  def self.checked_hash: (untyped value, String action) -> Hash[untyped, untyped]?
+
+  module YamlCoder
+    def self.load: (String? yaml) -> untyped
+    def self.dump: (untyped value) -> String?
+  end
+
+  module YamlArrayCoder
+    def self.load: (String? yaml) -> Array[untyped]
+    def self.dump: (untyped value) -> String?
+  end
+
+  module YamlHashCoder
+    def self.load: (String? yaml) -> Hash[untyped, untyped]
+    def self.dump: (untyped value) -> String?
+  end
+
+  module JsonArrayCoder
+    def self.load: (String? json) -> Array[untyped]
+    def self.dump: (untyped value) -> String?
+  end
+
+  module JsonHashCoder
+    def self.load: (String? json) -> Hash[untyped, untyped]
+    def self.dump: (untyped value) -> String?
+  end
+end

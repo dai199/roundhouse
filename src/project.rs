@@ -6424,8 +6424,9 @@ fn ruby_family_runtime_files(
         inject_cruby_date_calendar_boot_requires(&mut files)?;
     }
     inject_array_column_require(&mut files, app)?;
-    // The overlay's json_column carries the store codec over ActiveSupport's own indifferent Hash.
-    files.retain(|(p, _)| p != "runtime/json_store.rb");
+    // The overlay's json_column carries the store codec over ActiveSupport's own indifferent Hash, and the serialize
+    // coders over CRuby's Psych.
+    files.retain(|(p, _)| p != "runtime/json_store.rb" && p != "runtime/serialize_coders.rb");
     // Re-apply after the gem_facades rewrite above: the CRuby/JRuby
     // content replaces the spinel-tree file that `apply_pay_demand`
     // already annotated in `spinel_files`.
@@ -12113,6 +12114,22 @@ fn spinel_files(app: &App, fixture: &Path, param_binds: bool, cruby: bool) -> Re
     files.retain(|(p, _)| p != "runtime/json_store.rbs");
     if !files.iter().any(|(p, text)| p == "boot.rb" && text.contains("require_relative \"runtime/json_store\"")) {
         files.retain(|(p, _)| p != "runtime/json_store.rb");
+    }
+
+    // `serialize :col, coder: YAML` and `type: Array`/`type: Hash`'s coders, and Psych with them, only for an app
+    // whose model reads a column through one.
+    if crate::lower::serialize::uses_runtime_coder(app) {
+        let rbs = crate::runtime_files::read_to_string("runtime/spinel/serialize_coders.rbs")
+            .map_err(|e| format!("read runtime/spinel/serialize_coders.rbs: {e}"))?;
+        files.push(("sig/runtime/serialize_coders.rbs".to_string(), rbs));
+        let anchor = "require_relative \"runtime/json_column\"\n";
+        let boot = files.iter_mut().find(|(p, _)| p == "boot.rb").ok_or("boot.rb missing for the serialize_coders require")?;
+        let at = boot.1.find(anchor).ok_or("boot.rb missing the json_column require (serialize_coders anchor)")?;
+        boot.1.insert_str(at + anchor.len(), "require_relative \"runtime/serialize_coders\"\n");
+    }
+    files.retain(|(p, _)| p != "runtime/serialize_coders.rbs");
+    if !files.iter().any(|(p, text)| p == "boot.rb" && text.contains("require_relative \"runtime/serialize_coders\"")) {
+        files.retain(|(p, _)| p != "runtime/serialize_coders.rb");
     }
 
     // ActiveJob payload codecs. Same reason as the JSON-column sidecar:

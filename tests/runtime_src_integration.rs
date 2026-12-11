@@ -1504,7 +1504,11 @@ fn every_runtime_method_body_concretely_typed() {
     // marks its rich-text conditions through `Relation.marked_literal`,
     // the class-level form of `Relation#bind_literal`, whose `val` is
     // untyped as the instance method's is (+1 in active_record/relation.rb).
-    const CEILING: usize = 1165;
+    // MEASURED 1166 on `ActiveRecord::SerializationTypeMismatch` (1165): the
+    // error a `serialize …, type: Array` coder raises passes its message to
+    // `super` as each of its sibling classes does (+1 in
+    // active_record/errors.rb). The ceiling is the measure.
+    const CEILING: usize = 1166;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
@@ -1589,9 +1593,11 @@ fn the_spinel_json_column_runtime_defines_what_the_overlay_does() {
             .collect()
     };
     let overlay = defs("runtime/spinel/scaffold/ruby_overlay/runtime/json_column.rb");
-    // The store's half is `runtime/json_store.rb`, shipped beside json_column for an app with a store.
+    // The store's half is `runtime/json_store.rb`, shipped beside json_column for an app with a store, and the
+    // serialize coders' `runtime/serialize_coders.rb`, for an app reading a column through one.
     let mut spinel = defs("runtime/spinel/json_column.rb");
     spinel.extend(defs("runtime/spinel/json_store.rb"));
+    spinel.extend(defs("runtime/spinel/serialize_coders.rb"));
     let missing: Vec<_> = overlay.difference(&spinel).collect();
-    assert!(missing.is_empty(), "runtime/spinel/json_column.rb and json_store.rb lack {missing:?}");
+    assert!(missing.is_empty(), "runtime/spinel/json_column.rb, json_store.rb and serialize_coders.rb lack {missing:?}");
 }
