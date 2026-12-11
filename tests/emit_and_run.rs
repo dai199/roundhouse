@@ -191,6 +191,10 @@ mod discard;
 mod callback_abort;
 #[path = "emit_and_run/dirty_clear_restore.rs"]
 mod dirty_clear_restore;
+#[path = "emit_and_run/dirty_generic_receivers.rs"]
+mod dirty_generic_receivers;
+#[path = "support/dirty_generic_receivers_app.rs"]
+mod dirty_generic_receivers_app;
 #[path = "emit_and_run/job_argument_string_cruby.rs"]
 mod job_argument_string_cruby;
 #[path = "emit_and_run/sanitize_to_id_cruby.rs"]
@@ -690,6 +694,10 @@ mod concern_guarded_filter;
 mod before_action_return;
 #[path = "emit_and_run/sti_global_id.rs"]
 mod sti_global_id;
+#[path = "emit_and_run/sti_has_many.rs"]
+mod sti_has_many;
+#[path = "support/sti_has_many_app.rs"]
+mod sti_has_many_app;
 #[path = "support/sqlite3_batch_transaction.rs"]
 mod sqlite3_batch_transaction_contract;
 #[path = "emit_and_run/sqlite3_batch_transaction.rs"]
@@ -23261,6 +23269,8 @@ mod clone_shares_has_one;
 mod declared_primary_key_reads;
 #[path = "emit_and_run/dup_after_initialize.rs"]
 mod dup_after_initialize;
+#[path = "support/dup_after_initialize_app.rs"]
+mod dup_after_initialize_app;
 #[path = "emit_and_run/model_update_override.rs"]
 mod model_update_override;
 #[path = "emit_and_run/new_nil_assigns_nothing.rs"]
@@ -23801,6 +23811,10 @@ fn model_classes_sort_by_their_model_name() {
 mod form_field_empty_value_app;
 #[path = "support/record_clone_app.rs"]
 mod record_clone_app;
+#[path = "emit_and_run/record_dup.rs"]
+mod record_dup;
+#[path = "support/record_dup_app.rs"]
+mod record_dup_app;
 #[path = "emit_and_run/record_clone.rs"]
 mod record_clone;
 #[path = "emit_and_run/form_field_empty_value.rs"]

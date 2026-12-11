@@ -202,6 +202,10 @@ mod relation_fork;
 mod dry_struct;
 #[path = "support/dry_validation.rs"]
 mod dry_validation;
+#[path = "spinel_toolchain/dup_after_initialize.rs"]
+mod dup_after_initialize;
+#[path = "support/dup_after_initialize_app.rs"]
+mod dup_after_initialize_app;
 #[path = "support/dry_monads.rs"]
 mod dry_monads;
 #[path = "support/bind_record_id_app.rs"]
@@ -472,6 +476,10 @@ mod gem_nested_once_contract;
 mod gem_nested_once;
 #[path = "support/stdlib_singleton.rs"]
 mod stdlib_singleton_contract;
+#[path = "spinel_toolchain/sti_has_many.rs"]
+mod sti_has_many;
+#[path = "support/sti_has_many_app.rs"]
+mod sti_has_many_app;
 #[path = "spinel_toolchain/stdlib_singleton.rs"]
 mod stdlib_singleton;
 #[path = "support/mutable_literals.rs"]
@@ -1120,6 +1128,10 @@ mod keyword_splat_beside_keywords_contract;
 mod keyword_splat_beside_keywords;
 #[path = "support/dirty_changes_applied.rs"]
 mod dirty_changes_applied_contract;
+#[path = "spinel_toolchain/dirty_generic_receivers.rs"]
+mod dirty_generic_receivers;
+#[path = "support/dirty_generic_receivers_app.rs"]
+mod dirty_generic_receivers_app;
 #[path = "spinel_toolchain/dirty_changes_applied.rs"]
 mod dirty_changes_applied;
 #[path = "support/forwarding_spinel_native.rs"]
@@ -1136,6 +1148,10 @@ mod view_url_request_host;
 mod form_field_empty_value_app;
 #[path = "support/record_clone_app.rs"]
 mod record_clone_app;
+#[path = "spinel_toolchain/record_dup.rs"]
+mod record_dup;
+#[path = "support/record_dup_app.rs"]
+mod record_dup_app;
 #[path = "spinel_toolchain/record_clone.rs"]
 mod record_clone;
 #[path = "support/qualified_loop_app.rs"]
