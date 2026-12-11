@@ -36,6 +36,8 @@ module Rails
     def readlines: (?chomp: bool) -> Array[String]
     def read: () -> String
     def exist?: () -> bool
+    def file?: () -> bool
+    def directory?: () -> bool
     def expand_path: (?(String | AppPath)? dir) -> AppPath
     def mkpath: () -> AppPath
   end
