@@ -100,7 +100,8 @@ module I18n
     name = thread_locale_name
     found = available_named(name)
     return found unless found.nil?
-    @enforce_off == true && !name.empty? ? name.to_sym : config_default_locale
+    # Not gated on enforcement: I18n reads the stored locale as it is, and only a write checks it.
+    !name.empty? ? name.to_sym : config_default_locale
   end
 
   # Not on the thread: Rails' setting is the process's (faker turns it off around a lookup and back).
@@ -279,7 +280,8 @@ module I18n
       return translate_float(full, options) if kind == "F"
       return translate_boolean(full, options) if kind == "B"
       # Not `translate_tree` over an Array or number below: it reads Strings only, and would drop them from the Hash.
-      if !leaves.key?(at) && options[:count].nil? && !opaque.keys.any? { |k| k.start_with?(at + ".") }
+      # Not without a node there: a value of a kind the catalog does not hold (`[1, 2]`) is no tree, and is refused below.
+      if nodes.key?(at) && !leaves.key?(at) && options[:count].nil? && !opaque.keys.any? { |k| k.start_with?(at + ".") }
         return translate_tree(full, options)
       end
     end
@@ -325,7 +327,7 @@ module I18n
     found = opaque_fields(full, options)
     return [] if found.length < 2
     items = found[1, found.length - 1] || []
-    items.map { |item| item.start_with?("y") ? item[1, item.length - 1].to_s.to_sym : item[1, item.length - 1].to_s }
+    items.map { |item| item.start_with?("y") ? item[1, item.length - 1].to_s.to_sym : interpolate_runtime(item[1, item.length - 1].to_s, options, false) }
   end
 
   def self.translate_strings(full, options)
@@ -716,6 +718,13 @@ module I18n
         end
       elsif kind == "O"
         opaque[fields[1]] = fields[2, fields.length - 3] || []
+        # Not a value alone: its parents are nodes of the locale too, which a lookup of the parent finds before a fallback's.
+        parts = fields[1].split(".")
+        j = parts.length - 1
+        while j > 1
+          nodes[(parts[0, j] || []).join(".")] = true
+          j -= 1
+        end
       elsif kind == "R"
         rules[fields[1]] = fields[2].to_s.split(" ")
       elsif kind == "F"
