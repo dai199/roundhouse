@@ -167,6 +167,8 @@ mod interval_columns;
 mod branch_local_join;
 #[path = "emit_and_run/utc_zone_time.rs"]
 mod utc_zone_time;
+#[path = "emit_and_run/sti_subclass.rs"]
+mod sti_subclass;
 #[path = "emit_and_run/model_body_unknown_call.rs"]
 mod model_body_unknown_call;
 #[path = "emit_and_run/alias_attribute.rs"]
@@ -187,6 +189,16 @@ mod discard;
 mod callback_abort;
 #[path = "emit_and_run/dirty_clear_restore.rs"]
 mod dirty_clear_restore;
+#[path = "emit_and_run/job_argument_string_cruby.rs"]
+mod job_argument_string_cruby;
+#[path = "emit_and_run/sanitize_to_id_cruby.rs"]
+mod sanitize_to_id_cruby;
+#[path = "emit_and_run/attachment_preload_objects.rs"]
+mod attachment_preload_objects;
+#[path = "emit_and_run/sanitize_sql_cruby.rs"]
+mod sanitize_sql_cruby;
+#[path = "emit_and_run/errors_created_on_first_read.rs"]
+mod errors_created_on_first_read;
 #[path = "support/dirty_will_change.rs"]
 mod dirty_will_change_contract;
 #[path = "emit_and_run/dirty_will_change.rs"]
@@ -197,6 +209,10 @@ mod dirty_changed_attributes_contract;
 mod dirty_changed_attributes;
 #[path = "emit_and_run/partial_writes.rs"]
 mod partial_writes;
+#[path = "emit_and_run/hydration_baseline.rs"]
+mod hydration_baseline;
+#[path = "emit_and_run/integer_in_list.rs"]
+mod integer_in_list;
 #[path = "support/dirty_changes_applied.rs"]
 mod dirty_changes_applied_contract;
 #[path = "emit_and_run/dirty_changes_applied.rs"]
@@ -23741,6 +23757,12 @@ mod application_message_verifier_runs;
 mod typed_store_rails_contract;
 #[path = "emit_and_run/typed_store_rails.rs"]
 mod typed_store_rails;
+#[path = "emit_and_run/image_tag_split.rs"]
+mod image_tag_split;
+#[path = "emit_and_run/relation_list_copies.rs"]
+mod relation_list_copies;
+#[path = "emit_and_run/route_query_one_key.rs"]
+mod route_query_one_key;
 #[path = "support/serialize_coder_where.rs"]
 mod serialize_coder_where_contract;
 #[path = "emit_and_run/serialize_coder_where.rs"]
