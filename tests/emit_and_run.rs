@@ -413,6 +413,10 @@ mod controller_sibling_classes;
 mod i18n_locales;
 #[path = "emit_and_run/i18n_runtime.rs"]
 mod i18n_runtime;
+#[path = "emit_and_run/i18n_runtime_keys.rs"]
+mod i18n_runtime_keys;
+#[path = "support/i18n_runtime_keys_app.rs"]
+mod i18n_runtime_keys_app;
 #[path = "emit_and_run/i18n_explicit_in_view.rs"]
 mod i18n_explicit_in_view;
 #[path = "emit_and_run/helper_translate.rs"]
