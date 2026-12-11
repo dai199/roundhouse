@@ -6443,6 +6443,7 @@ fn ruby_family_runtime_files(
     // programs (a top-level statement may be).
     if flavor == RubyFlavor::CRuby {
         apply_digest_gem(&mut files);
+        apply_net_smtp_gem(&mut files);
     }
     drop_solid_queue_standin(app, &mut files);
     // The overlay's entries (main.rb, config.ru, sidekiq.rb) replaced the spinel tree's.
@@ -13687,6 +13688,28 @@ fn apply_runtime_gem_wiring(files: &mut Vec<(String, String)>, app: &App) -> Res
         }
     }
     apply_git_gem_load_paths(files, &needed, app.gem_lock.as_ref())
+}
+
+/// An app with a mailer of its own may deliver through `:smtp` (runtime/ruby/action_mailer_delivery.rb), and
+/// net-smtp is a bundled gem bundler leaves off the load path unless the Gemfile names it.
+fn apply_net_smtp_gem(files: &mut Vec<(String, String)>) {
+    const DECLARATION: &str = "gem \"net-smtp\"";
+    let delivers = files.iter().any(|(p, c)| {
+        p.starts_with("app/")
+            && p.ends_with(".rb")
+            && !p.ends_with("/application_mailer.rb")
+            && (c.contains("< ApplicationMailer") || c.contains("< ActionMailer::Base"))
+    });
+    if !delivers {
+        return;
+    }
+    let Some((_, gemfile)) = files.iter_mut().find(|(p, _)| p == "Gemfile") else { return };
+    if gemfile.contains(DECLARATION) {
+        return;
+    }
+    ensure_runtime_gem_declaration(gemfile, "net-smtp", DECLARATION);
+    // The scaffold lock does not list net-smtp; `bundle install` resolves the edited Gemfile fresh.
+    files.retain(|(p, _)| p != "Gemfile.lock");
 }
 
 /// `Digest::BLAKE3` is the digest gem's from 3.3.0; the digest Ruby 4.0
