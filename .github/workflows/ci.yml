@@ -2096,14 +2096,14 @@ jobs:
         run: |
           chmod +x spinel-dist/spinel spinel-dist/spin spinel-dist/spinel_rbs_extract spinel-dist/spinel-cext-build
           echo "$PWD/spinel-dist" >> $GITHUB_PATH
-      # Not -O2, as in spinel-framework: these tests judge behavior. `spin build` finds the spinel beside it and keeps -O2.
+      # Not -O2, as in spinel-framework: these tests judge behavior. `spin build` runs spinel-dist/spinel, which takes -O0 from SPINEL_SLOTS_FLAGS.
       - name: Compile with spinel at -O0
         run: |
           # One gate every compile passes, as `spin build` and the -O0 shim both run spinel-dist/spinel: slots of about 3.5 GB each, at most one per core.
           mv spinel-dist/spinel spinel-dist/spinel-real
           cp scripts/spinel-slots spinel-dist/spinel
           slots=$(awk -v cores="$(nproc)" '/^MemTotal:/ { n = int($2 / 1024 / 1024 / 3.5); if (n < 1) n = 1; if (n > cores) n = cores; print n }' /proc/meminfo)
-          { echo "SPINEL_SLOTS_REAL=$PWD/spinel-dist/spinel-real"; echo "SPINEL_SLOTS=$slots"; echo "SPINEL_SLOTS_DIR=$RUNNER_TEMP/spinel-slots"; } >> "$GITHUB_ENV"
+          { echo "SPINEL_SLOTS_REAL=$PWD/spinel-dist/spinel-real"; echo "SPINEL_SLOTS=$slots"; echo "SPINEL_SLOTS_DIR=$RUNNER_TEMP/spinel-slots"; echo "SPINEL_SLOTS_FLAGS=-O0"; } >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/spinel-shim"
           printf '#!/bin/sh\nexec "%s" -O0 "$@"\n' "$PWD/spinel-dist/spinel" > "$RUNNER_TEMP/spinel-shim/spinel"
           chmod +x "$RUNNER_TEMP/spinel-shim/spinel"
