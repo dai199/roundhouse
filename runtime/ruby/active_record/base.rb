@@ -478,6 +478,16 @@ module ActiveRecord
       []
     end
 
+    # The names an `attribute` declaration adds beyond the columns; a model with any overrides it.
+    def self.schema_attribute_api_names
+      []
+    end
+
+    # The public reader of an `attribute` name, as serialization reads it; a model with any overrides it.
+    def _attribute_api_read(_name)
+      nil
+    end
+
     def self.schema_columns
       raise NotImplementedError, "#{name}.schema_columns must be overridden"
     end
