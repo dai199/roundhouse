@@ -43,7 +43,10 @@ pub fn app() -> emit_and_run::Overlay {
     check("attributes past an own reader", a.attributes["nick"], "x")
     check("datetime as_json", a.seen_json, { "seen_at" => "2024-01-01T00:00:00.000Z" })
     check("as_json through an own reader", a.as_json["nick"], "x!")
-    check("a parent's own reader", Memo.new.region, "parent")
+    m = Memo.new
+    check("a parent's own reader", [m.region, m.attribute_names.sort, m.has_attribute?(:region)], ["parent", ["body", "id", "origin", "region"], true])
+    m.region = "w"
+    check("a parent's own reader past a write", [m.region, m[:region]], ["parent", "w"])
     check("as_json only reads a reader once", Note.new.stamp_json, { "stamp" => "r1" })
     n = Note.new
     check("a default through an own reader", [n.handle, n[:handle], n.read_attribute(:handle), n.attributes["handle"]], ["anon", "anon", "anon", "anon"])
