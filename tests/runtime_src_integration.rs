@@ -1526,7 +1526,7 @@ fn every_runtime_method_body_concretely_typed() {
     // `_coded_where_value` does (+3 in active_record/relation.rb: in
     // `hash_conditions`, `hash_has_empty_in?` and `coded_predicate`).
     // The ceiling is the measure.
-    // MEASURED 1175 on merging main f4d7190d0e..e033b22905 (main's 1171, this branch's +4 above). The ceiling is the measure.
+    // MEASURED 1175 on merging main 855f136448 (main's 1171, this branch's +4 above). The ceiling is the measure.
     const CEILING: usize = 1175;
     assert!(
         total_gradual <= CEILING,
