@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 # ActionMailer's sending delivery methods, as Mail's `delivery_method :smtp` / `:sendmail` / `:file` send a message:
 # the encoded message (`Message#encoded`) to its envelope, from its first From address.
-require "net/smtp"
 require "socket"
 require "securerandom"
 require "open3"
@@ -37,6 +36,8 @@ module ActionMailer
     # Mail's SMTP delivery: STARTTLS when the server offers it and `enable_starttls_auto` is on, then the
     # authentication the settings name.
     def self.smtp(settings, text, from, to)
+      # Not at load: net-smtp is a bundled gem a Ruby may not have installed, and only an SMTP delivery needs it.
+      require "net/smtp"
       smtp = Net::SMTP.new(settings[:address].to_s, settings[:port].to_i)
       # Not left to Net::SMTP's own `:auto`: Mail turns STARTTLS off unless `enable_starttls_auto` is set.
       smtp.disable_starttls unless settings[:enable_starttls_auto] == true
