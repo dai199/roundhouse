@@ -116,6 +116,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/faker_shape_gem.rs"]
+mod faker_shape_gem;
+#[path = "spinel_toolchain/faker_shape_gem.rs"]
+mod faker_shape_gem_test;
 #[path = "spinel_toolchain/extension_gem_package.rs"]
 mod extension_gem_package;
 #[path = "support/singleton_url_options_app.rs"]
@@ -1208,6 +1212,10 @@ mod count_column_app;
 mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
 mod has_many_new_attrs_app;
+#[path = "spinel_toolchain/has_many_push_answer.rs"]
+mod has_many_push_answer;
+#[path = "support/has_many_push_answer_app.rs"]
+mod has_many_push_answer_app;
 #[path = "spinel_toolchain/has_many_new_attrs.rs"]
 mod has_many_new_attrs;
 #[path = "spinel_toolchain/count_column.rs"]
