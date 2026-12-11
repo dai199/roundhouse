@@ -478,6 +478,16 @@ module ActiveRecord
       []
     end
 
+    # The names an `attribute` declaration adds beyond the columns; a model with any overrides it.
+    def self.schema_attribute_api_names
+      []
+    end
+
+    # The public reader of an `attribute` name, as serialization reads it; a model with any overrides it.
+    def _attribute_api_read(_name)
+      nil
+    end
+
     def self.schema_columns
       raise NotImplementedError, "#{name}.schema_columns must be overridden"
     end
@@ -860,6 +870,20 @@ module ActiveRecord
       @destroyed = false
     end
 
+    # What `dup` leaves off the copy, by model (generated): its primary key and associations before `after_initialize`
+    # runs, its timestamps after.
+    def _detach_for_dup
+      nil
+    end
+
+    def _clear_key_for_dup
+      nil
+    end
+
+    def _clear_for_dup
+      nil
+    end
+
     # Seat this record on `records`, loaded by a relation built off its
     # has_many `name`, through that association's inverse. A model whose
     # has_many has one answers it (generated); any other seats nothing.
@@ -1158,14 +1182,15 @@ module ActiveRecord
     #     (`saved_changes(record).__struct__`) and fails the
     #     warnings-as-errors gate. `has_attribute?` above and
     #     `fill_timestamps` below take the same precaution.
+    # Not the name as given: the changes are keyed by String, and Rails takes a Symbol or a String.
     def saved_change_to_attribute?(name)
       changes = saved_changes
-      changes.key?(name)
+      changes.key?(name.to_s)
     end
 
     def saved_change_to_attribute(name)
       changes = saved_changes
-      changes[name]
+      changes[name.to_s]
     end
 
     # The PREVIOUS value of an attribute the last save changed — the

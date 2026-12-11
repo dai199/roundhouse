@@ -1504,6 +1504,17 @@ fn every_runtime_method_body_concretely_typed() {
     // marks its rich-text conditions through `Relation.marked_literal`,
     // the class-level form of `Relation#bind_literal`, whose `val` is
     // untyped as the instance method's is (+1 in active_record/relation.rb).
+    // MEASURED 1164 on an `attribute` name in `_as_json_only` (1159): the
+    // value is read once into a local, through the attribute's public
+    // reader (`_attribute_api_read`, untyped) for a declared name, and
+    // tested for a Time before it is written, where it was written as read
+    // (+5 in active_record/connection.rb). The ceiling is the measure.
+    // MEASURED 1169 on merging main e7be1d3481 (main's 1164, this branch's +5 above). The ceiling is the measure.
+    // MEASURED 1170 on merging main e033b22905 (main's 1165, this branch's +5 above). The ceiling is the measure.
+    // MEASURED 1166 on Rails' `dup` (1165): `initialize_dup` hands its
+    // `other` on to Object's with a bare `super`, the read untyped (+1 in
+    // active_record/connection.rb). The ceiling is the measure.
+    // MEASURED 1171 on merging main d975d60c5c (main's 1170, this branch's +1 above). The ceiling is the measure.
     // MEASURED 1166 on `ActiveRecord::SerializationTypeMismatch` (1165): the
     // error a `serialize …, type: Array` coder raises passes its message to
     // `super` as each of its sibling classes does (+1 in
@@ -1515,7 +1526,8 @@ fn every_runtime_method_body_concretely_typed() {
     // `_coded_where_value` does (+3 in active_record/relation.rb: in
     // `hash_conditions`, `hash_has_empty_in?` and `coded_predicate`).
     // The ceiling is the measure.
-    const CEILING: usize = 1169;
+    // MEASURED 1175 on merging main f4d7190d0e..e033b22905 (main's 1171, this branch's +4 above). The ceiling is the measure.
+    const CEILING: usize = 1175;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

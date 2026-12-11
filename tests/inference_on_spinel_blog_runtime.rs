@@ -770,7 +770,13 @@ fn untyped_subexpressions_baseline() {
     // untyped `val` on and the class method reads it (+2 in
     // active_record/relation.rb) on this RBS-less probe; relation.rbs
     // declares both for the RBS-paired gate.
-    const CEILING: usize = 1571;
+    // MEASURED 1574 on #2630's follow-ups (1568): `count_of` tests its `column` for a Symbol or String, `more_than?`'s
+    // window guard compares `n`, and `_as_json_only` / `attribute_names` read the declared attribute names beside the
+    // columns through `_attribute_api_read`, parameters and block locals that read as untyped on this RBS-less probe
+    // (+6, in active_record/relation.rb and connection.rb); the RBS-paired gate stays fully typed.
+    // MEASURED 1575 on merging main e7be1d3481 (main's 1569, this branch's +6 above); the RBS-paired gate stays fully typed.
+    // MEASURED 1577 on merging main e033b22905 (main's 1571, this branch's +6 above); the RBS-paired gate stays fully typed.
+    const CEILING: usize = 1577;
     assert!(
         existing_untyped <= CEILING && like_untyped <= LIKE_CEILING,
         "{} untyped sub-expressions on spinel-blog runtime — exceeds ledger: \

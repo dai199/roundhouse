@@ -17,6 +17,17 @@ use super::{
 };
 
 /// Emit `def self.<name>; [<filtered column symbols>]; end`.
+/// The names an `attribute` declaration adds beyond the table's columns, in declaration order.
+pub(super) fn attribute_api_names(model: &Model, table: &Table) -> Vec<Symbol> {
+    let mut out: Vec<Symbol> = Vec::new();
+    for (name, _) in super::markers::attribute_api_decls(&model.body) {
+        if !table.columns.iter().any(|c| c.name == name) && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 fn push_schema_symbol_list(
     methods: &mut Vec<MethodDef>,
     owner: &ClassId,
@@ -771,6 +782,61 @@ pub(super) fn push_schema_methods(
     push_schema_symbol_list(methods, owner, "schema_columns", table, |_| true);
     push_schema_column_types(methods, owner, table, source);
     if runtime_relation == super::RuntimeRelation::Present {
+        let api = attribute_api_names(model, table);
+        if !api.is_empty() {
+            let sym_array = Ty::Array { elem: std::sync::Arc::new(Ty::Sym) };
+            let body = with_ty(
+                Expr::new(Span::synthetic(), ExprNode::Array { elements: api.into_iter().map(lit_sym).collect(), style: ArrayStyle::Brackets }),
+                sym_array.clone(),
+            );
+            methods.push(MethodDef {
+                visibility: crate::dialect::MethodVisibility::Public,
+                unsupported_formals: None,
+                has_anonymous_block: false,
+                name_span: Span::synthetic(),
+                name: Symbol::from("schema_attribute_api_names"),
+                receiver: MethodReceiver::Class,
+                params: Vec::new(),
+                body,
+                signature: Some(fn_sig(vec![], sym_array)),
+                effects: EffectSet::default(),
+                enclosing_class: Some(owner.0.clone()),
+                kind: AccessorKind::Method,
+                is_async: false,
+                mutates_self: false,
+                block_param: None,
+            });
+            // Not `[]`: serialization reads the public reader (Rails' `read_attribute_for_serialization`), an override too.
+            let name = Symbol::from("name");
+            let arms: Vec<crate::expr::Arm> = attribute_api_names(model, table)
+                .into_iter()
+                .map(|attribute| crate::expr::Arm {
+                    pattern: crate::expr::Pattern::Lit { value: Literal::Str { value: attribute.as_str().to_string() } },
+                    guard: None,
+                    body: self_read(&attribute),
+                })
+                .collect();
+            let to_s = Expr::new(Span::synthetic(), ExprNode::Send {
+                recv: Some(var_ref(name.clone())), method: Symbol::from("to_s"), args: Vec::new(), block: None, parenthesized: false,
+            });
+            methods.push(MethodDef {
+                visibility: crate::dialect::MethodVisibility::Public,
+                unsupported_formals: None,
+                has_anonymous_block: false,
+                name_span: Span::synthetic(),
+                name: Symbol::from("_attribute_api_read"),
+                receiver: MethodReceiver::Instance,
+                params: vec![Param::positional(name.clone())],
+                body: Expr::new(Span::synthetic(), ExprNode::Case { scrutinee: to_s, arms }),
+                signature: Some(fn_sig(vec![(name, Ty::Sym)], Ty::Untyped)),
+                effects: EffectSet::default(),
+                enclosing_class: Some(owner.0.clone()),
+                kind: AccessorKind::Method,
+                is_async: false,
+                mutates_self: false,
+                block_param: None,
+            });
+        }
         push_schema_integer_query_limits(methods, model, table);
         push_schema_uuid_query_columns(methods, model, table);
     }
@@ -870,14 +936,17 @@ pub(super) fn push_schema_methods(
     }
 
     // def attributes; { col: @col, ... } excluding id; end
-    methods.push(synth_attributes(owner, table, model));
+    methods.push(synth_attributes(owner, table, model, runtime_relation));
     if let Some(settle) = synth_settle_held_columns(owner, table, model) {
         methods.push(settle);
     }
-    methods.push(synth_serializable_hash(owner, table));
+    methods.push(synth_serializable_hash(owner, table, model, runtime_relation));
 
     // def [](name): dispatch by public column name, then selected alias.
     methods.push(synth_index_read(owner, table, model, runtime_relation));
+    if runtime_relation == super::RuntimeRelation::Present {
+        methods.extend(synth_clear_for_dup(owner, table, model, models));
+    }
 
     // def []=(name, value); case name; when :col then @col = value; ...; end; end
     methods.push(synth_index_write(owner, table, model));
@@ -3953,7 +4022,8 @@ fn synth_initialize(
             }))
             .collect();
         for field in virtual_writer_fields(model, table) {
-            if handled.contains(&field) {
+            // Not a has_many with a writer: it is assigned below, once, after the association state is set up.
+            if handled.contains(&field) || has_many_assigned_by_writer(model, through_joins).contains(&field) {
                 continue;
             }
             let lookup = Expr::new(
@@ -4003,6 +4073,41 @@ fn synth_initialize(
     // with `HYDRATE_ATTRS` (see `hydrate_attrs_const`): that record is
     // an empty shell until its columns land, and the factory fires the
     // hook itself once they have.
+    let mut assoc_writes: Vec<Expr> = Vec::new();
+    // A has_many's writer, as Rails' `new(tags: [...])` assigns through it: a through association's collection writer,
+    // or one the model has, after the association state is set up and before `after_initialize`. Not skipped as an unknown key: the records were dropped silently (lobsters' /cabinet builds
+    // `Story.new(tags: [Tag.last])` and rendered no tag).
+    let assigned = has_many_assigned_by_writer(model, through_joins);
+    for assoc in model.associations() {
+        let Association::HasMany { name, target, .. } = assoc else { continue };
+        let writer = Symbol::from(format!("{}=", name.as_str()));
+        if !assigned.contains(name) {
+            continue;
+        }
+        let lookup = Expr::new(
+            Span::synthetic(),
+            ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("[]"), args: vec![lit_sym(name.clone())], block: None, parenthesized: false },
+        );
+        let records = Expr::new(
+            Span::synthetic(),
+            ExprNode::Cast {
+                value: lookup,
+                target_ty: Ty::Array { elem: std::sync::Arc::new(Ty::Class { id: target.clone(), args: vec![].into() }) },
+            },
+        );
+        let assign = Expr::new(
+            Span::synthetic(),
+            ExprNode::Send { recv: Some(self_ref()), method: writer, args: vec![records], block: None, parenthesized: false },
+        );
+        // Not `attrs.key?`: a controller's typed params object (campfire's `RoomParams`) answers `[]` but not `key?`.
+        let present = Expr::new(
+            Span::synthetic(),
+            ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("[]"), args: vec![lit_sym(name.clone())], block: None, parenthesized: false },
+        );
+        assoc_writes.push(guard_unless_nil(present, assign));
+    }
+
+    stmts.extend(assoc_writes);
     let defers = model_declares_after_initialize(model);
     if defers {
         let hook = Expr::new(
@@ -4084,7 +4189,7 @@ fn synth_initialize(
     }
 }
 
-fn synth_attributes(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+fn synth_attributes(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
     // Keys are the PUBLIC column names as STRINGS, which is what Rails'
     // `record.attributes` answers — unambiguously, in every version.
     // Symbols here made the Rails idiom silently empty:
@@ -4104,7 +4209,6 @@ fn synth_attributes(owner: &ClassId, table: &Table, model: &Model) -> MethodDef 
     let entries: Vec<(Expr, Expr)> = table
         .columns
         .iter()
-        .filter(|c| c.name.as_str() != "id")
         .map(|c| {
             let col_ty = super::ty_of_column_slot(c);
             let value = enum_label_read(model, c).unwrap_or_else(|| {
@@ -4113,6 +4217,7 @@ fn synth_attributes(owner: &ClassId, table: &Table, model: &Model) -> MethodDef 
             });
             (super::lit_str(c.name.as_str().to_string()), value)
         })
+        .chain(attribute_api_reads(model, table, runtime_relation, true))
         .collect();
 
     // Hash<Str, ?> — value type is a union of column types; collapsing to
@@ -4193,7 +4298,7 @@ fn synth_settle_held_columns(owner: &ClassId, table: &Table, model: &Model) -> O
 }
 
 // Not `attributes`: Rails serializes every attribute, `id` among them, through its reader (a Time, an enum's label), not the stored value.
-fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
+fn synth_serializable_hash(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
     let entries: Vec<(Expr, Expr)> = table
         .columns
         .iter()
@@ -4204,6 +4309,7 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
             );
             (super::lit_str(c.name.as_str().to_string()), read)
         })
+        .chain(attribute_api_reads(model, table, runtime_relation, false))
         .collect();
     let hash_ty = Ty::Hash { key: std::sync::Arc::new(Ty::Str), value: std::sync::Arc::new(Ty::Untyped) };
     let body = with_ty(Expr::new(Span::synthetic(), ExprNode::Hash { entries, kwargs: false }), hash_ty.clone());
@@ -4223,6 +4329,105 @@ fn synth_serializable_hash(owner: &ClassId, table: &Table) -> MethodDef {
         is_async: false,
         mutates_self: false,
         block_param: None,
+    }
+}
+
+/// `def _clear_key_for_dup` and `def _clear_for_dup`: what Rails' `dup` leaves off the copy, in its order
+/// (`Associations#initialize_dup` empties the association cache and `Core#initialize_dup` resets the key before
+/// `after_initialize` runs; `Timestamp#initialize_dup` clears the timestamps after it). `initialize_dup`
+/// (connection.rb) calls them around the callback. The first drops every association the record had loaded, held or
+/// marked stale, its parent models' too, for an inherited one. Not through `super`: Spinel's per-receiver copy of the
+/// method finds no superclass method by the copy's name.
+fn synth_clear_for_dup(owner: &ClassId, table: &Table, model: &Model, models: &[Model]) -> [MethodDef; 2] {
+    let assign = |name: Symbol, value: Expr| {
+        Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name }, value })
+    };
+    let bool_lit = |value: bool| Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value } });
+    let clear = |cols: &dyn Fn(&Column) -> bool| -> Vec<Expr> {
+        table.columns.iter().filter(|c| cols(c)).map(|c| assign(col_storage_name(c), nil_lit())).collect()
+    };
+    // Not `id` beside a declared `self.primary_key`: Rails resets the declared key alone, and `id` keeps its value.
+    let mut key = clear(&|c: &Column| match &model.primary_key {
+        Some(declared) => c.name == *declared,
+        None => c.primary_key || c.name.as_str() == "id",
+    });
+    let rest = clear(&|c: &Column| matches!(c.name.as_str(), "created_at" | "created_on" | "updated_at" | "updated_on"));
+    let mut lineage: Vec<&Model> = vec![model];
+    while let Some(parent) = lineage.last().and_then(|m| m.parent.as_ref()) {
+        match models.iter().find(|m| &m.name == parent) {
+            Some(p) if !lineage.iter().any(|seen| seen.name == p.name) => lineage.push(p),
+            _ => break,
+        }
+    }
+    let mut seen: Vec<Symbol> = Vec::new();
+    for m in &lineage {
+        let through_joins = super::associations::ThroughJoins::decide(m, models);
+        for assoc in m.associations() {
+            if seen.contains(assoc.name()) {
+                continue;
+            }
+            seen.push(assoc.name().clone());
+            let n = assoc.name().as_str();
+            key.push(assign(Symbol::from(format!("{n}_cache")), nil_lit()));
+            key.push(assign(Symbol::from(format!("{n}_loaded")), bool_lit(false)));
+            if let crate::dialect::Association::HasMany { .. } = assoc {
+                key.push(assign(Symbol::from(format!("__held_{n}")), nil_lit()));
+                // Not every `:through`: a nested one is read-only in Rails and has no writer, so no flag to reset.
+                if through_joins.writer(assoc.name()) {
+                    key.push(assign(Symbol::from(format!("{n}_stale")), bool_lit(false)));
+                }
+            }
+        }
+    }
+    let method = |name: &str, mut stmts: Vec<Expr>| {
+        stmts.push(with_ty(nil_lit(), Ty::Nil));
+        MethodDef {
+            visibility: crate::dialect::MethodVisibility::Public,
+            unsupported_formals: None,
+            has_anonymous_block: false,
+            name_span: Span::synthetic(),
+            name: Symbol::from(name),
+            receiver: MethodReceiver::Instance,
+            params: Vec::new(),
+            body: with_ty(seq(stmts), Ty::Nil),
+            signature: Some(fn_sig(vec![], Ty::Nil)),
+            effects: EffectSet::default(),
+            enclosing_class: Some(owner.0.clone()),
+            kind: AccessorKind::Method,
+            is_async: false,
+            mutates_self: true,
+            block_param: None,
+        }
+    };
+    [method("_clear_key_for_dup", std::mem::take(&mut key)), method("_clear_for_dup", rest)]
+}
+
+/// Each `attribute` name beyond the columns: Rails' `attributes` and `serializable_hash` hold them. `storage` reads what
+/// the attribute holds (`attributes`, `[]`), the public reader otherwise (`serializable_hash`).
+fn attribute_api_reads(model: &Model, table: &Table, runtime_relation: super::RuntimeRelation, storage: bool) -> Vec<(Expr, Expr)> {
+    if runtime_relation != super::RuntimeRelation::Present {
+        return Vec::new();
+    }
+    attribute_api_names(model, table)
+        .into_iter()
+        .map(|name| {
+            let read = if storage { attribute_storage_read(model, &name) } else { self_read(&name) };
+            (super::lit_str(name.as_str().to_string()), read)
+        })
+        .collect()
+}
+
+fn self_read(name: &Symbol) -> Expr {
+    Expr::new(Span::synthetic(), ExprNode::Send { recv: None, method: name.clone(), args: Vec::new(), block: None, parenthesized: false })
+}
+
+/// Not the model's own reader: Rails reads the attribute's storage, and an override that reads `self[:name]` would loop.
+/// The generated reader is that storage read (applying a declared default); beside the model's own, the ivar.
+fn attribute_storage_read(model: &Model, name: &Symbol) -> Expr {
+    if super::markers::source_defines_reader(model, name) {
+        Expr::new(Span::synthetic(), ExprNode::Ivar { name: name.clone() })
+    } else {
+        self_read(name)
     }
 }
 
@@ -4286,13 +4491,21 @@ fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relat
         // #1556 hydrates these declared aliases through their casting
         // writers. Read the generated slot directly: a source reader must
         // not intercept [] and the raw SQL value may have a different type.
-        for attribute in super::select_aliases::hydrated_attributes(model) {
+        let hydrated = super::select_aliases::hydrated_attributes(model);
+        for attribute in &hydrated {
             arms.push(crate::expr::Arm {
                 pattern: crate::expr::Pattern::Lit {
                     value: Literal::Str { value: attribute.as_str().to_string() },
                 },
                 guard: None,
-                body: Expr::new(Span::synthetic(), ExprNode::Ivar { name: attribute }),
+                body: Expr::new(Span::synthetic(), ExprNode::Ivar { name: attribute.clone() }),
+            });
+        }
+        for attribute in attribute_api_names(model, table).into_iter().filter(|a| !hydrated.contains(a)) {
+            arms.push(crate::expr::Arm {
+                pattern: crate::expr::Pattern::Lit { value: Literal::Str { value: attribute.as_str().to_string() } },
+                guard: None,
+                body: attribute_storage_read(model, &attribute),
             });
         }
     }
@@ -5829,6 +6042,23 @@ pub(super) fn permitted_assocs(
 /// synthesized one (lobsters' `def category_name=`; `permit_writer_filter`
 /// holds the pair together). A `belongs_to` name is in the set too; the
 /// callers that route it differently skip it themselves.
+/// The has_many names `new(attrs)` assigns through the association's writer: a through association's collection
+/// writer, or one the model defines.
+fn has_many_assigned_by_writer(model: &Model, through_joins: &super::associations::ThroughJoins) -> Vec<Symbol> {
+    model
+        .associations()
+        .filter_map(|assoc| match assoc {
+            Association::HasMany { name, .. }
+                if through_joins.writer(name)
+                    || super::associations::model_defines_instance_method(model, &Symbol::from(format!("{}=", name.as_str()))) =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn virtual_writer_fields(model: &Model, table: &Table) -> std::collections::BTreeSet<Symbol> {
     let mut virtuals = super::writable_field_set(model, table);
     // A module's public writer is assignable too (Devise's `DatabaseAuthenticatable#password=`): Rails assigns through `public_send`.

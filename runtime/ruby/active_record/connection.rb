@@ -761,12 +761,13 @@ module ActiveRecord
       SchemaCache.new.columns_hash(table_name)
     end
 
-    # Rails' `attribute_names`: the record's attributes as Strings, its table's columns less those a partial `select` left out.
+    # Rails' `attribute_names`: the record's attributes as Strings, its table's columns less those a partial `select` left out,
+    # then the names an `attribute` declaration adds.
     def attribute_names
       unloaded = @__unloaded_columns
       names = self.class.column_names
-      return names if unloaded.nil?
-      names.reject { |name| unloaded.include?(name.to_sym) }
+      names = names.reject { |name| unloaded.include?(name.to_sym) } unless unloaded.nil?
+      names + self.class.schema_attribute_api_names.map { |name| name.to_s }
     end
 
     # Rails' read-only records: one a `readonly` relation loaded, or one
@@ -1884,13 +1885,19 @@ module ActiveRecord
       columns = self.class.schema_columns
       time_columns = self.class.schema_time_columns
       unloaded = @__unloaded_columns
+      declared = self.class.schema_attribute_api_names
       only.each do |k|
-        next unless columns.include?(k)
+        next unless columns.include?(k) || declared.include?(k)
         next if !unloaded.nil? && unloaded.include?(k)
+        # Not `[]` for an `attribute` name: serialization reads the public reader, an override too.
+        value = declared.include?(k) ? _attribute_api_read(k) : self[k]
+        # Not left a Time: a `datetime` attribute holds one, which JSON writes as `TimeWithZone#as_json` does.
         h[k.to_s] = if time_columns.include?(k)
-          ActiveSupport.json_time(self[k])
+          ActiveSupport.json_time(value)
+        elsif value.is_a?(Time)
+          ActiveSupport::JSON.time_json(value)
         else
-          self[k]
+          value
         end
       end
       h
@@ -2959,6 +2966,27 @@ module ActiveRecord
     # Rails' `reload` (activerecord attribute_methods/dirty.rb) drops both mutation trackers: the row just read is
     # the baseline, nothing is pending, the last save's changes and every `<col>_will_change!` mark are gone, and
     # every column is loaded again.
+    # Rails' `dup` (Core#initialize_dup): a new record without the original's primary key, timestamps or
+    # associations, every attribute it carries pending; not Object#dup's copy, whose save rewrote the original's row.
+    # Not one reset: `after_initialize` runs with the key cleared but the source's persistence and timestamps, as Rails'.
+    def initialize_dup(other)
+      super
+      _detach_for_dup
+      _clear_key_for_dup
+      after_initialize
+      @persisted = false
+      @destroyed = false
+      # Not the last save's changes: Rails' copy keeps them (`saved_changes`, `attribute_previously_was`).
+      @__last_saved_attributes = nil
+      @__touched_updated_at = nil
+      # Not the original's rollback snapshot: a rollback of the copy's first save would put the original's state back.
+      @__rollback_saved = false
+      @__rollback_baseline = nil
+      @__rollback_unloaded_writes = nil
+      _clear_for_dup
+      nil
+    end
+
     def _note_reloaded
       _note_hydrated
       @saved_changes = nil
@@ -2986,6 +3014,7 @@ module ActiveRecord
     end
 
     def has_attribute?(name)
+      return true if self.class.schema_attribute_api_names.include?(name)
       return false unless self.class.schema_columns.include?(name)
       unloaded = @__unloaded_columns
       unloaded.nil? || !unloaded.include?(name)

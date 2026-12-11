@@ -1255,9 +1255,9 @@ module ActiveRecord
     end
 
     # One row's value under `col`, as the database would order it. The
-    # synthesized `attributes` hash carries every column BUT the primary
-    # key, and datetimes as their raw stored text (which orders as the
-    # database orders them); `id` is read off the record itself.
+    # synthesized `attributes` hash carries datetimes as their raw stored
+    # text (which orders as the database orders them); `id` is read off
+    # the record itself.
     def order_key_of(record, col)
       return record.id if col == "id"
       record.attributes[col]
@@ -1384,9 +1384,9 @@ module ActiveRecord
     # ---- page / per / paginate: LIMIT / OFFSET arithmetic ------------
     #
     # The catalog types `page`, `per`, and `paginate` as builders and
-    # the readers below as terminals. `count` already leaves LIMIT and
-    # OFFSET out of its SQL (`count_sql`), which is the unpaginated
-    # total `total_count` needs. Not modeled: `padding`, `without_count`,
+    # the readers below as terminals. `total_count` leaves LIMIT and
+    # OFFSET out of its SQL (`bound_count_sql`), the unpaginated total
+    # Kaminari answers. Not modeled: `padding`, `without_count`,
     # `max_per_page` / `max_pages`, and wrapping a loaded Array.
     #
     # The readers go through locals rather than doing arithmetic on the
@@ -1441,8 +1441,10 @@ module ActiveRecord
       skipped / per_page + 1
     end
 
+    # Not `count`: Kaminari counts the relation without its window (`except(:offset, :limit, :order)`).
     def total_count
-      count
+      return 0 if @null
+      count_rows(bound_count_sql)
     end
 
     # Rounded up; 0 for an empty relation, which makes page 1 of
@@ -2083,10 +2085,7 @@ module ActiveRecord
     # whole-collection identity; a grouped relation does not have one.
     #
     # A LIMITED/OFFSET relation answers over the WINDOW, not the whole
-    # relation (roundhouse #1034, CodeRabbit): `count` here explicitly
-    # drops LIMIT/OFFSET (`bound_count_sql`'s own comment: "page totals
-    # see the unpaginated result set", matching Rails' own `size`), and
-    # `maximum`'s aggregate collapses to one row regardless of a LIMIT
+    # relation (roundhouse #1034, CodeRabbit): `maximum`'s aggregate collapses to one row regardless of a LIMIT
     # on the OUTER query — neither answers "how many rows, and the
     # latest timestamp, ON THIS PAGE". Real Rails' own
     # `compute_cache_version` special-cases exactly this
@@ -2929,7 +2928,25 @@ module ActiveRecord
         return n
       end
       return 0 if @null
+      return windowed_count unless @limit.nil? && @offset.nil?
       count_rows(bound_count_sql)
+    end
+
+    # Rails' `count` over a LIMIT/OFFSET window: the rows of that window, counted from a subquery as
+    # `build_count_subquery` does, its ORDER BY dropped.
+    def windowed_count
+      return 0 if @limit == 0
+      prior_orders = @orders
+      prior_select = @select_sql
+      @orders = []
+      # Not `SELECT DISTINCT 1`: it collapses every matching row into one, so the key is projected, against the FROM source.
+      cols = @distinct ? distinct_count_columns : "1 AS one"
+      # Not the relation's own projection unless distinct: Rails counts `1 AS one` rows, and an aggregate would collapse them.
+      @select_sql = nil unless @distinct
+      inner = select_sql_with(cols)
+      @orders = prior_orders
+      @select_sql = prior_select
+      count_rows("SELECT COUNT(*) AS n FROM (#{inner}) AS subquery_for_count")
     end
 
     # The `n` a `SELECT COUNT(…) AS n` answers.
@@ -2944,15 +2961,42 @@ module ActiveRecord
     def count_of(column)
       raise NotImplementedError, "count(#{column.inspect}) on a grouped relation" unless @groups.empty?
       name = column.to_s
-      # Rails' `:all` is `*`, the rows themselves.
-      return count if name == "all"
+      # Not the String "all": only the Symbol is Rails' `*`; the String is SQL, as `aggregate_column` reads it.
+      return count if column.is_a?(Symbol) && name == "all"
       return 0 if @null
       raw = name.match?(/[^A-Za-z0-9_]/)
       term = raw ? name : aggregate_column(name)
-      # Not twice: an expression that says DISTINCT itself takes the relation's off, as Rails does.
-      # Quoted text left out: `'distinct'` as a value is not the keyword.
-      dist = @distinct && !name.gsub(/'[^']*'/, "").match?(/\bdistinct\b/i) ? "DISTINCT " : ""
+      # Not twice: a String that says DISTINCT itself takes the relation's off (Rails' `distinct_select?`); a Symbol is a column.
+      dist = @distinct && !(column.is_a?(String) && name.match?(/\bdistinct[\s(]/i)) ? "DISTINCT " : ""
+      return windowed_count_of(term, dist) unless @limit.nil? && @offset.nil?
       count_rows(append_group_having(append_join_where("#{cte_prefix}SELECT COUNT(#{dist}#{term}) AS n FROM #{from_source}")))
+    end
+
+    # Rails' `count(column)` over a window: the column as `count_column` in a subquery that keeps the ORDER BY and window.
+    def windowed_count_of(term, dist)
+      return 0 if @limit == 0
+      # Not `* AS count_column`: a wildcard counts the window's rows.
+      return windowed_count if term == "*"
+      prior_select = @select_sql
+      prior_distinct = @distinct
+      prior_orders = @orders
+      @select_sql = "#{dist}#{term} AS count_column"
+      @distinct = false
+      # Not a bare column as ordered: the projection no longer names it, and a join may hold one of the same name.
+      @orders = prior_orders.map { |t| qualified_order(t) }
+      inner = select_sql_with("")
+      @select_sql = prior_select
+      @distinct = prior_distinct
+      @orders = prior_orders
+      count_rows("SELECT COUNT(count_column) AS n FROM (#{inner}) AS subquery_for_count")
+    end
+
+    # An ORDER BY term on one of this table's columns, qualified by the table as Rails writes `order(:id)`; any other as given.
+    def qualified_order(term)
+      words = term.strip.split(/\s+/)
+      col = order_column(term)
+      return term if col.nil? || words[0].to_s.include?(".") || !@model.schema_columns.include?(col.to_sym)
+      words.length == 2 ? "#{@table}.#{col} #{words[1]}" : "#{@table}.#{col}"
     end
 
     # `sum(:col)` / `sum("<sql expr>")` — SQL SUM over the relation.
@@ -3297,6 +3341,8 @@ module ActiveRecord
     def more_than?(n)
       return false if @null
       return true if n < 0
+      # Not the probe below over a window: it reads past LIMIT/OFFSET, where `count` counts within them.
+      return windowed_count > n unless @limit.nil? && @offset.nil?
       sql = "#{cte_prefix}SELECT 1 AS one FROM #{from_source}"
       joins = rendered_joins
       sql = "#{sql} #{joins.join(" ")}" if joins.length > 0
@@ -3309,27 +3355,11 @@ module ActiveRecord
       loaded_records.length
     end
 
-    # Rails' `Relation#size`: length when loaded; COUNT when unloaded
-    # and unbounded. A LIMIT/OFFSET window must not answer the table
-    # total — `limit(2).size` is at most 2 — so the limited path counts
-    # a `SELECT 1` subquery rather than `count_sql` (which omits LIMIT
-    # so page totals see the unpaginated result set).
+    # Rails' `Relation#size`: length when loaded, else `count` (which counts a LIMIT/OFFSET window).
     def size
       r = @records
       return r.length unless r.nil?
-      return count if @limit.nil? && @offset.nil?
-      prior_orders = @orders
-      @orders = []
-      # Same DISTINCT pitfall as exists_sql: `SELECT DISTINCT 1` collapses
-      # every matching row into one, so `distinct.limit(5).size` would
-      # answer 1. Project the primary key when distinct so the outer
-      # COUNT sees separate rows under LIMIT.
-      cols = @distinct ? "#{@table}.#{@model.primary_key}" : "1 AS one"
-      inner = select_sql_with(cols)
-      @orders = prior_orders
-      sql = "SELECT COUNT(*) AS n FROM (#{inner}) AS __rh_size"
-      rows = ActiveRecord.adapter.select_rows(sql)
-      rows.length == 0 ? 0 : rows[0]["n"].to_i
+      count
     end
 
     # `delete_all` — bulk DELETE scoped by the accumulated WHEREs and
@@ -4138,8 +4168,8 @@ module ActiveRecord
       # DISTINCT / GROUP BY must count the result-set shape, not the
       # underlying rows (#343). Scalar `count` on a grouped relation
       # counts groups; the Hash form is `group_count`. LIMIT/OFFSET
-      # stay off this SQL so a windowed relation still answers the
-      # unwindowed total.
+      # stay off this SQL: `count` takes `windowed_count` for a window,
+      # and `total_count` wants the unwindowed total.
       if !@groups.empty?
         # Keep an explicit projection so HAVING can name selected
         # aliases (`select("COUNT(*) AS n").having("n > 1")`).
@@ -4170,7 +4200,10 @@ module ActiveRecord
       elsif @joins.length > 0
         # Bare pk is ambiguous once another joined table also has
         # that column (`from("parents").joins(...).distinct.count`).
-        "#{from_source}.#{@model.primary_key}"
+        # Not the whole source when it is more than a name (`comments AS comments`): Rails qualifies by the table.
+        src = from_source.to_s
+        qualifier = src.include?(" ") || src.include?("(") ? @table : src
+        "#{qualifier}.#{@model.primary_key}"
       else
         @model.primary_key.to_s
       end

@@ -9,7 +9,7 @@
 //! copy as it is), and every method that writes a column ivar hands the
 //! columns to the others when it is done (`__share_columns`). The method
 //! keeps its name and arguments; its body moves to `__unshared_<name>`.
-//! A model never cloned gets none of this.
+//! A model never cloned gets none of this. A `dup` leaves the peers (`_detach_for_dup`): Rails' copy shares nothing.
 
 use crate::dialect::{MethodDef, MethodReceiver, Model};
 use crate::expr::{Expr, ExprNode, LValue};
@@ -84,7 +84,8 @@ pub(super) fn apply(
         "def clone\n  {PEERS} = [self] if {PEERS}.nil?\n  copy = super\n  {PEERS} << copy\n  copy\nend\n\
          def __share_columns\n  peers = {PEERS}\n  return nil if peers.nil?\n  \
          peers.each {{ |peer| peer.__adopt_columns({ivars}) unless peer.equal?(self) }}\n  nil\nend\n\
-         def __adopt_columns({list})\n{assigns}  nil\nend\n",
+         def __adopt_columns({list})\n{assigns}  nil\nend\n\
+         def _detach_for_dup\n  {PEERS} = nil\n  nil\nend\n",
         ivars = columns.iter().map(|(n, _)| format!("@{}", n.as_str().trim_start_matches('@'))).collect::<Vec<_>>().join(", "),
         list = params.join(", "),
     );
@@ -94,6 +95,7 @@ pub(super) fn apply(
     if let Some(info) = classes.get_mut(&model.name) {
         info.instance_methods.insert(Symbol::from("clone"), super::fn_sig(vec![], model_ty));
         info.instance_methods.insert(Symbol::from("__share_columns"), super::fn_sig(vec![], Ty::Nil));
+        info.instance_methods.insert(Symbol::from("_detach_for_dup"), super::fn_sig(vec![], Ty::Nil));
         info.instance_methods.insert(
             Symbol::from("__adopt_columns"),
             super::fn_sig(params.iter().zip(&columns).map(|(p, (_, ty))| (Symbol::from(p.as_str()), ty.clone())).collect(), Ty::Nil),
