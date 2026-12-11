@@ -763,7 +763,10 @@ pub(crate) fn default_applied_ivar(name: &Symbol) -> Symbol {
 pub(crate) fn stored_reader_name(model: &Model, name: &Symbol) -> Symbol {
     // Not a name the model defines itself: its method would answer there, and the default would be read from nowhere.
     let mut stored = format!("__stored_{}", name.as_str());
-    while crate::lower::model_to_library::model_defines_instance_method(model, &Symbol::from(stored.as_str())) {
+    let declared = attr_declared(model, true);
+    while crate::lower::model_to_library::model_defines_instance_method(model, &Symbol::from(stored.as_str()))
+        || declared.iter().any(|d| d.as_str() == stored)
+    {
         stored.push('_');
     }
     Symbol::from(stored)

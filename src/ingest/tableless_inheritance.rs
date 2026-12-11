@@ -220,7 +220,9 @@ fn parent_accessors<'a>(parent: &'a Model, name: &Symbol) -> Option<Vec<&'a Mode
         .collect();
     // Not one that reads a constant by its bare name either: copied into the child it would resolve in the child's scope.
     let unsafe_copy = accessors.iter().any(|i| {
-        matches!(i, ModelBodyItem::Method { method, .. } if contains_super(&method.body) || reads_bare_constant(&method.body))
+        matches!(i, ModelBodyItem::Method { method, .. } if contains_super(&method.body)
+            || reads_bare_constant(&method.body)
+            || method.params.iter().filter_map(|p| p.default.as_ref()).any(reads_bare_constant))
     });
     (!unsafe_copy).then_some(accessors)
 }
@@ -247,7 +249,8 @@ fn inherited_accessors(parent: &Model, child: &Model, own_attributes: &[Symbol])
 }
 
 fn reads_bare_constant(expr: &crate::expr::Expr) -> bool {
-    let mut found = matches!(&*expr.node, ExprNode::Const { path } if path.len() == 1);
+    // Not a one-segment name alone: `Labels::DEFAULT` resolves its first segment lexically too.
+    let mut found = matches!(&*expr.node, ExprNode::Const { path } if path.first().is_some_and(|p| !p.as_str().is_empty()));
     expr.node.for_each_child(&mut |c| found = found || reads_bare_constant(c));
     found
 }

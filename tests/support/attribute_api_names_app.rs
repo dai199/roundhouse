@@ -14,9 +14,9 @@ pub fn app() -> emit_and_run::Overlay {
             "class Article < ApplicationRecord\n  attribute :note, :string\n  attribute :flag, :boolean, default: true\n  attribute :nick, :string\n  attribute :seen_at, :datetime\n\n  def nick\n    self[:nick].to_s + \"!\"\n  end\n\n  def only_json\n    as_json(only: [:title, :note, :flag])\n  end\n\n  def seen_json\n    as_json(only: [:seen_at])\n  end\nend\n",
         )
         .write("app/models/note.rb", "class Note < ApplicationRecord\n  attribute :stamp, :string\n  attribute :nick2, :string, default: \"anon\"\n  attr_writer :nick2\n\n  def nick2\n    self[:nick2]\n  end\n  attribute :handle, :string, default: \"anon\"\n\n  def handle\n    self[:handle]\n  end\n\n  def __stored_handle\n    \"custom\"\n  end\n\n  def stamp\n    @stamp_reads = (@stamp_reads || 0) + 1\n    @stamp_reads == 1 ? \"r1\" : nil\n  end\n\n  def as_json(options = {})\n    super(only: [:stamp])\n  end\n\n  def stamp_json\n    as_json\n  end\nend\n")
-        .write("app/models/tagged.rb", "class Tagged < ApplicationRecord\n  self.abstract_class = true\n  LABEL = \"parent\"\n  attribute :region, :string\n  attribute :badge, :string\n\n  def region\n    \"parent\"\n  end\n\n  def badge\n    LABEL\n  end\nend\n")
+        .write("app/models/tagged.rb", "class Tagged < ApplicationRecord\n  self.abstract_class = true\n  LABEL = \"parent\"\n  module Labels\n    DEFAULT = \"parent\"\n  end\n  attribute :region, :string\n  attribute :badge, :string\n  attribute :hue, :string\n\n  def hue\n    Labels::DEFAULT\n  end\n\n  def region\n    \"parent\"\n  end\n\n  def badge\n    LABEL\n  end\nend\n")
         .write("app/models/pad.rb", "class Pad < Tagged\n  attr_reader :region\nend\n")
-        .write("app/models/card.rb", "class Card < Tagged\n  LABEL = \"child\"\nend\n")
+        .write("app/models/card.rb", "class Card < Tagged\n  LABEL = \"child\"\n\n  module Labels\n    DEFAULT = \"child\"\n  end\nend\n")
         .write("app/models/memo.rb", "class Memo < Tagged\nend\n")
         .write(
             "app/models/probe.rb",
@@ -49,6 +49,7 @@ pub fn app() -> emit_and_run::Overlay {
     check("a parent's own reader", [m.region, m.attribute_names.sort, m.has_attribute?(:region)], ["parent", ["body", "id", "origin", "region"], true])
     check("a child's own attr_reader over the parent's reader", Pad.new.region, nil)
     check("a parent's reader reads its own constant", Card.new.badge, "parent")
+    check("a parent's reader reads its own nested constant", Card.new.hue, "parent")
     m.region = "w"
     check("a parent's own reader past a write", [m.region, m[:region]], ["parent", "w"])
     check("as_json only reads a reader once", Note.new.stamp_json, { "stamp" => "r1" })
