@@ -323,14 +323,6 @@ mod mutable_literals;
 mod auto_source_gem_contract;
 #[path = "emit_and_run/auto_source_gem.rs"]
 mod auto_source_gem;
-#[path = "support/faker_shape_gem.rs"]
-mod faker_shape_gem;
-#[path = "support/has_many_push_answer_app.rs"]
-mod has_many_push_answer_app;
-#[path = "emit_and_run/has_many_push_answer.rs"]
-mod has_many_push_answer;
-#[path = "emit_and_run/faker_shape_gem.rs"]
-mod faker_shape_gem_test;
 #[path = "support/gem_autoload_helper.rs"]
 mod gem_autoload_helper_contract;
 #[path = "emit_and_run/gem_autoload_helper.rs"]
@@ -23058,6 +23050,8 @@ mod order_values;
 mod scoping_all_is_scope;
 #[path = "emit_and_run/create_array.rs"]
 mod create_array;
+#[path = "emit_and_run/attribute_api_attribute_names.rs"]
+mod attribute_api_attribute_names;
 #[path = "emit_and_run/partial_select_missing_attribute.rs"]
 mod partial_select_missing_attribute;
 
@@ -23406,6 +23400,10 @@ mod json_update_columns_app;
 mod json_update_columns;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/faker_shape_gem.rs"]
+mod faker_shape_gem;
+#[path = "emit_and_run/faker_shape_gem.rs"]
+mod faker_shape_gem_test;
 #[path = "emit_and_run/extension_gem_package.rs"]
 mod extension_gem_package;
 #[path = "support/json_held_values_app.rs"]
@@ -23882,8 +23880,14 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
+#[path = "support/attribute_api_names_app.rs"]
+mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
 mod has_many_new_attrs_app;
+#[path = "emit_and_run/has_many_push_answer.rs"]
+mod has_many_push_answer;
+#[path = "support/has_many_push_answer_app.rs"]
+mod has_many_push_answer_app;
 #[path = "emit_and_run/has_many_new_attrs.rs"]
 mod has_many_new_attrs;
 #[path = "emit_and_run/count_column.rs"]

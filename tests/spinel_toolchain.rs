@@ -116,6 +116,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/faker_shape_gem.rs"]
+mod faker_shape_gem;
+#[path = "spinel_toolchain/faker_shape_gem.rs"]
+mod faker_shape_gem_test;
 #[path = "spinel_toolchain/extension_gem_package.rs"]
 mod extension_gem_package;
 #[path = "support/singleton_url_options_app.rs"]
@@ -478,14 +482,6 @@ mod mutable_literals;
 mod auto_source_gem_contract;
 #[path = "spinel_toolchain/auto_source_gem.rs"]
 mod auto_source_gem;
-#[path = "support/faker_shape_gem.rs"]
-mod faker_shape_gem;
-#[path = "support/has_many_push_answer_app.rs"]
-mod has_many_push_answer_app;
-#[path = "spinel_toolchain/has_many_push_answer.rs"]
-mod has_many_push_answer;
-#[path = "spinel_toolchain/faker_shape_gem.rs"]
-mod faker_shape_gem_test;
 #[path = "support/gem_autoload_helper.rs"]
 mod gem_autoload_helper_contract;
 #[path = "spinel_toolchain/gem_autoload_helper.rs"]
@@ -1196,12 +1192,20 @@ mod bare_render_app;
 mod bare_render;
 #[path = "support/count_column_app.rs"]
 mod count_column_app;
+#[path = "support/attribute_api_names_app.rs"]
+mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
 mod has_many_new_attrs_app;
+#[path = "spinel_toolchain/has_many_push_answer.rs"]
+mod has_many_push_answer;
+#[path = "support/has_many_push_answer_app.rs"]
+mod has_many_push_answer_app;
 #[path = "spinel_toolchain/has_many_new_attrs.rs"]
 mod has_many_new_attrs;
 #[path = "spinel_toolchain/count_column.rs"]
 mod count_column;
+#[path = "spinel_toolchain/attribute_api_attribute_names.rs"]
+mod attribute_api_attribute_names;
 #[path = "support/delegate_block_app.rs"]
 mod delegate_block_app;
 #[path = "spinel_toolchain/delegate_block.rs"]

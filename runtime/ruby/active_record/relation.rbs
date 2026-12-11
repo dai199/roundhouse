@@ -404,6 +404,9 @@ module ActiveRecord
     def count: () ?{ (Base) -> bool } -> Integer
     def count_of: (String | Symbol column) -> Integer
     def count_rows: (String sql) -> Integer
+    def windowed_count: () -> Integer
+    def windowed_count_of: (String term, String dist) -> Integer
+    def qualified_order: (String term) -> String
     def sum: (String | Symbol expr) -> Float
     def minimum: (String | Symbol expr) -> untyped
     def maximum: (String | Symbol expr) -> untyped
