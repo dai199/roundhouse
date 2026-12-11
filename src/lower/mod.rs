@@ -76,6 +76,8 @@ mod attr_or_assign;
 mod system_exception;
 mod case_class_narrow;
 pub(crate) mod reset_counters;
+pub(crate) mod alias_attribute_keys;
+mod column_lists;
 mod perform_all_later;
 pub mod authenticate_by;
 pub mod group_count;
@@ -356,6 +358,12 @@ const POST_ANALYZE_PASS_ORDER: &[(&str, &[&str])] = &[
     // pruned. First, so every later pass (and the spinel refusal of a
     // runtime `defined?`) sees only the code that can run.
     ("defined_const_fold", &[]),
+    // `alias_attribute :name, :title`: the alias in a condition, an order, a pluck or `self[:name]` becomes its
+    // column before any pass reads a key as one.
+    ("alias_attribute_keys", &["defined_const_fold"]),
+    // `pluck([:title, :qty])` → `pluck(:title, :qty)`, as Rails flattens a column list: after the alias pass names
+    // each element's column, before any pass reads the call's names.
+    ("column_lists", &["alias_attribute_keys"]),
     // A call whose argument is Ruby's NameError raises there: after the fold, which may leave such a read live.
     ("diverging_args", &["defined_const_fold"]),
     // Deletes every class extending a Rails base the runtime does not
@@ -400,6 +408,7 @@ const POST_ANALYZE_PASS_ORDER: &[(&str, &[&str])] = &[
     ("range_enumerable", &[]),
     ("csv_generate", &[]),
     ("presence_in", &[]),
+    ("generate_unique_secure_token", &[]),
     ("enumerable_ext", &[]),
     ("boolean_cast", &[]),
     ("values_at_splat", &[]),
@@ -886,6 +895,10 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     crate::timings::lap_start();
     defined_const_fold::apply_defined_const_fold(app);
     ran!("defined_const_fold");
+    alias_attribute_keys::apply_alias_attribute_keys(app);
+    ran!("alias_attribute_keys");
+    column_lists::apply_column_lists(app);
+    ran!("column_lists");
     diverging_args::apply(app);
     ran!("diverging_args");
     let mut diags = unported_rails_subclasses::apply_unported_rails_subclass_drop(app);
@@ -931,6 +944,7 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("range_enumerable");
     ran!("csv_generate");
     ran!("presence_in");
+    ran!("generate_unique_secure_token");
     ran!("enumerable_ext");
     ran!("boolean_cast");
     ran!("values_at_splat");
@@ -1335,6 +1349,23 @@ pub(crate) fn for_each_hook_body(
     for_each_owned_hook_body(app, &mut |_, body| f(body))
 }
 
+/// Whether a send with receiver `recv`, in a body of `owner` (see
+/// [`for_each_owned_hook_body`]), is sent to one of `classes`: the
+/// owner's when receiverless or `self`, else the class the receiver is
+/// typed as.
+pub(crate) fn receiver_in(
+    recv: &Option<crate::expr::Expr>,
+    owner: Option<&crate::ident::ClassId>,
+    classes: &crate::det::HashSet<crate::ident::ClassId>,
+) -> bool {
+    match recv {
+        Some(r) if !matches!(&*r.node, crate::expr::ExprNode::SelfRef) => {
+            matches!(&r.ty, Some(crate::ty::Ty::Class { id, .. }) if classes.contains(id))
+        }
+        _ => owner.is_some_and(|o| classes.contains(o)),
+    }
+}
+
 /// [`for_each_hook_body`] with each body's OWNER: the class (model,
 /// library class, `config/application.rb`, controller) whose method it
 /// is, so a receiver-less send can be read against what that class
@@ -1344,6 +1375,17 @@ pub(crate) fn for_each_hook_body(
 pub(crate) fn for_each_owned_hook_body(
     app: &mut crate::app::App,
     f: &mut impl FnMut(Option<&crate::ident::ClassId>, &mut crate::expr::Expr),
+) {
+    for_each_sided_hook_body(app, &mut |owner, _, body| f(owner, body))
+}
+
+/// [`for_each_owned_hook_body`] with the side `self` (and so a
+/// receiver-less send) is on in a model method's body: its class
+/// (`def self.report`) or a record (`def own`). `None` for every other
+/// body.
+pub(crate) fn for_each_sided_hook_body(
+    app: &mut crate::app::App,
+    f: &mut impl FnMut(Option<&crate::ident::ClassId>, Option<crate::dialect::MethodReceiver>, &mut crate::expr::Expr),
 ) {
     fn visit_param_defaults(
         params: &mut [crate::dialect::Param],
@@ -1357,8 +1399,12 @@ pub(crate) fn for_each_owned_hook_body(
     }
     for model in &mut app.models {
         let crate::dialect::Model { name, body, class_attr_defaults, .. } = model;
-        let f = &mut |e: &mut crate::expr::Expr| f(Some(&*name), e);
         for item in body {
+            let side = match item {
+                crate::dialect::ModelBodyItem::Method { method, .. } => Some(method.receiver),
+                _ => None,
+            };
+            let f = &mut |e: &mut crate::expr::Expr| f(Some(&*name), side, e);
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. } => {
                     visit_param_defaults(&mut method.params, f);
@@ -1408,12 +1454,12 @@ pub(crate) fn for_each_owned_hook_body(
             }
         }
         for default in class_attr_defaults.values_mut() {
-            f(default);
+            f(Some(&*name), None, default);
         }
     }
     for lc in &mut app.library_classes {
         let crate::dialect::LibraryClass { name, methods, constants, unknown_calls, class_ivar_initializers, .. } = lc;
-        let f = &mut |e: &mut crate::expr::Expr| f(Some(&*name), e);
+        let f = &mut |e: &mut crate::expr::Expr| f(Some(&*name), None, e);
         for method in methods.iter_mut() {
             visit_param_defaults(&mut method.params, f);
             f(&mut method.body);
@@ -1437,7 +1483,7 @@ pub(crate) fn for_each_owned_hook_body(
     // String`: a body that ships has to be walked.
     if let Some(lc) = &mut app.rails_application {
         let crate::dialect::LibraryClass { name, methods, constants, unknown_calls, class_ivar_initializers, .. } = lc;
-        let f = &mut |e: &mut crate::expr::Expr| f(Some(&*name), e);
+        let f = &mut |e: &mut crate::expr::Expr| f(Some(&*name), None, e);
         for method in methods.iter_mut() {
             visit_param_defaults(&mut method.params, f);
             f(&mut method.body);
@@ -1454,7 +1500,7 @@ pub(crate) fn for_each_owned_hook_body(
     }
     for controller in &mut app.controllers {
         let crate::dialect::Controller { name, body, .. } = controller;
-        let f = &mut |e: &mut crate::expr::Expr| f(Some(&*name), e);
+        let f = &mut |e: &mut crate::expr::Expr| f(Some(&*name), None, e);
         for item in body {
             match item {
                 crate::dialect::ControllerBodyItem::Action { action, .. } => {
@@ -1485,10 +1531,10 @@ pub(crate) fn for_each_owned_hook_body(
         }
     }
     if let Some(seeds) = &mut app.seeds {
-        f(None, seeds);
+        f(None, None, seeds);
     }
     for stmt in &mut app.boot_program {
-        f(None, stmt);
+        f(None, None, stmt);
     }
 }
 
@@ -1517,6 +1563,15 @@ pub(crate) fn for_each_owned_hook_body_ref(
     app: &crate::app::App,
     f: &mut impl FnMut(Option<&crate::ident::ClassId>, &crate::expr::Expr),
 ) {
+    for_each_sided_hook_body_ref(app, &mut |owner, _, body| f(owner, body))
+}
+
+/// [`for_each_hook_body_ref`] with each body's owner and side, as
+/// [`for_each_sided_hook_body`] gives them.
+pub(crate) fn for_each_sided_hook_body_ref(
+    app: &crate::app::App,
+    f: &mut impl FnMut(Option<&crate::ident::ClassId>, Option<crate::dialect::MethodReceiver>, &crate::expr::Expr),
+) {
     fn visit_param_defaults(
         params: &[crate::dialect::Param],
         f: &mut impl FnMut(&crate::expr::Expr),
@@ -1528,8 +1583,12 @@ pub(crate) fn for_each_owned_hook_body_ref(
         }
     }
     for model in &app.models {
-        let f = &mut |e: &crate::expr::Expr| f(Some(&model.name), e);
         for item in &model.body {
+            let side = match item {
+                crate::dialect::ModelBodyItem::Method { method, .. } => Some(method.receiver),
+                _ => None,
+            };
+            let f = &mut |e: &crate::expr::Expr| f(Some(&model.name), side, e);
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. } => {
                     visit_param_defaults(&method.params, f);
@@ -1566,11 +1625,11 @@ pub(crate) fn for_each_owned_hook_body_ref(
             }
         }
         for default in model.class_attr_defaults.values() {
-            f(default);
+            f(Some(&model.name), None, default);
         }
     }
     for lc in &app.library_classes {
-        let f = &mut |e: &crate::expr::Expr| f(Some(&lc.name), e);
+        let f = &mut |e: &crate::expr::Expr| f(Some(&lc.name), None, e);
         for method in &lc.methods {
             visit_param_defaults(&method.params, f);
             f(&method.body);
@@ -1587,7 +1646,7 @@ pub(crate) fn for_each_owned_hook_body_ref(
     }
     // Same set as the mutable twin — see the note there.
     if let Some(lc) = &app.rails_application {
-        let f = &mut |e: &crate::expr::Expr| f(Some(&lc.name), e);
+        let f = &mut |e: &crate::expr::Expr| f(Some(&lc.name), None, e);
         for method in &lc.methods {
             visit_param_defaults(&method.params, f);
             f(&method.body);
@@ -1603,7 +1662,7 @@ pub(crate) fn for_each_owned_hook_body_ref(
         }
     }
     for controller in &app.controllers {
-        let f = &mut |e: &crate::expr::Expr| f(Some(&controller.name), e);
+        let f = &mut |e: &crate::expr::Expr| f(Some(&controller.name), None, e);
         for item in &controller.body {
             match item {
                 crate::dialect::ControllerBodyItem::Action { action, .. } => {
@@ -1628,10 +1687,10 @@ pub(crate) fn for_each_owned_hook_body_ref(
         }
     }
     if let Some(seeds) = &app.seeds {
-        f(None, seeds);
+        f(None, None, seeds);
     }
     for stmt in &app.boot_program {
-        f(None, stmt);
+        f(None, None, stmt);
     }
 }
 
@@ -1683,13 +1742,51 @@ pub(crate) fn for_each_forwarding_body(app: &mut crate::App, f: &mut impl FnMut(
 
 pub(crate) fn for_each_forwarding_body_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     for_each_hook_body_ref(app, f);
+    for_each_forwarding_root_ref(app, f);
+}
+
+/// The roots [`for_each_forwarding_body_ref`] walks beyond the hook
+/// bodies: views and test modules, which belong to no class.
+pub(crate) fn for_each_forwarding_root_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     forwarding_roots!(app, f, iter, as_ref);
+}
+
+/// The views and test modules [`for_each_forwarding_body`] walks: the bodies no class owns.
+pub(crate) fn for_each_view_and_test_body(app: &mut crate::App, f: &mut impl FnMut(&mut crate::expr::Expr)) {
+    forwarding_roots!(app, f, iter_mut, as_mut, mut);
+}
+
+pub(crate) fn for_each_view_and_test_body_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
+    forwarding_roots!(app, f, iter, as_ref);
+}
+
+/// Each association's scope (`has_many :widgets, -> { order(:name) }`), with its target: Rails evaluates the scope on
+/// the target's relation.
+fn for_each_association_scope(app: &mut crate::App, f: &mut impl FnMut(&crate::ident::ClassId, &mut crate::expr::Expr)) {
+    use crate::dialect::{Association, ModelBodyItem};
+    for item in app.models.iter_mut().flat_map(|model| &mut model.body) {
+        if let ModelBodyItem::Association {
+            assoc:
+                Association::BelongsTo { target, scope: Some(scope), .. }
+                | Association::HasMany { target, scope: Some(scope), .. }
+                | Association::HasOne { target, scope: Some(scope), .. },
+            ..
+        } = item
+        {
+            f(target, scope);
+        }
+    }
 }
 
 /// Mutable twin of [`for_each_emit_body_ref`]. The two must walk the same
 /// roots: a rewrite that sees only one of them leaves the other copy to emit.
 pub(crate) fn for_each_emit_body(app: &mut crate::App, f: &mut impl FnMut(&mut crate::expr::Expr)) {
     for_each_forwarding_body(app, f);
+    for_each_non_forwarding_body(app, f);
+}
+
+/// Mutable twin of [`for_each_non_forwarding_body_ref`].
+fn for_each_non_forwarding_body(app: &mut crate::App, f: &mut impl FnMut(&mut crate::expr::Expr)) {
     for model in &mut app.models {
         for item in &mut model.body {
             if let crate::dialect::ModelBodyItem::Association { assoc, .. } = item {
@@ -1749,6 +1846,13 @@ fn visit_sql_method(method: &mut crate::dialect::MethodDef, f: &mut impl FnMut(&
 /// children themselves, so each root is visited exactly once.
 pub(crate) fn for_each_emit_body_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     for_each_forwarding_body_ref(app, f);
+    for_each_non_forwarding_body_ref(app, f);
+}
+
+/// The roots [`for_each_emit_body_ref`] walks beyond
+/// [`for_each_forwarding_body_ref`]'s: association lambdas, `locals:`
+/// defaults, fixtures, `direct` route helpers and SQL functions.
+pub(crate) fn for_each_non_forwarding_body_ref(app: &crate::App, f: &mut impl FnMut(&crate::expr::Expr)) {
     for association in app.models.iter().flat_map(|model| model.associations()) {
         match association {
             crate::dialect::Association::BelongsTo { default: Some(e), .. }

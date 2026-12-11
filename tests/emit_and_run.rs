@@ -39,6 +39,8 @@ mod nullable_column_to_s;
 mod find_or_create_block_before_hook;
 #[path = "emit_and_run/eager_load_conditions.rs"]
 mod eager_load_conditions;
+#[path = "emit_and_run/eager_load_keyword_table.rs"]
+mod eager_load_keyword_table;
 #[path = "emit_and_run/zeitwerk_eager_gem.rs"]
 mod zeitwerk_eager_gem;
 #[path = "emit_and_run/lobsters_boot_calls.rs"]
@@ -167,8 +169,12 @@ mod interval_columns;
 mod branch_local_join;
 #[path = "emit_and_run/utc_zone_time.rs"]
 mod utc_zone_time;
+#[path = "emit_and_run/sti_subclass.rs"]
+mod sti_subclass;
 #[path = "emit_and_run/model_body_unknown_call.rs"]
 mod model_body_unknown_call;
+#[path = "emit_and_run/alias_attribute.rs"]
+mod alias_attribute;
 #[path = "emit_and_run/store_accessor.rs"]
 mod store_accessor;
 #[path = "emit_and_run/rspec_specs.rs"]
@@ -185,6 +191,16 @@ mod discard;
 mod callback_abort;
 #[path = "emit_and_run/dirty_clear_restore.rs"]
 mod dirty_clear_restore;
+#[path = "emit_and_run/job_argument_string_cruby.rs"]
+mod job_argument_string_cruby;
+#[path = "emit_and_run/sanitize_to_id_cruby.rs"]
+mod sanitize_to_id_cruby;
+#[path = "emit_and_run/attachment_preload_objects.rs"]
+mod attachment_preload_objects;
+#[path = "emit_and_run/sanitize_sql_cruby.rs"]
+mod sanitize_sql_cruby;
+#[path = "emit_and_run/errors_created_on_first_read.rs"]
+mod errors_created_on_first_read;
 #[path = "support/dirty_will_change.rs"]
 mod dirty_will_change_contract;
 #[path = "emit_and_run/dirty_will_change.rs"]
@@ -195,6 +211,10 @@ mod dirty_changed_attributes_contract;
 mod dirty_changed_attributes;
 #[path = "emit_and_run/partial_writes.rs"]
 mod partial_writes;
+#[path = "emit_and_run/hydration_baseline.rs"]
+mod hydration_baseline;
+#[path = "emit_and_run/integer_in_list.rs"]
+mod integer_in_list;
 #[path = "support/dirty_changes_applied.rs"]
 mod dirty_changes_applied_contract;
 #[path = "emit_and_run/dirty_changes_applied.rs"]
@@ -7661,7 +7681,7 @@ end
 }
 
 /// Rails' `serializable_hash`: every column in schema order, timestamps as
-/// `TimeWithZone#as_json` writes them, strings HTML-escaped.
+/// `TimeWithZone#as_json` writes them, strings as the response escapes them (not at all under `load_defaults 8.1`).
 #[test]
 fn render_json_record_writes_its_columns() {
     records_json_app()
@@ -7680,7 +7700,7 @@ class RecordsControllerTest < ActionDispatch::IntegrationTest
   test "one record" do
     get "/records/one", params: { id: @article.id }
     assert_equal "application/json", response.media_type
-    assert_match(/\A\{"id":#{@article.id},"title":"A \\u003cb\\u003e \\u0026 co","body":"Long enough body text","created_at":#{TIME},"updated_at":#{TIME}\}\z/, response.body)
+    assert_match(/\A\{"id":#{@article.id},"title":"A <b> & co","body":"Long enough body text","created_at":#{TIME},"updated_at":#{TIME}\}\z/, response.body)
   end
 
   test "an Array of records" do
@@ -7939,7 +7959,11 @@ async fn record_json_is_rails_serializable_hash() {
 /// The fixtures' test, as ActiveRecord 8.1.4 answers it.
 #[test]
 fn render_json_record_writer_test_passes() {
-    json_writer_app().run_test("test/controllers/articles_controller_test.rb").assert_passes();
+    // Not the strict targets' text: Ruby's renderer follows real-blog's `load_defaults 8.1`, which leaves `<>&` as they are.
+    json_writer_app()
+        .write("test/controllers/articles_controller_test.rb", &JSON_WRITER_TEST.replace(r"\\u003cb\\u003e \\u0026 co", "<b> & co"))
+        .run_test("test/controllers/articles_controller_test.rb")
+        .assert_passes();
 }
 
 /// The same test, translated to TypeScript, against the writer the TypeScript project builds.
@@ -8209,7 +8233,7 @@ fn render_json_values_hold_records_and_times() {
 class ValuesControllerTest < ActionDispatch::IntegrationTest
   setup do
     @article = Article.create!(title: "A <b>", body: "Long enough body text")
-    @record = %({"id":#{@article.id},"title":"A \\u003cb\\u003e","body":"Long enough body text","created_at":"#{@article.created_at.utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")}","updated_at":"#{@article.updated_at.utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")}"})
+    @record = %({"id":#{@article.id},"title":"A <b>","body":"Long enough body text","created_at":"#{@article.created_at.utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")}","updated_at":"#{@article.updated_at.utc.strftime("%Y-%m-%dT%H:%M:%S.%LZ")}"})
   end
 
   test "a hash literal" do
@@ -8246,7 +8270,9 @@ class ValuesControllerTest < ActionDispatch::IntegrationTest
 
   test "to_json writes what render json: does" do
     get "/values/#{@article.id}", params: { shape: "to_json" }
-    assert_equal %(#{@record}|{"a":#{@record}}), response.body
+    # Not the render's text: Rails' `to_json` escapes as `escape_html_entities_in_json` says (on), whatever the response policy.
+    escaped = @record.gsub("<b>", "\\u003cb\\u003e")
+    assert_equal %(#{escaped}|{"a":#{escaped}}), response.body
   end
 
   test "a record that may be nil" do
@@ -8258,9 +8284,9 @@ class ValuesControllerTest < ActionDispatch::IntegrationTest
 
   test "only:, except: and methods: as Rails' serializable_hash reads them" do
     get "/values/#{@article.id}", params: { shape: "only" }
-    assert_equal %({"title":"A \\u003cb\\u003e","id":#{@article.id}}), response.body
+    assert_equal %({"title":"A <b>","id":#{@article.id}}), response.body
     get "/values/#{@article.id}", params: { shape: "except" }
-    assert_match(/\A\{"id":#{@article.id},"title":"A \\u003cb\\u003e","created_at":"[^"]+"\}\z/, response.body)
+    assert_match(/\A\{"id":#{@article.id},"title":"A <b>","created_at":"[^"]+"\}\z/, response.body)
     get "/values/#{@article.id}", params: { shape: "methods" }
     assert_equal %({"id":#{@article.id},"headline":"A \\u003cB\\u003e"}), response.body
     get "/values/#{@article.id}", params: { shape: "relation_only" }
@@ -21439,6 +21465,8 @@ mod module_reflection;
 mod gem_class_eval_mixins;
 #[path = "emit_and_run/hash_subclass_include.rs"]
 mod hash_subclass_include;
+#[path = "emit_and_run/hydration_defaults.rs"]
+mod hydration_defaults;
 #[path = "emit_and_run/module_query_class_unions.rs"]
 mod module_query_class_unions;
 #[path = "emit_and_run/guarded_declarations.rs"]
@@ -21653,6 +21681,8 @@ mod active_model_keyword_super;
 mod arguments_deserialize;
 #[path = "emit_and_run/i18n_config.rs"]
 mod i18n_config;
+#[path = "emit_and_run/presence_in_available_locales.rs"]
+mod presence_in_available_locales;
 #[path = "emit_and_run/computed_class_constants.rs"]
 mod computed_class_constants;
 #[path = "emit_and_run/guarded_absent_constant.rs"]
@@ -22999,6 +23029,8 @@ mod preload_instance_dependent_belongs_to;
 mod preload_inverse_before_after_initialize;
 #[path = "emit_and_run/preload_onto_subclass.rs"]
 mod preload_onto_subclass;
+#[path = "emit_and_run/preload_batch_sql.rs"]
+mod preload_batch_sql;
 
 #[path = "emit_and_run/relation_merge_order.rs"]
 mod relation_merge_order;
@@ -23739,6 +23771,12 @@ mod application_message_verifier_runs;
 mod typed_store_rails_contract;
 #[path = "emit_and_run/typed_store_rails.rs"]
 mod typed_store_rails;
+#[path = "emit_and_run/image_tag_split.rs"]
+mod image_tag_split;
+#[path = "emit_and_run/relation_list_copies.rs"]
+mod relation_list_copies;
+#[path = "emit_and_run/route_query_one_key.rs"]
+mod route_query_one_key;
 #[path = "support/serialize_coder_where.rs"]
 mod serialize_coder_where_contract;
 #[path = "emit_and_run/serialize_coder_where.rs"]
@@ -23860,8 +23898,12 @@ mod url_options_hash_local_app;
 mod url_options_hash_local;
 #[path = "support/as_json_keyword_call_app.rs"]
 mod as_json_keyword_call_app;
+#[path = "support/json_render_writer_escape_app.rs"]
+mod json_render_writer_escape_app;
 #[path = "emit_and_run/as_json_keyword_call.rs"]
 mod as_json_keyword_call;
+#[path = "emit_and_run/json_render_writer_escape.rs"]
+mod json_render_writer_escape;
 #[path = "support/filter_ivar_type_app.rs"]
 mod filter_ivar_type_app;
 #[path = "emit_and_run/filter_ivar_type.rs"]
