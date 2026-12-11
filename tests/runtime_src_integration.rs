@@ -1500,10 +1500,14 @@ fn every_runtime_method_body_concretely_typed() {
     // (1161): the untyped original is tested for an Array and copied
     // (+3 in active_record/connection.rb, all in `changed_attributes`).
     // The ceiling is the measure.
-    // MEASURED 1165 on Rails' `dup` (1164): `initialize_dup` hands its
+    // MEASURED 1152 on a preload batch's own SELECT (1151): the batch
+    // marks its rich-text conditions through `Relation.marked_literal`,
+    // the class-level form of `Relation#bind_literal`, whose `val` is
+    // untyped as the instance method's is (+1 in active_record/relation.rb).
+    // MEASURED 1166 on Rails' `dup` (1165): `initialize_dup` hands its
     // `other` on to Object's with a bare `super`, the read untyped (+1 in
     // active_record/connection.rb). The ceiling is the measure.
-    const CEILING: usize = 1165;
+    const CEILING: usize = 1166;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

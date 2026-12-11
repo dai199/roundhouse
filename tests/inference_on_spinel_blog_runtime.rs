@@ -764,7 +764,13 @@ fn untyped_subexpressions_baseline() {
     // MEASURED 1569 on `changed_attributes` (1568): the ruby family's walks
     // each pending pair and passes the block's `name` to the Hash write
     // (+1), a var on this RBS-less probe; connection.rbs types it.
-    const CEILING: usize = 1569;
+    // MEASURED 1568 on a preload batch's own SELECT (1566): the batch marks
+    // its rich-text conditions through `Relation.marked_literal`, which now
+    // holds `Relation#bind_literal`'s body; the instance method hands its
+    // untyped `val` on and the class method reads it (+2 in
+    // active_record/relation.rb) on this RBS-less probe; relation.rbs
+    // declares both for the RBS-paired gate.
+    const CEILING: usize = 1571;
     assert!(
         existing_untyped <= CEILING && like_untyped <= LIKE_CEILING,
         "{} untyped sub-expressions on spinel-blog runtime — exceeds ledger: \
