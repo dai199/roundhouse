@@ -1,16 +1,33 @@
-//! The Spinel half of `emit_and_run::action_mailer_smtp`: the build does not send yet (net/smtp's `TCPSocket.open`
-//! compiles to a private-method raise inside an app), so a non-test delivery raises NotImplementedError rather than
-//! dropping the mail, and a test delivery still collects.
+//! The native half of `emit_and_run::action_mailer_smtp`: the Spinel build sends the same SMTP session Rails does,
+//! and a test delivery still collects.
 
-use super::action_mailer_smtp_app::app;
+use super::action_mailer_smtp_app::{RAILS_COMMANDS, RAILS_MESSAGE, SCRIPT, app, read_session, start_sink};
 
 #[test]
 #[ignore = "requires the Spinel toolchain, run in its CI lane"]
-fn an_smtp_delivery_raises_not_implemented_natively_and_a_test_delivery_collects() {
-    let script = "begin\n  NoticeMailer.notice(\"ann@blog.example\").deliver_now\n  raise \"sent\"\nrescue NotImplementedError => e\n  raise e.message unless e.message == \"ActionMailer's smtp delivery is not in this Spinel build\"\nend\nputs \"refused\"\n";
-    let run = app().run_spinel_env(script, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
+fn an_smtp_delivery_sends_what_rails_sends_natively() {
+    let dir = super::scratch::dir("roundhouse-smtp-sink");
+    let (port, out, mut sink) = start_sink(&dir);
+    let port = port.to_string();
+    let run = app().run_spinel_env(SCRIPT, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", &port)]);
+    // Not waited on unbounded: a run that sent nothing leaves the sink accepting.
+    for _ in 0..100 {
+        if sink.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = sink.kill();
     run.assert_passes();
-    assert!(run.stdout.contains("refused"), "{}", run.stdout);
+    let (commands, message) = read_session(&out);
+    assert_eq!(commands, RAILS_COMMANDS);
+    assert_eq!(message, RAILS_MESSAGE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "requires the Spinel toolchain, run in its CI lane"]
+fn a_test_delivery_collects_natively() {
     let collected = "NoticeMailer.notice(\"ann@blog.example\").deliver_now\nraise \"not collected\" unless ActionMailer::Base.deliveries.size == 1\nputs \"collected\"\n";
     let run = app().run_spinel(collected);
     run.assert_passes();
