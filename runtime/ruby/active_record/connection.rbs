@@ -159,6 +159,7 @@ module ActiveRecord
     def self._find_primary_key_input: (Integer | Float | String | nil id) -> Base?
     def self._cast_primary_key: (Integer | Float | String | nil id) -> (Integer | String | nil)
     def self.connection: () -> Connection
+    def self.generate_unique_secure_token: (?Integer length) -> String
     def self.lease_connection: () -> Connection
     def self.connection_handler: () -> ConnectionAdapters::ConnectionHandler
     def self.with_connection: (?prevent_permanent_checkout: bool) { (Connection) -> untyped } -> untyped
@@ -283,6 +284,7 @@ module ActiveRecord
     def self.paginate: (?(Integer | String | nil) num, ?page: (Integer | String | nil), ?per_page: (Integer | String | nil)) -> Relation
     def self.any?: () -> bool
     def self.none?: () -> bool
+    NO_TYPED_STORE_STORED: Hash[String, String?]
     def _typed_store_stored: () -> Hash[String, String?]
     def _settle_held_columns: () -> nil
     def _note_hydrated: () -> void
