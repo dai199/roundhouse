@@ -1114,7 +1114,14 @@ fn rewrite_one(expr: &mut Expr, catalog: &Catalog, site: Site<'_>) {
             e
         };
         let (then_branch, else_branch) = (branch(then_args), branch(else_args));
-        *expr = typed(Expr::new(expr.span, ExprNode::If { cond, then_branch, else_branch }));
+        // Not a String whatever the branches: one lowered to `translate_any` answers the catalog's value.
+        let ty = match (&then_branch.ty, &else_branch.ty) {
+            (Some(a), Some(b)) if a == b => a.clone(),
+            _ => Ty::Untyped,
+        };
+        let mut joined = Expr::new(expr.span, ExprNode::If { cond, then_branch, else_branch });
+        joined.ty = Some(ty);
+        *expr = joined;
         return;
     }
     let runtime = |reason: &str, expr: &mut Expr| {
@@ -2333,3 +2340,4 @@ mod phase_cache_tests {
         });
     }
 }
+
