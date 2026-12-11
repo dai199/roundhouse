@@ -1192,12 +1192,16 @@ mod count_column_app;
 mod dirty_generic_receivers_app;
 #[path = "spinel_toolchain/dirty_generic_receivers.rs"]
 mod dirty_generic_receivers;
+#[path = "support/attribute_api_names_app.rs"]
+mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
 mod has_many_new_attrs_app;
 #[path = "spinel_toolchain/has_many_new_attrs.rs"]
 mod has_many_new_attrs;
 #[path = "spinel_toolchain/count_column.rs"]
 mod count_column;
+#[path = "spinel_toolchain/attribute_api_attribute_names.rs"]
+mod attribute_api_attribute_names;
 #[path = "support/delegate_block_app.rs"]
 mod delegate_block_app;
 #[path = "spinel_toolchain/delegate_block.rs"]
