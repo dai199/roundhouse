@@ -2075,6 +2075,39 @@ pub(crate) fn build_assoc_registry_for_app(app: &crate::App) -> AssocRegistry {
             reg.runtime_scopes.insert((model.name.clone(), name));
         }
     }
+    // Not models alone: an STI subclass of a model is a library class here, and it reads its parent's associations
+    // (`FeaturedArticle#comments`) on the parent's table.
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for lc in &app.library_classes {
+            let Some(parent) = lc.parent.as_ref() else { continue };
+            if reg.tables.contains_key(&lc.name) || lc.is_module {
+                continue;
+            }
+            if let Some(table) = reg.tables.get(parent).cloned() {
+                // Not a subclass that defines an inherited association's reader or writer itself (`def comments`): its
+                // own method answers, so the declaring model's held rewrites must not stand in for it.
+                let lineage_assocs = std::iter::successors(Some(parent), |class| reg.model_parents.get(*class))
+                    .take(reg.model_parents.len() + 1)
+                    .filter_map(|class| app.models.iter().find(|m| &m.name == class))
+                    .flat_map(|m| m.associations().map(|a| a.name().as_str().to_string()))
+                    .collect::<Vec<_>>();
+                // An included module's method stands between the subclass and its parent too.
+                let included = lc.includes.iter().filter_map(|m| app.library_classes.iter().find(|c| c.is_module && &c.name == m));
+                let overrides = std::iter::once(lc).chain(included).flat_map(|c| c.methods.iter()).any(|m| {
+                    matches!(m.receiver, crate::dialect::MethodReceiver::Instance)
+                        && lineage_assocs.iter().any(|a| m.name.as_str() == a || m.name.as_str().strip_suffix('=') == Some(a.as_str()))
+                });
+                if overrides {
+                    continue;
+                }
+                reg.tables.insert(lc.name.clone(), table);
+                reg.model_parents.insert(lc.name.clone(), parent.clone());
+                grew = true;
+            }
+        }
+    }
     reg
 }
 
@@ -2867,7 +2900,9 @@ pub fn mentions_assoc_lookup(expr: &Expr, assocs: &AssocRegistry) -> bool {
             let is_held_update = method.as_str() == "update"
                 && block.is_none()
                 && matches!(args.as_slice(), [a] if matches!(&*a.node, ExprNode::Hash { .. }));
-            if is_where || is_held_update || method.as_str().starts_with("find_by_") && block.is_none()
+            // Not a bare `count`: the loaded Array answers that the same, where `count(column)` is the Array's own `count(obj)`.
+            let counts_column = method.as_str() == "count" && args.len() == 1 && block.is_none();
+            if is_where || is_held_update || counts_column || method.as_str().starts_with("find_by_") && block.is_none()
                 || is_relation_terminal(method.as_str(), args, block.as_ref())
                     && matches!(
                         method.as_str(),
@@ -3537,7 +3572,7 @@ fn is_relation_terminal(name: &str, args: &[Expr], block: Option<&Expr>) -> bool
 /// A block form is excluded: `first { … }` is Enumerable#detect, a
 /// different method again.
 pub(crate) fn counted_terminal(method: &Symbol, args: &[Expr], block: Option<&Expr>) -> Option<Symbol> {
-    crate::catalog::counted_relation_terminal(method.as_str(), args.len(), block.is_some())
+    crate::catalog::relation_terminal_rename(method.as_str(), args.len(), block.is_some())
         .map(Symbol::from)
 }
 
@@ -4230,14 +4265,7 @@ fn lower_relation_args(
     if matches!(canonical, "order" | "reorder")
         && args.iter().any(|a| matches!(&*a.node, ExprNode::Array { .. }))
     {
-        let mut flat = Vec::with_capacity(args.len());
-        for arg in args.drain(..) {
-            match &*arg.node {
-                ExprNode::Array { elements, .. } => flat.extend(elements.iter().cloned()),
-                _ => flat.push(arg),
-            }
-        }
-        *args = flat;
+        super::column_lists::flatten_array_args(args);
     }
     match canonical {
         "joins" | "left_outer_joins" | "left_joins" => {

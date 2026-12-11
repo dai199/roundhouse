@@ -234,11 +234,11 @@ pub(crate) fn expand(app: &mut App) {
         }));
         let table = app.rbs_signatures.entry(model).or_default();
         table.insert(crate::ident::Symbol::from(format!("__hold_{name}")), takes(record.clone()));
-        // `<<` answers the association; the record is what callers chain
-        // on least, so the declared answer is the record's class only
-        // where nothing better is known: none is, before analysis. Nil
-        // when a persisted owner's save of it fails, as Rails' `<<` is.
-        let pushed = crate::ty::Ty::Union { variants: vec![record.clone(), crate::ty::Ty::Nil].into() };
+        // Not the record: `<<` answers the association (the body's last read, the reader's Array), and a declared
+        // record had Spinel unbox that Array as one. Nil when a persisted owner's save of it fails, as Rails' `<<` is.
+        let pushed = crate::ty::Ty::Union {
+            variants: vec![crate::ty::Ty::Array { elem: record.clone().into() }, crate::ty::Ty::Nil].into(),
+        };
         table.insert(crate::ident::Symbol::from(format!("__push_{name}")), takes(pushed.clone()));
         // `<<` with an Array adds each element (`concat(records.flatten)`).
         table.insert(

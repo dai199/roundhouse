@@ -1480,7 +1480,50 @@ fn every_runtime_method_body_concretely_typed() {
     // owner is the frame below it, so no owner list is kept. The frames
     // and the values read from them are untyped (+26 in
     // active_support_ext.rb).
-    const CEILING: usize = 1151;
+    // MEASURED 1156 on `index_with` over an untyped receiver (1151):
+    // `ActiveSupport.index_with` takes any list, keys each element `each`
+    // yields and stores the block's answer, all untyped as in `index_by`
+    // beside it (+5 in active_support_ext.rb, all in the new method).
+    // MEASURED 1160 on an Arel value in `update_all`'s Hash (1156):
+    // each untyped value is tested for an Arel node and, when it is one,
+    // written as its SQL (+4 in active_record/relation.rb, all in
+    // `update_all`). The ceiling is the measure.
+    // MEASURED 1159 on quoting a copied column in `update_all` (1160): the
+    // `Arel::Attribute` arm reads the value once, as its String, where the
+    // shared node arm read it untyped (-1 in active_record/relation.rb).
+    // The ceiling is the measure.
+    // MEASURED 1161 on `changed_attributes` (1159): the ruby family's
+    // reads each pending pair of `changes_to_save`, whose values are
+    // untyped (+2 in active_record/connection.rb, all in
+    // `changed_attributes`). The ceiling is the measure.
+    // MEASURED 1164 on copying an Array original in `changed_attributes`
+    // (1161): the untyped original is tested for an Array and copied
+    // (+3 in active_record/connection.rb, all in `changed_attributes`).
+    // The ceiling is the measure.
+    // MEASURED 1152 on a preload batch's own SELECT (1151): the batch
+    // marks its rich-text conditions through `Relation.marked_literal`,
+    // the class-level form of `Relation#bind_literal`, whose `val` is
+    // untyped as the instance method's is (+1 in active_record/relation.rb).
+    // MEASURED 1164 on an `attribute` name in `_as_json_only` (1159): the
+    // value is read once into a local, through the attribute's public
+    // reader (`_attribute_api_read`, untyped) for a declared name, and
+    // tested for a Time before it is written, where it was written as read
+    // (+5 in active_record/connection.rb). The ceiling is the measure.
+    // MEASURED 1169 on merging main e7be1d3481 (main's 1164, this branch's +5 above). The ceiling is the measure.
+    // MEASURED 1170 on merging main e033b22905 (main's 1165, this branch's +5 above). The ceiling is the measure.
+    // MEASURED 1166 on Rails' `dup` (1165): `initialize_dup` hands its
+    // `other` on to Object's with a bare `super`, the read untyped (+1 in
+    // active_record/connection.rb). The ceiling is the measure.
+    // MEASURED 1171 on merging main d975d60c5c (main's 1170, this branch's +1 above). The ceiling is the measure.
+    // MEASURED 1161 on `I18n.translate_any` (1159): a key built at run time
+    // reads untyped as `translate_runtime`'s does, and the method answers
+    // whatever value the catalog holds there (+2 in i18n_locale.rb).
+    // The ceiling is the measure.
+    // MEASURED 1166 on merging main e7be1d3481 (main's 1164, this branch's +2 above). The ceiling is the measure.
+    // MEASURED 1167 on merging main e033b22905 (main's 1165, this branch's +2). The ceiling is the measure.
+    // MEASURED 1172 on merging main d975d60c5c (main's 1170, this branch's +2). The ceiling is the measure.
+    // MEASURED 1173 on merging main 9dbd9f4746 (main's 1171, this branch's +2). The ceiling is the measure.
+    const CEILING: usize = 1173;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

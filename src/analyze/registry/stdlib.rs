@@ -1685,8 +1685,9 @@ pub(in crate::analyze) fn register(classes: &mut HashMap<ClassId, ClassInfo>) {
             ("<", Ty::Bool), ("<=", Ty::Bool), (">", Ty::Bool), (">=", Ty::Bool), ("==", Ty::Bool),
             ("<=>", Ty::Union { variants: vec![Ty::Int, Ty::Nil].into() }),
             ("zero?", Ty::Bool), ("negative?", Ty::Bool), ("positive?", Ty::Bool),
+            // The digit-count forms answer a Rational; `body/send.rs` reads the count.
             ("floor", Ty::Int), ("ceil", Ty::Int), ("round", Ty::Int), ("truncate", Ty::Int),
-            ("hash", Ty::Int), ("eql?", Ty::Bool),
+            ("fdiv", Ty::Float), ("hash", Ty::Int), ("eql?", Ty::Bool),
         ]);
     }
     register_stdlib_class(classes, "Mutex", &[], &[]);
