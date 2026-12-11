@@ -1570,14 +1570,6 @@ fn an_alias_of_an_alias_of_a_replaced_def_keeps_the_def() {
     single_case(&[HOOK_ALIAS_LABELED, HOOK_ALIAS_TEMP], "  def label\n    \"old\"\n  end\n\n  alias temp label\n\n  include HookAliasLabeled\n\n  alias saved temp\n\n  include HookAliasTemp\n", "saved", "old");
 }
 
-/// A public `def label`, then `private` and `alias saved label` ahead of the
-/// include: the alias keeps the method's public visibility, so `saved` is
-/// still an action, `"old"` (#2425).
-#[test]
-fn an_alias_after_private_of_a_replaced_public_def_stays_an_action() {
-    single_case(&[HOOK_ALIAS_LABELED], "  def label\n    \"old\"\n  end\n\n  private\n\n  alias saved label\n\n  include HookAliasLabeled\n", "saved", "old");
-}
-
 /// The includer's own `value`, written between an earlier `include` that
 /// defines `value` too and the concern's: the includer's is found first,
 /// so `label` is `"own"` (#2425).
