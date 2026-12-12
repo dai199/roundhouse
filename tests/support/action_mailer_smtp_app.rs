@@ -18,6 +18,26 @@ pub fn app() -> emit_and_run::Overlay {
         )
 }
 
+/// The same app with lobsters' shape of SMTP setup: an initializer assigning `ActionMailer::Base.smtp_settings` under
+/// `Rails.env.production?`, over the environment's own settings.
+#[allow(dead_code)]
+pub fn initializer_app() -> emit_and_run::Overlay {
+    app().write(
+        "config/initializers/email.rb",
+        "if Rails.env.production?\n  ActionMailer::Base.smtp_settings = {\n    address: \"127.0.0.1\",\n    port: Integer(ENV.fetch(\"SMTP_SINK_PORT\")),\n    domain: \"init.example\"\n  }\nend\n",
+    )
+}
+
+/// The same app with chatwoot's shape: a configure block in an initializer building the settings in a local, a key
+/// added under a condition, and the delivery method assigned under conditions.
+#[allow(dead_code)]
+pub fn configure_block_app() -> emit_and_run::Overlay {
+    app().write(
+        "config/initializers/mailer.rb",
+        "Rails.application.configure do\n  smtp_settings = {\n    address: \"127.0.0.1\",\n    port: Integer(ENV.fetch(\"SMTP_SINK_PORT\"))\n  }\n  smtp_settings[:domain] = \"chat.example\" if ENV[\"SMTP_DOMAIN\"]\n\n  config.action_mailer.delivery_method = :smtp unless Rails.env.test?\n  config.action_mailer.smtp_settings = smtp_settings\n  config.action_mailer.delivery_method = :test if ENV[\"COLLECT\"]\nend\n",
+    )
+}
+
 #[allow(dead_code)]
 pub const SCRIPT: &str = "NoticeMailer.notice(\"ann@blog.example\").deliver_now\nputs \"sent\"\n";
 

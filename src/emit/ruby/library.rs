@@ -14034,7 +14034,9 @@ fn forget_raw_on_internal_writes(e: &mut Expr, checked: &BTreeSet<Symbol>) {
 fn cast_stored_defaults(e: &mut Expr, casts: &HashMap<Symbol, &'static str>) {
     if let ExprNode::Assign { target: crate::expr::LValue::Ivar { name }, value } = &mut *e.node
         && let Some(cast) = casts.get(name)
-        && matches!(&*value.node, ExprNode::Send { method, .. } if method.as_str() == format!("__default_{}", name.as_str()))
+        && matches!(&*value.node, ExprNode::Send { recv: Some(recv), method, .. }
+            if method.as_str() == format!("__default_{}", name.as_str())
+                && matches!(&*recv.node, ExprNode::Send { recv: Some(r), method: class, .. } if class.as_str() == "class" && matches!(&*r.node, ExprNode::SelfRef)))
     {
         let read = std::mem::replace(value, sp_expr(ExprNode::Lit { value: Literal::Nil }));
         *value = sp_expr(ExprNode::Send {

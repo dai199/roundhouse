@@ -442,18 +442,95 @@ module ActionMailer
 
     # Sends `mail` as the environment's `config.action_mailer` says: `:test` collects it, another method sends it, and
     # a failure raises unless `raise_delivery_errors` is off.
+    # Delivery settings an initializer assigns (`ActionMailer::Base.smtp_settings = …`), over the config the app's
+    # environment gives. Not each mailer's own: an initializer sets them on ActionMailer::Base, which every mailer answers.
+    def self.delivery_method=(value)
+      ActionMailer::Base.__delivery_method_given = value
+      value
+    end
+
+    def self.delivery_method
+      given = ActionMailer::Base.__delivery_method_given
+      given.nil? ? Rails.application.action_mailer_delivery_method : given
+    end
+
+    def self.__delivery_method_given=(value)
+      @delivery_method = value
+      value
+    end
+
+    def self.__delivery_method_given
+      @delivery_method
+    end
+
+    def self.smtp_settings=(value)
+      ActionMailer::Base.__smtp_settings_given = value
+      value
+    end
+
+    def self.smtp_settings
+      given = ActionMailer::Base.__smtp_settings_given
+      given.nil? ? Rails.application.action_mailer_smtp_settings : given
+    end
+
+    def self.__smtp_settings_given=(value)
+      @smtp_settings = value
+      value
+    end
+
+    def self.__smtp_settings_given
+      @smtp_settings
+    end
+
+    def self.perform_deliveries=(value)
+      ActionMailer::Base.__perform_deliveries_given = value
+      value
+    end
+
+    def self.perform_deliveries
+      given = ActionMailer::Base.__perform_deliveries_given
+      given.nil? ? Rails.application.action_mailer_perform_deliveries : given
+    end
+
+    def self.__perform_deliveries_given=(value)
+      @perform_deliveries = value
+      value
+    end
+
+    def self.__perform_deliveries_given
+      @perform_deliveries
+    end
+
+    def self.raise_delivery_errors=(value)
+      ActionMailer::Base.__raise_delivery_errors_given = value
+      value
+    end
+
+    def self.raise_delivery_errors
+      given = ActionMailer::Base.__raise_delivery_errors_given
+      given.nil? ? Rails.application.action_mailer_raise_delivery_errors : given
+    end
+
+    def self.__raise_delivery_errors_given=(value)
+      @raise_delivery_errors = value
+      value
+    end
+
+    def self.__raise_delivery_errors_given
+      @raise_delivery_errors
+    end
+
     def self.__deliver_message(mail)
-      app = Rails.application
-      return nil unless app.action_mailer_perform_deliveries
-      method = app.action_mailer_delivery_method
+      return nil unless ActionMailer::Base.perform_deliveries
+      method = ActionMailer::Base.delivery_method
       if method == :test
         ActionMailer::Base.deliveries.push(mail)
         return nil
       end
       begin
-        ActionMailer::Delivery.deliver(method, mail, app.action_mailer_smtp_settings)
+        ActionMailer::Delivery.deliver(method, mail, ActionMailer::Base.smtp_settings)
       rescue StandardError => e
-        raise e if app.action_mailer_raise_delivery_errors
+        raise e if ActionMailer::Base.raise_delivery_errors
       end
       nil
     end
