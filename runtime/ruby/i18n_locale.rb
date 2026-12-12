@@ -74,7 +74,8 @@ module I18n
   # an available locale, as either spelling, else nil.
   def self.available_presence(value)
     # Not a ternary: a strict target renders only a tail `nil` as its untyped null, and an arm's as an absent Option.
-    return value if locale_available?(value)
+    # Not any value whose to_s names a locale: a Locale::Tag answers "en" too, and presence_in hands back only a String or Symbol.
+    return value if (value.is_a?(String) || value.is_a?(Symbol)) && locale_available?(value)
     nil
   end
 
