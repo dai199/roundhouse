@@ -58,6 +58,7 @@ module ActionMailer
     def self.unstructured: (String name, String value) -> String
     def self.q_word: (String word) -> String
     def self.mailboxes: (String text) -> Array[String]
+    def self.angle_open: (String text) -> Integer?
     def self.encoded_address: (String item) -> String
     def body: () -> String
     def multipart?: () -> bool
@@ -74,6 +75,10 @@ module ActionMailer
 
   class Base
     self.@deliveries: Array[Message]
+    self.@delivery_method: Symbol?
+    self.@smtp_settings: Hash[Symbol, untyped]?
+    self.@perform_deliveries: bool?
+    self.@raise_delivery_errors: bool?
     @params: Hash[Symbol, untyped]?
     @_message: Message?
     @_action_name: String?
@@ -83,6 +88,22 @@ module ActionMailer
     def self.default: (?Hash[Symbol, untyped]? opts) -> nil
     def self.deliveries: () -> Array[Message]
     def self.__deliveries: () -> Array[Message]
+    def self.delivery_method=: (Symbol value) -> Symbol
+    def self.delivery_method: () -> Symbol
+    def self.__delivery_method_given=: (Symbol value) -> Symbol
+    def self.__delivery_method_given: () -> Symbol?
+    def self.smtp_settings=: (Hash[Symbol, untyped] value) -> Hash[Symbol, untyped]
+    def self.smtp_settings: () -> Hash[Symbol, untyped]
+    def self.__smtp_settings_given=: (Hash[Symbol, untyped] value) -> Hash[Symbol, untyped]
+    def self.__smtp_settings_given: () -> Hash[Symbol, untyped]?
+    def self.perform_deliveries=: (bool value) -> bool
+    def self.perform_deliveries: () -> bool
+    def self.__perform_deliveries_given=: (bool value) -> bool
+    def self.__perform_deliveries_given: () -> bool?
+    def self.raise_delivery_errors=: (bool value) -> bool
+    def self.raise_delivery_errors: () -> bool
+    def self.__raise_delivery_errors_given=: (bool value) -> bool
+    def self.__raise_delivery_errors_given: () -> bool?
     def self.__deliver_message: (Message mail) -> nil
     def self.base_default_params: () -> Hash[Symbol, String | Array[String]]
     def default_params: () -> Hash[Symbol, String | Array[String]]

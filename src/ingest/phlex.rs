@@ -17,7 +17,7 @@
 
 use crate::det::HashSet;
 
-use crate::ident::ClassId;
+use crate::ident::{ClassId, Symbol};
 use crate::span::SourceFile;
 
 use super::IngestError;
@@ -31,15 +31,38 @@ fn classes(app: &crate::App) -> impl Iterator<Item = &crate::dialect::LibraryCla
     app.library_classes.iter().chain(app.test_modules.iter().flat_map(|tm| tm.inner_classes.iter()))
 }
 
+/// A class's superclass as Ruby finds it: the written name looked up from
+/// the class's namespace outward (`Base` in `Views::Card` is `Views::Base`
+/// when that is declared), the first that names a declared class or a
+/// Phlex root. A library class's parent is resolved by now
+/// (`written_names`), a test file's class's is still as written.
+fn resolved_parent(class: &crate::dialect::LibraryClass, declared: &HashSet<&str>) -> Option<String> {
+    let written = class.parent.as_ref()?.0.as_str();
+    if let Some(absolute) = written.strip_prefix("::") {
+        return Some(absolute.to_string());
+    }
+    let mut namespace: Vec<&str> = class.name.0.as_str().split("::").collect();
+    namespace.pop();
+    while !namespace.is_empty() {
+        let candidate = format!("{}::{written}", namespace.join("::"));
+        if declared.contains(candidate.as_str()) || ROOTS.contains(&candidate.as_str()) {
+            return Some(candidate);
+        }
+        namespace.pop();
+    }
+    Some(written.to_string())
+}
+
 /// Every app class that renders through a Phlex root, an app base class
 /// in between included.
 pub(crate) fn components(app: &crate::App) -> HashSet<ClassId> {
+    let declared: HashSet<&str> = classes(app).map(|c| c.name.0.as_str()).collect();
     let mut found: HashSet<ClassId> = HashSet::default();
     loop {
         let before = found.len();
         for class in classes(app) {
-            let Some(parent) = class.parent.as_ref() else { continue };
-            if ROOTS.contains(&parent.0.as_str()) || found.contains(parent) {
+            let Some(parent) = resolved_parent(class, &declared) else { continue };
+            if ROOTS.contains(&parent.as_str()) || found.contains(&ClassId(Symbol::from(parent.as_str()))) {
                 found.insert(class.name.clone());
             }
         }
