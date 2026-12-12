@@ -108,7 +108,8 @@ module I18n
   def self.enforce_off?
     # Not `.nil?`: the slot reads as its bool there, which has no nil to ask about.
     @enforce_off = false unless @enforce_off == true
-    @enforce_off
+    # Not the slot itself: Elixir reads an unset slot as an empty map, which is truthy.
+    @enforce_off == true
   end
 
   def self.enforce_available_locales=(value)
