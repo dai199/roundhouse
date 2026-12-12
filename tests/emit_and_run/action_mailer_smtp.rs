@@ -232,3 +232,23 @@ fn a_configure_block_runs_as_written_for_the_setting_it_assigns() {
         assert!(run.stdout.contains("collected"), "{shape}\n{}", run.stdout);
     }
 }
+
+#[test]
+fn each_config_file_keeps_its_own_locals_and_a_body_reads_the_setting_it_builds() {
+    // `defined?(delivery)` in production.rb does not see application.rb's local, as Rails loads each file in a scope
+    // of its own; a read of the setting being built answers what was assigned so far.
+    let run = app()
+        .edit(
+            "config/application.rb",
+            "    config.load_defaults 8.1\n",
+            "    config.load_defaults 8.1\n    delivery = :smtp\n    config.action_mailer.delivery_method = delivery\n",
+        )
+        .edit(
+            "config/environments/production.rb",
+            "  config.action_mailer.delivery_method = :smtp\n",
+            "  delivery = :test unless defined?(delivery)\n  config.action_mailer.delivery_method = delivery\n  chosen = Rails.application.config.action_mailer.delivery_method\n  config.action_mailer.delivery_method = chosen\n",
+        )
+        .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}

@@ -15108,17 +15108,27 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
         Vec::new()
     };
     environments.sort();
-    let mut assignments: Vec<(Vec<String>, String)> = Vec::new();
+    // Each setting's build body, and the methods it calls: one per source file, so each file's locals stay its own, as
+    // Rails loads each file in a scope of its own.
+    let mut assignments: Vec<(Vec<String>, String, String)> = Vec::new();
     for (framework, leaf) in reads {
         let wanted = [framework.clone(), leaf.clone()];
+        let method = format!("{framework}_{leaf}");
+        let mut helpers = String::new();
+        let mut source_call = |program: String| {
+            let index = helpers.matches("\ndef ").count() + usize::from(helpers.starts_with("def "));
+            helpers.push_str(&format!("def {method}__from_{index}(__value)\n{program}__value\nend\n"));
+            format!("__value = {method}__from_{index}(__value)\n")
+        };
         let program = |bytes: &[u8], path: &str| setting_program(bytes, path, &wanted);
-        let from_application = application.as_ref().and_then(|(path, bytes)| program(bytes, path));
+        let from_application = application.as_ref().and_then(|(path, bytes)| program(bytes, path)).map(&mut source_call);
         // Not before the environment's: Rails loads config/initializers after config/environments.
-        let from_initializers: Vec<String> = initializers.iter().filter_map(|(path, bytes)| program(bytes, path)).collect();
+        let from_initializers: Vec<String> =
+            initializers.iter().filter_map(|(path, bytes)| program(bytes, path)).map(&mut source_call).collect();
         let mut arms = String::new();
         for (env, file) in &environments {
             let Ok(bytes) = vfs.read(file) else { continue };
-            let from_env = program(&bytes, &file.display().to_string());
+            let from_env = program(&bytes, &file.display().to_string()).map(&mut source_call);
             // Not the assignment alone: ActionMailer's railtie adds `protocol: "https"` (`||=`) where `force_ssl` is on, whoever assigned the options.
             let force_ssl = framework == "action_mailer"
                 && leaf == "default_url_options"
@@ -15144,7 +15154,7 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
             value.push_str(init);
         }
         value.push_str("__value");
-        assignments.push((wanted.to_vec(), value));
+        assignments.push((wanted.to_vec(), value, helpers));
     }
     if assignments.is_empty() {
         return;
@@ -15154,15 +15164,17 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
     if !rails_application.constants.iter().any(|(name, _)| name.as_str() == "CONFIG_LOCK") {
         constants.push_str("CONFIG_LOCK = Mutex.new\n");
     }
-    for (segments, value) in &assignments {
+    for (segments, value, helpers) in &assignments {
         let name = segments.join("_");
         if rails_application.methods.iter().any(|m| m.name.as_str() == name) {
             continue;
         }
         let slot = format!("{}_SLOT", name.to_uppercase());
+        // Not a plain `synchronize`: a configure body may read another lifted setting while this one builds, and the
+        // lock is one Mutex, which is not reentrant.
         if let Ok(mut synth) = crate::runtime_src::parse_methods(&format!(
-            "def {name}__build\n  {value}\nend\n\
-             def {name}\n  slot = {slot}\n  CONFIG_LOCK.synchronize do\n    slot.push({name}__build) if slot.empty?\n  end\n  slot[0]\nend\n"
+            "{helpers}def {name}__build\n  {value}\nend\n\
+             def {name}\n  slot = {slot}\n  if slot.empty?\n    if CONFIG_LOCK.owned?\n      slot.push({name}__build)\n    else\n      CONFIG_LOCK.synchronize do\n        slot.push({name}__build) if slot.empty?\n      end\n    end\n  end\n  slot[0]\nend\n"
         )) {
             rails_application.methods.append(&mut synth);
             constants.push_str(&format!("{slot} = []\n"));
@@ -15227,9 +15239,35 @@ fn setting_program(source: &[u8], file: &str, wanted: &[String]) -> Option<Strin
         }
         call.receiver().is_some_and(|r| roots_at_config(&r, depth + 1))
     }
-    fn text<'a>(src: &'a str, node: &ruby_prism::Node<'_>) -> &'a str {
+    // A node's source with each read of `wanted` itself as `__value`: the value assigned so far, where the getter would
+    // build the setting it is building.
+    fn text(src: &str, node: &ruby_prism::Node<'_>, wanted: &[String]) -> String {
+        struct Reads<'w> {
+            wanted: &'w [String],
+            spans: Vec<(usize, usize)>,
+        }
+        impl<'pr> ruby_prism::Visit<'pr> for Reads<'_> {
+            fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
+                if config_path_of(&node.as_node(), 0).is_some_and(|p| p.as_slice() == self.wanted) {
+                    let loc = node.location();
+                    self.spans.push((loc.start_offset(), loc.end_offset()));
+                    return;
+                }
+                ruby_prism::visit_call_node(self, node);
+            }
+        }
         let loc = node.location();
-        &src[loc.start_offset()..loc.end_offset()]
+        let mut reads = Reads { wanted, spans: Vec::new() };
+        ruby_prism::Visit::visit(&mut reads, node);
+        let mut out = String::new();
+        let mut at = loc.start_offset();
+        for (start, end) in reads.spans {
+            out.push_str(&src[at..start]);
+            out.push_str("__value");
+            at = end;
+        }
+        out.push_str(&src[at..loc.end_offset()]);
+        out
     }
     fn body_of(stmts: Option<ruby_prism::StatementsNode<'_>>) -> Vec<ruby_prism::Node<'_>> {
         stmts.map(|s| s.body().iter().collect()).unwrap_or_default()
@@ -15259,7 +15297,7 @@ fn setting_program(source: &[u8], file: &str, wanted: &[String]) -> Option<Strin
                 }
                 *assigns |= here;
                 if here || touches_local(&stmt) {
-                    out.push_str(&format!("if {}\n{inner}else\n{other}end\n", text(src, &branch.predicate())));
+                    out.push_str(&format!("if {}\n{inner}else\n{other}end\n", text(src, &branch.predicate(), wanted)));
                 }
             } else if let Some(branch) = stmt.as_unless_node() {
                 let mut inner = String::new();
@@ -15271,7 +15309,7 @@ fn setting_program(source: &[u8], file: &str, wanted: &[String]) -> Option<Strin
                 }
                 *assigns |= here;
                 if here || touches_local(&stmt) {
-                    out.push_str(&format!("unless {}\n{inner}else\n{other}end\n", text(src, &branch.predicate())));
+                    out.push_str(&format!("unless {}\n{inner}else\n{other}end\n", text(src, &branch.predicate(), wanted)));
                 }
             } else if let Some(call) = stmt.as_call_node()
                 && let Some(base) = super::util::constant_id_str(&call.name()).strip_suffix('=').map(str::to_string)
@@ -15281,13 +15319,13 @@ fn setting_program(source: &[u8], file: &str, wanted: &[String]) -> Option<Strin
                 if path.as_slice() == wanted
                     && let Some(value) = call.arguments().and_then(|args| args.arguments().iter().next())
                 {
-                    out.push_str(&format!("__value = ({})\n", text(src, &value)));
+                    out.push_str(&format!("__value = ({})\n", text(src, &value, wanted)));
                     *assigns = true;
                 }
             } else if roots_at_config(&stmt, 0) {
                 // Another setting's statement: this reader neither sets nor reads it.
             } else if touches_local(&stmt) {
-                out.push_str(text(src, &stmt));
+                out.push_str(&text(src, &stmt, wanted));
                 out.push('\n');
             }
         }
