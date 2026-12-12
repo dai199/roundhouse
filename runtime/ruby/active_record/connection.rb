@@ -2548,7 +2548,6 @@ module ActiveRecord
         @__rollback_baseline = @__last_saved_attributes
         @__rollback_unloaded_writes = @__unloaded_writes
       end
-      @__after_rollback_ran = false
       Db._txn_records << ActiveRecord::EnlistedRecord.new(self, 4)
       nil
     end
@@ -2682,7 +2681,6 @@ module ActiveRecord
       return touch if Db._txn_depth == 0
       records = Db._txn_records
       already = records.any? { |entry| entry.kind == 3 && entry.record.equal?(self) }
-      @__after_rollback_ran = false
       records << ActiveRecord::EnlistedRecord.new(self, 3) unless already
       true
     end
@@ -2735,7 +2733,6 @@ module ActiveRecord
       if Db._txn_depth == 0
         _run_commit_callbacks(kind)
       else
-        @__after_rollback_ran = false
         Db._txn_records << ActiveRecord::EnlistedRecord.new(self, kind)
       end
       nil
@@ -2816,18 +2813,31 @@ module ActiveRecord
     def self._rollback_enlisted(from)
       undone = _take_enlisted(from)
       return nil if undone.nil?
-      undone.each { |entry| entry.record._rolled_back(entry.kind) }
+      # Rails' `rollback_records`: each record's after_rollback (once) and then its restore; once a callback raises,
+      # the rest are restored without theirs, and the error propagates.
+      failure = nil
+      pass = Object.new
+      undone.each { |entry| failure = entry.record._rolled_back(entry.kind, failure.nil?, pass) || failure }
+      raise failure unless failure.nil?
       nil
     end
 
-    # Rails' `rolledback!` for one enlisted write: the record's after_rollback, once however many writes it enlisted,
-    # then its state put back (it still reads as persisted inside the callback).
-    def _rolled_back(kind)
-      unless @__after_rollback_ran
-        @__after_rollback_ran = true
-        after_rollback
+    # Rails' `rolledback!` for one enlisted write: its after_rollback once per record in a rollback (not for
+    # `update_column`'s entry, kind 4, which runs no callback), then its state put back even when the callback raises.
+    # Answers the callback's error, for the rollback to raise once every entry is restored.
+    def _rolled_back(kind, run_callback, pass)
+      failure = nil
+      # Not a flag: a mark of this rollback's own, so an earlier one's (a savepoint's) does not carry over.
+      if run_callback && kind != 4 && !pass.equal?(@__after_rollback_pass)
+        @__after_rollback_pass = pass
+        begin
+          after_rollback
+        rescue StandardError => e
+          failure = e
+        end
       end
       _restore_after_rollback(kind)
+      failure
     end
 
     # A rolled-back create gets back the id it had before the insert, as
