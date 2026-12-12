@@ -198,3 +198,16 @@ fn a_condition_reading_a_local_of_the_configure_block_sees_its_write() {
     run.assert_passes();
     assert!(run.stdout.contains("collected"), "{}", run.stdout);
 }
+
+#[test]
+fn a_value_reads_the_local_its_condition_wrote() {
+    let run = app()
+        .edit(
+            "config/environments/production.rb",
+            "  config.action_mailer.delivery_method = :smtp\n",
+            "  config.action_mailer.delivery_method = :smtp\n  delivery = :smtp\n  if (delivery = ENV[\"MAIL_DELIVERY\"]&.to_sym)\n    config.action_mailer.delivery_method = delivery\n  end\n",
+        )
+        .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1"), ("MAIL_DELIVERY", "test")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}

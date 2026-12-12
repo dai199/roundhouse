@@ -15277,6 +15277,19 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
             ruby_prism::visit_local_variable_operator_write_node(self, node);
         }
     }
+    struct Writes(std::collections::BTreeSet<String>);
+    impl<'pr> ruby_prism::Visit<'pr> for Writes {
+        fn visit_local_variable_write_node(&mut self, node: &ruby_prism::LocalVariableWriteNode<'pr>) {
+            self.0.insert(super::util::constant_id_str(&node.name()).to_string());
+            ruby_prism::visit_local_variable_write_node(self, node);
+        }
+    }
+    /// The locals a node writes (`(settings = Global.settings).present?`).
+    fn writes(node: &ruby_prism::Node<'_>) -> std::collections::BTreeSet<String> {
+        let mut found = Writes(Default::default());
+        ruby_prism::Visit::visit(&mut found, node);
+        found.0
+    }
     /// The locals a node reads or writes.
     fn touches(node: &ruby_prism::Node<'_>) -> std::collections::BTreeSet<String> {
         let mut found = Reads(Default::default());
@@ -15326,6 +15339,8 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
         src: &str,
         framework: bool,
         condition: &Option<String>,
+        // Locals the enclosing conditions write: the value sees the condition's write, not an earlier one.
+        bound: &std::collections::BTreeSet<String>,
         scope: &mut Scope,
         out: &mut Vec<ConfigAssignment>,
     ) {
@@ -15336,12 +15351,12 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
             // every other config reader in this file draws the line.
             if let Some(class) = stmt.as_class_node() {
                 let mut inner = Scope { prior: Vec::new() };
-                walk(class.body().map(super::util::flatten_statements).unwrap_or_default(), src, framework, condition, &mut inner, out);
+                walk(class.body().map(super::util::flatten_statements).unwrap_or_default(), src, framework, condition, bound, &mut inner, out);
                 continue;
             }
             if let Some(module) = stmt.as_module_node() {
                 let mut inner = Scope { prior: Vec::new() };
-                walk(module.body().map(super::util::flatten_statements).unwrap_or_default(), src, framework, condition, &mut inner, out);
+                walk(module.body().map(super::util::flatten_statements).unwrap_or_default(), src, framework, condition, bound, &mut inner, out);
                 continue;
             }
             // The third home, and the one Rails' own generator writes:
@@ -15356,7 +15371,7 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
                         .and_then(|b| b.body())
                     {
                         let mut inner = Scope { prior: Vec::new() };
-                        walk(super::util::flatten_statements(body), src, framework, condition, &mut inner, out);
+                        walk(super::util::flatten_statements(body), src, framework, condition, bound, &mut inner, out);
                         continue;
                     }
                 }
@@ -15365,24 +15380,28 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
             let found_before = out.len();
             if let Some(branch) = stmt.as_if_node() {
                 let predicate = predicate_text(src, &branch.predicate(), scope);
+                let inner_bound: std::collections::BTreeSet<String> = bound.iter().cloned().chain(writes(&branch.predicate())).collect();
+                let bound = &inner_bound;
                 let then: Vec<_> = branch.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
-                walk(then, src, framework, &both(condition, predicate.clone()), &mut scope.clone(), out);
+                walk(then, src, framework, &both(condition, predicate.clone()), bound, &mut scope.clone(), out);
                 if let Some(other) = branch.subsequent() {
                     let negated = both(condition, format!("!({predicate})"));
                     if let Some(e) = other.as_else_node() {
                         let stmts: Vec<_> = e.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
-                        walk(stmts, src, framework, &negated, &mut scope.clone(), out);
+                        walk(stmts, src, framework, &negated, bound, &mut scope.clone(), out);
                     } else {
-                        walk(vec![other], src, framework, &negated, &mut scope.clone(), out);
+                        walk(vec![other], src, framework, &negated, bound, &mut scope.clone(), out);
                     }
                 }
             } else if let Some(branch) = stmt.as_unless_node() {
                 let predicate = predicate_text(src, &branch.predicate(), scope);
+                let inner_bound: std::collections::BTreeSet<String> = bound.iter().cloned().chain(writes(&branch.predicate())).collect();
+                let bound = &inner_bound;
                 let then: Vec<_> = branch.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
-                walk(then, src, framework, &both(condition, format!("!({predicate})")), &mut scope.clone(), out);
+                walk(then, src, framework, &both(condition, format!("!({predicate})")), bound, &mut scope.clone(), out);
                 if let Some(e) = branch.else_clause() {
                     let stmts: Vec<_> = e.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
-                    walk(stmts, src, framework, &both(condition, predicate), &mut scope.clone(), out);
+                    walk(stmts, src, framework, &both(condition, predicate), bound, &mut scope.clone(), out);
                 }
             } else if let Some(call) = stmt.as_call_node()
                 // `x.y = v` parses as a call named `y=`.
@@ -15398,7 +15417,7 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
                 path.push(base);
                 // Not the value alone: a local it reads is the scope's, which the lifted reader does not see; the
                 // statements that write or change it (`settings[:port] = …`) go with it, in order.
-                let before = prelude(scope, touches(&value));
+                let before = prelude(scope, touches(&value).into_iter().filter(|l| !bound.contains(l)).collect());
                 out.push(ConfigAssignment {
                     path,
                     value: before.iter().map(|w| format!("{w}\n")).collect::<String>() + text(src, &value),
@@ -15420,7 +15439,7 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
         .as_program_node()
         .map(|p| p.statements().body().iter().collect::<Vec<_>>())
         .unwrap_or_default();
-    walk(stmts, &src, framework, &None, &mut Scope { prior: Vec::new() }, &mut out);
+    walk(stmts, &src, framework, &None, &Default::default(), &mut Scope { prior: Vec::new() }, &mut out);
     out
 }
 
