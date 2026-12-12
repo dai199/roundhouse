@@ -1836,6 +1836,8 @@ fn emit_send(
             }
             "!" => return format!("!({rs})"),
             "to_s" => return format!("(Convert.ToString({rs}) ?? \"\")"),
+            // A Symbol is its string here, as in the TypeScript, Kotlin, Swift and Crystal emitters.
+            "to_sym" if matches!(r.ty.as_ref(), Some(crate::ty::Ty::Str | crate::ty::Ty::Sym)) => return rs,
             "to_i" => return format!("Convert.ToInt64({rs})"),
             "to_f" => return format!("Convert.ToDouble({rs})"),
             "empty?" => {

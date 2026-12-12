@@ -452,6 +452,8 @@ pub(super) fn dispatch_method_by_recv_ty(
                 "to_f" if args.is_empty() => {
                     Some(format!("{recv_s}.parse::<f64>().unwrap_or(0.0)"))
                 }
+                // A Symbol is its String here, as in the TypeScript, Kotlin, Swift and Crystal emitters.
+                "to_sym" if args.is_empty() => Some(recv_s.to_string()),
                 // `reverse` on String — codepoint reversal via chars().
                 "reverse" if args.is_empty() => {
                     Some(format!("{recv_s}.chars().rev().collect::<String>()"))
@@ -527,7 +529,10 @@ pub(super) fn dispatch_method_by_recv_ty(
         Some(Ty::Hash { .. }) => match method {
             // `key?` / `has_key?` / `include?` all probe key presence.
             "key?" | "has_key?" | "include?" if args.len() == 1 => {
-                Some(format!("{recv_s}.contains_key({})", args_s[0]))
+                // Not the argument as emitted: `name.to_s` emits an owned String, and contains_key takes a borrow, as `delete` below does.
+                let owned_str = matches!(args[0].ty, Some(Ty::Str)) && args_s[0].ends_with(".to_string()");
+                let key = if owned_str { format!("&*({})", args_s[0]) } else { args_s[0].clone() };
+                Some(format!("{recv_s}.contains_key({key})"))
             }
             "empty?" if args.is_empty() => Some(format!("{recv_s}.is_empty()")),
             "any?" if args.is_empty() => Some(format!("!{recv_s}.is_empty()")),
