@@ -123,3 +123,35 @@ fn a_file_delivery_writes_each_listed_mailbox_and_encodes_header_line_breaks_as_
         "From: =?UTF-8?B?Wm/DqSAiUSIgTGVl?= <bot@blog.example>\r\nReply-To: ok@blog.example=0D=0AX-Injected: yes\r\nTo: Alice <a@blog.example>, \r\n \"Bob, Jr\" <b@blog.example>\r\nSubject: ok=0D=0AX-Injected: yes\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\nX-Priority: 1=0D=0AX-Evil: 2\r\n\r\nx\r\n\r\n"
     );
 }
+
+#[test]
+fn an_initializer_s_action_mailer_base_smtp_settings_is_what_the_delivery_sends_with() {
+    let dir = super::scratch::dir("roundhouse-smtp-sink");
+    let (port, out, mut sink) = start_sink(&dir);
+    let port = port.to_string();
+    let run = super::action_mailer_smtp_app::initializer_app()
+        .run_ruby_env(SCRIPT, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", &port)]);
+    for _ in 0..100 {
+        if sink.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = sink.kill();
+    run.assert_passes();
+    let (commands, message) = read_session(&out);
+    // Rails' EHLO names the initializer's domain: the initializer runs after the environment's config.
+    assert_eq!(commands[0], "EHLO init.example");
+    assert_eq!(commands[1..], RAILS_COMMANDS[1..]);
+    assert_eq!(message, RAILS_MESSAGE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_initializer_s_action_mailer_base_delivery_method_collects() {
+    let run = app()
+        .write("config/initializers/email.rb", "ActionMailer::Base.delivery_method = :test\n")
+        .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}

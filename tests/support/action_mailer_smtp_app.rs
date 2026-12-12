@@ -18,6 +18,16 @@ pub fn app() -> emit_and_run::Overlay {
         )
 }
 
+/// The same app with lobsters' shape of SMTP setup: an initializer assigning `ActionMailer::Base.smtp_settings` under
+/// `Rails.env.production?`, over the environment's own settings.
+#[allow(dead_code)]
+pub fn initializer_app() -> emit_and_run::Overlay {
+    app().write(
+        "config/initializers/email.rb",
+        "if Rails.env.production?\n  ActionMailer::Base.smtp_settings = {\n    address: \"127.0.0.1\",\n    port: Integer(ENV.fetch(\"SMTP_SINK_PORT\")),\n    domain: \"init.example\"\n  }\nend\n",
+    )
+}
+
 #[allow(dead_code)]
 pub const SCRIPT: &str = "NoticeMailer.notice(\"ann@blog.example\").deliver_now\nputs \"sent\"\n";
 
