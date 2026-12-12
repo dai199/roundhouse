@@ -15261,7 +15261,12 @@ fn setting_program(source: &[u8], file: &str, wanted: &[String]) -> Option<Strin
         ruby_prism::Visit::visit(&mut reads, node);
         let mut out = String::new();
         let mut at = loc.start_offset();
+        // Not every read the visit finds: a heredoc's body lies past the node's own span.
+        reads.spans.sort();
         for (start, end) in reads.spans {
+            if start < at || end > loc.end_offset() {
+                continue;
+            }
             out.push_str(&src[at..start]);
             out.push_str("__value");
             at = end;
@@ -15615,6 +15620,12 @@ fn config_path_of(node: &ruby_prism::Node<'_>, depth: usize) -> Option<Vec<Strin
     }
     let call = node.as_call_node()?;
     let name = super::util::constant_id_str(&call.name()).to_string();
+    // `Rails.configuration` is `Rails.application.config`.
+    if name == "configuration"
+        && call.receiver().is_some_and(|r| r.as_constant_read_node().is_some_and(|c| super::util::constant_id_str(&c.name()) == "Rails"))
+    {
+        return Some(Vec::new());
+    }
     if name == "config" {
         // Anchored: bare `config`, or `<recv>.application.config`.
         let anchored = match call.receiver() {

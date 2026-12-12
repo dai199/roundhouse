@@ -246,7 +246,7 @@ fn each_config_file_keeps_its_own_locals_and_a_body_reads_the_setting_it_builds(
         .edit(
             "config/environments/production.rb",
             "  config.action_mailer.delivery_method = :smtp\n",
-            "  delivery = :test unless defined?(delivery)\n  config.action_mailer.delivery_method = delivery\n  chosen = Rails.application.config.action_mailer.delivery_method\n  config.action_mailer.delivery_method = chosen\n",
+            "  unless defined?(delivery)\n    delivery = :test\n  end\n  config.action_mailer.delivery_method = delivery\n  chosen = Rails.application.config.action_mailer.delivery_method\n  again = Rails.configuration.action_mailer.delivery_method\n  config.action_mailer.delivery_method = chosen == again ? chosen : :smtp\n",
         )
         .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
     run.assert_passes();
