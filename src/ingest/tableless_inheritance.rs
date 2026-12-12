@@ -122,7 +122,7 @@ pub(super) fn inherit_abstract_parent_validations(app: &mut App) {
                 })
                 .cloned()
                 .map(without_layout)
-                .map(mark_parent_accessors),
+                .map(|item| mark_parent_accessors(item, &app.models[parent])),
         );
         if inherited.is_empty() {
             continue;
@@ -277,13 +277,22 @@ fn reads_bare_constant(expr: &crate::expr::Expr) -> bool {
     found
 }
 
-/// `attribute :name, …` with `__parent_accessors: true` among its options (`markers::PARENT_ACCESSORS`).
-fn mark_parent_accessors(item: ModelBodyItem) -> ModelBodyItem {
+/// `attribute :name, …` with `__parent_accessors: :reader` (`:writer`, `:both`: what the parent defines) among its
+/// options (`markers::PARENT_ACCESSORS`).
+fn mark_parent_accessors(item: ModelBodyItem, parent: &Model) -> ModelBodyItem {
     let ModelBodyItem::Unknown { expr, .. } = &item else { return item };
     let ExprNode::Send { recv: None, method, args, block, parenthesized } = &*expr.node else { return item };
+    let Some(name) = attribute_name(args) else { return item };
+    let defines = |m: &str| parent.body.iter().any(|i| matches!(i, ModelBodyItem::Method { method, .. }
+        if method.receiver == crate::dialect::MethodReceiver::Instance && method.name.as_str() == m));
+    let which = match (defines(name.as_str()), defines(&format!("{}=", name.as_str()))) {
+        (true, true) => "both",
+        (false, true) => "writer",
+        _ => "reader",
+    };
     let flag = (
         crate::expr::Expr::new(expr.span, ExprNode::Lit { value: crate::expr::Literal::Sym { value: Symbol::from(crate::lower::model_to_library::markers::PARENT_ACCESSORS) } }),
-        crate::expr::Expr::new(expr.span, ExprNode::Lit { value: crate::expr::Literal::Bool { value: true } }),
+        crate::expr::Expr::new(expr.span, ExprNode::Lit { value: crate::expr::Literal::Sym { value: Symbol::from(which) } }),
     );
     let mut args = args.clone();
     match args.last_mut().map(|a| &mut *a.node) {
