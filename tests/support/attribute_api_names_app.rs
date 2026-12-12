@@ -13,7 +13,7 @@ pub fn app() -> emit_and_run::Overlay {
             "app/models/article.rb",
             "class Article < ApplicationRecord\n  attribute :note, :string\n  attribute :flag, :boolean, default: true\n  attribute :nick, :string\n  attribute :seen_at, :datetime\n\n  def nick\n    self[:nick].to_s + \"!\"\n  end\n\n  def only_json\n    as_json(only: [:title, :note, :flag])\n  end\n\n  def seen_json\n    as_json(only: [:seen_at])\n  end\nend\n",
         )
-        .write("app/models/note.rb", "class Note < ApplicationRecord\n  attribute :stamp, :string\n  attribute :nick2, :string, default: \"anon\"\n  attr_writer :nick2\n\n  def nick2\n    self[:nick2]\n  end\n  attribute :handle, :string, default: \"anon\"\n\n  def handle\n    self[:handle]\n  end\n\n  def __stored_handle\n    \"custom\"\n  end\n\n  def stamp\n    @stamp_reads = (@stamp_reads || 0) + 1\n    @stamp_reads == 1 ? \"r1\" : nil\n  end\n\n  def as_json(options = {})\n    super(only: [:stamp])\n  end\n\n  def stamp_json\n    as_json\n  end\nend\n")
+        .write("app/models/note.rb", "class Note < ApplicationRecord\n  attribute :stamp, :string\n  attribute :count, :integer\n  attribute :score, :integer, default: \"7\"\n  attr_writer :score\n\n  def score\n    self[:score]\n  end\n  attribute :nick2, :string, default: \"anon\"\n  attr_writer :nick2\n\n  def nick2\n    self[:nick2]\n  end\n  attribute :handle, :string, default: \"anon\"\n\n  def handle\n    self[:handle]\n  end\n\n  def __stored_handle\n    \"custom\"\n  end\n\n  def stamp\n    @stamp_reads = (@stamp_reads || 0) + 1\n    @stamp_reads == 1 ? \"r1\" : nil\n  end\n\n  def as_json(options = {})\n    super(only: [:stamp])\n  end\n\n  def stamp_json\n    as_json\n  end\nend\n")
         .write("app/models/tagged.rb", "class Tagged < ApplicationRecord\n  self.abstract_class = true\n  LABEL = \"parent\"\n  module Labels\n    DEFAULT = \"parent\"\n  end\n  attribute :region, :string\n  attribute :badge, :string\n  attribute :hue, :string\n\n  def hue\n    Labels::DEFAULT\n  end\n\n  def region\n    \"parent\"\n  end\n\n  def badge\n    LABEL\n  end\nend\n")
         .write("app/models/pad.rb", "class Pad < Tagged\n  attr_reader :region\nend\n")
         .write("app/models/card.rb", "class Card < Tagged\n  LABEL = \"child\"\n\n  module Labels\n    DEFAULT = \"child\"\n  end\nend\n")
@@ -57,6 +57,10 @@ pub fn app() -> emit_and_run::Overlay {
     n = Note.new
     check("a default through an own reader", [n.handle, n[:handle], n.read_attribute(:handle), n.attributes["handle"]], ["anon", "anon", "anon", "anon"])
     check("a method named like the stored read", n.__stored_handle, "custom")
+    counted = Note.new
+    counted.count = "5"
+    check("an integer attribute casts what it is assigned", counted.count, 5)
+    check("a default beside an own writer is cast", [counted.score, counted[:score]], [7, 7])
     n.handle = "z"
     check("a write past the default", [n.handle, n[:handle]], ["z", "z"])
     check("a default beside an attr_writer", [n.nick2, n[:nick2], n.attributes["nick2"]], ["anon", "anon", "anon"])
