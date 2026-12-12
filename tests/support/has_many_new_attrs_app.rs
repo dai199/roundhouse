@@ -10,12 +10,12 @@ use super::emit_and_run;
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::empty_app()
         .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n")
-        .write("app/models/tag.rb", "class Tag < ApplicationRecord\n  validates :tag, presence: true\nend\n")
+        .write("app/models/tag.rb", "class Tag < ApplicationRecord\n  has_many :taggings\n  has_many :articles, through: :taggings\n  validates :tag, presence: true\nend\n")
         .write("app/models/comment.rb", "class Comment < ApplicationRecord\n  belongs_to :article\n  validates :body, presence: true\nend\n")
         .write("app/models/tagging.rb", "class Tagging < ApplicationRecord\n  belongs_to :article\n  belongs_to :tag\nend\n")
         .write(
             "app/models/article.rb",
-            "class Article < ApplicationRecord\n  has_many :taggings\n  has_many :tags, through: :taggings\n  has_many :comments\n\n  def self.probe\n    t = Tag.create!(tag: \"ruby\")\n    a = Article.new(title: \"x\", tags: [Tag.last])\n    b = Article.new(title: \"y\")\n    b.tags = [t]\n    [a.tags.map(&:tag), a.tags.size, b.tags.map(&:tag), a.new_record?]\n  end\n\n  def self.unsaved_probe\n    a = Article.new(title: \"z\", tags: [Tag.new(tag: \"new\")])\n    a.save!\n    b = Article.new(title: \"w\")\n    b.tags = [Tag.new(tag: \"later\")]\n    b.save!\n    [Tag.count, Tagging.count, Article.find(a.id).tags.map(&:tag), Article.find(b.id).tags.map(&:tag)]\n  end\n\n  def self.validate_probe\n    a = Article.new(title: \"v\", comments: [Comment.new(body: nil)])\n    r1 = [a.save, a.errors.full_messages]\n    b = Article.new(title: \"v\", tags: [Tag.new(tag: nil)])\n    r2 = [b.save, b.errors.full_messages]\n    c = Article.new(title: \"v\", comments: [Comment.new(body: \"ok\")])\n    c.save!\n    [r1, r2, Article.find(c.id).comments.map(&:body), Comment.count]\n  end\nend\n",
+            "class Article < ApplicationRecord\n  has_many :taggings\n  has_many :tags, through: :taggings\n  has_many :comments\n\n  def self.probe\n    t = Tag.create!(tag: \"ruby\")\n    a = Article.new(title: \"x\", tags: [Tag.last])\n    b = Article.new(title: \"y\")\n    b.tags = [t]\n    [a.tags.map(&:tag), a.tags.size, b.tags.map(&:tag), a.new_record?]\n  end\n\n  def self.unsaved_probe\n    a = Article.new(title: \"z\", tags: [Tag.new(tag: \"new\")])\n    a.save!\n    b = Article.new(title: \"w\")\n    b.tags = [Tag.new(tag: \"later\")]\n    b.save!\n    [Tag.count, Tagging.count, Article.find(a.id).tags.map(&:tag), Article.find(b.id).tags.map(&:tag)]\n  end\n\n  def self.validate_probe\n    a = Article.new(title: \"v\", comments: [Comment.new(body: nil)])\n    r1 = [a.save, a.errors.full_messages]\n    b = Article.new(title: \"v\", tags: [Tag.new(tag: nil)])\n    r2 = [b.save, b.errors.full_messages]\n    c = Article.new(title: \"v\", comments: [Comment.new(body: \"ok\")])\n    c.save!\n    d = Article.new(title: \"r\")\n    t = Tag.new(tag: \"r\")\n    d.tags = [t]\n    t.articles = [d]\n    [r1, r2, Article.find(c.id).comments.map(&:body), Comment.count, d.valid?]\n  end\nend\n",
         )
         .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"articles\", force: :cascade do |t|\n    t.string \"title\"\n  end\n  create_table \"tags\", force: :cascade do |t|\n    t.string \"tag\"\n  end\n  create_table \"taggings\", force: :cascade do |t|\n    t.integer \"article_id\"\n    t.integer \"tag_id\"\n  end\n  create_table \"comments\", force: :cascade do |t|\n    t.integer \"article_id\"\n    t.string \"body\"\n  end\nend\n")
 }
@@ -25,6 +25,6 @@ raise "got #{got.inspect}" unless got == [["ruby"], 1, ["ruby"], true]
 unsaved = Article.unsaved_probe
 raise "unsaved got #{unsaved.inspect}" unless unsaved == [3, 2, ["new"], ["later"]]
 validated = Article.validate_probe
-raise "validated got #{validated.inspect}" unless validated == [[false, ["Comments is invalid"]], [false, ["Tags is invalid"]], ["ok"], 1]
+raise "validated got #{validated.inspect}" unless validated == [[false, ["Comments is invalid"]], [false, ["Tags is invalid"]], ["ok"], 1, true]
 puts "new attrs passed"
 "#;

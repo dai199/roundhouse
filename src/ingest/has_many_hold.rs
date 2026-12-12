@@ -170,7 +170,9 @@ pub(crate) fn expand(app: &mut App) {
         for (index, item) in model.body.iter().enumerate() {
             let ModelBodyItem::Association { assoc, .. } = item else { continue };
             // A through collection's writer stages its targets for the save (`lower::model_to_library::associations`):
-            // the owner validates them with itself, as Rails' has_many `validate: true` default does ("Tags is invalid").
+            // the owner validates them with itself, as Rails' has_many `validate: true` default does ("Tags is invalid"),
+            // once per pass: Rails' `define_non_cyclic_method` stops a reciprocal pair (`a.tags = [t]`, `t.articles = [a]`)
+            // validating each other without end.
             if let Association::HasMany { name, target, through: Some(_), .. } = assoc
                 && used.contains(name.as_str())
                 && snapshot.iter().any(|m| &m.name == target)
@@ -178,7 +180,7 @@ pub(crate) fn expand(app: &mut App) {
             {
                 let n = name.as_str();
                 let src = format!(
-                    "class Generated\n  def __staged_{n}_valid\n    return unless @{n}_stale\n    invalid = false\n    __{n}_cache.each do |child|\n      next if !new_record? && !child.new_record?\n      invalid = true unless child.valid?\n    end\n    errors.add(:{n}, :invalid) if invalid\n  end\n\n  validate :__staged_{n}_valid\nend\n"
+                    "class Generated\n  def __staged_{n}_valid\n    return unless @{n}_stale\n    return if @__staged_{n}_validating\n    @__staged_{n}_validating = true\n    begin\n      invalid = false\n      __{n}_cache.each do |child|\n        next if !new_record? && !child.new_record?\n        invalid = true unless child.valid?\n      end\n      errors.add(:{n}, :invalid) if invalid\n    ensure\n      @__staged_{n}_validating = false\n    end\n  end\n\n  validate :__staged_{n}_valid\nend\n"
                 );
                 if let Some(items) = super::validates_with::ingest_source(&src, &model.name) {
                     inserts.push((index + 1, items));
