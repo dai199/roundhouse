@@ -185,3 +185,16 @@ fn a_delivery_method_assigned_under_a_condition_answers_where_it_holds() {
     run.assert_passes();
     assert!(run.stdout.contains("collected"), "{}", run.stdout);
 }
+
+#[test]
+fn a_condition_reading_a_local_of_the_configure_block_sees_its_write() {
+    let run = app()
+        .edit(
+            "config/environments/production.rb",
+            "  config.action_mailer.delivery_method = :smtp\n",
+            "  config.action_mailer.delivery_method = :smtp\n  collect = ENV[\"COLLECT\"] == \"1\"\n  config.action_mailer.delivery_method = :test if collect\n",
+        )
+        .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1"), ("COLLECT", "1")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}

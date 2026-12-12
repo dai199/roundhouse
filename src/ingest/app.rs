@@ -15143,7 +15143,13 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
             if from_env.is_empty() && !force_ssl {
                 continue;
             }
-            let configured = fold(base.clone(), &from_env).map(|v| if force_ssl { format!("{{ protocol: \"https\" }}.merge({v})") } else { v });
+            let configured = fold(base.clone(), &from_env).map(|v| if force_ssl { if v.starts_with("if ") {
+                // Not merged as is: a conditional fold answers nil where no branch assigns, and Rails' `||= {}` then
+                // leaves the https default alone.
+                format!("{{ protocol: \"https\" }}.merge(({v}) || {{}})")
+            } else {
+                format!("{{ protocol: \"https\" }}.merge({v})")
+            } } else { v });
             if let Some(value) = fold(configured, &from_initializers) {
                 arms.push_str(&format!("when {env:?}\n  {value}\n"));
             }
@@ -15284,6 +15290,29 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
         let loc = node.location();
         &src[loc.start_offset()..loc.end_offset()]
     }
+    // The earlier statements of the scope a read of `locals` needs, in order, with the ones those need.
+    fn prelude<'s>(scope: &'s Scope, locals: std::collections::BTreeSet<String>) -> Vec<&'s str> {
+        let mut needed = locals;
+        let mut out: Vec<&str> = Vec::new();
+        for (statement, its) in scope.prior.iter().rev() {
+            if its.iter().any(|l| needed.contains(l)) {
+                needed.extend(its.iter().cloned());
+                out.push(statement);
+            }
+        }
+        out.reverse();
+        out
+    }
+    // A condition as the lifted reader evaluates it: after the writes of the locals it reads (`enabled = false` before
+    // `… if enabled`), which the reader's body does not otherwise see.
+    fn predicate_text(src: &str, predicate: &ruby_prism::Node<'_>, scope: &Scope) -> String {
+        let written = text(src, predicate).to_string();
+        let before = prelude(scope, touches(predicate));
+        if before.is_empty() {
+            return written;
+        }
+        format!("(\n{}\n{written}\n)", before.join("\n"))
+    }
     fn both(outer: &Option<String>, inner: String) -> Option<String> {
         Some(match outer {
             Some(o) => format!("({o}) && ({inner})"),
@@ -15333,7 +15362,7 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
             // `x.y = v if cond`, `unless`, and an `if`/`else`: the branches' assignments, each under its condition.
             let found_before = out.len();
             if let Some(branch) = stmt.as_if_node() {
-                let predicate = text(src, &branch.predicate()).to_string();
+                let predicate = predicate_text(src, &branch.predicate(), scope);
                 let then: Vec<_> = branch.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
                 walk(then, src, framework, &both(condition, predicate.clone()), &mut scope.clone(), out);
                 if let Some(other) = branch.subsequent() {
@@ -15346,7 +15375,7 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
                     }
                 }
             } else if let Some(branch) = stmt.as_unless_node() {
-                let predicate = text(src, &branch.predicate()).to_string();
+                let predicate = predicate_text(src, &branch.predicate(), scope);
                 let then: Vec<_> = branch.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
                 walk(then, src, framework, &both(condition, format!("!({predicate})")), &mut scope.clone(), out);
                 if let Some(e) = branch.else_clause() {
@@ -15367,18 +15396,10 @@ pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framewor
                 path.push(base);
                 // Not the value alone: a local it reads is the scope's, which the lifted reader does not see; the
                 // statements that write or change it (`settings[:port] = …`) go with it, in order.
-                let mut needed = touches(&value);
-                let mut prelude: Vec<&str> = Vec::new();
-                for (statement, its) in scope.prior.iter().rev() {
-                    if its.iter().any(|l| needed.contains(l)) {
-                        needed.extend(its.iter().cloned());
-                        prelude.push(statement);
-                    }
-                }
-                prelude.reverse();
+                let before = prelude(scope, touches(&value));
                 out.push(ConfigAssignment {
                     path,
-                    value: prelude.iter().map(|w| format!("{w}\n")).collect::<String>() + text(src, &value),
+                    value: before.iter().map(|w| format!("{w}\n")).collect::<String>() + text(src, &value),
                     condition: condition.clone(),
                 });
             }

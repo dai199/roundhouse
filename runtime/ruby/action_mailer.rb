@@ -413,6 +413,7 @@ module ActionMailer
     # environment gives. Not each mailer's own: an initializer sets them on ActionMailer::Base, which every mailer answers.
     def self.delivery_method=(value)
       ActionMailer::Base.__delivery_method_given = value
+      value
     end
 
     def self.delivery_method
@@ -422,6 +423,7 @@ module ActionMailer
 
     def self.__delivery_method_given=(value)
       @delivery_method = value
+      value
     end
 
     def self.__delivery_method_given
@@ -430,6 +432,7 @@ module ActionMailer
 
     def self.smtp_settings=(value)
       ActionMailer::Base.__smtp_settings_given = value
+      value
     end
 
     def self.smtp_settings
@@ -439,6 +442,7 @@ module ActionMailer
 
     def self.__smtp_settings_given=(value)
       @smtp_settings = value
+      value
     end
 
     def self.__smtp_settings_given
@@ -447,6 +451,7 @@ module ActionMailer
 
     def self.perform_deliveries=(value)
       ActionMailer::Base.__perform_deliveries_given = value
+      value
     end
 
     def self.perform_deliveries
@@ -456,6 +461,7 @@ module ActionMailer
 
     def self.__perform_deliveries_given=(value)
       @perform_deliveries = value
+      value
     end
 
     def self.__perform_deliveries_given
@@ -464,6 +470,7 @@ module ActionMailer
 
     def self.raise_delivery_errors=(value)
       ActionMailer::Base.__raise_delivery_errors_given = value
+      value
     end
 
     def self.raise_delivery_errors
@@ -473,6 +480,7 @@ module ActionMailer
 
     def self.__raise_delivery_errors_given=(value)
       @raise_delivery_errors = value
+      value
     end
 
     def self.__raise_delivery_errors_given
