@@ -15111,61 +15111,39 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
     let mut assignments: Vec<(Vec<String>, String)> = Vec::new();
     for (framework, leaf) in reads {
         let wanted = [framework.clone(), leaf.clone()];
-        let assigned = |bytes: &[u8], path: &str| -> Vec<ConfigAssignment> {
-            conditional_config_assignments(bytes, path, true).into_iter().filter(|a| a.path.as_slice() == wanted.as_slice()).collect()
-        };
-        // Each assignment over the value before it, in the order Rails runs them; a conditional one keeps the earlier
-        // value where its condition is false.
-        let fold = |start: Option<String>, list: &[ConfigAssignment]| -> Option<String> {
-            list.iter().fold(start, |before, a| {
-                Some(match (&a.condition, before) {
-                    (None, _) => a.value.clone(),
-                    (Some(c), before) => {
-                        let before = before.unwrap_or_else(|| framework_setting_default(&framework, &leaf).unwrap_or("nil").to_string());
-                        format!("if {c}\n  {}\nelse\n  {before}\nend", a.value)
-                    }
-                })
-            })
-        };
-        let from_application = application.as_ref().map(|(path, bytes)| assigned(bytes, path)).unwrap_or_default();
+        let program = |bytes: &[u8], path: &str| setting_program(bytes, path, &wanted);
+        let from_application = application.as_ref().and_then(|(path, bytes)| program(bytes, path));
         // Not before the environment's: Rails loads config/initializers after config/environments.
-        let from_initializers: Vec<ConfigAssignment> = initializers.iter().flat_map(|(path, bytes)| assigned(bytes, path)).collect();
-        let base = fold(None, &from_application);
-        let otherwise = fold(base.clone(), &from_initializers);
+        let from_initializers: Vec<String> = initializers.iter().filter_map(|(path, bytes)| program(bytes, path)).collect();
         let mut arms = String::new();
         for (env, file) in &environments {
             let Ok(bytes) = vfs.read(file) else { continue };
-            let from_env = assigned(&bytes, &file.display().to_string());
+            let from_env = program(&bytes, &file.display().to_string());
             // Not the assignment alone: ActionMailer's railtie adds `protocol: "https"` (`||=`) where `force_ssl` is on, whoever assigned the options.
             let force_ssl = framework == "action_mailer"
                 && leaf == "default_url_options"
                 && extract_framework_config_assignments(&bytes, &file.display().to_string())
                     .into_iter()
                     .any(|(segments, value)| segments == ["force_ssl"] && value.trim() == "true");
-            if from_env.is_empty() && !force_ssl {
+            if from_env.is_none() && !force_ssl {
                 continue;
             }
-            let configured = fold(base.clone(), &from_env).map(|v| if force_ssl { if v.starts_with("if ") {
-                // Not merged as is: a conditional fold answers nil where no branch assigns, and Rails' `||= {}` then
-                // leaves the https default alone.
-                format!("{{ protocol: \"https\" }}.merge(({v}) || {{}})")
-            } else {
-                format!("{{ protocol: \"https\" }}.merge({v})")
-            } } else { v });
-            if let Some(value) = fold(configured, &from_initializers) {
-                arms.push_str(&format!("when {env:?}\n  {value}\n"));
-            }
+            let https = if force_ssl { "__value = { protocol: \"https\" }.merge(__value || {})\n" } else { "" };
+            arms.push_str(&format!("when {env:?}\n{}{https}", from_env.unwrap_or_default()));
         }
-        if arms.is_empty() && otherwise.is_none() {
+        if from_application.is_none() && from_initializers.is_empty() && arms.is_empty() {
             continue;
         }
         // Not nil where Rails has a default of its own: an environment that assigns none sends with it.
-        let fallback = otherwise.unwrap_or_else(|| framework_setting_default(&framework, &leaf).unwrap_or("nil").to_string());
-        let value = if arms.is_empty() {
-            fallback
-        } else {
-            format!("case Rails.env.to_s\n{arms}else\n  {fallback}\nend")
-        };
+        let default = framework_setting_default(&framework, &leaf).unwrap_or("nil");
+        let mut value = format!("__value = {default}\n{}", from_application.unwrap_or_default());
+        if !arms.is_empty() {
+            value.push_str(&format!("case Rails.env.to_s\n{arms}end\n"));
+        }
+        for init in &from_initializers {
+            value.push_str(init);
+        }
+        value.push_str("__value");
         assignments.push((wanted.to_vec(), value));
     }
     if assignments.is_empty() {
@@ -15209,6 +15187,119 @@ fn framework_setting_default(framework: &str, leaf: &str) -> Option<&'static str
 
 pub(super) fn extract_config_assignments(source: &[u8], file: &str) -> Vec<(Vec<String>, String)> {
     config_assignments(source, file, false)
+}
+
+/// The statements of a file's configure blocks (and Application class body) as one setting's reader runs them: in
+/// order, under the conditions written, an assignment of `wanted` as `__value = …`, every other `config.*` statement
+/// left out, and every other statement that touches a local kept, so a local the value reads holds what Ruby gives it
+/// there. None when the file assigns `wanted` nowhere.
+fn setting_program(source: &[u8], file: &str, wanted: &[String]) -> Option<String> {
+    struct Touches(bool);
+    impl<'pr> ruby_prism::Visit<'pr> for Touches {
+        fn visit_local_variable_read_node(&mut self, _: &ruby_prism::LocalVariableReadNode<'pr>) {
+            self.0 = true;
+        }
+        fn visit_local_variable_write_node(&mut self, node: &ruby_prism::LocalVariableWriteNode<'pr>) {
+            self.0 = true;
+            ruby_prism::visit_local_variable_write_node(self, node);
+        }
+        fn visit_local_variable_operator_write_node(&mut self, node: &ruby_prism::LocalVariableOperatorWriteNode<'pr>) {
+            self.0 = true;
+            ruby_prism::visit_local_variable_operator_write_node(self, node);
+        }
+        fn visit_local_variable_or_write_node(&mut self, node: &ruby_prism::LocalVariableOrWriteNode<'pr>) {
+            self.0 = true;
+            ruby_prism::visit_local_variable_or_write_node(self, node);
+        }
+    }
+    fn touches_local(node: &ruby_prism::Node<'_>) -> bool {
+        let mut found = Touches(false);
+        ruby_prism::Visit::visit(&mut found, node);
+        found.0
+    }
+    fn roots_at_config(node: &ruby_prism::Node<'_>, depth: usize) -> bool {
+        if depth > 12 {
+            return false;
+        }
+        let Some(call) = node.as_call_node() else { return false };
+        if config_path_of(node, 0).is_some() {
+            return true;
+        }
+        call.receiver().is_some_and(|r| roots_at_config(&r, depth + 1))
+    }
+    fn text<'a>(src: &'a str, node: &ruby_prism::Node<'_>) -> &'a str {
+        let loc = node.location();
+        &src[loc.start_offset()..loc.end_offset()]
+    }
+    fn body_of(stmts: Option<ruby_prism::StatementsNode<'_>>) -> Vec<ruby_prism::Node<'_>> {
+        stmts.map(|s| s.body().iter().collect()).unwrap_or_default()
+    }
+    fn emit(stmts: Vec<ruby_prism::Node<'_>>, src: &str, wanted: &[String], out: &mut String, assigns: &mut bool) {
+        for stmt in stmts {
+            if let Some(class) = stmt.as_class_node() {
+                emit(class.body().map(super::util::flatten_statements).unwrap_or_default(), src, wanted, out, assigns);
+            } else if let Some(module) = stmt.as_module_node() {
+                emit(module.body().map(super::util::flatten_statements).unwrap_or_default(), src, wanted, out, assigns);
+            } else if let Some(call) = stmt.as_call_node()
+                && super::util::constant_id_str(&call.name()) == "configure"
+                && let Some(body) = call.block().and_then(|b| b.as_block_node()).and_then(|b| b.body())
+            {
+                emit(super::util::flatten_statements(body), src, wanted, out, assigns);
+            } else if let Some(branch) = stmt.as_if_node() {
+                let mut inner = String::new();
+                // Not the file's flag: an earlier assignment set it, and this branch may still hold one.
+                let mut here = false;
+                emit(body_of(branch.statements()), src, wanted, &mut inner, &mut here);
+                let mut other = String::new();
+                if let Some(next) = branch.subsequent() {
+                    match next.as_else_node() {
+                        Some(e) => emit(body_of(e.statements()), src, wanted, &mut other, &mut here),
+                        None => emit(vec![next], src, wanted, &mut other, &mut here),
+                    }
+                }
+                *assigns |= here;
+                if here || touches_local(&stmt) {
+                    out.push_str(&format!("if {}\n{inner}else\n{other}end\n", text(src, &branch.predicate())));
+                }
+            } else if let Some(branch) = stmt.as_unless_node() {
+                let mut inner = String::new();
+                let mut here = false;
+                emit(body_of(branch.statements()), src, wanted, &mut inner, &mut here);
+                let mut other = String::new();
+                if let Some(e) = branch.else_clause() {
+                    emit(body_of(e.statements()), src, wanted, &mut other, &mut here);
+                }
+                *assigns |= here;
+                if here || touches_local(&stmt) {
+                    out.push_str(&format!("unless {}\n{inner}else\n{other}end\n", text(src, &branch.predicate())));
+                }
+            } else if let Some(call) = stmt.as_call_node()
+                && let Some(base) = super::util::constant_id_str(&call.name()).strip_suffix('=').map(str::to_string)
+                && let Some(mut path) = call.receiver().as_ref().and_then(|r| config_path_of(r, 0))
+            {
+                path.push(base);
+                if path.as_slice() == wanted
+                    && let Some(value) = call.arguments().and_then(|args| args.arguments().iter().next())
+                {
+                    out.push_str(&format!("__value = ({})\n", text(src, &value)));
+                    *assigns = true;
+                }
+            } else if roots_at_config(&stmt, 0) {
+                // Another setting's statement: this reader neither sets nor reads it.
+            } else if touches_local(&stmt) {
+                out.push_str(text(src, &stmt));
+                out.push('\n');
+            }
+        }
+    }
+    let result = super::prism::parse(source, file);
+    let root = result.node();
+    let src = String::from_utf8_lossy(source).into_owned();
+    let stmts = root.as_program_node().map(|p| p.statements().body().iter().collect::<Vec<_>>()).unwrap_or_default();
+    let mut out = String::new();
+    let mut assigns = false;
+    emit(stmts, &src, wanted, &mut out, &mut assigns);
+    assigns.then_some(out)
 }
 
 /// [`extract_config_assignments`] with the framework subsections kept

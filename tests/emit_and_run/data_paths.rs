@@ -51,10 +51,10 @@ fn a_force_ssl_environment_adds_the_mailer_https_protocol() {
     assert!(errors.is_empty(), "{errors:#?}");
     let application = std::fs::read_to_string(emitted.join("config/application.rb")).expect("application.rb");
     assert!(
-        application.contains("when \"production\"\n        { protocol: \"https\" }.merge({ host: \"example.com\" })"),
+        application.contains("when \"production\"\n        __value = { host: \"example.com\" }\n        __value = { protocol: \"https\" }.merge(__value || {})"),
         "{application}"
     );
-    assert!(application.contains("when \"development\"\n        { host: \"localhost\", port: 3000 }"), "{application}");
+    assert!(application.contains("when \"development\"\n        __value = { host: \"localhost\", port: 3000 }"), "{application}");
 }
 
 /// A framework setting only a controller reads is lifted too: the reads
@@ -115,8 +115,10 @@ fn force_ssl_applies_to_an_inherited_mailer_setting() {
         .emit(roundhouse::project::BuildTarget::Ruby);
     assert!(errors.is_empty(), "{errors:#?}");
     let application = std::fs::read_to_string(emitted.join("config/application.rb")).expect("application.rb");
+    // The application's options, then production's https default over them.
+    assert!(application.contains("__value = nil\n      __value = { host: \"base.example\" }\n"), "{application}");
     assert!(
-        application.contains("when \"production\"\n        { protocol: \"https\" }.merge({ host: \"base.example\" })"),
+        application.contains("when \"production\"\n        __value = { protocol: \"https\" }.merge(__value || {})"),
         "{application}"
     );
 }

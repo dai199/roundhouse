@@ -211,3 +211,24 @@ fn a_value_reads_the_local_its_condition_wrote() {
     run.assert_passes();
     assert!(run.stdout.contains("collected"), "{}", run.stdout);
 }
+
+#[test]
+fn a_configure_block_runs_as_written_for_the_setting_it_assigns() {
+    // Each answers `:test` in Ruby: through an intermediate local, after a change made under the condition, and from
+    // a condition whose branch only configures another setting.
+    for shape in [
+        "  delivery = :smtp\n  if (delivery = :test)\n    chosen = delivery\n    config.action_mailer.delivery_method = chosen\n  end\n",
+        "  if (delivery = :sendmail)\n    delivery = :test\n    config.action_mailer.delivery_method = delivery\n  end\n",
+        "  if (delivery = :test)\n    config.action_mailer.perform_deliveries = true\n  end\n  config.action_mailer.delivery_method = delivery\n",
+    ] {
+        let run = app()
+            .edit(
+                "config/environments/production.rb",
+                "  config.action_mailer.delivery_method = :smtp\n",
+                &format!("  config.action_mailer.delivery_method = :smtp\n{shape}"),
+            )
+            .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
+        run.assert_passes();
+        assert!(run.stdout.contains("collected"), "{shape}\n{}", run.stdout);
+    }
+}
