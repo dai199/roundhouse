@@ -13730,10 +13730,7 @@ fn app_delivers_mail(files: &[(String, String)]) -> bool {
 /// bodies at an unknown point of the load, which refuses time.rb's `method_defined?` guards.
 fn spinel_delivery_source(ruby: &str) -> String {
     let lazy = "      # Not at load: net-smtp is a bundled gem a Ruby may not have installed, and only an SMTP delivery needs it.\n      require \"net/smtp\"\n";
-    // Not the package's own constant: matz/spinel#14796 adds the `OpenSSL::VERSION` net/smtp tests before any TLS
-    // switch; drop the line once a Spinel with it is the floor.
-    let version = "OpenSSL::VERSION = \"4.0.2\" unless defined?(OpenSSL::VERSION)\n";
-    ruby.replacen(lazy, "", 1).replacen("require \"socket\"\n", &format!("require \"net/smtp\"\n{version}require \"socket\"\n"), 1)
+    ruby.replacen(lazy, "", 1).replacen("require \"socket\"\n", "require \"net/smtp\"\nrequire \"socket\"\n", 1)
 }
 
 /// An app with a mailer of its own may deliver through `:smtp` (runtime/ruby/action_mailer_delivery.rb), and
