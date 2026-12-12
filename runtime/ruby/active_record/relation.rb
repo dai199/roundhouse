@@ -1071,6 +1071,15 @@ module ActiveRecord
       @wheres = kept
       @where_cols = kept_cols
       @where_null = kept_null
+      # A record built through the relation took each of these from a WHERE, so the columns just dropped
+      # seed nothing (`unscope(:where)` clears them all). Replaced, not changed: a spawned relation shares the hash.
+      seeds = @scope_attributes.dup
+      ti = 0
+      while ti < targets.length
+        seeds.delete(targets[ti].to_sym)
+        ti += 1
+      end
+      @scope_attributes = seeds
       # Clear NullRelation when no forcing clause remains (Thermos M1).
       # Tracked structurally — never by searching SQL text for `1=0`.
       # Index walk (not Enumerable#any?) so strict targets keep one

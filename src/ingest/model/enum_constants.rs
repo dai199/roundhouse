@@ -95,8 +95,8 @@ pub(in crate::ingest) struct EnumConstants {
     /// [`Names`] of `values`' keys, with how many keys that was: names are
     /// only ever added, so the count says whether it is still current.
     names: std::cell::RefCell<Option<(usize, std::rc::Rc<Names>)>>,
-    /// Each class's superclass and each owner's `include`/`extend`/`prepend`
-    /// arguments (`Object`'s at a file's top level): (owner, target), each as
+    /// Each class's superclass and each owner's `include`/`prepend`
+    /// arguments (not `extend`: its module is not in the owner's constant lookup) (`Object`'s at a file's top level): (owner, target), each as
     /// its spellings ([`EnumConstants::resolve_spellings`]). Resolved when
     /// asked, after every source is recorded.
     ancestor_edges: Vec<(Vec<String>, Vec<String>)>,

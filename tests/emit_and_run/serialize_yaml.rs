@@ -224,3 +224,60 @@ puts "disallowed"
 "#;
     app().run_ruby(script).assert_passes();
 }
+
+/// A module an owner `extend`s is on its singleton class's ancestry, which constant lookup does not read: with
+/// `Tools::JSON` defined, a bare `JSON` in the class body is still the stdlib's under `extend Tools`, and is `Tools::JSON`
+/// under `include Tools`, `prepend Tools` or their `send` spellings.
+#[test]
+fn only_an_included_or_prepended_module_shadows_a_name() {
+    let errors = |hook: &str| {
+        emit_and_run::empty_app()
+            .write("app/models/application_record.rb", APPLICATION_RECORD)
+            .write("db/schema.rb", SCHEMA)
+            .write("app/models/tools.rb", "module Tools\n  def noted(*) = nil\n\n  module JSON\n  end\nend\n")
+            .write("app/models/post.rb", &format!("class Post < ApplicationRecord\n  {hook}\n  serialize :options, type: Array, coder: JSON\nend\n"))
+            .check_errors()
+    };
+    let extended = errors("extend Tools");
+    assert!(extended.is_empty(), "extend Tools: {extended:?}");
+    // (a `send` is itself reported, so only whether the `serialize` is)
+    let sent = errors("send(:extend, Tools)");
+    assert!(!sent.iter().any(|e| e.contains("serialize")), "send(:extend, Tools): {sent:?}");
+    for hook in ["include Tools", "prepend Tools", "send(:include, Tools)"] {
+        let errors = errors(hook);
+        assert!(errors.iter().any(|e| e.contains("serialize")), "{hook}: {errors:?}");
+    }
+}
+
+const UNSCOPE_SCHEMA: &str = "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"posts\", force: :cascade do |t|\n    t.string \"title\"\n    t.string \"jarr\"\n    t.text \"other\"\n  end\nend\n";
+
+const UNSCOPE_SCRIPT: &str = r#"got = []
+got << Post.where(title: "x").unscope(where: :title).first_or_initialize.title
+got << Post.where(jarr: [1]).unscope(where: :jarr).first_or_initialize.jarr
+got << Post.where(title: "x").where(other: "o").unscope(where: :title).first_or_initialize.then { |r| [r.title, r.other] }
+got << Post.where(jarr: [1]).unscope(where: :jarr).create!.reload.jarr
+got << Post.where(jarr: [1]).first_or_initialize.jarr
+raise "got: #{got.inspect}" unless got.inspect == '[nil, [], [nil, "o"], [], [1]]'
+puts "unscoped seeds passed"
+"#;
+
+fn unscope_app() -> emit_and_run::Overlay {
+    emit_and_run::empty_app()
+        .write("app/models/application_record.rb", APPLICATION_RECORD)
+        .write("db/schema.rb", UNSCOPE_SCHEMA)
+        .write("app/models/post.rb", "class Post < ApplicationRecord\n  serialize :jarr, type: Array, coder: JSON\nend\n")
+}
+
+/// A record built through a relation takes its attributes from the conditions that remain: `unscope(where:)` of a
+/// column drops that column's seed, a plain one's and an Array coded column's, and leaves the others'. The expected
+/// values are Rails 8.1.4's.
+#[test]
+fn an_unscoped_column_seeds_nothing() {
+    unscope_app().run_ruby(UNSCOPE_SCRIPT).assert_passes();
+}
+
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn an_unscoped_column_seeds_nothing_on_spinel() {
+    unscope_app().run_spinel_with_db(UNSCOPE_SCRIPT).assert_passes();
+}
