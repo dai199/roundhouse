@@ -168,4 +168,6 @@ fn a_method_two_cases_add_with_different_bodies_is_named_for_the_merge_to_refuse
     assert_eq!(a[0].0, "label");
     assert_eq!(b.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["label", "other"]);
     assert_ne!(a[0].1, b[0].1);
+    let one_line = added_methods(find, "class Article < ApplicationRecord\n  def label; \"c\"; end\n");
+    assert_eq!(one_line[0].0, "label");
 }

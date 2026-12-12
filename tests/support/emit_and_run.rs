@@ -213,13 +213,14 @@ impl Overlay {
         }
         let shared = bundle::spin_test_shared(&self, test_path);
         let (emitted, errors) = self.emit_tree(BuildTarget::Spinel);
-        // Not the group's answer for a case with errors of its own: the merged app can clear them.
-        if let Some(run) = shared.filter(|_| errors.is_empty()) {
+        let flat = Path::new("test").join(Path::new(test_path).file_name().expect("a test file path"));
+        let emits_its_test = emitted.join(test_path).is_file() || emitted.join(&flat).is_file();
+        // Not the group's answer for a case with errors of its own, nor for one whose own tree lacks its test: the merged app can clear the one and another case can write the other.
+        if let Some(run) = shared.filter(|_| errors.is_empty() && emits_its_test) {
             remove_scratch(&emitted);
             return run;
         }
         // `spin test` answers success for a path it finds no file at, so a test the emit dropped would pass unrun.
-        let flat = Path::new("test").join(Path::new(test_path).file_name().expect("a test file path"));
         let path = if emitted.join(test_path).is_file() {
             test_path.to_string()
         } else {
@@ -1409,7 +1410,7 @@ pub mod bundle {
         for line in added.lines() {
             let t = line.trim_start();
             if !line.trim().is_empty() && indent(line) == outer && t.starts_with("def ") {
-                let name: String = t[4..].chars().take_while(|c| !matches!(c, '(' | ' ' | '\n')).collect();
+                let name: String = t[4..].chars().take_while(|c| !matches!(c, '(' | ' ' | ';' | '\n')).collect();
                 out.push((name, String::new()));
             }
             if let Some((_, body)) = out.last_mut() {
