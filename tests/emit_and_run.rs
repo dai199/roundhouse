@@ -23763,6 +23763,8 @@ mod enumerable_many;
 mod validate_blocks;
 #[path = "emit_and_run/serialize_coder.rs"]
 mod serialize_coder;
+#[path = "emit_and_run/serialize_yaml.rs"]
+mod serialize_yaml;
 #[path = "support/nested_record_form_app.rs"]
 mod nested_record_form_app;
 #[path = "emit_and_run/nested_record_form.rs"]
