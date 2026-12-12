@@ -3769,6 +3769,8 @@ end
     // Representable decorators: expanded into plain methods the same way;
     // survey mode ledgers an unsupported one and keeps going.
     super::representable::lower_representable_decorators(&mut app, &sources)?;
+    // Phlex components: none is lowered yet, so each is refused (survey mode ledgers it).
+    super::phlex::refuse_components(&mut app, &sources)?;
     // ActiveModel::Serializer classes, the same way; their controllers'
     // `render json: x, serializer: S` sites call the expansion.
     // Before the serializers, so a copy's `each_serializer:` is a constant the array rewrite reads.
@@ -15075,27 +15077,37 @@ pub(super) enum TimeFormatSource {
 /// `Routes.default_url_options` is `Rails.application.config
 /// .action_mailer.default_url_options`) becomes a `Rails::Application`
 /// reader answering what the running environment's file assigned, over
-/// application.rb and the initializers. Only a READ setting is lifted:
+/// application.rb, or what an initializer assigned, in every environment.
+/// Only a READ setting is lifted:
 /// every other framework assignment configures machinery the emit replaces.
 fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut App) {
-    let reads = framework_config_reads(app);
-    if reads.is_empty() {
-        return;
+    let mut reads = framework_config_reads(app);
+    // Not only what the app's bodies read: ActionMailer's delivery reads these for each mail (runtime/ruby/action_mailer.rb).
+    for leaf in ["delivery_method", "smtp_settings", "raise_delivery_errors", "perform_deliveries"] {
+        reads.insert(("action_mailer".to_string(), leaf.to_string()));
     }
-    let mut sources: Vec<(String, Vec<u8>)> = Vec::new();
-    for path in [dir.join("config/application.rb")] {
-        if let Ok(bytes) = vfs.read(&path) {
-            sources.push((path.display().to_string(), bytes));
-        }
-    }
+    let application_rb = dir.join("config/application.rb");
+    let application = vfs.read(&application_rb).ok().map(|bytes| (application_rb.display().to_string(), bytes));
+    let mut initializers: Vec<(String, Vec<u8>)> = Vec::new();
     let init_dir = dir.join("config/initializers");
     if vfs.is_dir(&init_dir) {
         for entry in read_rb_files(vfs, &init_dir).unwrap_or_default() {
             if let Ok(bytes) = vfs.read(&entry) {
-                sources.push((entry.display().to_string(), bytes));
+                initializers.push((entry.display().to_string(), bytes));
             }
         }
     }
+    let env_dir = dir.join("config/environments");
+    let mut environments: Vec<(String, std::path::PathBuf)> = if vfs.is_dir(&env_dir) {
+        read_rb_files(vfs, &env_dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| Some((path.file_stem()?.to_str()?.to_string(), path)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    environments.sort();
     let mut assignments: Vec<(Vec<String>, String)> = Vec::new();
     for (framework, leaf) in reads {
 
@@ -15107,11 +15119,15 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
                 .last()
                 .map(|(_, value)| value)
         };
-        let base = sources.iter().filter_map(|(path, bytes)| assigned(bytes, path)).last();
+        // Not under the environment's assignment: Rails loads config/initializers after config/environments.
+        if let Some(value) = initializers.iter().filter_map(|(path, bytes)| assigned(bytes, path)).last() {
+            assignments.push((wanted.to_vec(), value));
+            continue;
+        }
+        let base = application.as_ref().and_then(|(path, bytes)| assigned(bytes, path));
         let mut arms = String::new();
-        for env in ["development", "production", "test"] {
-            let file = dir.join(format!("config/environments/{env}.rb"));
-            let Ok(bytes) = vfs.read(&file) else { continue };
+        for (env, file) in &environments {
+            let Ok(bytes) = vfs.read(file) else { continue };
             // Not the assignment alone: ActionMailer's railtie adds `protocol: "https"` (`||=`) where `force_ssl` is on, whoever assigned the options.
             let force_ssl = framework == "action_mailer"
                 && leaf == "default_url_options"
@@ -15127,7 +15143,8 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
         if arms.is_empty() && base.is_none() {
             continue;
         }
-        let fallback = base.unwrap_or_else(|| "nil".to_string());
+        // Not nil where Rails has a default of its own: an environment that assigns none sends with it.
+        let fallback = base.unwrap_or_else(|| framework_setting_default(&framework, &leaf).unwrap_or("nil").to_string());
         let value = if arms.is_empty() {
             fallback
         } else {
@@ -15159,6 +15176,18 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
     }
     if let Ok(mut synth) = crate::runtime_src::parse_module_constant_exprs(&constants) {
         rails_application.constants.append(&mut synth);
+    }
+}
+
+/// Rails' own value of a framework setting an environment leaves unassigned, as runtime/ruby/rails.rb answers it.
+fn framework_setting_default(framework: &str, leaf: &str) -> Option<&'static str> {
+    match (framework, leaf) {
+        ("action_mailer", "delivery_method") => Some(":smtp"),
+        ("action_mailer", "raise_delivery_errors") | ("action_mailer", "perform_deliveries") => Some("true"),
+        ("action_mailer", "smtp_settings") => Some(
+            "{ address: \"localhost\", port: 25, domain: \"localhost.localdomain\", user_name: nil, password: nil, authentication: nil, enable_starttls_auto: true }",
+        ),
+        _ => None,
     }
 }
 
@@ -15205,8 +15234,30 @@ fn framework_config_reads(app: &App) -> std::collections::BTreeSet<(String, Stri
 }
 
 fn config_assignments(source: &[u8], file: &str, framework: bool) -> Vec<(Vec<String>, String)> {
+    struct Reads(std::collections::BTreeSet<String>);
+    impl<'pr> ruby_prism::Visit<'pr> for Reads {
+        fn visit_local_variable_read_node(&mut self, node: &ruby_prism::LocalVariableReadNode<'pr>) {
+            self.0.insert(super::util::constant_id_str(&node.name()).to_string());
+        }
+    }
+    fn reads(node: &ruby_prism::Node<'_>) -> std::collections::BTreeSet<String> {
+        let mut found = Reads(Default::default());
+        ruby_prism::Visit::visit(&mut found, node);
+        found.0
+    }
     fn walk(stmts: Vec<ruby_prism::Node<'_>>, src: &str, framework: bool, out: &mut Vec<(Vec<String>, String)>) {
+        // The scope's local writes so far: an assigned value that reads one is lifted with the writes it needs.
+        let mut locals: Vec<(String, String, std::collections::BTreeSet<String>)> = Vec::new();
         for stmt in stmts {
+            if let Some(write) = stmt.as_local_variable_write_node() {
+                let loc = stmt.location();
+                locals.push((
+                    super::util::constant_id_str(&write.name()).to_string(),
+                    src[loc.start_offset()..loc.end_offset()].to_string(),
+                    reads(&write.value()),
+                ));
+                continue;
+            }
             // Config lines sit at the top level of an initializer and
             // inside the Application class body; descend through both
             // rather than the whole expression tree, which is where
@@ -15252,10 +15303,18 @@ fn config_assignments(source: &[u8], file: &str, framework: bool) -> Vec<(Vec<St
             let loc = value.location();
             let mut path = prefix;
             path.push(base.to_string());
-            out.push((
-                path,
-                src[loc.start_offset()..loc.end_offset()].to_string(),
-            ));
+            // Not the value alone: a local it reads is the configure block's, which the lifted reader does not see.
+            let mut needed = reads(&value);
+            let mut prelude: Vec<&str> = Vec::new();
+            for (name, write, its_reads) in locals.iter().rev() {
+                if needed.contains(name) {
+                    needed.extend(its_reads.iter().cloned());
+                    prelude.push(write);
+                }
+            }
+            prelude.reverse();
+            let text = &src[loc.start_offset()..loc.end_offset()];
+            out.push((path, prelude.iter().map(|w| format!("{w}\n")).collect::<String>() + text));
         }
     }
 

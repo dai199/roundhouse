@@ -101,11 +101,61 @@ fn used_names(app: &App) -> BTreeSet<String> {
     out
 }
 
+/// The Symbol keys of a Hash a model's `new` / `create` / `create!` is handed (`Article.new(comments: [...])`): Rails'
+/// mass assignment hands a has_many key to the association's writer.
+fn attribute_keys(app: &App) -> BTreeSet<String> {
+    fn walk(e: &Expr, out: &mut BTreeSet<(String, String)>) {
+        if let ExprNode::Send { recv: Some(recv), method, args, .. } = &*e.node
+            && matches!(method.as_str(), "new" | "create" | "create!")
+            && let ExprNode::Const { path } = &*recv.node
+        {
+            let class = path.iter().map(|p| p.as_str()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("::");
+            for arg in args {
+                if let ExprNode::Hash { entries, .. } = &*arg.node {
+                    for (key, _) in entries {
+                        if let ExprNode::Lit { value: crate::expr::Literal::Sym { value } } = &*key.node {
+                            out.insert((class.clone(), value.as_str().to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        e.node.for_each_child(&mut |c| walk(c, out));
+    }
+    let mut out = BTreeSet::new();
+    for model in &app.models {
+        model.methods().for_each(|m| walk(&m.body, &mut out));
+    }
+    for controller in &app.controllers {
+        controller.actions().for_each(|a| walk(&a.body, &mut out));
+        controller.class_methods().for_each(|m| walk(&m.body, &mut out));
+    }
+    for lc in &app.library_classes {
+        lc.methods.iter().for_each(|m| walk(&m.body, &mut out));
+    }
+    for view in &app.views {
+        walk(&view.body, &mut out);
+    }
+    if let Some(seeds) = &app.seeds {
+        walk(seeds, &mut out);
+    }
+    // Not every key of every `new`: only a model's own has_many, so an app that hands none builds no writer for it.
+    out.into_iter()
+        .filter(|(class, key)| {
+            app.models.iter().any(|m| {
+                m.name.0.as_str() == class
+                    && m.associations().any(|a| matches!(a, Association::HasMany { name, .. } if name.as_str() == key))
+            })
+        })
+        .map(|(_, key)| key)
+        .collect()
+}
+
 pub(crate) fn expand(app: &mut App) {
-    // A has_many app code assigns (`owner.tasks = records`) holds too: a
-    // new owner holds what it's handed, and the writer pushes through
-    // `__push_<name>`.
-    let assigned = super::has_one_write::assigned_names(app);
+    // A has_many app code assigns (`owner.tasks = records`, or `Owner.new(tasks: records)`) holds too: a new owner
+    // holds what it's handed, and the writer pushes through `__push_<name>`.
+    let mut assigned = super::has_one_write::assigned_names(app);
+    assigned.extend(attribute_keys(app));
     let mut used = used_names(app);
     used.extend(assigned.iter().cloned());
     if used.is_empty() {
@@ -119,6 +169,24 @@ pub(crate) fn expand(app: &mut App) {
         let mut inserts: Vec<(usize, Vec<ModelBodyItem>)> = Vec::new();
         for (index, item) in model.body.iter().enumerate() {
             let ModelBodyItem::Association { assoc, .. } = item else { continue };
+            // A through collection's writer stages its targets for the save (`lower::model_to_library::associations`):
+            // the owner validates them with itself, as Rails' has_many `validate: true` default does ("Tags is invalid"),
+            // once per pass: Rails' `define_non_cyclic_method` stops a reciprocal pair (`a.tags = [t]`, `t.articles = [a]`)
+            // validating each other without end.
+            if let Association::HasMany { name, target, through: Some(_), .. } = assoc
+                && used.contains(name.as_str())
+                && snapshot.iter().any(|m| &m.name == target)
+                && !model.methods().any(|m| m.name.as_str() == format!("__staged_{name}_valid"))
+            {
+                let n = name.as_str();
+                let src = format!(
+                    "class Generated\n  def __staged_{n}_valid\n    return unless @{n}_stale\n    return if @__staged_{n}_validating\n    @__staged_{n}_validating = true\n    begin\n      invalid = false\n      __{n}_cache.each do |child|\n        next if !new_record? && !child.new_record?\n        invalid = true unless child.valid?\n      end\n      errors.add(:{n}, :invalid) if invalid\n    ensure\n      @__staged_{n}_validating = false\n    end\n  end\n\n  validate :__staged_{n}_valid\nend\n"
+                );
+                if let Some(items) = super::validates_with::ingest_source(&src, &model.name) {
+                    inserts.push((index + 1, items));
+                }
+                continue;
+            }
             let Association::HasMany {
                 name, target, foreign_key, through: None, as_interface, primary_key: None, dependent, scope, ..
             } = assoc

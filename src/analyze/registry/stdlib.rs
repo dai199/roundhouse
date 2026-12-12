@@ -53,7 +53,7 @@ pub(in crate::analyze) fn register(classes: &mut HashMap<ClassId, ClassInfo>) {
     register_stdlib_class(classes, "Rails::AppPath", &[], &[
         ("join", app_path.clone()), ("+", app_path.clone()), ("expand_path", app_path.clone()), ("mkpath", app_path.clone()),
         ("to_s", Ty::Str), ("to_path", Ty::Str), ("read", Ty::Str),
-        ("readlines", Ty::Array { elem: std::sync::Arc::new(Ty::Str) }), ("exist?", Ty::Bool),
+        ("readlines", Ty::Array { elem: std::sync::Arc::new(Ty::Str) }), ("exist?", Ty::Bool), ("file?", Ty::Bool), ("directory?", Ty::Bool),
     ]);
     // runtime/ruby/rails.rb's `Rails::BacktraceCleaner`.
     let cleaner = class("Rails::BacktraceCleaner");
@@ -979,6 +979,29 @@ pub(in crate::analyze) fn register(classes: &mut HashMap<ClassId, ClassInfo>) {
         ("get", http_response.clone()),
         ("post", http_response.clone()),
     ]);
+    // `Net::SMTP` — CRuby's net-smtp and spinel's `packages/net/net/smtp.rb` (a port of it), for ActionMailer's
+    // `:smtp` delivery (runtime/ruby/action_mailer_delivery.rb). Only the non-block session it uses: `start` without a
+    // block answers the session, `send_message` its response, the TLS and STARTTLS switches the context they keep
+    // (nil to turn one off), and `default_ssl_context` the context Mail adjusts.
+    let smtp = Ty::Class { id: ClassId(Symbol::from("Net::SMTP")), args: vec![].into() };
+    let context = Ty::Class { id: ClassId(Symbol::from("OpenSSL::SSL::SSLContext")), args: vec![].into() };
+    let kept = Ty::Union { variants: vec![context.clone(), Ty::Nil].into() };
+    register_stdlib_class(classes, "Net::SMTP::Response", &[], &[("status", Ty::Str), ("string", Ty::Str), ("success?", Ty::Bool)]);
+    register_stdlib_class(classes, "Net::SMTP", &[("default_ssl_context", context.clone())], &[
+        ("start", smtp),
+        ("send_message", Ty::Class { id: ClassId(Symbol::from("Net::SMTP::Response")), args: vec![].into() }),
+        ("finish", Ty::Nil),
+        ("disable_starttls", Ty::Nil),
+        ("disable_tls", Ty::Nil),
+        ("enable_tls", kept.clone()),
+        ("enable_starttls", kept.clone()),
+        ("enable_starttls_auto", kept),
+        ("open_timeout=", Ty::Float),
+        ("read_timeout=", Ty::Float),
+        ("started?", Ty::Bool),
+    ]);
+    register_stdlib_class(classes, "OpenSSL::SSL::SSLContext", &[], &[("verify_mode=", Ty::Int), ("ca_path=", Ty::Str), ("ca_file=", Ty::Str)]);
+    register_stdlib_class(classes, "Socket", &[("gethostname", Ty::Str)], &[]);
     // The EXCEPTION FAMILY. A `rescue => e` binds `e` as
     // `Class{StandardError}` (see `analyze::body`'s rescue arm) and a
     // `rescue Foo => e` binds the class named — and nothing registered

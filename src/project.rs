@@ -3170,13 +3170,15 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
         if let ExprNode::Send { recv, method, args, .. } = &*expr.node {
             let recv_ty = recv.as_ref().and_then(|r| r.ty.as_ref());
             let admitted = expr.decisions & crate::expr::KERNEL_CONVERSION != 0;
-            // `s.public_send(:setbyte, i, b)` is typed as the call it names.
-            let sends_setbyte = matches!(method.as_str(), "send" | "public_send" | "__send__")
-                && args.first().is_some_and(|arg| match &*arg.node {
-                    ExprNode::Lit { value: crate::expr::Literal::Sym { value } } => value.as_str() == "setbyte",
-                    ExprNode::Lit { value: crate::expr::Literal::Str { value } } => value == "setbyte",
-                    _ => false,
-                });
+            // `s.public_send(:setbyte, i, b)` / `path.public_send(:file?)` is typed as the call it names.
+            let sent_name = matches!(method.as_str(), "send" | "public_send" | "__send__")
+                .then(|| args.first().and_then(|arg| match &*arg.node {
+                    ExprNode::Lit { value: crate::expr::Literal::Sym { value } } => Some(value.as_str()),
+                    ExprNode::Lit { value: crate::expr::Literal::Str { value } } => Some(value.as_str()),
+                    _ => None,
+                }))
+                .flatten();
+            let sends_setbyte = sent_name == Some("setbyte");
             let construct = match (recv, method.as_str()) {
                 (None, "Rational") if kernel.contains(&"Rational") || admitted => Some("Kernel#Rational"),
                 (None, "Integer") if kernel.contains(&"Integer") => Some("Kernel#Integer"),
@@ -3236,6 +3238,10 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
                 // `Rails.root`'s stand-in is runtime/ruby/rails.rb's, which only the ruby family and spinel load,
                 // whichever arm of the receiver it is (`Rails::AppPath?`, `Rails::AppPath | Pathname`).
                 (Some(_), "expand_path") if recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#expand_path"),
+                (Some(_), "file?") if recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#file?"),
+                (Some(_), _) if sent_name == Some("file?") && recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#file?"),
+                (Some(_), "directory?") if recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#directory?"),
+                (Some(_), _) if sent_name == Some("directory?") && recv_ty.is_some_and(names_app_path) => Some("Rails::AppPath#directory?"),
                 (Some(_), "to_session_value") if recv_ty.is_some_and(names_flash) => Some("ActionDispatch::Flash#to_session_value"),
                 // Ruby's Integer has no width; a fixed-width one wraps the literal's high limbs away.
                 _ if expr.decisions & crate::expr::WIDE_INTEGER_LITERAL != 0 => Some("Integer literal wider than 64 bits"),
@@ -6444,6 +6450,8 @@ fn ruby_family_runtime_files(
     if flavor == RubyFlavor::CRuby {
         apply_digest_gem(&mut files);
     }
+    // Not CRuby's alone: JRuby bundles net-smtp as a gem too.
+    apply_net_smtp_gem(&mut files);
     drop_solid_queue_standin(app, &mut files);
     // The overlay's entries (main.rb, config.ru, sidekiq.rb) replaced the spinel tree's.
     apply_app_initializers(&mut files, app, RequireTarget::RubyFamily)?;
@@ -12421,6 +12429,7 @@ fn spinel_files(app: &App, fixture: &Path, param_binds: bool, cruby: bool) -> Re
         "action_controller",
         "action_dispatch",
         "action_mailer",
+        "action_mailer_delivery",
         "active_job",
         "gem_facades",
         "bcrypt_facade",
@@ -12776,6 +12785,18 @@ fn spinel_files(app: &App, fixture: &Path, param_binds: bool, cruby: bool) -> Re
     rewrite_carried_requires(&mut files, app, |_| None);
     drop_solid_queue_standin(app, &mut files);
     apply_app_initializers(&mut files, app, RequireTarget::Spinel)?;
+    // Not the sending deliveries for an app with no mailer of its own: it sends nothing, and net/smtp and openssl
+    // would cost its build about 44% more analysis (real-blog).
+    if !cruby {
+        let delivers = app_delivers_mail(&files);
+        for (path, content) in files.iter_mut() {
+            if path == "runtime/action_mailer_delivery.rb" {
+                *content = if delivers { spinel_delivery_source(content) } else { ACTION_MAILER_DELIVERY_STUB.to_string() };
+            } else if path == "sig/runtime/action_mailer_delivery.rbs" && !delivers {
+                *content = ACTION_MAILER_DELIVERY_STUB_RBS.to_string();
+            }
+        }
+    }
     Ok((files, test_stems))
 }
 
@@ -13686,6 +13707,46 @@ fn apply_runtime_gem_wiring(files: &mut Vec<(String, String)>, app: &App) -> Res
         }
     }
     apply_git_gem_load_paths(files, &needed, app.gem_lock.as_ref())
+}
+
+/// The tree holds a mailer that may send: a subclass of either base, or an `ApplicationMailer` that builds a mail
+/// itself (real-blog's bare one does not).
+fn app_delivers_mail(files: &[(String, String)]) -> bool {
+    files.iter().any(|(p, c)| {
+        p.starts_with("app/")
+            && p.ends_with(".rb")
+            && if p.ends_with("/application_mailer.rb") {
+                c.contains("mail(")
+            } else {
+                ["< ApplicationMailer", "< ::ApplicationMailer", "< ActionMailer::Base", "< ::ActionMailer::Base"]
+                    .iter()
+                    .any(|base| c.contains(base))
+            }
+    })
+}
+
+/// The delivery as Spinel loads it: net/smtp required with the file, where the Ruby family's is required in the SMTP
+/// delivery alone. Spinel ships the package, and a require reached only from a method body leaves net/smtp's class
+/// bodies at an unknown point of the load, which refuses time.rb's `method_defined?` guards.
+fn spinel_delivery_source(ruby: &str) -> String {
+    let lazy = "      # Not at load: net-smtp is a bundled gem a Ruby may not have installed, and only an SMTP delivery needs it.\n      require \"net/smtp\"\n";
+    ruby.replacen(lazy, "", 1).replacen("require \"socket\"\n", "require \"net/smtp\"\nrequire \"socket\"\n", 1)
+}
+
+/// An app with a mailer of its own may deliver through `:smtp` (runtime/ruby/action_mailer_delivery.rb), and
+/// net-smtp is a bundled gem bundler leaves off the load path unless the Gemfile names it.
+fn apply_net_smtp_gem(files: &mut Vec<(String, String)>) {
+    const DECLARATION: &str = "gem \"net-smtp\"";
+    if !app_delivers_mail(files) {
+        return;
+    }
+    let Some((_, gemfile)) = files.iter_mut().find(|(p, _)| p == "Gemfile") else { return };
+    let before = gemfile.clone();
+    ensure_runtime_gem_declaration(gemfile, "net-smtp", DECLARATION);
+    if *gemfile != before {
+        // The scaffold lock does not list net-smtp; `bundle install` resolves the edited Gemfile fresh.
+        files.retain(|(p, _)| p != "Gemfile.lock");
+    }
 }
 
 /// `Digest::BLAKE3` is the digest gem's from 3.3.0; the digest Ruby 4.0
@@ -15401,6 +15462,15 @@ fn apply_spinel_int_overflow(files: &mut [(String, String)], app: &App) {
 
 /// The spinel-webauthn commit (tag v3.4.3) this tree builds against, read before it was pinned.
 const WEBAUTHN_PACKAGE_SHA: &str = "1c08a81574f5721ebc2f7f9d4468f676ec89a9c3";
+
+/// The Spinel build's ActionMailer delivery for an app with no mailer: nothing reaches it, and it loads no package.
+const ACTION_MAILER_DELIVERY_STUB: &str = "# frozen_string_literal: true\n\
+# This app has no mailer of its own, so ActionMailer's sending deliveries (net/smtp, open3) are left out of its build.\n\
+module ActionMailer\n  module Delivery\n    def self.deliver(method, mail, smtp_settings)\n\
+      raise NotImplementedError, \"this build has no mailer, so ActionMailer's \" + method.to_s + \" delivery is left out\"\n\
+    end\n  end\nend\n";
+const ACTION_MAILER_DELIVERY_STUB_RBS: &str = "module ActionMailer\n  module Delivery\n\
+    def self.deliver: (Symbol method, Message mail, Hash[Symbol, untyped] smtp_settings) -> bot\n  end\nend\n";
 
 fn spin_shape(files: Vec<(String, String)>) -> Result<Vec<(String, String)>, String> {
     use crate::det::HashSet;

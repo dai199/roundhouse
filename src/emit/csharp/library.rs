@@ -243,7 +243,8 @@ pub fn emit_test_class(
 /// the runtime files reach these via `using static Roundhouse.RuntimeConstants`
 /// (added to the runtime `module_prelude`). The type is inferred from the
 /// literal so the field is precisely typed (`Dictionary<string,string>` for a
-/// string→string hash), and the RHS is target-typed `new()` to match.
+/// string→string hash, `string` for a string or a symbol), and a collection's
+/// RHS is target-typed `new()` to match.
 pub fn emit_module_constant(name: &str, value: &Expr) -> String {
     let (ty, rhs) = match &*value.node {
         // Empty `{}` has no annotated ty after `.freeze` is peeled.
@@ -267,7 +268,14 @@ pub fn emit_module_constant(name: &str, value: &Expr) -> String {
         }
         ExprNode::Lit { value: Literal::Regex { .. } } => ("Regex".to_string(), emit_expr(value)),
         _ => {
-            let ty = value.ty.as_ref().map(csharp_ty).unwrap_or_else(|| "object?".to_string());
+            // A scalar literal (`MARK = "..."`) comes in untyped like the
+            // literals above, so it takes the type a Hash or Array element of
+            // its kind gets: an `object?` field fits no `string` parameter
+            // (#2664).
+            let ty = match &value.ty {
+                Some(ty) => csharp_ty(ty),
+                None => homogeneous_lit_type(std::iter::once(value)).to_string(),
+            };
             (ty, emit_expr(value))
         }
     };
