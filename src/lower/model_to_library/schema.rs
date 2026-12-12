@@ -4422,9 +4422,12 @@ fn self_read(name: &Symbol) -> Expr {
 }
 
 /// Not the model's own reader: Rails reads the attribute's storage, and an override that reads `self[:name]` would loop.
-/// The generated reader is that storage read (applying a declared default); beside the model's own, the ivar.
+/// The generated reader is that storage read (applying a declared default); beside the model's own, the ivar, or its
+/// default-applying read when the attribute declares a default.
 fn attribute_storage_read(model: &Model, name: &Symbol) -> Expr {
-    if super::markers::source_defines_reader(model, name) {
+    if super::markers::reads_through_stored_reader(model, name) {
+        self_read(&super::markers::stored_reader_name(model, name))
+    } else if super::markers::source_defines_reader(model, name) {
         Expr::new(Span::synthetic(), ExprNode::Ivar { name: name.clone() })
     } else {
         self_read(name)

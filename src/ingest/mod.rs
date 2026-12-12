@@ -64,6 +64,7 @@ mod job_class_lookup;
 mod settled_conditionals;
 mod dry_monads;
 mod dry_validation;
+mod phlex;
 mod representable;
 mod active_model_serializer;
 mod active_model_serializer_08;
@@ -135,6 +136,7 @@ fn is_ident(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 mod glob_autoload;
+pub(crate) use glob_autoload::i18n_load_path_files;
 pub mod channel_callbacks;
 mod active_model_attributes;
 pub mod current_attributes;

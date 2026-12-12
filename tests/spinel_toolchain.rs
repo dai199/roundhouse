@@ -116,6 +116,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/faker_shape_gem.rs"]
+mod faker_shape_gem;
+#[path = "spinel_toolchain/faker_shape_gem.rs"]
+mod faker_shape_gem_test;
 #[path = "spinel_toolchain/extension_gem_package.rs"]
 mod extension_gem_package;
 #[path = "support/singleton_url_options_app.rs"]
@@ -136,6 +140,10 @@ mod json_held_values_app;
 mod json_held_values;
 #[path = "support/helper_super_tag_app.rs"]
 mod helper_super_tag_app;
+#[path = "spinel_toolchain/i18n_runtime_keys.rs"]
+mod i18n_runtime_keys;
+#[path = "support/i18n_runtime_keys_app.rs"]
+mod i18n_runtime_keys_app;
 #[path = "spinel_toolchain/helper_super_tag.rs"]
 mod helper_super_tag;
 #[path = "support/json_update_columns_app.rs"]
@@ -300,6 +308,10 @@ mod controller_layouts;
 mod response_headers;
 #[path = "spinel_toolchain/action_dispatch_request_put.rs"]
 mod action_dispatch_request_put;
+#[path = "spinel_toolchain/action_mailer_smtp.rs"]
+mod action_mailer_smtp;
+#[path = "support/action_mailer_smtp_app.rs"]
+mod action_mailer_smtp_app;
 #[path = "spinel_toolchain/db_migrate.rs"]
 mod db_migrate;
 #[path = "spinel_toolchain/strong_params.rs"]
@@ -1208,6 +1220,10 @@ mod count_column_app;
 mod attribute_api_names_app;
 #[path = "support/has_many_new_attrs_app.rs"]
 mod has_many_new_attrs_app;
+#[path = "spinel_toolchain/has_many_push_answer.rs"]
+mod has_many_push_answer;
+#[path = "support/has_many_push_answer_app.rs"]
+mod has_many_push_answer_app;
 #[path = "spinel_toolchain/has_many_new_attrs.rs"]
 mod has_many_new_attrs;
 #[path = "spinel_toolchain/count_column.rs"]

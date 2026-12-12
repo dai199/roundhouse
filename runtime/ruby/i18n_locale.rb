@@ -97,8 +97,21 @@ module I18n
   end
 
   def self.locale
-    found = available_named(thread_locale_name)
-    found.nil? ? config_default_locale : found
+    name = thread_locale_name
+    found = available_named(name)
+    return found unless found.nil?
+    # Not gated on enforcement: I18n reads the stored locale as it is, and only a write checks it.
+    !name.empty? ? name.to_sym : config_default_locale
+  end
+
+  # Not on the thread: Rails' setting is the process's (faker turns it off around a lookup and back).
+  def self.enforce_available_locales
+    @enforce_off != true
+  end
+
+  def self.enforce_available_locales=(value)
+    @enforce_off = !value
+    value
   end
 
   # `I18n.locale = x`: an available locale, a Symbol or its String.
@@ -111,6 +124,7 @@ module I18n
   def self.checked_locale(value)
     found = value.nil? ? nil : available_named(value.to_s)
     return found unless found.nil?
+    return value.to_s.to_sym if @enforce_off == true && !value.nil?
     # Not `value.to_s` in each arm: a strict target narrows `value` to a Symbol there and loses the conversion
     name = value.to_s
     shown = value.nil? ? "nil" : (value.is_a?(Symbol) ? ":" + name : "\"" + name + "\"")
@@ -246,6 +260,34 @@ module I18n
     in_view && !html ? ActionView::ViewHelpers.html_escape(out) : out
   end
 
+  # Not `translate`'s String: a key built at run time (faker's `translate("faker.#{key}")`) may name an Array or a node.
+  def self.translate_any(key, options, lazy_scope, in_view, raises)
+    loc = options.key?(:locale) ? locale_name(options[:locale]) : locale.to_s
+    scope = scope_text(options[:scope])
+    name = key.to_s
+    name = lazy_scope + name if name.start_with?(".") && !lazy_scope.empty?
+    full = normalize_key(scope.empty? ? name : scope + "." + name)
+    leaves = runtime_leaves
+    opaque = runtime_opaque
+    nodes = runtime_nodes
+    # Not each kind over the whole chain: the first locale that has the key answers, whatever it holds there.
+    first = runtime_chain(loc).find { |l| leaves.key?(l + "." + full) || opaque.key?(l + "." + full) || nodes.key?(l + "." + full) }
+    unless first.nil?
+      at = first + "." + full
+      kind = opaque.fetch(at, []).first.to_s
+      return translate_items(full, options) if kind == "A"
+      return translate_integer(full, options) if kind == "I"
+      return translate_float(full, options) if kind == "F"
+      return translate_boolean(full, options) if kind == "B"
+      # Not `translate_tree` over an Array or number below: it reads Strings only, and would drop them from the Hash.
+      # Not without a node there: a value of a kind the catalog does not hold (`[1, 2]`) is no tree, and is refused below.
+      if nodes.key?(at) && !leaves.key?(at) && options[:count].nil? && !opaque.keys.any? { |k| k.start_with?(at + ".") }
+        return translate_tree(full, options)
+      end
+    end
+    translate_runtime(key, options, lazy_scope, in_view, raises)
+  end
+
   # A node of Strings as I18n answers it: a nested Hash keyed by Symbols,
   # in the files' order, from the first locale of the chain that has it.
   def self.translate_tree(full, options)
@@ -285,7 +327,7 @@ module I18n
     found = opaque_fields(full, options)
     return [] if found.length < 2
     items = found[1, found.length - 1] || []
-    items.map { |item| item.start_with?("y") ? item[1, item.length - 1].to_s.to_sym : item[1, item.length - 1].to_s }
+    items.map { |item| item.start_with?("y") ? item[1, item.length - 1].to_s.to_sym : interpolate_runtime(item[1, item.length - 1].to_s, options, false) }
   end
 
   def self.translate_strings(full, options)
@@ -499,7 +541,8 @@ module I18n
         i += 2
       elsif c == "%" && text[i + 1, 1].to_s == "{"
         close = text.index("}", i)
-        if close.nil?
+        # Not every `%{…}`: i18n's interpolation names are `[\w|]+`, and any other text there is left as written.
+        if close.nil? || !text[i + 2, close - i - 2].to_s.match?(/\A[\w|]+\z/)
           out = out + c
           i += 1
         else
@@ -676,6 +719,13 @@ module I18n
         end
       elsif kind == "O"
         opaque[fields[1]] = fields[2, fields.length - 3] || []
+        # Not a value alone: its parents are nodes of the locale too, which a lookup of the parent finds before a fallback's.
+        parts = fields[1].split(".")
+        j = parts.length - 1
+        while j > 1
+          nodes[(parts[0, j] || []).join(".")] = true
+          j -= 1
+        end
       elsif kind == "R"
         rules[fields[1]] = fields[2].to_s.split(" ")
       elsif kind == "F"

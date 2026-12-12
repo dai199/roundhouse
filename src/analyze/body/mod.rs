@@ -4087,7 +4087,7 @@ impl<'a> BodyTyper<'a> {
                 if translate && let Some(resolved) = crate::lower::i18n_translate::resolves(
                     catalog, recv.as_ref(), method.as_str(), args, block.as_ref(), site,
                 ) {
-                    if let Err(reason) = resolved {
+                    if let Err(reason) = &resolved {
                         if crate::expr::ExprCold::diagnostic(&expr.cold).is_none() {
                             crate::expr::ExprCold::set_diagnostic(&mut expr.cold, Some(crate::diagnostic::DiagnosticKind::Unsupported {
                                 target: None,
@@ -4095,6 +4095,10 @@ impl<'a> BodyTyper<'a> {
                                 detail: format!("`{method}` cannot be resolved from the app's locale: {reason}"),
                             }));
                         }
+                    }
+                    // Not a String where the lowering answers the catalog's value (`I18n.translate_any`).
+                    if crate::lower::i18n_translate::lowers_to_translate_any(catalog, recv.as_ref(), method.as_str(), args, block.as_ref(), site) {
+                        return Ty::Untyped;
                     }
                     return Ty::Str;
                 }
