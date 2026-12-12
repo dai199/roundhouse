@@ -1267,22 +1267,28 @@ pub mod bundle {
 
     // Not every script: a method body cannot define a class, module, method or constant, and a return, yield or binding reads where it runs.
     pub fn runs_in_a_method(script: &str) -> bool {
-        let defines_at_top = script.lines().any(|l| {
-            let starts_bare = !l.starts_with([' ', '\t']);
-            let word = l.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
-            starts_bare && matches!(word, "class" | "module" | "def" | "BEGIN" | "END" | "__END__")
-        });
-        let constant_write = script.lines().any(|l| {
+        // Not only at column 0: a class or module body anywhere in a method is a syntax error, however indented.
+        let defines = script.lines().any(|l| {
             let t = l.trim_start();
-            let name: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect();
-            let rest = t[name.len()..].trim_start();
-            name.starts_with(|c: char| c.is_ascii_uppercase())
-                && (rest.starts_with("||=") || (rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=~")))
+            let word = t.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+            matches!(word, "class" | "module") && !t.starts_with("class <<")
+                || (!l.starts_with([' ', '\t']) && matches!(word, "def" | "BEGIN" | "END" | "__END__"))
+        });
+        // Not only `A = 1`: a constant among the targets of a multiple assignment (`A, b = 1, 2`) is one too.
+        let constant_write = script.lines().any(|l| {
+            let Some((lhs, rest)) = l.split_once('=') else { return false };
+            if rest.starts_with(['=', '~', '>']) || lhs.ends_with(['=', '!', '<', '>', '|', '&', '+', '-', '*', '/']) && !lhs.ends_with("||") {
+                return false;
+            }
+            let lhs = lhs.trim_end().trim_end_matches("||").trim_end();
+            lhs.split(',').map(str::trim).any(|t| {
+                t.starts_with(|c: char| c.is_ascii_uppercase()) && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+            })
         });
         let reads_its_place = ["return", "yield", "__method__", "binding", "local_variables", "block_given?", "__LINE__"]
             .iter()
             .any(|w| script.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '?')).any(|t| t == *w));
-        !defines_at_top && !constant_write && !reads_its_place
+        !defines && !constant_write && !reads_its_place
     }
 
     fn cases_with_own_errors<'a>(cases: &[&'a Case]) -> Vec<&'a Case> {
@@ -1421,12 +1427,16 @@ pub mod bundle {
         charge(&cases, start.elapsed().as_secs_f64(), seconds, out);
         if let Built::EmitErrors = built {
             // Not halved: a case with errors of its own fails every half it is in, and each failed half took the cases beside it alone.
+            let isolating = std::time::Instant::now();
             let own = cases_with_own_errors(&cases);
-            if !own.is_empty() && own.len() < cases.len() {
+            charge(&cases, isolating.elapsed().as_secs_f64(), seconds, out);
+            if !own.is_empty() {
                 settle(out, &own, None);
                 let rest: Vec<&Case> = cases.iter().filter(|c| !own.iter().any(|o| o.key == c.key)).copied().collect();
                 eprintln!("spinel bundle {name}: {} of {} cases have errors of their own; built without them", own.len(), cases.len());
-                build_split(rest, out, &format!("{name}e"), manifest, seconds);
+                if !rest.is_empty() {
+                    build_split(rest, out, &format!("{name}e"), manifest, seconds);
+                }
                 return;
             }
         }

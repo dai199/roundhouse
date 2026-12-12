@@ -128,6 +128,10 @@ fn a_script_a_method_body_cannot_hold_stays_at_the_top_level() {
     use emit_and_run::bundle::{case_entry, runs_in_a_method};
     for script in [
         "class Helper\nend\np Helper",
+        "  class Helper\n  end\np Helper",
+        "[1].each do\n  module Kit; end\nend",
+        "A, B = 1, 2\np A",
+        "x, LIMIT = 1, 2",
         "def helper = 1\np helper",
         "LIMIT = 3\np LIMIT",
         "Config::LIMIT ||= 3",
@@ -138,7 +142,15 @@ fn a_script_a_method_body_cannot_hold_stays_at_the_top_level() {
         assert!(!runs_in_a_method(script), "{script}");
         assert_eq!(case_entry(0, script), format!("if ARGV[0] == \"0\"\n{script}\nend\n"));
     }
-    for script in ["x = Widget.new\np x == Widget.new", "  class_name = \"Widget\"\np class_name", "p(defined?(Foo))"] {
+    for script in [
+        "x = Widget.new\np x == Widget.new",
+        "  class_name = \"Widget\"\np class_name",
+        "p(defined?(Foo))",
+        "a, b = 1, 2\np a + b",
+        "h = {}\nh[:k] ||= 1\np h",
+        "p(Widget.count >= 1)",
+        "klass = Class.new\nobj = class << klass; self; end\np obj",
+    ] {
         assert!(runs_in_a_method(script), "{script}");
     }
 }
