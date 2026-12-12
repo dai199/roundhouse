@@ -73,14 +73,10 @@ module I18n
   # `lower::presence_in` writes as this: the value itself when it names
   # an available locale, as either spelling, else nil.
   def self.available_presence(value)
-    # Not one `is_a?(String) || is_a?(Symbol)` arm: an `||` narrows nothing when it holds, so `value` would stay untyped
-    if value.is_a?(String)
-      locale_available?(value) ? value : nil
-    elsif value.is_a?(Symbol)
-      locale_available?(value) ? value : nil
-    else
-      nil
-    end
+    # Not a ternary: a strict target renders only a tail `nil` as its untyped null, and an arm's as an absent Option.
+    # Not any value whose to_s names a locale: a Locale::Tag answers "en" too, and presence_in hands back only a String or Symbol.
+    return value if (value.is_a?(String) || value.is_a?(Symbol)) && locale_available?(value)
+    nil
   end
 
   # Not `name.to_sym`: Crystal cannot make a Symbol when it runs, and every locale that passes is one of these.
@@ -101,12 +97,20 @@ module I18n
     found = available_named(name)
     return found unless found.nil?
     # Not gated on enforcement: I18n reads the stored locale as it is, and only a write checks it.
-    !name.empty? ? name.to_sym : config_default_locale
+    !name.empty? ? I18nHost.locale_symbol(name) : config_default_locale
   end
 
   # Not on the thread: Rails' setting is the process's (faker turns it off around a lookup and back).
   def self.enforce_available_locales
-    @enforce_off != true
+    !enforce_off?
+  end
+
+  # Not a bare read: a strict target types the slot from the writes it keeps, and an app that never turns enforcement off keeps none.
+  def self.enforce_off?
+    # Not `.nil?`: the slot reads as its bool there, which has no nil to ask about.
+    @enforce_off = false unless @enforce_off == true
+    # Not the slot itself: Elixir reads an unset slot as an empty map, which is truthy.
+    @enforce_off == true
   end
 
   def self.enforce_available_locales=(value)
@@ -124,7 +128,7 @@ module I18n
   def self.checked_locale(value)
     found = value.nil? ? nil : available_named(value.to_s)
     return found unless found.nil?
-    return value.to_s.to_sym if @enforce_off == true && !value.nil?
+    return I18nHost.locale_symbol(value.to_s) if enforce_off? && !value.nil?
     # Not `value.to_s` in each arm: a strict target narrows `value` to a Symbol there and loses the conversion
     name = value.to_s
     shown = value.nil? ? "nil" : (value.is_a?(Symbol) ? ":" + name : "\"" + name + "\"")

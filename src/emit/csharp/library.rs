@@ -16,7 +16,6 @@
 //! siblings + the abstract `ApplicationRecord`). Method and public-property
 //! names emit idiomatic PascalCase (`naming::pascal`); the `camel`-keyed
 //! classification maps drive lookup only (see `expr.rs`).
-#![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use crate::det::HashSet;
@@ -1485,12 +1484,6 @@ fn signature_ret_is_time(sig: Option<&Ty>) -> bool {
         }
     }
     matches!(sig, Some(Ty::Fn(fn_ty)) if is_time(&fn_ty.ret))
-}
-
-/// Render an auto-property with a default initializer (C# requires non-null
-/// reference props be initialized).
-fn render_member(name: &str, ty: &Ty) -> String {
-    render_member_vis("public", name, ty)
 }
 
 fn render_member_vis(vis: &str, name: &str, ty: &Ty) -> String {
