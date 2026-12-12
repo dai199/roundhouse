@@ -215,7 +215,8 @@ pub(crate) fn expand(app: &mut App) {
                 // save, saves it and the join row (`lower::scope_chain` routes the call), as Rails' through `build` does.
                 // Only a plain join: the through hop a has_many of the owner's own, the source a `belongs_to` of the join.
                 let join = model.associations().filter(|a| a.name() == thr).last().and_then(|a| match a {
-                    Association::HasMany { target: join, foreign_key: owner_fk, through: None, as_interface: None, .. } => {
+                    // Not a scoped hop: its join row needs the scope's attributes, which the staging does not write.
+                    Association::HasMany { target: join, foreign_key: owner_fk, through: None, as_interface: None, scope: None, .. } => {
                         Some((join.clone(), owner_fk.clone()))
                     }
                     _ => None,
@@ -235,7 +236,7 @@ pub(crate) fn expand(app: &mut App) {
                         let j = join.0.as_str();
                         builds.push((model.name.clone(), n.to_string(), target.clone()));
                         format!(
-                            "  def __build_{n}(record)\n    @__built_{n} = [] if @__built_{n}.nil?\n    @__built_{n} << record\n    record\n  end\n\n  def __built_{n}_valid\n    return if @__built_{n}.nil?\n    return if @__built_{n}_validating\n    @__built_{n}_validating = true\n    begin\n      invalid = false\n      @__built_{n}.each do |child|\n        next unless child.new_record?\n        invalid = true unless child.valid?\n      end\n      errors.add(:{n}, :invalid) if invalid\n    ensure\n      @__built_{n}_validating = false\n    end\n  end\n\n  validate :__built_{n}_valid\n\n  def __built_{n}_save\n    built = @__built_{n}\n    return if built.nil?\n    @__built_{n} = nil\n    built.each do |child|\n      next unless child.new_record?\n      child.save!\n      join = {j}.new\n      join.{owner_fk} = id\n      join.{source_fk} = child.id\n      join.save!\n    end\n    @{n}_loaded = false\n  end\n\n  after_save :__built_{n}_save\n"
+                            "  def __build_{n}(record)\n    @__built_{n} = [] if @__built_{n}.nil?\n    @__built_{n} << record\n    record\n  end\n\n  def __built_{n}_valid\n    return if @__built_{n}.nil?\n    return if @__built_{n}_validating\n    @__built_{n}_validating = true\n    begin\n      invalid = false\n      @__built_{n}.each do |child|\n        next unless child.new_record?\n        invalid = true unless child.valid?\n      end\n      errors.add(:{n}, :invalid) if invalid\n    ensure\n      @__built_{n}_validating = false\n    end\n  end\n\n  validate :__built_{n}_valid\n\n  def __built_{n}_save\n    built = @__built_{n}\n    return if built.nil?\n    built.each do |child|\n      next unless child.new_record?\n      child.save!\n      join = {j}.new\n      join.{owner_fk} = id\n      join.{source_fk} = child.id\n      join.save!\n    end\n    @__built_{n} = nil\n    @{n}_loaded = false\n  end\n\n  after_save :__built_{n}_save\n"
                         )
                     }
                     _ => String::new(),
