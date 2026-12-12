@@ -31,6 +31,7 @@ module ActionMailer
     @cc: Array[String]?
     @bcc: Array[String]?
     @reply_to: Array[String]?
+    @written: Hash[String, Array[String]?]
     @subject: untyped
     @text_body: String?
     @html_body: String?
@@ -48,6 +49,16 @@ module ActionMailer
     def add_header: (String name, String value) -> String
     def []: (String name) -> Header?
     def self.joined: (Array[String]? list) -> String?
+    def self.written: (untyped value) -> Array[String]?
+    def envelope_to: () -> Array[String]
+    def encoded: (String date, String message_id, String boundary) -> String
+    def self.encoded_part: (String body, String mime, String added) -> String
+    def self.seven_bit?: (String text) -> bool
+    def self.quoted_printable_cost: (String text) -> Float
+    def self.unstructured: (String name, String value) -> String
+    def self.q_word: (String word) -> String
+    def self.mailboxes: (String text) -> Array[String]
+    def self.encoded_address: (String item) -> String
     def body: () -> String
     def multipart?: () -> bool
     def text_part: () -> Part?
@@ -72,6 +83,7 @@ module ActionMailer
     def self.default: (?Hash[Symbol, untyped]? opts) -> nil
     def self.deliveries: () -> Array[Message]
     def self.__deliveries: () -> Array[Message]
+    def self.__deliver_message: (Message mail) -> nil
     def self.base_default_params: () -> Hash[Symbol, String | Array[String]]
     def default_params: () -> Hash[Symbol, String | Array[String]]
     def mail: (?Hash[Symbol, untyped]? opts, ?String? text_body, ?String? html_body) -> Message

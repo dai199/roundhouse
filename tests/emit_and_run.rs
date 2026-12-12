@@ -660,6 +660,10 @@ mod request_optional_port;
 mod request_port;
 #[path = "emit_and_run/action_dispatch_request_put.rs"]
 mod action_dispatch_request_put;
+#[path = "emit_and_run/action_mailer_smtp.rs"]
+mod action_mailer_smtp;
+#[path = "support/action_mailer_smtp_app.rs"]
+mod action_mailer_smtp_app;
 #[path = "emit_and_run/controller_url_helpers.rs"]
 mod controller_url_helpers;
 #[path = "emit_and_run/url_helpers_only_path.rs"]
@@ -2788,7 +2792,7 @@ fn a_missing_translation_raises_where_the_environment_says_so() {
             "  # config.i18n.raise_on_missing_translations = true",
             "  config.i18n.raise_on_missing_translations = true",
         )
-        .run_ruby("begin\n  Article.missing_text(true)\n  raise \"no raise\"\nrescue I18n::MissingTranslationData => e\n  raise e.message unless e.message == \"Translation missing: en.no.such.key\"\nend\nraise \"found\" unless Article.scoped_title == \"Store\"\nputs \"raise passed\"\n")
+        .run_ruby_development("begin\n  Article.missing_text(true)\n  raise \"no raise\"\nrescue I18n::MissingTranslationData => e\n  raise e.message unless e.message == \"Translation missing: en.no.such.key\"\nend\nraise \"found\" unless Article.scoped_title == \"Store\"\nputs \"raise passed\"\n")
         .assert_passes();
 }
 
@@ -4193,7 +4197,7 @@ fn public_files_are_served_from_the_boot_listing() {
     emit_and_run::real_blog()
         .write("public/robots.txt", "User-agent: *\n")
         .write("public/nested/deep/note.txt", "deep\n")
-        .run_ruby(r##"
+        .run_ruby_development(r##"
 require "rack"
 require "rack/mock"
 %w[nio websocket/driver].each { |feature| $LOADED_FEATURES << "#{feature}.rb" }

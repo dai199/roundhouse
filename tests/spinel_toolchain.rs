@@ -308,6 +308,10 @@ mod controller_layouts;
 mod response_headers;
 #[path = "spinel_toolchain/action_dispatch_request_put.rs"]
 mod action_dispatch_request_put;
+#[path = "spinel_toolchain/action_mailer_smtp.rs"]
+mod action_mailer_smtp;
+#[path = "support/action_mailer_smtp_app.rs"]
+mod action_mailer_smtp_app;
 #[path = "spinel_toolchain/db_migrate.rs"]
 mod db_migrate;
 #[path = "spinel_toolchain/strong_params.rs"]
