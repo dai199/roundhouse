@@ -1306,16 +1306,16 @@ module ActiveRecord
             Db._txn_depth = depth
             unless savepoint.nil?
               RawConnection._rollback_savepoint(savepoint)
-              ActiveRecord::Base._rollback_enlisted(mark)
               ActiveRecord::Base._drop_after_commits_from(after_mark)
+              ActiveRecord::Base._rollback_enlisted(mark)
             end
             result = nil
           rescue Exception => e
             Db._txn_depth = depth
             unless savepoint.nil?
               RawConnection._rollback_savepoint(savepoint)
-              ActiveRecord::Base._rollback_enlisted(mark)
               ActiveRecord::Base._drop_after_commits_from(after_mark)
+              ActiveRecord::Base._rollback_enlisted(mark)
             end
             raise e
           end
@@ -1360,9 +1360,9 @@ module ActiveRecord
             rolled_back = true
             Db._txn_depth = 0
             Db.exec("ROLLBACK")
-            ActiveRecord::Base._rollback_enlisted(0)
             ActiveRecord::Base._drop_after_commits_from(0)
             ActiveRecord::TransactionHooks.rolled_back
+            ActiveRecord::Base._rollback_enlisted(0)
             result = nil
           rescue Exception => e
             rolled_back = true
@@ -1375,9 +1375,9 @@ module ActiveRecord
               # transaction, not just the statement, does this) — the
               # ROLLBACK's own failure must not hide the real error below.
             end
-            ActiveRecord::Base._rollback_enlisted(0)
             ActiveRecord::Base._drop_after_commits_from(0)
             ActiveRecord::TransactionHooks.rolled_back
+            ActiveRecord::Base._rollback_enlisted(0)
             raise e
           end
         ensure
@@ -1396,9 +1396,9 @@ module ActiveRecord
               rescue StandardError
                 # Already ended; the COMMIT's error is the one to raise.
               end
-              ActiveRecord::Base._rollback_enlisted(0)
               ActiveRecord::Base._drop_after_commits_from(0)
               ActiveRecord::TransactionHooks.rolled_back
+              ActiveRecord::Base._rollback_enlisted(0)
               raise e
             end
             # The records' commit callbacks first, then the held jobs,
@@ -2825,6 +2825,8 @@ module ActiveRecord
     # Rails' `rolledback!` for one enlisted write: its after_rollback once per record in a rollback (not for
     # `update_column`'s entry, kind 4, which runs no callback), then its state put back even when the callback raises.
     # Answers the callback's error, for the rollback to raise once every entry is restored.
+    # The rollback's own work (dropping its after_commit work, the hooks) runs before this, so a raising callback
+    # leaves nothing of the rolled-back transaction for a later COMMIT.
     def _rolled_back(kind, run_callback, pass)
       failure = nil
       # Not a flag: a mark of this rollback's own, so an earlier one's (a savepoint's) does not carry over.
@@ -2832,7 +2834,7 @@ module ActiveRecord
         @__after_rollback_pass = pass
         begin
           after_rollback
-        rescue StandardError => e
+        rescue Exception => e
           failure = e
         end
       end
