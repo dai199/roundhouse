@@ -329,7 +329,7 @@ impl Overlay {
             bundle::record(&dir, &self, script, flags);
             panic!("spinel bundle collect: recorded, not run");
         }
-        // Not the bundled run's failure as the test's: another case's added method or route rides in that build, so it is judged again alone.
+        // Not the bundled run's failure as the test's: another case's edits ride in that build, so it is judged again alone.
         let shared = if self.observe_boot { None } else { bundle::run_shared(&self, script, flags).filter(|run| run.success) };
         // Nor the bundle's errors as the case's: the group is checked merged, where another case's
         // added method can answer a call this one leaves unresolved. A case with errors of its own
@@ -1055,7 +1055,7 @@ pub mod bundle {
                         if empty || written.contains_key(path.as_str()) || removed.contains(path.as_str()) {
                             return None;
                         }
-                        // Once: cases grouped together make the same edits to the app's files (`base_edits`, `http_base_edits`).
+                        // Once: two cases may make the same edit to one of the app's files.
                         if seen.contains(&(path.as_str(), find.as_str(), replace.as_str())) {
                             continue;
                         }
@@ -1420,44 +1420,6 @@ pub mod bundle {
         out
     }
 
-    // Not any insertion: an added `validates`, or the rest of a kept line, changes what another case's script sees.
-    pub fn adds_only_methods(find: &str, replace: &str) -> bool {
-        let added = match (replace.strip_prefix(find), replace.strip_suffix(find)) {
-            (Some(after), _) if find.ends_with('\n') || after.starts_with('\n') => after,
-            (_, Some(before)) if before.ends_with('\n') => before,
-            _ => return false,
-        };
-        let indent = |l: &str| l.len() - l.trim_start().len();
-        let lines: Vec<&str> = added.lines().filter(|l| !l.trim().is_empty()).collect();
-        let Some(outer) = lines.iter().map(|l| indent(l)).min() else {
-            return false;
-        };
-        lines.iter().filter(|l| indent(l) == outer).all(|l| {
-            let l = l.trim_start();
-            l.starts_with("def ") || l == "end" || l.starts_with('#')
-        })
-    }
-
-    // The edits that change a file of the base app rather than add one beside it. Not one that only
-    // adds methods (`adds_only_methods`): it changes nothing another case's script calls, and a
-    // case that fails in the shared build is run again alone (`Overlay::run_spinel_with_flags`).
-    // Nor a route the case adds, which no other case's script reaches (`http_base_edits`).
-    fn base_edits(case: &Case) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let in_base = |path: &str| case.base.as_os_str() != EMPTY && case.base.join(path).exists();
-        for edit in &case.edits {
-            match edit {
-                Edit::Write { path, content } if in_base(path) => ("w", path, content).hash(&mut h),
-                Edit::Write { .. } => {}
-                Edit::Replace { find, replace, .. } if adds_only_methods(find, replace) => {}
-                Edit::Replace { path, find, replace } if inserts_route(path, find, replace) => {}
-                Edit::Replace { path, find, replace } => ("r", path, find, replace).hash(&mut h),
-                Edit::Remove { path } => ("d", path).hash(&mut h),
-            }
-        }
-        h.finish()
-    }
-
     const ROUTES: &str = "config/routes.rb";
 
     // Not any prefix or suffix match: `resources :articles` made `resources :articles, only: [:index]` rewrites the route.
@@ -1470,7 +1432,7 @@ pub mod bundle {
             }
     }
 
-    // `base_edits` but apart on added methods: a server that fails shared is not built again alone, and two cases adding one name both compose.
+    // Not shared across differing edits to the app's files, as a contract or a `spin test` is: a server that fails shared is not built again alone.
     fn http_base_edits(case: &Case) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let in_base = |path: &str| case.base.as_os_str() != EMPTY && case.base.join(path).exists();
@@ -1588,13 +1550,10 @@ pub mod bundle {
 
     /// The cases that may share one build, at most `GROUP` each.
     fn chunks(cases: &[Case]) -> Vec<Vec<&Case>> {
-        // Not grouped on the base alone: an edit to a file the base already has (its schema,
-        // routes, a model) changes the app every case in the binary boots, so only cases that
-        // make the same such edits share one.
         let mut groups: BTreeMap<(PathBuf, Vec<String>, u64), Vec<&Case>> = BTreeMap::new();
         for case in cases {
-            // Not apart on the routes they add: an HTTP case's assertions are its own requests, and `merged_edits` refuses what does not compose.
-            let edits = if case.flags.iter().any(|f| f == HTTP) { http_base_edits(case) } else { base_edits(case) };
+            // Not apart on their edits to the app's files otherwise: a contract that fails shared runs again alone, and a `spin test` group that fails is halved.
+            let edits = if case.flags.iter().any(|f| f == HTTP) { http_base_edits(case) } else { 0 };
             groups.entry((case.base.clone(), case.flags.clone(), edits)).or_default().push(case);
         }
         // Not the group cut in order: a whole-file write two cases make differently (an empty app's
