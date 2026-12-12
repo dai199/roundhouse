@@ -30,6 +30,10 @@ const POST: &str = r#"class Post < ApplicationRecord
   serialize :jhash, type: Hash, coder: JSON
 
   def tags = options.map(&:to_s)
+
+  # (literal conditions: a `where` of these is folded to SQL where its value is known)
+  def self.folded = [where(plain: "str").count, where(options: ["sage"]).count, where(meta: {"a" => 1}).count, where(options: []).count]
+  def folded_here = [Post.where(plain: "str").count, Post.where(options: ["sage"]).count, Post.where(meta: {"a" => 1}).count]
 end
 "#;
 
@@ -88,9 +92,16 @@ Post.create!(options: [], meta: {}, plain: "s")
 got << Post.where(options: ["sage"]).count << Post.where(options: []).count << Post.where(meta: {"a" => 1}).count
 got << Post.where(meta: {}).count << Post.where.not(meta: {}).count << Post.where(plain: ["x", "y"]).count
 got << Post.where(jarr: [1]).count << Post.where(jhash: {"k" => 1}).count << Post.where(options: [["sage"], []]).count
+got << Post.where("posts.options" => []).count << Post.where("posts.options" => ["sage"]).count
+Post.delete_all
+got << Post.where(options: ["a"]).first_or_initialize.options << Post.where(meta: {"a" => 1}).first_or_initialize.meta
+got << Post.where(meta: {"a" => 1}).create!.reload.meta << Post.where(plain: ["p"]).first_or_initialize.plain << Post.where(jarr: [1, 2]).first_or_initialize.jarr
+Post.delete_all
+one = Post.create!(options: ["sage"], meta: {"a" => 1}, plain: "str")
+got << Post.folded << one.folded_here
 "#;
 
-const WANT: &str = r#"[[], {}, nil, [], {}, nil, nil, nil, nil, nil, "---\n- sage\n- :x\n", "---\na: 1\n", "--- str\n", "[1,\"x\"]", "{\"k\":[2]}", ["sage", :x], {"a" => 1}, "str", [1, "x"], {"k" => [2]}, "---\n- sage\n- :x\n- more\n", nil, "not yaml", :mismatch, :mismatch, :mismatch, 0, ["a", "b"], ["sage"], "not yaml", :disallowed, 1, 1, 1, 1, 1, 1, 1, 1, 0]"#;
+const WANT: &str = r#"[[], {}, nil, [], {}, nil, nil, nil, nil, nil, "---\n- sage\n- :x\n", "---\na: 1\n", "--- str\n", "[1,\"x\"]", "{\"k\":[2]}", ["sage", :x], {"a" => 1}, "str", [1, "x"], {"k" => [2]}, "---\n- sage\n- :x\n- more\n", nil, "not yaml", :mismatch, :mismatch, :mismatch, 0, ["a", "b"], ["sage"], "not yaml", :disallowed, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, ["a"], {"a" => 1}, {"a" => 1}, ["p"], [1, 2], [1, 1, 1, 0], [1, 1, 1]]"#;
 
 fn app() -> emit_and_run::Overlay {
     emit_and_run::empty_app()
@@ -163,4 +174,36 @@ fn a_rooted_yaml_or_array_is_claimed_past_a_shadow() {
         )
         .check_errors();
     assert!(!errors.iter().any(|e| e.contains("serialize")), "{errors:?}");
+}
+
+/// A constant an ancestor defines is the name's too in its subclasses (`ApplicationRecord::Array = Hash` makes
+/// `type: Array` a Hash there), as a nested `module YAML` or `class Array` does, so the declaration stays reported;
+/// the rooted `::Array` and `::YAML` do not.
+#[test]
+fn a_name_an_ancestor_shadows_stays_reported() {
+    let app = |ancestor_body: &str, decl: &str| {
+        emit_and_run::empty_app()
+            .write("app/models/application_record.rb", &format!("class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\n{ancestor_body}end\n"))
+            .write("db/schema.rb", SCHEMA)
+            .write("app/models/post.rb", &format!("class Post < ApplicationRecord\n  {decl}\nend\n"))
+            .check_errors()
+    };
+    for (ancestor_body, decl) in [
+        ("  Array = ::Hash\n", "serialize :options, type: Array, coder: JSON"),
+        ("  YAML = ::JSON\n", "serialize :options, coder: YAML"),
+        ("  module YAML\n  end\n", "serialize :options, coder: YAML"),
+        ("  module Psych\n  end\n", "serialize :options, coder: Psych"),
+        ("  class Array\n  end\n", "serialize :options, type: Array, coder: JSON"),
+        ("  class Hash\n  end\n", "serialize :options, type: Hash, coder: ::YAML"),
+    ] {
+        let errors = app(ancestor_body, decl);
+        assert!(errors.iter().any(|e| e.contains("serialize")), "{ancestor_body}{decl}: {errors:?}");
+    }
+    for (ancestor_body, decl) in [
+        ("  module YAML\n  end\n", "serialize :options, coder: ::YAML"),
+        ("  class Array\n  end\n", "serialize :options, type: ::Array, coder: JSON"),
+    ] {
+        let errors = app(ancestor_body, decl);
+        assert!(!errors.iter().any(|e| e.contains("serialize")), "{ancestor_body}{decl}: {errors:?}");
+    }
 }

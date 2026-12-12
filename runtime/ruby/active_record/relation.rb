@@ -400,7 +400,9 @@ module ActiveRecord
     # empty Array under `type: Array` is the NULL it stores, a Hash's Arrays are its contents.
     def hash_has_empty_in?(condition)
       condition.each do |key, val|
-        if coded_column?(key.to_s) && @model._coded_forces_equality(key.to_s, val)
+        # (`"posts.options" => []` is the column's own, as `where` reads it)
+        own = own_column_name(key.to_s)
+        if coded_column?(own) && @model._coded_forces_equality(own, val)
           next
         elsif val.is_a?(Array)
           return true if val.empty?
@@ -684,12 +686,16 @@ module ActiveRecord
 
     # Equality predicates from `where(hash)` that a new record can carry.
     # Later keys win. Arrays / ranges / nested hashes / relations and
-    # qualified `table.col` keys are filters only.
+    # qualified `table.col` keys are filters only, but for the Array or Hash
+    # a coded column compares whole (`where(options: ["a"])` under
+    # `type: Array`): that is an equality, and Rails seeds it as given.
     # No list is written: `@scope_attributes` is replaced, never changed.
     def merge_seedable_scope(hash)
       hash.each do |key, val|
-        next if val.is_a?(Hash) || val.is_a?(Array) || val.is_a?(Relation) || val.is_a?(Range)
         name = key.is_a?(Symbol) ? key.to_s : key.to_s
+        whole = coded_column?(name) && @model._coded_forces_equality(name, val)
+        next if val.is_a?(Relation) || val.is_a?(Range)
+        next if (val.is_a?(Hash) || val.is_a?(Array)) && !whole
         next if name.include?(".")
         # Not the record itself: the key was renamed to the foreign key at lower time (`where(story: s)` → `story_id`), so the column wants its id.
         seed = val.is_a?(Base) ? val._primary_key_value : val

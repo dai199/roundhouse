@@ -684,6 +684,13 @@ pub(super) fn ingest_model_with_enum_constants(
         class_attr_defaults,
         lexical_shadows: {
             let mut shadows = enum_constants.shadowed_bare_names(&enum_owners, crate::lower::serialize::SHADOWABLE);
+            // (and a constant a possible ancestor defines: `ApplicationRecord::Array = Hash` is `Array` in its subclasses)
+            let inherited = enum_constants.ancestor_names(class_name.as_str());
+            for name in crate::lower::serialize::SHADOWABLE {
+                if inherited.contains(*name) && !shadows.iter().any(|s| s.as_str() == *name) {
+                    shadows.push(Symbol::from(*name));
+                }
+            }
             for name in body_shadows {
                 if !shadows.contains(&name) {
                     shadows.push(name);
