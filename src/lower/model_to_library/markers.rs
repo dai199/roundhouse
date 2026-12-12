@@ -683,7 +683,7 @@ pub(crate) fn attribute_api_decl(args: &[Expr]) -> Option<AttributeApiDecl<'_>> 
 /// and reported.
 pub(crate) fn default_beside_source_writer(body: &[ModelBodyItem], args: &[Expr]) -> bool {
     let Some(decl) = attribute_api_decl(args) else { return false };
-    if decl.options.is_none() {
+    if !has_app_options(decl.options) {
         return false;
     }
     let setter = format!("{}=", decl.name.as_str());
@@ -696,6 +696,16 @@ pub(crate) fn default_beside_source_writer(body: &[ModelBodyItem], args: &[Expr]
 /// The option `ingest::tableless_inheritance` adds to an `attribute` copied down from an abstract parent whose accessors
 /// stay the parent's: the child lists the attribute but synthesizes no accessor for it.
 pub(crate) const PARENT_ACCESSORS: &str = "__parent_accessors";
+
+/// Options the app wrote on an `attribute` (a `default:`), not the copy-down marker alone.
+pub(crate) fn has_app_options(options: Option<&Expr>) -> bool {
+    options.is_some_and(|o| match &*o.node {
+        ExprNode::Hash { entries, .. } => entries
+            .iter()
+            .any(|(k, _)| !matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == PARENT_ACCESSORS)),
+        _ => true,
+    })
+}
 
 /// The `attribute` names declared with [`PARENT_ACCESSORS`].
 pub(crate) fn parent_accessor_attributes(body: &[ModelBodyItem]) -> Vec<Symbol> {

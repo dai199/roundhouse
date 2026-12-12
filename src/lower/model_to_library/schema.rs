@@ -4425,6 +4425,16 @@ fn self_read(name: &Symbol) -> Expr {
 /// The generated reader is that storage read (applying a declared default); beside the model's own, the ivar, or its
 /// default-applying read when the attribute declares a default.
 fn attribute_storage_read(model: &Model, name: &Symbol) -> Expr {
+    // An attribute whose accessors stay an abstract parent's (`markers::PARENT_ACCESSORS`): its storage, not the
+    // parent's reader, which reads the parent's scope (or `self[:name]` itself).
+    if super::markers::parent_accessor_attributes(&model.body).contains(name) {
+        let defaulted = super::markers::attribute_api_defaults(&model.body).iter().any(|(n, _)| n == name);
+        return if defaulted {
+            self_read(&Symbol::from(format!("__stored_{}", name.as_str())))
+        } else {
+            Expr::new(Span::synthetic(), ExprNode::Ivar { name: name.clone() })
+        };
+    }
     if super::markers::reads_through_stored_reader(model, name) {
         self_read(&super::markers::stored_reader_name(model, name))
     } else if super::markers::source_defines_reader(model, name) {

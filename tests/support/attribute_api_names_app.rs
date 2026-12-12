@@ -18,6 +18,7 @@ pub fn app() -> emit_and_run::Overlay {
         .write("app/models/pad.rb", "class Pad < Tagged\n  attr_reader :region\nend\n")
         .write("app/models/card.rb", "class Card < Tagged\n  LABEL = \"child\"\n\n  module Labels\n    DEFAULT = \"child\"\n  end\nend\n")
         .write("app/models/memo.rb", "class Memo < Tagged\nend\n")
+        .write("app/models/stamp.rb", "class Stamp < Tagged\n  def badge=(value)\n    @badge_written = value\n  end\nend\n")
         .write(
             "app/models/attribute_api_names_probe.rb",
             r##"module AttributeApiNamesProbe
@@ -47,6 +48,8 @@ pub fn app() -> emit_and_run::Overlay {
     check("as_json through an own reader", a.as_json["nick"], "x!")
     m = Memo.new
     check("a parent's own reader", [m.region, m.attribute_names.sort, m.has_attribute?(:hue)], ["parent", ["badge", "body", "hue", "id", "origin", "region", "tone"], true])
+    check("a parent-read attribute's storage", [m[:badge], m.attributes["badge"], m.badge], [nil, nil, "parent"])
+    check("a parent-read attribute beside the child's writer", Stamp.new.badge, "parent")
     check("a child's own attr_reader over the parent's reader", Pad.new.region, nil)
     check("a parent's reader reads its own constant", Card.new.badge, "parent")
     check("a parent's reader reads its own nested constant", Card.new.hue, "parent")
@@ -69,7 +72,7 @@ pub fn app() -> emit_and_run::Overlay {
 end
 "##,
         )
-        .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"articles\", force: :cascade do |t|\n    t.integer \"author_id\"\n    t.string \"title\"\n    t.string \"status\"\n    t.string \"byline\"\n  end\n  create_table \"memos\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"notes\", force: :cascade do |t|\n    t.string \"title\"\n  end\n  create_table \"pads\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"cards\", force: :cascade do |t|\n    t.string \"body\"\n  end\nend\n")
+        .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"articles\", force: :cascade do |t|\n    t.integer \"author_id\"\n    t.string \"title\"\n    t.string \"status\"\n    t.string \"byline\"\n  end\n  create_table \"memos\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"notes\", force: :cascade do |t|\n    t.string \"title\"\n  end\n  create_table \"pads\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"cards\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"stamps\", force: :cascade do |t|\n    t.string \"body\"\n  end\nend\n")
 }
 
 pub const SCRIPT: &str = "AttributeApiNamesProbe.run\nputs \"probe passed\"\n";
