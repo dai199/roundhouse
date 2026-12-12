@@ -4396,7 +4396,7 @@ builder.instance_eval(File.read("config.ru"), "config.ru")
 check = ->(cond, what) { raise "FAILED: #{what}" unless cond }
 asked = Hash.new(0)
 spy = Class.new(Hash) {
-  define_method(:[]) { |key| asked[key] += 1 if key == "HTTPS"; super(key) }
+  define_method(:[]) { |key| asked[key] += 1 if key == "HTTPS" || key == "HTTP_X_FORWARDED_PROTO"; super(key) }
   define_method(:fetch) { |key, *rest, &blk| asked[key] += 1 if key == "HTTP_X_FORWARDED_PROTO"; super(key, *rest, &blk) }
 }
 env_of = ->(pairs) { spy.new.merge!({ "REQUEST_METHOD" => "GET" }).merge!(pairs) }
