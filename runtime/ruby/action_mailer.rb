@@ -249,7 +249,9 @@ module ActionMailer
           next unless name.to_s.downcase == field.downcase
           text = value.is_a?(Array) ? value.map(&:to_s).join(" ") : value.to_s
           ids = text.scan(/<[^<>]*>/)
-          out = out + (ids.empty? ? Message.unstructured(field, text) : field + ": " + ids.join("\r\n ") + "\r\n")
+          # Not as ids when the value holds a line break: written unstructured, it reaches the wire as =0D=0A.
+          raw = ids.empty? || text.include?("\r") || text.include?("\n")
+          out = out + (raw ? Message.unstructured(field, text) : field + ": " + ids.join("\r\n ") + "\r\n")
         end
       end
       subject = @subject

@@ -1120,7 +1120,8 @@ pub(super) fn push_attribute_api_methods(methods: &mut Vec<MethodDef>, model: &M
                     Span::synthetic(),
                     ExprNode::Assign {
                         target: LValue::Ivar { name: name.clone() },
-                        value: attribute_cast(ty_sym.as_ref(), value_ref),
+                        // Not cast here: the ruby family's emit casts an attribute writer's value (`cast_param_reads`).
+                        value: value_ref,
                     },
                 )
             };
