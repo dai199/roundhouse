@@ -155,3 +155,33 @@ fn an_initializer_s_action_mailer_base_delivery_method_collects() {
     run.assert_passes();
     assert!(run.stdout.contains("collected"), "{}", run.stdout);
 }
+
+#[test]
+fn a_configure_block_s_settings_local_keeps_the_keys_it_adds_under_a_condition() {
+    let dir = super::scratch::dir("roundhouse-smtp-sink");
+    let (port, out, mut sink) = start_sink(&dir);
+    let port = port.to_string();
+    let run = super::action_mailer_smtp_app::configure_block_app()
+        .run_ruby_env(SCRIPT, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", &port), ("SMTP_DOMAIN", "1")]);
+    for _ in 0..100 {
+        if sink.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = sink.kill();
+    run.assert_passes();
+    let (commands, message) = read_session(&out);
+    assert_eq!(commands[0], "EHLO chat.example");
+    assert_eq!(commands[1..], RAILS_COMMANDS[1..]);
+    assert_eq!(message, RAILS_MESSAGE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_delivery_method_assigned_under_a_condition_answers_where_it_holds() {
+    let run = super::action_mailer_smtp_app::configure_block_app()
+        .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1"), ("COLLECT", "1")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}

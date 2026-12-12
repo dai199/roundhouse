@@ -15108,41 +15108,51 @@ fn lift_read_framework_settings<V: Vfs + ?Sized>(vfs: &V, dir: &Path, app: &mut 
     environments.sort();
     let mut assignments: Vec<(Vec<String>, String)> = Vec::new();
     for (framework, leaf) in reads {
-
         let wanted = [framework.clone(), leaf.clone()];
-        let assigned = |bytes: &[u8], path: &str| {
-            extract_framework_config_assignments(bytes, path)
-                .into_iter()
-                .filter(|(segments, _)| segments.as_slice() == wanted.as_slice())
-                .last()
-                .map(|(_, value)| value)
+        let assigned = |bytes: &[u8], path: &str| -> Vec<ConfigAssignment> {
+            conditional_config_assignments(bytes, path, true).into_iter().filter(|a| a.path.as_slice() == wanted.as_slice()).collect()
         };
-        // Not under the environment's assignment: Rails loads config/initializers after config/environments.
-        if let Some(value) = initializers.iter().filter_map(|(path, bytes)| assigned(bytes, path)).last() {
-            assignments.push((wanted.to_vec(), value));
-            continue;
-        }
-        let base = application.as_ref().and_then(|(path, bytes)| assigned(bytes, path));
+        // Each assignment over the value before it, in the order Rails runs them; a conditional one keeps the earlier
+        // value where its condition is false.
+        let fold = |start: Option<String>, list: &[ConfigAssignment]| -> Option<String> {
+            list.iter().fold(start, |before, a| {
+                Some(match (&a.condition, before) {
+                    (None, _) => a.value.clone(),
+                    (Some(c), before) => {
+                        let before = before.unwrap_or_else(|| framework_setting_default(&framework, &leaf).unwrap_or("nil").to_string());
+                        format!("if {c}\n  {}\nelse\n  {before}\nend", a.value)
+                    }
+                })
+            })
+        };
+        let from_application = application.as_ref().map(|(path, bytes)| assigned(bytes, path)).unwrap_or_default();
+        // Not before the environment's: Rails loads config/initializers after config/environments.
+        let from_initializers: Vec<ConfigAssignment> = initializers.iter().flat_map(|(path, bytes)| assigned(bytes, path)).collect();
+        let base = fold(None, &from_application);
+        let otherwise = fold(base.clone(), &from_initializers);
         let mut arms = String::new();
         for (env, file) in &environments {
             let Ok(bytes) = vfs.read(file) else { continue };
+            let from_env = assigned(&bytes, &file.display().to_string());
             // Not the assignment alone: ActionMailer's railtie adds `protocol: "https"` (`||=`) where `force_ssl` is on, whoever assigned the options.
             let force_ssl = framework == "action_mailer"
                 && leaf == "default_url_options"
                 && extract_framework_config_assignments(&bytes, &file.display().to_string())
                     .into_iter()
                     .any(|(segments, value)| segments == ["force_ssl"] && value.trim() == "true");
-            let value = assigned(&bytes, &file.display().to_string()).or_else(|| force_ssl.then(|| base.clone()).flatten());
-            if let Some(value) = value {
-                let value = if force_ssl { format!("{{ protocol: \"https\" }}.merge({value})") } else { value };
+            if from_env.is_empty() && !force_ssl {
+                continue;
+            }
+            let configured = fold(base.clone(), &from_env).map(|v| if force_ssl { format!("{{ protocol: \"https\" }}.merge({v})") } else { v });
+            if let Some(value) = fold(configured, &from_initializers) {
                 arms.push_str(&format!("when {env:?}\n  {value}\n"));
             }
         }
-        if arms.is_empty() && base.is_none() {
+        if arms.is_empty() && otherwise.is_none() {
             continue;
         }
         // Not nil where Rails has a default of its own: an environment that assigns none sends with it.
-        let fallback = base.unwrap_or_else(|| framework_setting_default(&framework, &leaf).unwrap_or("nil").to_string());
+        let fallback = otherwise.unwrap_or_else(|| framework_setting_default(&framework, &leaf).unwrap_or("nil").to_string());
         let value = if arms.is_empty() {
             fallback
         } else {
@@ -15232,40 +15242,75 @@ fn framework_config_reads(app: &App) -> std::collections::BTreeSet<(String, Stri
 }
 
 fn config_assignments(source: &[u8], file: &str, framework: bool) -> Vec<(Vec<String>, String)> {
+    // Not a conditional one: these callers lift a value as written, and a condition they cannot keep would misstate it.
+    conditional_config_assignments(source, file, framework).into_iter().filter(|a| a.condition.is_none()).map(|a| (a.path, a.value)).collect()
+}
+
+/// A config assignment as written: its path, its value (with the writes of the locals it reads), and the condition
+/// it runs under (`… if cond`, an `unless`, an `if`/`else` branch), if any.
+pub(super) struct ConfigAssignment {
+    pub path: Vec<String>,
+    pub value: String,
+    pub condition: Option<String>,
+}
+
+pub(super) fn conditional_config_assignments(source: &[u8], file: &str, framework: bool) -> Vec<ConfigAssignment> {
     struct Reads(std::collections::BTreeSet<String>);
     impl<'pr> ruby_prism::Visit<'pr> for Reads {
         fn visit_local_variable_read_node(&mut self, node: &ruby_prism::LocalVariableReadNode<'pr>) {
             self.0.insert(super::util::constant_id_str(&node.name()).to_string());
         }
+        fn visit_local_variable_write_node(&mut self, node: &ruby_prism::LocalVariableWriteNode<'pr>) {
+            self.0.insert(super::util::constant_id_str(&node.name()).to_string());
+            ruby_prism::visit_local_variable_write_node(self, node);
+        }
+        fn visit_local_variable_operator_write_node(&mut self, node: &ruby_prism::LocalVariableOperatorWriteNode<'pr>) {
+            self.0.insert(super::util::constant_id_str(&node.name()).to_string());
+            ruby_prism::visit_local_variable_operator_write_node(self, node);
+        }
     }
-    fn reads(node: &ruby_prism::Node<'_>) -> std::collections::BTreeSet<String> {
+    /// The locals a node reads or writes.
+    fn touches(node: &ruby_prism::Node<'_>) -> std::collections::BTreeSet<String> {
         let mut found = Reads(Default::default());
         ruby_prism::Visit::visit(&mut found, node);
         found.0
     }
-    fn walk(stmts: Vec<ruby_prism::Node<'_>>, src: &str, framework: bool, out: &mut Vec<(Vec<String>, String)>) {
-        // The scope's local writes so far: an assigned value that reads one is lifted with the writes it needs.
-        let mut locals: Vec<(String, String, std::collections::BTreeSet<String>)> = Vec::new();
+    #[derive(Clone)]
+    struct Scope {
+        // Each earlier statement of the scope that is no config assignment: its text and the locals it touches.
+        prior: Vec<(String, std::collections::BTreeSet<String>)>,
+    }
+    fn text<'a>(src: &'a str, node: &ruby_prism::Node<'_>) -> &'a str {
+        let loc = node.location();
+        &src[loc.start_offset()..loc.end_offset()]
+    }
+    fn both(outer: &Option<String>, inner: String) -> Option<String> {
+        Some(match outer {
+            Some(o) => format!("({o}) && ({inner})"),
+            None => inner,
+        })
+    }
+    fn walk(
+        stmts: Vec<ruby_prism::Node<'_>>,
+        src: &str,
+        framework: bool,
+        condition: &Option<String>,
+        scope: &mut Scope,
+        out: &mut Vec<ConfigAssignment>,
+    ) {
         for stmt in stmts {
-            if let Some(write) = stmt.as_local_variable_write_node() {
-                let loc = stmt.location();
-                locals.push((
-                    super::util::constant_id_str(&write.name()).to_string(),
-                    src[loc.start_offset()..loc.end_offset()].to_string(),
-                    reads(&write.value()),
-                ));
-                continue;
-            }
             // Config lines sit at the top level of an initializer and
             // inside the Application class body; descend through both
             // rather than the whole expression tree, which is where
             // every other config reader in this file draws the line.
             if let Some(class) = stmt.as_class_node() {
-                walk(class.body().map(super::util::flatten_statements).unwrap_or_default(), src, framework, out);
+                let mut inner = Scope { prior: Vec::new() };
+                walk(class.body().map(super::util::flatten_statements).unwrap_or_default(), src, framework, condition, &mut inner, out);
                 continue;
             }
             if let Some(module) = stmt.as_module_node() {
-                walk(module.body().map(super::util::flatten_statements).unwrap_or_default(), src, framework, out);
+                let mut inner = Scope { prior: Vec::new() };
+                walk(module.body().map(super::util::flatten_statements).unwrap_or_default(), src, framework, condition, &mut inner, out);
                 continue;
             }
             // The third home, and the one Rails' own generator writes:
@@ -15279,40 +15324,68 @@ fn config_assignments(source: &[u8], file: &str, framework: bool) -> Vec<(Vec<St
                         .and_then(|b| b.as_block_node())
                         .and_then(|b| b.body())
                     {
-                        walk(super::util::flatten_statements(body), src, framework, out);
+                        let mut inner = Scope { prior: Vec::new() };
+                        walk(super::util::flatten_statements(body), src, framework, condition, &mut inner, out);
                         continue;
                     }
                 }
             }
-            let Some(call) = stmt.as_call_node() else { continue };
-            // `x.y = v` parses as a call named `y=`.
-            let name = super::util::constant_id_str(&call.name()).to_string();
-            let Some(base) = name.strip_suffix('=') else { continue };
-            let prefix = if framework {
-                call.receiver().as_ref().and_then(|r| config_path_of(r, 0))
-            } else {
-                config_receiver_path(&call.receiver())
-            };
-            let Some(prefix) = prefix else {
-                continue;
-            };
-            let Some(args) = call.arguments() else { continue };
-            let Some(value) = args.arguments().iter().next() else { continue };
-            let loc = value.location();
-            let mut path = prefix;
-            path.push(base.to_string());
-            // Not the value alone: a local it reads is the configure block's, which the lifted reader does not see.
-            let mut needed = reads(&value);
-            let mut prelude: Vec<&str> = Vec::new();
-            for (name, write, its_reads) in locals.iter().rev() {
-                if needed.contains(name) {
-                    needed.extend(its_reads.iter().cloned());
-                    prelude.push(write);
+            // `x.y = v if cond`, `unless`, and an `if`/`else`: the branches' assignments, each under its condition.
+            let found_before = out.len();
+            if let Some(branch) = stmt.as_if_node() {
+                let predicate = text(src, &branch.predicate()).to_string();
+                let then: Vec<_> = branch.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
+                walk(then, src, framework, &both(condition, predicate.clone()), &mut scope.clone(), out);
+                if let Some(other) = branch.subsequent() {
+                    let negated = both(condition, format!("!({predicate})"));
+                    if let Some(e) = other.as_else_node() {
+                        let stmts: Vec<_> = e.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
+                        walk(stmts, src, framework, &negated, &mut scope.clone(), out);
+                    } else {
+                        walk(vec![other], src, framework, &negated, &mut scope.clone(), out);
+                    }
                 }
+            } else if let Some(branch) = stmt.as_unless_node() {
+                let predicate = text(src, &branch.predicate()).to_string();
+                let then: Vec<_> = branch.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
+                walk(then, src, framework, &both(condition, format!("!({predicate})")), &mut scope.clone(), out);
+                if let Some(e) = branch.else_clause() {
+                    let stmts: Vec<_> = e.statements().map(|s| s.body().iter().collect()).unwrap_or_default();
+                    walk(stmts, src, framework, &both(condition, predicate), &mut scope.clone(), out);
+                }
+            } else if let Some(call) = stmt.as_call_node()
+                // `x.y = v` parses as a call named `y=`.
+                && let Some(base) = super::util::constant_id_str(&call.name()).strip_suffix('=').map(str::to_string)
+                && let Some(prefix) = if framework {
+                    call.receiver().as_ref().and_then(|r| config_path_of(r, 0))
+                } else {
+                    config_receiver_path(&call.receiver())
+                }
+                && let Some(value) = call.arguments().and_then(|args| args.arguments().iter().next())
+            {
+                let mut path = prefix;
+                path.push(base);
+                // Not the value alone: a local it reads is the scope's, which the lifted reader does not see; the
+                // statements that write or change it (`settings[:port] = …`) go with it, in order.
+                let mut needed = touches(&value);
+                let mut prelude: Vec<&str> = Vec::new();
+                for (statement, its) in scope.prior.iter().rev() {
+                    if its.iter().any(|l| needed.contains(l)) {
+                        needed.extend(its.iter().cloned());
+                        prelude.push(statement);
+                    }
+                }
+                prelude.reverse();
+                out.push(ConfigAssignment {
+                    path,
+                    value: prelude.iter().map(|w| format!("{w}\n")).collect::<String>() + text(src, &value),
+                    condition: condition.clone(),
+                });
             }
-            prelude.reverse();
-            let text = &src[loc.start_offset()..loc.end_offset()];
-            out.push((path, prelude.iter().map(|w| format!("{w}\n")).collect::<String>() + text));
+            if out.len() == found_before {
+                let t = text(src, &stmt).to_string();
+                scope.prior.push((t, touches(&stmt)));
+            }
         }
     }
 
@@ -15324,7 +15397,7 @@ fn config_assignments(source: &[u8], file: &str, framework: bool) -> Vec<(Vec<St
         .as_program_node()
         .map(|p| p.statements().body().iter().collect::<Vec<_>>())
         .unwrap_or_default();
-    walk(stmts, &src, framework, &mut out);
+    walk(stmts, &src, framework, &None, &mut Scope { prior: Vec::new() }, &mut out);
     out
 }
 
