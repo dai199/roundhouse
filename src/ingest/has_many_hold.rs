@@ -205,7 +205,7 @@ pub(crate) fn expand(app: &mut App) {
             // the owner validates them with itself, as Rails' has_many `validate: true` default does ("Tags is invalid"),
             // once per pass: Rails' `define_non_cyclic_method` stops a reciprocal pair (`a.tags = [t]`, `t.articles = [a]`)
             // validating each other without end.
-            if let Association::HasMany { name, target, through: Some(thr), source, .. } = assoc
+            if let Association::HasMany { name, target, through: Some(thr), source, scope, .. } = assoc
                 && used.contains(name.as_str())
                 && snapshot.iter().any(|m| &m.name == target)
                 && !model.methods().any(|m| m.name.as_str() == format!("__staged_{name}_valid"))
@@ -230,7 +230,8 @@ pub(crate) fn expand(app: &mut App) {
                     })
                 });
                 let build_src = match (&join, &source_fk) {
-                    (Some((join, owner_fk)), Some(source_fk)) if built.contains(n) => {
+                    // Not a scoped one: its `build` takes the scope's attributes, which this staging does not apply.
+                    (Some((join, owner_fk)), Some(source_fk)) if built.contains(n) && scope.is_none() => {
                         let j = join.0.as_str();
                         builds.push((model.name.clone(), n.to_string(), target.clone()));
                         format!(
