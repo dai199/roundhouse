@@ -805,6 +805,9 @@ def native_coverage(path):
                 break
     if path == "runtime/spinel/test/statement_cache_cases.rb":
         suites.add("param_binds")
+    # Not param_binds_values alone: on Spinel its gate runs in param_binds' native_gates_spinel, with the others.
+    if path in {"tests/support/param_binds_apps.rs", "tests/param_binds_values.rb"}:
+        suites.update(("param_binds", "param_binds_values"))
     if path.startswith("runtime/gems/rack_mini_profiler/") or path in {
         "src/gems/rack_mini_profiler.rs",
         "runtime/spinel/request_hooks.rb",
