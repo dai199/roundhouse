@@ -693,6 +693,29 @@ pub(crate) fn default_beside_source_writer(body: &[ModelBodyItem], args: &[Expr]
     })
 }
 
+/// The option `ingest::tableless_inheritance` adds to an `attribute` copied down from an abstract parent whose accessors
+/// stay the parent's: the child lists the attribute but synthesizes no accessor for it.
+pub(crate) const PARENT_ACCESSORS: &str = "__parent_accessors";
+
+/// The `attribute` names declared with [`PARENT_ACCESSORS`].
+pub(crate) fn parent_accessor_attributes(body: &[ModelBodyItem]) -> Vec<Symbol> {
+    body.iter()
+        .filter_map(|item| {
+            let ModelBodyItem::Unknown { expr, .. } = item else { return None };
+            let ExprNode::Send { recv: None, method, args, .. } = &*expr.node else { return None };
+            if method.as_str() != "attribute" {
+                return None;
+            }
+            let flagged = args.iter().any(|a| matches!(&*a.node, ExprNode::Hash { entries, .. }
+                if entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == PARENT_ACCESSORS))));
+            if !flagged {
+                return None;
+            }
+            attribute_api_decl(args).map(|d| d.name.clone())
+        })
+        .collect()
+}
+
 pub(crate) fn attribute_api_decls(body: &[ModelBodyItem]) -> Vec<(Symbol, Option<Symbol>)> {
     let mut out = Vec::new();
     for item in body {
@@ -715,6 +738,14 @@ pub(crate) fn attribute_api_decls(body: &[ModelBodyItem]) -> Vec<(Symbol, Option
 /// zero-arity lambda's body. `None` for any other option or default.
 pub(crate) fn attribute_api_default(options: &Expr) -> Option<Option<Expr>> {
     let ExprNode::Hash { entries, .. } = &*options.node else { return None };
+    // Not an option of the app's: the copy-down marker (`PARENT_ACCESSORS`) says nothing of a default.
+    let entries: Vec<&(Expr, Expr)> = entries
+        .iter()
+        .filter(|(k, _)| !matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == PARENT_ACCESSORS))
+        .collect();
+    if entries.is_empty() {
+        return Some(None);
+    }
     let [(key, value)] = entries.as_slice() else { return None };
     if !matches!(&*key.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "default") {
         return None;
@@ -831,7 +862,12 @@ pub(super) fn push_attribute_api_methods(methods: &mut Vec<MethodDef>, model: &M
         return;
     }
     let defaults = attribute_api_defaults(&model.body);
+    let parents = parent_accessor_attributes(&model.body);
     for (name, ty_sym) in attribute_api_decls(&model.body) {
+        // Not synthesized here: the parent's class has them, and the child inherits them.
+        if parents.contains(&name) {
+            continue;
+        }
         let is_bool = ty_sym.as_ref().is_some_and(|ty| ty.as_str() == "boolean");
         let setter = Symbol::from(format!("{}=", name.as_str()));
         let default = defaults.iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone());

@@ -46,8 +46,7 @@ pub fn app() -> emit_and_run::Overlay {
     check("datetime as_json", a.seen_json, { "seen_at" => "2024-01-01T00:00:00.000Z" })
     check("as_json through an own reader", a.as_json["nick"], "x!")
     m = Memo.new
-    # Not the whole list: Rails also lists `badge` and `hue`, whose readers read a constant and are not copied down here.
-    check("a parent's own reader", [m.region, m.attribute_names.include?("region"), m.has_attribute?(:region)], ["parent", true, true])
+    check("a parent's own reader", [m.region, m.attribute_names.sort, m.has_attribute?(:hue)], ["parent", ["badge", "body", "hue", "id", "origin", "region", "tone"], true])
     check("a child's own attr_reader over the parent's reader", Pad.new.region, nil)
     check("a parent's reader reads its own constant", Card.new.badge, "parent")
     check("a parent's reader reads its own nested constant", Card.new.hue, "parent")
