@@ -2813,6 +2813,15 @@ module ActiveRecord
     def self._rollback_enlisted(from)
       undone = _take_enlisted(from)
       return nil if undone.nil?
+      # Each record's after_rollback first, once, and its state put back after: Rails' `rolledback!` runs the callbacks,
+      # then restores the record (it still reads as persisted inside one).
+      ran = []
+      undone.each do |entry|
+        record = entry.record
+        next if ran.any? { |done| done.equal?(record) }
+        ran << record
+        record.after_rollback
+      end
       undone.each { |entry| entry.record._restore_after_rollback(entry.kind) }
       nil
     end
