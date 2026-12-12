@@ -207,7 +207,17 @@ impl Overlay {
     /// `spin test <path>`. Spinel writes `test/<dir>/x_test.rb` as
     /// `test/x_test.rb`, so `test_path` is the emitted path.
     pub fn run_spin_test(self, test_path: &str) -> Run {
+        if let Some(dir) = bundle::collect_dir() {
+            bundle::record(&dir, &self, test_path, &[bundle::SPIN_TEST]);
+            panic!("spinel bundle collect: recorded, not run");
+        }
+        let shared = bundle::spin_test_shared(&self, test_path);
         let (emitted, errors) = self.emit_tree(BuildTarget::Spinel);
+        // Not the group's answer for a case with errors of its own: the merged app can clear them.
+        if let Some(run) = shared.filter(|_| errors.is_empty()) {
+            remove_scratch(&emitted);
+            return run;
+        }
         // `spin test` answers success for a path it finds no file at, so a test the emit dropped would pass unrun.
         let flat = Path::new("test").join(Path::new(test_path).file_name().expect("a test file path"));
         let path = if emitted.join(test_path).is_file() {
@@ -925,6 +935,76 @@ pub mod bundle {
     }
 
     // Not the group's tree itself: each test writes its database and its log into the tree, and tests run in parallel.
+    pub const SPIN_TEST: &str = "<spin-test>";
+
+    // Not run again here: a group that passed holds its output, and one that failed never reached the manifest.
+    pub fn spin_test_shared(overlay: &Overlay, test_path: &str) -> Option<Run> {
+        let dir = PathBuf::from(std::env::var_os("RH_SPINEL_BUNDLE")?);
+        let (group, _) = shared_case(&dir, &key(overlay, test_path, &[SPIN_TEST])?)?;
+        let stdout = std::fs::read(dir.join(&group).join("spin-test.out")).ok()?;
+        let emitted = scratch_dir().join("emitted");
+        std::fs::create_dir_all(&emitted).ok()?;
+        let output = std::process::Output { status: success_status(), stdout, stderr: Vec::new() };
+        Some(Run::new(format!("spinel bundle {group} && spin test (shared)"), emitted, Vec::new(), output))
+    }
+
+    fn success_status() -> std::process::ExitStatus {
+        Command::new("true").status().expect("spawn true")
+    }
+
+    // Not the path as written: Spinel may write `test/<dir>/x_test.rb` as `test/x_test.rb`.
+    fn emitted_test_path(tree: &Path, test_path: &str) -> Option<PathBuf> {
+        let flat = Path::new("test").join(Path::new(test_path).file_name()?);
+        [PathBuf::from(test_path), flat].into_iter().find(|p| tree.join(p).is_file())
+    }
+
+    // Not one `spin test` per case: it compiles each file as a program of its own, so the group's are required from one.
+    fn build_spin_test(cases: &[&Case]) -> Option<PathBuf> {
+        let overlay = case_overlay(cases)?;
+        let (emitted, errors) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| overlay.emit_tree(BuildTarget::Spinel))).ok()?;
+        let finish = |tree: &Path, ok: bool| {
+            if !ok {
+                remove_scratch(tree);
+            }
+            ok
+        };
+        if !errors.is_empty() {
+            finish(&emitted, false);
+            return None;
+        }
+        let (mut requires, mut expected) = (String::new(), Vec::new());
+        for case in cases {
+            let Some(path) = emitted_test_path(&emitted, &case.script) else {
+                finish(&emitted, false);
+                return None;
+            };
+            let rel = path.strip_prefix("test").unwrap_or(&path).with_extension("");
+            requires.push_str(&format!("require_relative \"{}\"\n", rel.display()));
+            let snapshot = emitted.join(format!("{}.expected", path.display()));
+            match std::fs::read(&snapshot) {
+                Ok(bytes) => expected.extend(bytes),
+                Err(_) => {
+                    finish(&emitted, false);
+                    return None;
+                }
+            }
+        }
+        let bundle = "test/rh_bundle_test.rb";
+        if std::fs::write(emitted.join(bundle), requires).is_err()
+            || std::fs::write(emitted.join(format!("{bundle}.expected")), expected).is_err()
+        {
+            finish(&emitted, false);
+            return None;
+        }
+        let output = Command::new("spin").args(["test", bundle]).current_dir(&emitted).output().ok()?;
+        let _ = std::fs::write(emitted.join("spin-test.out"), &output.stdout);
+        let _ = std::fs::write(emitted.join("spin-test.err"), &output.stderr);
+        if !finish(&emitted, output.status.success()) {
+            return None;
+        }
+        Some(emitted)
+    }
+
     pub fn http_shared(overlay: &Overlay) -> Option<PathBuf> {
         let dir = PathBuf::from(std::env::var_os("RH_SPINEL_BUNDLE")?);
         let (group, _) = shared_case(&dir, &key(overlay, "", &[HTTP])?)?;
@@ -1421,7 +1501,13 @@ pub mod bundle {
             return;
         }
         let start = std::time::Instant::now();
-        let built = if cases[0].flags.iter().any(|f| f == HTTP) { build_http(&cases).map_or(Built::Failed, Built::Tree) } else { build(&cases) };
+        let built = if cases[0].flags.iter().any(|f| f == HTTP) {
+            build_http(&cases).map_or(Built::Failed, Built::Tree)
+        } else if cases[0].flags.iter().any(|f| f == SPIN_TEST) {
+            build_spin_test(&cases).map_or(Built::Failed, Built::Tree)
+        } else {
+            build(&cases)
+        };
         charge(&cases, start.elapsed().as_secs_f64(), seconds, out);
         if let Built::EmitErrors = built {
             // Not halved: a case with errors of its own fails every half it is in, and each failed half took the cases beside it alone.
