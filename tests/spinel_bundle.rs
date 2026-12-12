@@ -132,9 +132,10 @@ fn a_script_a_method_body_cannot_hold_stays_at_the_top_level() {
         "[1].each do\n  module Kit; end\nend",
         "A, B = 1, 2\np A",
         "x, LIMIT = 1, 2",
+        "x = 1; class Helper; end\np Helper",
+        "p(X = 1)",
         "def helper = 1\np helper",
         "LIMIT = 3\np LIMIT",
-        "Config::LIMIT ||= 3",
         "[1].each { |x| return if x }",
         "p binding.local_variables",
         "p __method__",
@@ -149,6 +150,7 @@ fn a_script_a_method_body_cannot_hold_stays_at_the_top_level() {
         "a, b = 1, 2\np a + b",
         "h = {}\nh[:k] ||= 1\np h",
         "p(Widget.count >= 1)",
+        "Config::LIMIT ||= 3",
         "klass = Class.new\nobj = class << klass; self; end\np obj",
     ] {
         assert!(runs_in_a_method(script), "{script}");

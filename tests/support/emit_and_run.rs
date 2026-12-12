@@ -1265,30 +1265,28 @@ pub mod bundle {
         format!("def __rh_case_{i}\n{script}\nend\nif ARGV[0] == \"{i}\"\n  __rh_case_{i}\nend\n")
     }
 
-    // Not every script: a method body cannot define a class, module, method or constant, and a return, yield or binding reads where it runs.
+    // Not every script: a return, yield or binding reads where it runs, and one a method body cannot hold does not parse there.
     pub fn runs_in_a_method(script: &str) -> bool {
-        // Not only at column 0: a class or module body anywhere in a method is a syntax error, however indented.
-        let defines = script.lines().any(|l| {
-            let t = l.trim_start();
-            let word = t.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
-            matches!(word, "class" | "module") && !t.starts_with("class <<")
-                || (!l.starts_with([' ', '\t']) && matches!(word, "def" | "BEGIN" | "END" | "__END__"))
-        });
-        // Not only `A = 1`: a constant among the targets of a multiple assignment (`A, b = 1, 2`) is one too.
-        let constant_write = script.lines().any(|l| {
-            let Some((lhs, rest)) = l.split_once('=') else { return false };
-            if rest.starts_with(['=', '~', '>']) || lhs.ends_with(['=', '!', '<', '>', '|', '&', '+', '-', '*', '/']) && !lhs.ends_with("||") {
-                return false;
-            }
-            let lhs = lhs.trim_end().trim_end_matches("||").trim_end();
-            lhs.split(',').map(str::trim).any(|t| {
-                t.starts_with(|c: char| c.is_ascii_uppercase()) && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':')
-            })
-        });
         let reads_its_place = ["return", "yield", "__method__", "binding", "local_variables", "block_given?", "__LINE__"]
             .iter()
             .any(|w| script.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '?')).any(|t| t == *w));
-        !defines && !constant_write && !reads_its_place
+        // Not left to the parse: a def in a method body is valid Ruby, but a nested def is one no target compiles.
+        let defines_methods = script.lines().any(|l| {
+            let word = l.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+            !l.starts_with([' ', '\t']) && matches!(word, "def" | "BEGIN" | "END" | "__END__")
+        });
+        !reads_its_place && !defines_methods && parses_in_a_method(script)
+    }
+
+    // Not read from the text: a class body or a constant write can sit anywhere in a line (`x = 1; class A; end`, `p(X = 1)`).
+    fn parses_in_a_method(script: &str) -> bool {
+        let path = std::env::temp_dir().join(format!("rh-case-{}-{:?}.rb", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+        if std::fs::write(&path, format!("def __rh_case\n{script}\nend\n")).is_err() {
+            return false;
+        }
+        let ok = Command::new("ruby").arg("-c").arg(&path).output().is_ok_and(|o| o.status.success());
+        let _ = std::fs::remove_file(&path);
+        ok
     }
 
     fn cases_with_own_errors<'a>(cases: &[&'a Case]) -> Vec<&'a Case> {
