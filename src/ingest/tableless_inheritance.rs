@@ -285,7 +285,19 @@ fn mark_parent_accessors(item: ModelBodyItem, parent: &Model) -> ModelBodyItem {
     let Some(name) = attribute_name(args) else { return item };
     let defines = |m: &str| parent.body.iter().any(|i| matches!(i, ModelBodyItem::Method { method, .. }
         if method.receiver == crate::dialect::MethodReceiver::Instance && method.name.as_str() == m));
-    let which = match (defines(name.as_str()), defines(&format!("{}=", name.as_str()))) {
+    let marker = crate::lower::model_to_library::markers::PARENT_ACCESSORS;
+    let is_marker = |k: &crate::expr::Expr| matches!(&*k.node, ExprNode::Lit { value: crate::expr::Literal::Sym { value } } if value.as_str() == marker);
+    // Not a second marker beside one a grandparent's copy left: the accessors the chain above defines, combined.
+    let earlier = args.iter().find_map(|a| match &*a.node {
+        ExprNode::Hash { entries, .. } => entries.iter().find(|(k, _)| is_marker(k)).and_then(|(_, v)| match &*v.node {
+            ExprNode::Lit { value: crate::expr::Literal::Sym { value } } => Some(value.as_str().to_string()),
+            _ => None,
+        }),
+        _ => None,
+    });
+    let reader = defines(name.as_str()) || earlier.as_deref().is_some_and(|k| k != "writer");
+    let writer = defines(&format!("{}=", name.as_str())) || earlier.as_deref().is_some_and(|k| k != "reader");
+    let which = match (reader, writer) {
         (true, true) => "both",
         (false, true) => "writer",
         _ => "reader",
@@ -296,7 +308,10 @@ fn mark_parent_accessors(item: ModelBodyItem, parent: &Model) -> ModelBodyItem {
     );
     let mut args = args.clone();
     match args.last_mut().map(|a| &mut *a.node) {
-        Some(ExprNode::Hash { entries, .. }) => entries.push(flag),
+        Some(ExprNode::Hash { entries, .. }) => {
+            entries.retain(|(k, _)| !is_marker(k));
+            entries.push(flag)
+        }
         _ => args.push(crate::expr::Expr::new(expr.span, ExprNode::Hash { entries: vec![flag], kwargs: true })),
     }
     let mut out = item.clone();

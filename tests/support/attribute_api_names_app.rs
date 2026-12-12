@@ -18,6 +18,8 @@ pub fn app() -> emit_and_run::Overlay {
         .write("app/models/pad.rb", "class Pad < Tagged\n  attr_reader :region\nend\n")
         .write("app/models/card.rb", "class Card < Tagged\n  LABEL = \"child\"\n\n  module Labels\n    DEFAULT = \"child\"\n  end\nend\n")
         .write("app/models/memo.rb", "class Memo < Tagged\nend\n")
+        .write("app/models/prefixed.rb", "class Prefixed < Tagged\n  self.abstract_class = true\n  PREFIX = \"B:\"\n\n  def badge=(value)\n    @last_badge = PREFIX + value\n  end\n\n  def last_badge\n    @last_badge\n  end\nend\n")
+        .write("app/models/sleeve.rb", "class Sleeve < Prefixed\nend\n")
         .write("app/models/stamp.rb", "class Stamp < Tagged\n  def badge=(value)\n    @badge_written = value\n  end\nend\n")
         .write(
             "app/models/attribute_api_names_probe.rb",
@@ -50,6 +52,9 @@ pub fn app() -> emit_and_run::Overlay {
     check("a parent's own reader", [m.region, m.attribute_names.sort, m.has_attribute?(:hue)], ["parent", ["badge", "body", "hue", "id", "origin", "region", "shade", "tier", "tone"], true])
     check("a parent-read attribute's storage", [m[:badge], m.attributes["badge"], m.badge], [nil, nil, "parent"])
     check("a parent-read attribute beside the child's writer", Stamp.new.badge, "parent")
+    sleeve = Sleeve.new
+    sleeve.badge = "x"
+    check("a grandparent's reader and a parent's writer", [sleeve.last_badge, sleeve.badge], ["B:x", "parent"])
     check("a defaulted parent-read attribute's storage", [m[:shade], m.attributes["shade"], m.shade, m[:tier], m.tier], ["dflt", "dflt", "parent", "base", "app"])
     check("a child's own attr_reader over the parent's reader", Pad.new.region, nil)
     check("a parent's reader reads its own constant", Card.new.badge, "parent")
@@ -73,7 +78,7 @@ pub fn app() -> emit_and_run::Overlay {
 end
 "##,
         )
-        .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"articles\", force: :cascade do |t|\n    t.integer \"author_id\"\n    t.string \"title\"\n    t.string \"status\"\n    t.string \"byline\"\n  end\n  create_table \"memos\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"notes\", force: :cascade do |t|\n    t.string \"title\"\n  end\n  create_table \"pads\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"cards\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"stamps\", force: :cascade do |t|\n    t.string \"body\"\n  end\nend\n")
+        .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"articles\", force: :cascade do |t|\n    t.integer \"author_id\"\n    t.string \"title\"\n    t.string \"status\"\n    t.string \"byline\"\n  end\n  create_table \"memos\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"notes\", force: :cascade do |t|\n    t.string \"title\"\n  end\n  create_table \"pads\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"cards\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"stamps\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"sleeves\", force: :cascade do |t|\n    t.string \"body\"\n  end\nend\n")
 }
 
 pub const SCRIPT: &str = "AttributeApiNamesProbe.run\nputs \"probe passed\"\n";
