@@ -83,8 +83,10 @@ got << m.options << m.plain
 begin
   Post.create!(plain: Time.at(0))
   got << :written
-rescue Psych::DisallowedClass
-  got << :disallowed
+rescue Psych::DisallowedClass, NotImplementedError
+  # (Rails' `safe_dump` raises DisallowedClass. Spinel's psych checks only Symbols, so its emitter refuses the Time with
+  # NotImplementedError: either way nothing is written. `a_time_is_disallowed_at_the_dump` pins the Rails class on Ruby.)
+  got << :refused
 end
 Post.delete_all
 Post.create!(options: ["sage"], meta: {"a" => 1}, plain: ["x", "y"], jarr: [1], jhash: {"k" => 1})
@@ -101,7 +103,7 @@ one = Post.create!(options: ["sage"], meta: {"a" => 1}, plain: "str")
 got << Post.folded << one.folded_here
 "#;
 
-const WANT: &str = r#"[[], {}, nil, [], {}, nil, nil, nil, nil, nil, "---\n- sage\n- :x\n", "---\na: 1\n", "--- str\n", "[1,\"x\"]", "{\"k\":[2]}", ["sage", :x], {"a" => 1}, "str", [1, "x"], {"k" => [2]}, "---\n- sage\n- :x\n- more\n", nil, "not yaml", :mismatch, :mismatch, :mismatch, 0, ["a", "b"], ["sage"], "not yaml", :disallowed, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, ["a"], {"a" => 1}, {"a" => 1}, ["p"], [1, 2], [1, 1, 1, 0], [1, 1, 1]]"#;
+const WANT: &str = r#"[[], {}, nil, [], {}, nil, nil, nil, nil, nil, "---\n- sage\n- :x\n", "---\na: 1\n", "--- str\n", "[1,\"x\"]", "{\"k\":[2]}", ["sage", :x], {"a" => 1}, "str", [1, "x"], {"k" => [2]}, "---\n- sage\n- :x\n- more\n", nil, "not yaml", :mismatch, :mismatch, :mismatch, 0, ["a", "b"], ["sage"], "not yaml", :refused, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, ["a"], {"a" => 1}, {"a" => 1}, ["p"], [1, 2], [1, 1, 1, 0], [1, 1, 1]]"#;
 
 fn app() -> emit_and_run::Overlay {
     emit_and_run::empty_app()
@@ -206,4 +208,19 @@ fn a_name_an_ancestor_shadows_stays_reported() {
         let errors = app(ancestor_body, decl);
         assert!(!errors.iter().any(|e| e.contains("serialize")), "{ancestor_body}{decl}: {errors:?}");
     }
+}
+
+/// Rails' `safe_dump` names the class it refuses: `Psych::DisallowedClass`, which Spinel's psych (it checks only Symbols
+/// before its emitter refuses with `NotImplementedError`) does not match, so the exact class is pinned on Ruby alone.
+#[test]
+fn a_time_is_disallowed_at_the_dump() {
+    let script = r#"begin
+  Post.create!(plain: Time.at(0))
+  raise "written"
+rescue Psych::DisallowedClass => e
+  raise "wrong message: #{e.message}" unless e.message.include?("Time")
+end
+puts "disallowed"
+"#;
+    app().run_ruby(script).assert_passes();
 }
