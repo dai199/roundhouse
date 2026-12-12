@@ -816,29 +816,6 @@ fn nilable_bool() -> Ty {
     Ty::Union { variants: vec![Ty::Bool, Ty::Nil].into() }
 }
 
-/// `value` cast as Rails' ActiveModel type of the attribute casts an assigned value (`ActiveSupport.cast_<type>`, the
-/// casts a column's writer uses); a type with no cast here is assigned as given.
-fn attribute_cast(ty: Option<&Symbol>, value: Expr) -> Expr {
-    let helper = match ty.map(|t| t.as_str()) {
-        Some("integer" | "big_integer") => "cast_integer",
-        Some("string" | "text") => "cast_string",
-        Some("float") => "cast_float",
-        Some("decimal") => "cast_decimal",
-        Some("boolean_any") => "cast_boolean",
-        _ => return value,
-    };
-    Expr::new(
-        Span::synthetic(),
-        ExprNode::Send {
-            recv: Some(Expr::new(Span::synthetic(), ExprNode::Const { path: vec![Symbol::from("ActiveSupport")] })),
-            method: Symbol::from(helper),
-            args: vec![value],
-            block: None,
-            parenthesized: true,
-        },
-    )
-}
-
 /// Does the model body `def name` as an instance method?
 pub(super) fn source_defines_reader(model: &Model, name: &Symbol) -> bool {
     model.body.iter().any(|item| {
@@ -915,8 +892,6 @@ pub(super) fn push_attribute_api_methods(methods: &mut Vec<MethodDef>, model: &M
             );
             let apply = if own_writer {
                 let assign = |target: Symbol, value: Expr| Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name: target }, value });
-                // Not stored as written: Rails casts the default by the attribute's type, as the attribute's own writer does.
-                let read_default = if is_bool { attribute_cast(Some(&Symbol::from("boolean_any")), read_default) } else { attribute_cast(ty_sym.as_ref(), read_default) };
                 Expr::new(
                     Span::synthetic(),
                     ExprNode::Seq {
