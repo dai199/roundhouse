@@ -123,3 +123,27 @@ fn a_file_delivery_writes_each_listed_mailbox_and_encodes_header_line_breaks_as_
         "From: =?UTF-8?B?Wm/DqSAiUSIgTGVl?= <bot@blog.example>\r\nReply-To: ok@blog.example=0D=0AX-Injected: yes\r\nTo: Alice <a@blog.example>, \r\n \"Bob, Jr\" <b@blog.example>\r\nSubject: ok=0D=0AX-Injected: yes\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\nX-Priority: 1=0D=0AX-Evil: 2\r\n\r\nx\r\n\r\n"
     );
 }
+
+#[test]
+fn a_file_delivery_writes_message_id_fields_and_a_quoted_angle_as_mail_does() {
+    let run = super::action_mailer_smtp_app::file_app()
+        .write(
+            "app/mailers/ref_mailer.rb",
+            "class RefMailer < ApplicationMailer\n  default from: \"bot@blog.example\"\n\n  def reply\n    headers[\"References\"] = [\"<a1@blog.example>\", \"<b2@blog.example>\"]\n    headers[\"In-Reply-To\"] = \"<c3@blog.example>\"\n    mail(to: \"\\\"Ann <boss>\\\" <ann@blog.example>\", subject: \"s\", body: \"x\")\n  end\nend\n",
+        )
+        .run_ruby_env(
+            "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nRefMailer.reply.deliver_now\nprint Dir.children(\"tmp/mails\").sort.join(\",\") + \"\\n\" + File.read(\"tmp/mails/ann@blog.example\")\n",
+            &[("RAILS_ENV", "production")],
+        );
+    run.assert_passes();
+    let (files, message) = run.stdout.split_once('\n').expect("the files, then the message");
+    // The envelope's address is the one outside the quoted name.
+    assert_eq!(files, "ann@blog.example");
+    let message: String =
+        message.split_inclusive("\r\n").filter(|l| !l.starts_with("Date: ") && !l.starts_with("Message-ID: ")).collect();
+    // What Rails 8.1.4.1 (Mail 2.9.1) writes for the same mailer.
+    assert_eq!(
+        message,
+        "From: bot@blog.example\r\nTo: \"Ann <boss>\" <ann@blog.example>\r\nIn-Reply-To: <c3@blog.example>\r\nReferences: <a1@blog.example>\r\n <b2@blog.example>\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nx\r\n\r\n"
+    );
+}
