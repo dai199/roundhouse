@@ -2548,6 +2548,7 @@ module ActiveRecord
         @__rollback_baseline = @__last_saved_attributes
         @__rollback_unloaded_writes = @__unloaded_writes
       end
+      @__after_rollback_ran = false
       Db._txn_records << ActiveRecord::EnlistedRecord.new(self, 4)
       nil
     end
@@ -2681,6 +2682,7 @@ module ActiveRecord
       return touch if Db._txn_depth == 0
       records = Db._txn_records
       already = records.any? { |entry| entry.kind == 3 && entry.record.equal?(self) }
+      @__after_rollback_ran = false
       records << ActiveRecord::EnlistedRecord.new(self, 3) unless already
       true
     end
@@ -2733,6 +2735,7 @@ module ActiveRecord
       if Db._txn_depth == 0
         _run_commit_callbacks(kind)
       else
+        @__after_rollback_ran = false
         Db._txn_records << ActiveRecord::EnlistedRecord.new(self, kind)
       end
       nil
@@ -2813,17 +2816,18 @@ module ActiveRecord
     def self._rollback_enlisted(from)
       undone = _take_enlisted(from)
       return nil if undone.nil?
-      # Each record's after_rollback first, once, and its state put back after: Rails' `rolledback!` runs the callbacks,
-      # then restores the record (it still reads as persisted inside one).
-      ran = []
-      undone.each do |entry|
-        record = entry.record
-        next if ran.any? { |done| done.equal?(record) }
-        ran << record
-        record.after_rollback
-      end
-      undone.each { |entry| entry.record._restore_after_rollback(entry.kind) }
+      undone.each { |entry| entry.record._rolled_back(entry.kind) }
       nil
+    end
+
+    # Rails' `rolledback!` for one enlisted write: the record's after_rollback, once however many writes it enlisted,
+    # then its state put back (it still reads as persisted inside the callback).
+    def _rolled_back(kind)
+      unless @__after_rollback_ran
+        @__after_rollback_ran = true
+        after_rollback
+      end
+      _restore_after_rollback(kind)
     end
 
     # A rolled-back create gets back the id it had before the insert, as
