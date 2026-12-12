@@ -224,12 +224,14 @@ Db.close
     std::fs::write(dir.join("bind_values.rb"), script).unwrap();
     println!("value gate tree: {}", dir.display());
     if target == BuildTarget::Spinel {
-        success(
-            Command::new(std::env::var("SPINEL").unwrap_or_else(|_| "spinel".into()))
-                .args(["bind_values.rb", "-o", "bind_values"])
-                .current_dir(&*dir),
-        );
+        let compiler = std::env::var("SPINEL").unwrap_or_else(|_| "spinel".into());
+        let Some(mark) = emit_and_run::native_unseen(&*dir, &compiler) else {
+            println!("the same program already passed natively");
+            return;
+        };
+        success(Command::new(&compiler).args(["bind_values.rb", "-o", "bind_values"]).current_dir(&*dir));
         success(Command::new(dir.join("bind_values")).current_dir(&*dir));
+        std::fs::write(mark, "").unwrap();
     } else {
         let ruby = if target == BuildTarget::Jruby { "jruby" } else { "ruby" };
         success(Command::new(ruby).arg("bind_values.rb").current_dir(&*dir));

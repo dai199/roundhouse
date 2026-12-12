@@ -872,6 +872,40 @@ fn remove_scratch(emitted: &Path) {
 }
 
 /// `ruby`, with the prerequisite checked once and named on failure.
+/// Run a native build of `dir` once per identical program: `Some(mark)` to write once `dir` passed, `None` when an
+/// identical tree already did under the same compiler (a mode whose emit is the default's, `ROUNDHOUSE_PARAM_BINDS=1`
+/// on Spinel). The key is every file under `dir`, by path and content, and the compiler's path, size and time.
+#[allow(dead_code)]
+pub fn native_unseen(dir: &Path, compiler: &str) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    fn walk(root: &Path, at: &Path, h: &mut std::collections::hash_map::DefaultHasher) {
+        let mut entries: Vec<_> = std::fs::read_dir(at).map(|d| d.filter_map(|e| e.ok()).collect()).unwrap_or_default();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let path = e.path();
+            if path.is_dir() {
+                walk(root, &path, h);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                path.strip_prefix(root).unwrap_or(&path).hash(h);
+                bytes.hash(h);
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    walk(dir, dir, &mut h);
+    let which = Command::new("sh").args(["-c", &format!("command -v {compiler}")]).output().ok();
+    let resolved = which.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    resolved.hash(&mut h);
+    if let Ok(meta) = std::fs::metadata(&resolved) {
+        meta.len().hash(&mut h);
+        meta.modified().ok().hash(&mut h);
+    }
+    let marks = std::env::temp_dir().join("roundhouse-native-passed");
+    std::fs::create_dir_all(&marks).ok()?;
+    let mark = marks.join(format!("{:016x}", h.finish()));
+    (!mark.exists()).then_some(mark)
+}
+
 pub fn ruby() -> Command {
     static CHECKED: std::sync::Once = std::sync::Once::new();
     CHECKED.call_once(|| {
