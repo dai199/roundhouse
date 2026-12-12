@@ -156,3 +156,15 @@ fn a_script_a_method_body_cannot_hold_stays_at_the_top_level() {
         assert!(runs_in_a_method(script), "{script}");
     }
 }
+
+#[test]
+fn a_method_two_cases_add_with_different_bodies_is_named_for_the_merge_to_refuse() {
+    use emit_and_run::bundle::added_methods;
+    let find = "class Article < ApplicationRecord\n";
+    let a = added_methods(find, "class Article < ApplicationRecord\n  def label\n    \"a\"\n  end\n");
+    let b = added_methods(find, "class Article < ApplicationRecord\n  def label\n    \"b\"\n  end\n  def other = 1\n");
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].0, "label");
+    assert_eq!(b.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["label", "other"]);
+    assert_ne!(a[0].1, b[0].1);
+}

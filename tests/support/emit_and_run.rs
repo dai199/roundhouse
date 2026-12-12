@@ -1024,6 +1024,7 @@ pub mod bundle {
         let mut written: BTreeMap<&str, (usize, Vec<u8>)> = BTreeMap::new();
         let mut removed: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         let mut seen: std::collections::BTreeSet<(&str, &str, &str)> = std::collections::BTreeSet::new();
+        let mut added: BTreeMap<(String, String), String> = BTreeMap::new();
         let mut out = Vec::new();
         for case in cases {
             let mut own: BTreeMap<&str, &[u8]> = BTreeMap::new();
@@ -1059,6 +1060,16 @@ pub mod bundle {
                             continue;
                         }
                         seen.insert((path.as_str(), find.as_str(), replace.as_str()));
+                        // Not two bodies for one method: the later def replaces the earlier, and a case whose own body fails would pass on the other's.
+                        for (name, body) in added_methods(find, replace) {
+                            match added.get(&(path.clone(), name.clone())) {
+                                Some(before) if *before != body => return None,
+                                Some(_) => {}
+                                None => {
+                                    added.insert((path.clone(), name), body);
+                                }
+                            }
+                        }
                         let text = files
                             .entry(path.clone())
                             .or_insert_with(|| std::fs::read_to_string(case.base.join(path)).ok())
@@ -1384,6 +1395,29 @@ pub mod bundle {
             })
             .copied()
             .collect()
+    }
+
+    pub fn added_methods(find: &str, replace: &str) -> Vec<(String, String)> {
+        let added = match (replace.strip_prefix(find), replace.strip_suffix(find)) {
+            (Some(after), _) => after,
+            (_, Some(before)) => before,
+            _ => return Vec::new(),
+        };
+        let indent = |l: &str| l.len() - l.trim_start().len();
+        let Some(outer) = added.lines().filter(|l| !l.trim().is_empty()).map(indent).min() else { return Vec::new() };
+        let mut out: Vec<(String, String)> = Vec::new();
+        for line in added.lines() {
+            let t = line.trim_start();
+            if !line.trim().is_empty() && indent(line) == outer && t.starts_with("def ") {
+                let name: String = t[4..].chars().take_while(|c| !matches!(c, '(' | ' ' | '\n')).collect();
+                out.push((name, String::new()));
+            }
+            if let Some((_, body)) = out.last_mut() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        out
     }
 
     // Not any insertion: an added `validates`, or the rest of a kept line, changes what another case's script sees.
