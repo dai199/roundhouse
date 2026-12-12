@@ -13,8 +13,8 @@ pub fn app() -> emit_and_run::Overlay {
             "app/models/article.rb",
             "class Article < ApplicationRecord\n  attribute :note, :string\n  attribute :flag, :boolean, default: true\n  attribute :nick, :string\n  attribute :seen_at, :datetime\n\n  def nick\n    self[:nick].to_s + \"!\"\n  end\n\n  def only_json\n    as_json(only: [:title, :note, :flag])\n  end\n\n  def seen_json\n    as_json(only: [:seen_at])\n  end\nend\n",
         )
-        .write("app/models/note.rb", "class Note < ApplicationRecord\n  attribute :stamp, :string\n  attribute :count, :integer\n  attribute :score, :integer, default: \"7\"\n  attr_writer :score\n\n  def score\n    self[:score]\n  end\n  attribute :nick2, :string, default: \"anon\"\n  attr_writer :nick2\n\n  def nick2\n    self[:nick2]\n  end\n  attribute :handle, :string, default: \"anon\"\n\n  def handle\n    self[:handle]\n  end\n\n  def __stored_handle\n    \"custom\"\n  end\n\n  def stamp\n    @stamp_reads = (@stamp_reads || 0) + 1\n    @stamp_reads == 1 ? \"r1\" : nil\n  end\n\n  def as_json(options = {})\n    super(only: [:stamp])\n  end\n\n  def stamp_json\n    as_json\n  end\nend\n")
-        .write("app/models/tagged.rb", "class Tagged < ApplicationRecord\n  self.abstract_class = true\n  LABEL = \"parent\"\n  module Labels\n    DEFAULT = \"parent\"\n  end\n  attribute :region, :string\n  attribute :badge, :string\n  attribute :hue, :string\n\n  def hue\n    Labels::DEFAULT\n  end\n\n  def region\n    \"parent\"\n  end\n\n  def badge\n    LABEL\n  end\nend\n")
+        .write("app/models/note.rb", "class Note < ApplicationRecord\n  attribute :stamp, :string\n  attribute :ab, :string, default: \"x\"\n\n  def ab\n    self[:ab]\n  end\n\n  def __stored_ab\n    \"m\"\n  end\n  attribute :ab_, :string, default: \"y\"\n\n  def ab_\n    self[:ab_]\n  end\n  attribute :count, :integer\n  attribute :score, :integer, default: \"7\"\n  attr_writer :score\n\n  def score\n    self[:score]\n  end\n  attribute :nick2, :string, default: \"anon\"\n  attr_writer :nick2\n\n  def nick2\n    self[:nick2]\n  end\n  attribute :handle, :string, default: \"anon\"\n\n  def handle\n    self[:handle]\n  end\n\n  def __stored_handle\n    \"custom\"\n  end\n\n  def stamp\n    @stamp_reads = (@stamp_reads || 0) + 1\n    @stamp_reads == 1 ? \"r1\" : nil\n  end\n\n  def as_json(options = {})\n    super(only: [:stamp])\n  end\n\n  def stamp_json\n    as_json\n  end\nend\n")
+        .write("app/models/tagged.rb", "class Tagged < ApplicationRecord\n  self.abstract_class = true\n  LABEL = \"parent\"\n  module Labels\n    DEFAULT = \"parent\"\n  end\n  attribute :region, :string\n  attribute :badge, :string\n  attribute :hue, :string\n  attribute :tone, :string\n\n  def tone\n    defined?(LABEL) ? LABEL : \"none\"\n  end\n\n  def hue\n    Labels::DEFAULT\n  end\n\n  def region\n    \"parent\"\n  end\n\n  def badge\n    LABEL\n  end\nend\n")
         .write("app/models/pad.rb", "class Pad < Tagged\n  attr_reader :region\nend\n")
         .write("app/models/card.rb", "class Card < Tagged\n  LABEL = \"child\"\n\n  module Labels\n    DEFAULT = \"child\"\n  end\nend\n")
         .write("app/models/memo.rb", "class Memo < Tagged\nend\n")
@@ -51,6 +51,7 @@ pub fn app() -> emit_and_run::Overlay {
     check("a child's own attr_reader over the parent's reader", Pad.new.region, nil)
     check("a parent's reader reads its own constant", Card.new.badge, "parent")
     check("a parent's reader reads its own nested constant", Card.new.hue, "parent")
+    check("a parent's reader asks defined? of its own constant", Card.new.tone, "parent")
     m.region = "w"
     check("a parent's own reader past a write", [m.region, m[:region]], ["parent", "w"])
     check("as_json only reads a reader once", Note.new.stamp_json, { "stamp" => "r1" })
@@ -60,6 +61,7 @@ pub fn app() -> emit_and_run::Overlay {
     counted = Note.new
     counted.count = "5"
     check("an integer attribute casts what it is assigned", counted.count, 5)
+    check("two stored reads stepped apart", [counted.ab, counted.ab_, counted.__stored_ab], ["x", "y", "m"])
     check("a default beside an own writer is cast", [counted.score, counted[:score]], [7, 7])
     n.handle = "z"
     check("a write past the default", [n.handle, n[:handle]], ["z", "z"])

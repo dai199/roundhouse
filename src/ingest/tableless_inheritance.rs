@@ -222,7 +222,7 @@ fn parent_accessors<'a>(parent: &'a Model, name: &Symbol) -> Option<Vec<&'a Mode
     let unsafe_copy = accessors.iter().any(|i| {
         matches!(i, ModelBodyItem::Method { method, .. } if contains_super(&method.body)
             || reads_bare_constant(&method.body)
-            || method.params.iter().filter_map(|p| p.default.as_ref()).any(reads_bare_constant))
+            || method.params.iter().filter_map(|p| p.default.as_ref()).any(|d| reads_bare_constant(d) || contains_super(d)))
     });
     (!unsafe_copy).then_some(accessors)
 }
@@ -251,6 +251,10 @@ fn inherited_accessors(parent: &Model, child: &Model, own_attributes: &[Symbol])
 fn reads_bare_constant(expr: &crate::expr::Expr) -> bool {
     // Not a one-segment name alone: `Labels::DEFAULT` resolves its first segment lexically too.
     let mut found = matches!(&*expr.node, ExprNode::Const { path } if path.first().is_some_and(|p| !p.as_str().is_empty()));
+    // Not skipped as a leaf: `defined?(LABEL)` asks the same lexical scope a read of LABEL does.
+    if let ExprNode::Defined { operand } = &*expr.node {
+        found = found || reads_bare_constant(operand);
+    }
     expr.node.for_each_child(&mut |c| found = found || reads_bare_constant(c));
     found
 }

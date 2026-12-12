@@ -764,8 +764,15 @@ pub(crate) fn stored_reader_name(model: &Model, name: &Symbol) -> Symbol {
     // Not a name the model defines itself: its method would answer there, and the default would be read from nowhere.
     let mut stored = format!("__stored_{}", name.as_str());
     let declared = attr_declared(model, true);
+    // Nor another attribute's stored read: `a`'s, stepped past a method, would otherwise be `a_`'s.
+    let others: Vec<String> = attribute_api_defaults(&model.body)
+        .iter()
+        .filter(|(n, _)| n != name && source_defines_reader(model, n))
+        .map(|(n, _)| format!("__stored_{}", n.as_str()))
+        .collect();
     while crate::lower::model_to_library::model_defines_instance_method(model, &Symbol::from(stored.as_str()))
         || declared.iter().any(|d| d.as_str() == stored)
+        || others.iter().any(|o| *o == stored)
     {
         stored.push('_');
     }
