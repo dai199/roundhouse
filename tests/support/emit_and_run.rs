@@ -1214,35 +1214,92 @@ pub mod bundle {
         })
     }
 
-    fn build(cases: &[&Case]) -> Option<PathBuf> {
+    enum Built {
+        Tree(PathBuf),
+        EmitErrors,
+        Failed,
+    }
+
+    fn case_overlay(cases: &[&Case]) -> Option<Overlay> {
         // Not merged blindly: two cases writing one path differently would leave only the last (`merged_edits`).
         let edits = merged_edits(cases)?;
         let empty = cases[0].base.as_os_str() == EMPTY;
-        let overlay = Overlay { base: if empty { scratch_dir() } else { cases[0].base.clone() }, scratch_base: empty, edits, observe_boot: false };
-        let (emitted, errors) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| overlay.emit_tree(BuildTarget::Spinel))).ok()?;
+        Some(Overlay { base: if empty { scratch_dir() } else { cases[0].base.clone() }, scratch_base: empty, edits, observe_boot: false })
+    }
+
+    fn build(cases: &[&Case]) -> Built {
+        let Some(overlay) = case_overlay(cases) else { return Built::Failed };
+        let Ok((emitted, errors)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| overlay.emit_tree(BuildTarget::Spinel))) else {
+            return Built::Failed;
+        };
         if !errors.is_empty() {
             remove_scratch(&emitted);
-            return None;
+            return Built::EmitErrors;
         }
         let mut contract = String::from("require_relative \"boot\"\n");
         for (i, case) in cases.iter().enumerate() {
-            contract.push_str(&format!("if ARGV[0] == \"{i}\"\n{}\nend\n", case.script));
+            contract.push_str(&case_entry(i, &case.script));
         }
-        std::fs::write(emitted.join("contract.rb"), contract).ok()?;
-        let compiler = std::env::var("SPINEL").unwrap_or_else(|_| "spinel".into());
-        let compiled = Command::new(&compiler)
-            .args(&cases[0].flags)
-            .args(["contract.rb", "-o", "contract"])
-            .current_dir(&emitted)
-            .output()
-            .ok()?;
-        std::fs::write(emitted.join("compile.stdout"), &compiled.stdout).ok()?;
-        std::fs::write(emitted.join("compile.stderr"), &compiled.stderr).ok()?;
+        let compiled = std::fs::write(emitted.join("contract.rb"), contract).ok().and_then(|()| {
+            let compiler = std::env::var("SPINEL").unwrap_or_else(|_| "spinel".into());
+            Command::new(&compiler).args(&cases[0].flags).args(["contract.rb", "-o", "contract"]).current_dir(&emitted).output().ok()
+        });
+        let Some(compiled) = compiled else {
+            remove_scratch(&emitted);
+            return Built::Failed;
+        };
+        let _ = std::fs::write(emitted.join("compile.stdout"), &compiled.stdout);
+        let _ = std::fs::write(emitted.join("compile.stderr"), &compiled.stderr);
         if !compiled.status.success() {
             remove_scratch(&emitted);
-            return None;
+            return Built::Failed;
         }
-        Some(emitted)
+        Built::Tree(emitted)
+    }
+
+    pub fn case_entry(i: usize, script: &str) -> String {
+        if !runs_in_a_method(script) {
+            return format!("if ARGV[0] == \"{i}\"\n{script}\nend\n");
+        }
+        // Not side by side at the top level: the scripts shared their locals there, and two classes in one name made a `.new` Spinel refuses.
+        format!("def __rh_case_{i}\n{script}\nend\nif ARGV[0] == \"{i}\"\n  __rh_case_{i}\nend\n")
+    }
+
+    // Not every script: a method body cannot define a class, module, method or constant, and a return, yield or binding reads where it runs.
+    pub fn runs_in_a_method(script: &str) -> bool {
+        let defines_at_top = script.lines().any(|l| {
+            let starts_bare = !l.starts_with([' ', '\t']);
+            let word = l.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+            starts_bare && matches!(word, "class" | "module" | "def" | "BEGIN" | "END" | "__END__")
+        });
+        let constant_write = script.lines().any(|l| {
+            let t = l.trim_start();
+            let name: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect();
+            let rest = t[name.len()..].trim_start();
+            name.starts_with(|c: char| c.is_ascii_uppercase())
+                && (rest.starts_with("||=") || (rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=~")))
+        });
+        let reads_its_place = ["return", "yield", "__method__", "binding", "local_variables", "block_given?", "__LINE__"]
+            .iter()
+            .any(|w| script.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '?')).any(|t| t == *w));
+        !defines_at_top && !constant_write && !reads_its_place
+    }
+
+    fn cases_with_own_errors<'a>(cases: &[&'a Case]) -> Vec<&'a Case> {
+        cases
+            .iter()
+            .filter(|case| {
+                let Some(overlay) = case_overlay(&[case]) else { return false };
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| overlay.emit_tree(BuildTarget::Spinel))) {
+                    Ok((emitted, errors)) => {
+                        remove_scratch(&emitted);
+                        !errors.is_empty()
+                    }
+                    Err(_) => true,
+                }
+            })
+            .copied()
+            .collect()
     }
 
     // Not any insertion: an added `validates`, or the rest of a kept line, changes what another case's script sees.
@@ -1360,9 +1417,20 @@ pub mod bundle {
             return;
         }
         let start = std::time::Instant::now();
-        let built = if cases[0].flags.iter().any(|f| f == HTTP) { build_http(&cases) } else { build(&cases) };
+        let built = if cases[0].flags.iter().any(|f| f == HTTP) { build_http(&cases).map_or(Built::Failed, Built::Tree) } else { build(&cases) };
         charge(&cases, start.elapsed().as_secs_f64(), seconds, out);
-        if let Some(tree) = built {
+        if let Built::EmitErrors = built {
+            // Not halved: a case with errors of its own fails every half it is in, and each failed half took the cases beside it alone.
+            let own = cases_with_own_errors(&cases);
+            if !own.is_empty() && own.len() < cases.len() {
+                settle(out, &own, None);
+                let rest: Vec<&Case> = cases.iter().filter(|c| !own.iter().any(|o| o.key == c.key)).copied().collect();
+                eprintln!("spinel bundle {name}: {} of {} cases have errors of their own; built without them", own.len(), cases.len());
+                build_split(rest, out, &format!("{name}e"), manifest, seconds);
+                return;
+            }
+        }
+        if let Built::Tree(tree) = built {
             let dest = out.join(name);
             let _ = std::fs::remove_dir_all(&dest);
             copy_tree(&tree, &dest);
