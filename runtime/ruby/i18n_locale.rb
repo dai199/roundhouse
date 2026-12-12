@@ -96,7 +96,7 @@ module I18n
     found = available_named(name)
     return found unless found.nil?
     # Not gated on enforcement: I18n reads the stored locale as it is, and only a write checks it.
-    !name.empty? ? name.to_sym : config_default_locale
+    !name.empty? ? I18nHost.locale_symbol(name) : config_default_locale
   end
 
   # Not on the thread: Rails' setting is the process's (faker turns it off around a lookup and back).
@@ -126,7 +126,7 @@ module I18n
   def self.checked_locale(value)
     found = value.nil? ? nil : available_named(value.to_s)
     return found unless found.nil?
-    return value.to_s.to_sym if enforce_off? && !value.nil?
+    return I18nHost.locale_symbol(value.to_s) if enforce_off? && !value.nil?
     # Not `value.to_s` in each arm: a strict target narrows `value` to a Symbol there and loses the conversion
     name = value.to_s
     shown = value.nil? ? "nil" : (value.is_a?(Symbol) ? ":" + name : "\"" + name + "\"")
