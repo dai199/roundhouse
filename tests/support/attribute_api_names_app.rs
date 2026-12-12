@@ -19,8 +19,8 @@ pub fn app() -> emit_and_run::Overlay {
         .write("app/models/card.rb", "class Card < Tagged\n  LABEL = \"child\"\n\n  module Labels\n    DEFAULT = \"child\"\n  end\nend\n")
         .write("app/models/memo.rb", "class Memo < Tagged\nend\n")
         .write(
-            "app/models/probe.rb",
-            r##"module Probe
+            "app/models/attribute_api_names_probe.rb",
+            r##"module AttributeApiNamesProbe
   def self.check(label, actual, expected)
     raise "#{label}: #{actual.inspect}, Rails answers #{expected.inspect}" unless actual == expected
   end
@@ -67,5 +67,5 @@ end
         .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"articles\", force: :cascade do |t|\n    t.integer \"author_id\"\n    t.string \"title\"\n    t.string \"status\"\n    t.string \"byline\"\n  end\n  create_table \"memos\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"notes\", force: :cascade do |t|\n    t.string \"title\"\n  end\n  create_table \"pads\", force: :cascade do |t|\n    t.string \"body\"\n  end\n  create_table \"cards\", force: :cascade do |t|\n    t.string \"body\"\n  end\nend\n")
 }
 
-pub const SCRIPT: &str = "Probe.run\nputs \"probe passed\"\n";
+pub const SCRIPT: &str = "AttributeApiNamesProbe.run\nputs \"probe passed\"\n";
 
