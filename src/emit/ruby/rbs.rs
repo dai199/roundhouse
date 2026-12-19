@@ -138,7 +138,7 @@ fn render_class(
         let last = segments[depth - 1];
         let pad = "  ".repeat(depth - 1);
         match lc.parent.as_ref() {
-            Some(p) => writeln!(s, "{pad}class {last} < {}", type_name(p.0.as_str(), &segments[..depth - 1])).unwrap(),
+            Some(p) => writeln!(s, "{pad}class {last} < {}", parent_name(p.0.as_str(), &segments[..depth - 1])).unwrap(),
             None if lc.data_define().is_some() => writeln!(s, "{pad}class {last} < ::Data").unwrap(),
             None => writeln!(s, "{pad}class {last}").unwrap(),
         }
@@ -281,8 +281,15 @@ fn plain_writer(m: &MethodDef) -> bool {
                 && matches!(&*accessor_body(value).node, ExprNode::Var { name, .. } if name == &param.name))
 }
 
+/// A body answering an ivar typed only `nil`: the class itself never assigns it, and a subclass that does
+/// (`Dry::Monads::Result#dry_monads_value` reads the `@value` `Success` sets) would be answered nil by the seed.
+fn reads_unassigned_ivar(m: &MethodDef, ret: &Ty) -> bool {
+    matches!(ret, Ty::Nil) && matches!(&*accessor_body(&m.body).node, ExprNode::Ivar { .. })
+}
+
 fn render_attr_reader(m: &MethodDef, enclosing: &[&str]) -> String {
     let ty = match &m.signature {
+        Some(Ty::Fn(fn_ty)) if reads_unassigned_ivar(m, &fn_ty.ret) => "untyped".to_string(),
         Some(Ty::Fn(fn_ty)) => ty_to_rbs_in(&fn_ty.ret, enclosing),
         _ => "untyped".to_string(),
     };
@@ -318,7 +325,7 @@ fn render_def(m: &MethodDef, enclosing: &[&str]) -> String {
                 Some(b) => format!(" {{ {} }}", render_block_ty(b, enclosing)),
                 None => String::new(),
             };
-            let ret_str = ty_to_rbs_in(ret, enclosing);
+            let ret_str = if reads_unassigned_ivar(m, ret) { "untyped".to_string() } else { ty_to_rbs_in(ret, enclosing) };
             format!("({}){} -> {}", params_str, block_str, ret_str)
         }
         _ => render_untyped_fallback(m),
@@ -529,6 +536,20 @@ fn ty_to_rbs_in(ty: &Ty, enclosing: &[&str]) -> String {
 /// class analysis knows would capture it. Then `raw` is a full name, since
 /// analysis would have resolved a written one to that nearer class; a
 /// name analysis left as written is not one of its classes and stays.
+/// The superclass as the source spells it, resolved as Ruby resolves a constant: `class Success < Result` inside
+/// `Dry::Monads` is `Dry::Monads::Result` when that class exists, before any top-level `Result`.
+fn parent_name(raw: &str, enclosing: &[&str]) -> String {
+    if !raw.starts_with("::") {
+        for depth in (1..=enclosing.len()).rev() {
+            let qualified = format!("{}::{raw}", enclosing[..depth].join("::"));
+            if super::library::registers(&qualified) {
+                return format!("::{qualified}");
+            }
+        }
+    }
+    type_name(raw, enclosing)
+}
+
 fn type_name(raw: &str, enclosing: &[&str]) -> String {
     let declared = WRITTEN.with(|w| w.borrow().as_ref().map(|names| names.get(raw).cloned()));
     if let Some(Some((written, same_nesting))) = &declared
