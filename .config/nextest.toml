@@ -8,3 +8,20 @@ failure-output = "immediate-final"
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# Not left to name order: a hash partition can land several of these in one shard, and one started last ends it minutes late.
+[[profile.ci.overrides]]
+filter = '''
+test(/^emit_and_run::devise::/)
+| test(/^routes_scope_constraints::scope_form_emits_the_same_files_as_hand_written_constraints_on_all_targets$/)
+| test(/^project_extension_gems::explicit_option_ignores_gemfile_and_every_tree_is_mains_or_uncarried$/)
+| test(/^emit_and_run::insert_all_check::/)
+| test(/^anonymous_kwrest_forwarding::/)
+| test(/^routes_literal_each::a_hash_loop_emits_what_its_routes_written_out_emit$/)
+| test(/^emit_and_run::unreachable_partials::/)
+| test(/^constructor_inherited_receiver::/)
+| test(/^emit_and_run::data_record_siblings::/)
+| test(/^differential_probes::/)
+| test(/^data_declaration_composition::/)
+'''
+priority = 100
