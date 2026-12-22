@@ -81,6 +81,193 @@ fn record_return_overridden(
         || (method == "lock!" && source_methods.instance_method(class, "reload"))
 }
 
+/// Rewrite each tabled model's synthesized `_adapter_reload` so a missing row
+/// raises `::ActiveRecord::RecordNotFound` after finalizing the statement,
+/// matching Rails' `reload` / `lock!` / `with_lock` contract on Ruby targets.
+pub(super) fn apply_reload_not_found(lcs: &mut [LibraryClass], app: &App) {
+    let tabled: crate::det::HashSet<&ClassId> = app
+        .models
+        .iter()
+        .filter(|m| app.schema.tables.contains_key(&m.table.0))
+        .map(|m| &m.name)
+        .collect();
+    for lc in lcs {
+        if !tabled.contains(&lc.name) {
+            continue;
+        }
+        let Some(m) = lc
+            .methods
+            .iter_mut()
+            .find(|m| m.name.as_str() == "_adapter_reload" && m.receiver == MethodReceiver::Instance)
+        else {
+            continue;
+        };
+        let model_name = lc.name.0.as_str().to_string();
+        rewrite_reload_body_not_found(&mut m.body, &model_name);
+    }
+}
+
+fn rewrite_reload_body_not_found(body: &mut Expr, model_name: &str) -> bool {
+    let ExprNode::Seq { exprs } = &mut *body.node else {
+        return false;
+    };
+    let step_idx = exprs.iter().position(|e| {
+        matches!(
+            &*e.node,
+            ExprNode::If { cond, .. }
+                if matches!(
+                    &*cond.node,
+                    ExprNode::Send { recv: Some(r), method, .. }
+                        if method.as_str() == "step?"
+                            && matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == "Db"))
+                )
+        )
+    });
+    let Some(step_idx) = step_idx else {
+        for e in exprs.iter_mut() {
+            if rewrite_reload_body_not_found(e, model_name) {
+                return true;
+            }
+        }
+        return false;
+    };
+    let finalize_idx = exprs.iter().enumerate().skip(step_idx + 1).find_map(|(i, e)| {
+        matches!(
+            &*e.node,
+            ExprNode::Send { recv: Some(r), method, .. }
+                if method.as_str() == "finalize"
+                    && matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == "Db"))
+        )
+        .then_some(i)
+    });
+    let Some(finalize_idx) = finalize_idx else {
+        return false;
+    };
+
+    let span = exprs[step_idx].span;
+    let found_id = VarId(0);
+    let found_name = Symbol::from("__rh_found");
+    let found_var = || {
+        let mut v = Expr::new(
+            span,
+            ExprNode::Var {
+                id: found_id,
+                name: found_name.clone(),
+            },
+        );
+        v.ty = Some(Ty::Bool);
+        v
+    };
+
+    let step_call = match &mut *exprs[step_idx].node {
+        ExprNode::If { cond, .. } => std::mem::replace(cond, found_var()),
+        _ => unreachable!(),
+    };
+    let mut assign_found = Expr::new(
+        span,
+        ExprNode::Assign {
+            target: LValue::Var {
+                id: found_id,
+                name: found_name.clone(),
+            },
+            value: step_call,
+        },
+    );
+    assign_found.ty = Some(Ty::Bool);
+
+    let err_const = Expr::new(
+        span,
+        ExprNode::Const {
+            path: vec![
+                Symbol::from(""),
+                Symbol::from("ActiveRecord"),
+                Symbol::from("RecordNotFound"),
+            ],
+        },
+    );
+    let pk_to_s = Expr::new(
+        span,
+        ExprNode::Send {
+            recv: Some(Expr::new(
+                span,
+                ExprNode::Send {
+                    recv: Some(Expr::new(
+                        span,
+                        ExprNode::Send {
+                            recv: Some(Expr::new(span, ExprNode::SelfRef)),
+                            method: Symbol::from("class"),
+                            args: Vec::new(),
+                            block: None,
+                            parenthesized: false,
+                        },
+                    )),
+                    method: Symbol::from("primary_key"),
+                    args: Vec::new(),
+                    block: None,
+                    parenthesized: false,
+                },
+            )),
+            method: Symbol::from("to_s"),
+            args: Vec::new(),
+            block: None,
+            parenthesized: false,
+        },
+    );
+    let pk_val = Expr::new(
+        span,
+        ExprNode::Send {
+            recv: Some(Expr::new(span, ExprNode::SelfRef)),
+            method: Symbol::from("_primary_key_value"),
+            args: Vec::new(),
+            block: None,
+            parenthesized: false,
+        },
+    );
+    let err_new = Expr::new(
+        span,
+        ExprNode::Send {
+            recv: Some(err_const),
+            method: Symbol::from("new"),
+            args: vec![
+                Expr::new(
+                    span,
+                    ExprNode::Lit {
+                        value: Literal::Str {
+                            value: format!("Couldn't find {model_name}"),
+                        },
+                    },
+                ),
+                Expr::new(
+                    span,
+                    ExprNode::Lit {
+                        value: Literal::Str {
+                            value: model_name.to_string(),
+                        },
+                    },
+                ),
+                pk_to_s,
+                pk_val,
+            ],
+            block: None,
+            parenthesized: true,
+        },
+    );
+    let raise_missing = Expr::new(
+        span,
+        ExprNode::If {
+            cond: found_var(),
+            then_branch: Expr::new(span, ExprNode::Lit { value: Literal::Nil }),
+            else_branch: Expr::new(span, ExprNode::Raise { value: err_new }),
+        },
+    );
+
+    // Insert the raise right after `Db.finalize(stmt)` first (higher index),
+    // then insert `__rh_found = Db.step?(stmt)` right before the `if`.
+    exprs.insert(finalize_idx + 1, raise_missing);
+    exprs.insert(step_idx, assign_found);
+    true
+}
+
 /// Lower library classes for Ruby and emit their source/RBS file pairs, grouping
 /// nested declarations with their owners where possible. Lifted Data factories
 /// participate in lowering but emit inside their owner's constant declaration,
@@ -2319,7 +2506,9 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
     // whose app declares no scope; campfire declares several, which is
     // why it never showed there).
     let mut wants_assoc_lookup = false;
+    let mut wants_cardinality = false;
     crate::lower::for_each_hook_body_ref(app, &mut |body| {
+        wants_cardinality = wants_cardinality || crate::lower::scope_chain::mentions_assoc_cardinality(body, &assocs);
         wants_assoc_lookup = wants_assoc_lookup
             || crate::lower::scope_chain::mentions_assoc_lookup(body, &assocs)
             || crate::lower::scope_chain::mentions_assoc_constructor(body, &assocs)
@@ -2334,7 +2523,10 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
             _ => false,
         })
     });
-    if !crate::lower::scope_chain::any_scopes(&scopes)
+    // An app that asks this pass for nothing but a has_many's `size`, `empty?` and `any?` gets those three rewritten
+    // in its methods, and none of what the pass does to a body whole: no relation seeded from an ivar another method
+    // bound, no copy of a shared concern's methods.
+    let cardinality_alone = !crate::lower::scope_chain::any_scopes(&scopes)
         && assoc_class_methods.is_empty()
         && !wants_assoc_lookup
         // An app with no scopes at all can still declare an association
@@ -2343,8 +2535,8 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
         && !wants_model_chain
         && !has_uniqueness_conditions
         && query_arguments.is_empty()
-        && app.relation_params.chained.is_empty()
-    {
+        && app.relation_params.chained.is_empty();
+    if cardinality_alone && !wants_cardinality {
         return;
     }
     drop(_span);
@@ -2352,6 +2544,7 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
     let names = crate::lower::scope_chain::all_scope_names(&scopes);
     let user_returns = crate::lower::scope_chain::build_user_method_returns(&app.models);
     let unique_keys = crate::lower::scope_chain::build_unique_keys(app);
+    let own_readers = crate::lower::scope_chain::OwnReaders::new(app);
     let regs = crate::lower::scope_chain::Registries {
         scopes: &scopes,
         models: &models,
@@ -2363,6 +2556,7 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
         owner_objects: true,
         controller_body: false,
         relation_params: Some(&app.relation_params),
+        own_readers: Some(&own_readers),
     };
     let controller_names: crate::det::HashSet<&crate::ident::ClassId> =
         app.controllers.iter().map(|c| &c.name).collect();
@@ -2434,7 +2628,9 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
                     .flatten()
                     .filter(|owner| model_named.contains_key(owner))
             });
-        if let Some(model) = model_named.get(&lc.name).copied() {
+        if let Some(model) = model_named.get(&lc.name).copied()
+            && !cardinality_alone
+        {
             crate::lower::model_to_library::push_scope_methods(
                 &mut lc.methods,
                 model,
@@ -2475,6 +2671,7 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
                         &models,
                         &assocs,
                         &unique_keys,
+                        None,
                     );
                 }
             }
@@ -2571,7 +2768,7 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
         // one that answers the same in the model (`load_time_stable`).
         let mut includer_copies: Vec<MethodDef> = Vec::new();
         let mut carried_conditionals: Vec<crate::dialect::ConditionalDefinitions> = Vec::new();
-        if is_model {
+        if is_model && !cardinality_alone {
             let chain = app
                 .models
                 .iter()
@@ -2601,6 +2798,8 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
                 for d in out.params.iter_mut().filter_map(|p| p.default.as_mut()) {
                     if mentions_instance(d) {
                         crate::lower::scope_chain::rewrite_call_site(d, &regs, None, owner);
+                    } else {
+                        crate::lower::scope_chain::rewrite_assoc_cardinality(d, &regs, None, owner);
                     }
                 }
                 out
@@ -2786,7 +2985,11 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
             if m.name.as_str().starts_with("__scope_") {
                 continue;
             }
-            let ivar_seeds = crate::lower::scope_chain::ivar_seeds_for(&m.body, &ivar_bindings);
+            let ivar_seeds = if cardinality_alone {
+                Vec::new()
+            } else {
+                crate::lower::scope_chain::ivar_seeds_for(&m.body, &ivar_bindings)
+            };
             let class_self = (m.receiver == MethodReceiver::Class)
                 .then(|| if is_model { Some(lc.name.clone()) } else { concern_owner.clone() })
                 .flatten();
@@ -2812,8 +3015,12 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
                         &assoc_class_methods,
                     )
                     || (class_self.is_some()
-                        && crate::lower::scope_chain::mentions_bare_chain_start(e))
+                        && crate::lower::scope_chain::mentions_bare_chain_start(
+                            e,
+                            crate::lower::scope_chain::defines_own_unscoped(&app.models, class_self.as_ref()),
+                        ))
             };
+            let mentions = |e: &Expr| !cardinality_alone && mentions(e);
             if !ivar_seeds.is_empty() {
                 crate::lower::scope_chain::rewrite_call_site_seeded(
                     &mut m.body,
@@ -2824,6 +3031,13 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
                 );
             } else if mentions(&m.body) {
                 crate::lower::scope_chain::rewrite_call_site(
+                    &mut m.body,
+                    &regs,
+                    class_self.as_ref(),
+                    instance_self.as_ref(),
+                );
+            } else {
+                crate::lower::scope_chain::rewrite_assoc_cardinality(
                     &mut m.body,
                     &regs,
                     class_self.as_ref(),
@@ -2845,6 +3059,13 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
                             class_self.as_ref(),
                             instance_self.as_ref(),
                         );
+                    } else {
+                        crate::lower::scope_chain::rewrite_assoc_cardinality(
+                            d,
+                            &regs,
+                            class_self.as_ref(),
+                            instance_self.as_ref(),
+                        );
                     }
                 }
             }
@@ -2860,6 +3081,16 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
     // them. Placement here (not inside push_scope_methods) is
     // load-bearing for the same reason.
     for lc in lcs.iter_mut() {
+        let default_scopes =
+            model_named.get(&lc.name).copied().and_then(crate::lower::default_scope::relation_scope_methods_source);
+        if let Some(source) = default_scopes {
+            let methods = crate::runtime_src::parse_methods(&source)
+                .unwrap_or_else(|e| panic!("default scope methods: generated source failed to parse: {e}\n{source}"));
+            for mut method in methods {
+                method.enclosing_class = Some(lc.name.0.clone());
+                lc.methods.push(method);
+            }
+        }
         if let Some(per_model) = scopes.get(&lc.name) {
             if !per_model.is_empty() {
                 crate::lower::model_to_library::push_scope_variants(
@@ -4280,20 +4511,22 @@ pub(crate) fn apply_through_assoc_lowering(lcs: &mut [LibraryClass], app: &App) 
 /// Registries a through association's scope body is threaded through
 /// before it is evaluated on its own model's relation (see
 /// [`through_hop_scope`]).
-struct HopRegistries {
+struct HopRegistries<'a> {
     scopes: crate::lower::scope_chain::ScopeRegistry,
     models: crate::det::HashSet<ClassId>,
     assocs: crate::lower::scope_chain::AssocRegistry,
     unique_keys: crate::lower::scope_chain::UniqueKeys,
+    own_readers: crate::lower::scope_chain::OwnReaders<'a>,
 }
 
-impl HopRegistries {
-    fn build(app: &App) -> Self {
+impl<'a> HopRegistries<'a> {
+    fn build(app: &'a App) -> Self {
         HopRegistries {
             scopes: crate::lower::scope_chain::build_scope_registry(&app.models),
             models: crate::lower::scope_chain::model_set(&app.models),
             assocs: crate::lower::scope_chain::build_assoc_registry_for_app(app),
             unique_keys: crate::lower::scope_chain::build_unique_keys(app),
+            own_readers: crate::lower::scope_chain::OwnReaders::new(app),
         }
     }
 }
@@ -4359,6 +4592,7 @@ fn through_hop_scope(
         &regs.models,
         &regs.assocs,
         &regs.unique_keys,
+        Some(&regs.own_readers),
     );
     // A body that never reads its relation is not a relation chain, and
     // stays unapplied, unless it ends in a literal `nil` or `false`: that
@@ -10534,6 +10768,15 @@ pub(crate) fn zoneless_in_time_zone(expr: &Expr) -> Option<&Expr> {
     (named && string_or_nil(r.ty.as_ref())).then_some(r)
 }
 
+/// `Time.zone` (or `::Time.zone`).
+pub(crate) fn is_time_zone_call(e: &Expr) -> bool {
+    matches!(&*e.node,
+        ExprNode::Send { recv: Some(z), method, args, block: None, .. }
+            if method.as_str() == "zone" && args.is_empty()
+                && matches!(&*z.node, ExprNode::Const { path }
+                    if path.last().is_some_and(|s| s.as_str() == "Time") && path[..path.len() - 1].iter().all(|s| s.as_str().is_empty())))
+}
+
 // Not left as `Time.parse`: a time-only string takes its date from now, and `travel_to` moves only `ActiveSupport.now`.
 fn rewrite_time_parse(expr: &mut Expr) {
     expr.node.for_each_child_mut(&mut |c| rewrite_time_parse(c));
@@ -10552,6 +10795,17 @@ fn rewrite_time_parse(expr: &mut Expr) {
     let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &mut *expr.node else {
         return;
     };
+    if method.as_str() == "strptime" && args.len() == 2 && is_time_zone_call(r) {
+        let args = args.clone();
+        *expr.node = ExprNode::Send {
+            recv: Some(Expr::new(Span::synthetic(), ExprNode::Const { path: vec![Symbol::from("ActiveSupport")] })),
+            method: Symbol::from("zone_strptime"),
+            args,
+            block: None,
+            parenthesized: true,
+        };
+        return;
+    }
     if method.as_str() != "parse" || args.len() != 1 {
         return;
     }
@@ -16072,9 +16326,10 @@ enum PreloadKind {
     PlainText { attr: String, owner: String },
 }
 
-/// Would `assoc`'s joined `through:` batch load rows of a model whose
-/// `default_scope` the runtime Relation applies
-/// (`lower::default_scope`): its target, or its `through:` model?
+/// Would `assoc`'s raw-SQL batch (belongs_to, `through:`) load rows of a
+/// model whose `default_scope` the runtime Relation applies
+/// (`lower::default_scope`): its target, or its `through:` model? An order
+/// is nothing to a `belongs_to`, which loads one row; `readonly` is.
 fn touches_default_scoped(model: &crate::dialect::Model, assoc: &crate::dialect::Association, app: &App) -> bool {
     use crate::dialect::Association;
     let scoped = |id: &ClassId| {
@@ -16086,10 +16341,14 @@ fn touches_default_scoped(model: &crate::dialect::Model, assoc: &crate::dialect:
         }
         _ => return false,
     };
-    // A direct batch loads through `Relation.new(<target>)`, which applies
-    // the scope itself, when a default scope applies: `batch_load` for
-    // has_many / has_one, `default_scoped` for belongs_to.
-    let Some(thr) = through else { return false };
+    // A direct has_many / has_one batch writes its own SELECT only when
+    // `Relation.new(<target>)` would add no condition, and loads through
+    // that Relation, which applies the scope itself, when a default scope
+    // applies (`batch_load`).
+    let Some(thr) = through else {
+        return matches!(assoc, Association::BelongsTo { .. })
+            && app.models.iter().any(|m| &m.name == target && crate::lower::default_scope::shows_in_one_row(m));
+    };
     scoped(target) || {
         model.associations().any(|a| {
             a.name() == thr
@@ -16133,7 +16392,7 @@ fn direct_preload_kind(model: &crate::dialect::Model, assoc: &crate::dialect::As
                 target: target.0.as_str().to_string(),
                 table: table_literal(app, target),
                 key_list: if string_key { "escape_string_list" } else { "escape_int_list" },
-                default_scoped: crate::lower::default_scope::default_scope(target_model).is_some(),
+                default_scoped: crate::lower::default_scope::shows_in_one_row(target_model),
             })
         }
         // This loader only applies the foreign-key predicate. A scope
@@ -17191,29 +17450,36 @@ end
     let own = model.table.0.as_str();
     let mut joins = String::new();
     for (name, kind) in &targets {
-        let (table, on) = match kind {
-            // The target's own table, bare: the batch's `table` is spelled
-            // for the string literal its SELECT is written in
-            // (`table_literal`), and this JOIN is written through `{:?}`.
-            // A default-scoped target's ON clause would need its scope.
+        // The target's own table, bare: the batch's `table` is spelled for
+        // the string literal its SELECT is written in (`table_literal`),
+        // and this JOIN is written through `{:?}`.
+        let (target, on) = match kind {
+            // A belongs_to with a default-scoped target is not joined: a
+            // condition on its table needs a `joins` of the app's own.
             PreloadKind::BelongsTo { default_scoped: true, .. } => continue,
-            PreloadKind::BelongsTo { fk, target, .. } => {
-                let Some(t) = app.models.iter().find(|m| m.name.0.as_str() == target) else { continue };
-                (t.table.0.as_str().to_string(), format!("{{t}}.id = {own}.{fk}"))
-            }
-            PreloadKind::HasOne { fk, owner_key, target, .. } => {
-                let Some(t) = app.models.iter().find(|m| m.name.0.as_str() == target) else { continue };
-                (t.table.0.as_str().to_string(), format!("{{t}}.{fk} = {own}.{owner_key}"))
-            }
+            PreloadKind::BelongsTo { fk, target, .. } => (target, format!("{{t}}.id = {own}.{fk}")),
+            PreloadKind::HasOne { fk, owner_key, target, .. } => (target, format!("{{t}}.{fk} = {own}.{owner_key}")),
             _ => continue,
         };
-        let aliased = format!("LEFT OUTER JOIN {table} {name} ON {}", on.replace("{t}", name));
-        let plain = format!("LEFT OUTER JOIN {table} ON {}", on.replace("{t}", &table));
+        let Some(t) = app.models.iter().find(|m| m.name.0.as_str() == target) else { continue };
+        let table = t.table.0.as_str().to_string();
+        let mut aliased = format!("{:?}", format!("LEFT OUTER JOIN {table} {name} ON {}", on.replace("{t}", name)));
+        let mut plain = format!("{:?}", format!("LEFT OUTER JOIN {table} ON {}", on.replace("{t}", &table)));
+        // The target's default scope ends the ON clause, as Rails writes it.
+        // It names the table itself, so under another name it chooses the
+        // rows from a table of its own.
+        if crate::lower::default_scope::narrows_a_join(t) {
+            let scope = format!("#{{{target}._default_scope_join_sql}}");
+            let key = app.schema.tables.get(&t.table.0).and_then(|t| t.columns.iter().find(|c| c.primary_key));
+            let key = key.map_or("id", |c| c.name.as_str());
+            aliased.insert_str(aliased.len() - 1, &format!(" AND {name}.{key} IN (SELECT {key} FROM {table} WHERE 1=1{scope})"));
+            plain.insert_str(plain.len() - 1, &scope);
+        }
         let names = |q: &str| format!("conditions.include?(\"\\\"{q}\\\".\")");
         let ref_marker = |q: &str| format!("conditions.include?(\"\\\"__ref_{q}\\\".\")");
         let _ = write!(
             joins,
-            "  when \"{name}\"\n    return nil if joined.include?(\"JOIN {table} \") || joined.include?(\"JOIN \\\"{table}\\\" \")\n    return {aliased:?} if {}\n    return {plain:?} if {} || {} || {}\n",
+            "  when \"{name}\"\n    return nil if joined.include?(\"JOIN {table} \") || joined.include?(\"JOIN \\\"{table}\\\" \")\n    return {aliased} if {}\n    return {plain} if {} || {} || {}\n",
             names(name),
             names(&table),
             ref_marker(name),

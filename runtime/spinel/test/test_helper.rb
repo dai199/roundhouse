@@ -1327,8 +1327,9 @@ class TestBase
   # and `__t.test_X`; we run the DB reset first so user `setup`
   # methods see fresh state. (Subclasses that override `setup`
   # invoke `super` — same Minitest before_setup → setup ordering.)
+  # setup skips the reset inside the test's transaction: the shim reloaded the fixtures before it, and a TRUNCATE there hangs on PostgreSQL.
   def setup
-    SchemaSetup.reset! if defined?(SchemaSetup)
+    SchemaSetup.reset! if defined?(SchemaSetup) && !Db.transaction_open?
     # Each test's integration session starts on Rails' default origin;
     # a test body's `_url` reads it (`RequestDispatch#sync_url_origin`).
     ActionView::ViewHelpers.url_origin = "http://www.example.com" if defined?(ActionView::ViewHelpers)
@@ -3076,7 +3077,7 @@ module RequestDispatch
           bad_json = true
         end
       end
-    else
+    elsif !params.nil?
       params.each do |k, v|
         key = k.to_s
         if v.is_a?(Hash)
@@ -3402,7 +3403,15 @@ module RequestDispatch
   # left as it is. The one rule the corpus exercises: campfire's
   # direct-upload test PUTs bytes under a `"Content-Type"` header.
   def env_key(name)
-    return name if name == name.upcase && !name.include?("-")
+    if name == name.upcase && !name.include?("-") && (
+         ActionDispatch::Http::Headers::CGI_VARIABLES.include?(name) ||
+         name.start_with?("HTTP_") || name.start_with?("REQUEST_") || name.start_with?("PATH_") ||
+         name.start_with?("QUERY_") || name.start_with?("SCRIPT_") || name.start_with?("SERVER_") ||
+         name.start_with?("REMOTE_") || name.start_with?("RACK_") || name.start_with?("ACTION_DISPATCH") ||
+         name.start_with?("ORIGINAL_")
+       )
+      return name
+    end
     key = name.upcase.tr("-", "_")
     key == "CONTENT_TYPE" || key == "CONTENT_LENGTH" ? key : "HTTP_" + key
   end
