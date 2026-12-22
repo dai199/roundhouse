@@ -8,4 +8,7 @@ crate = args[args.index("--crate-name") + 1] if "--crate-name" in args else None
 # Not a profile setting: a Cargo profile cannot tell the library from the test crates of the same package.
 if crate == "all_tests" or (crate == "roundhouse" and "--test" in args):
     args += ["-C", "opt-level=0"]
+elif crate == "roundhouse":
+    # Not rustc's 256 units: each repeats the generic code it uses, and the runner has four cores to give them.
+    args += ["-C", "codegen-units=16"]
 os.execvp(rustc, [rustc, *args])
