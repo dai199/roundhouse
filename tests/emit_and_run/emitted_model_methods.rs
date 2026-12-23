@@ -98,20 +98,17 @@ fn restore_attributes_answers_as_rails_does_on_spinel() {
     assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
 }
 
-/// `association(:books)` read for its own sake has no runtime behind it:
-/// the emit reports the call, on the Ruby family and on Spinel, instead of
-/// writing a program that raises NoMethodError there.
+/// `association(:books)` read for its own sake has no runtime behind it on Spinel (the CRuby overlay answers it):
+/// the emit reports the call instead of writing a program that raises NoMethodError there.
 #[test]
 fn a_model_call_the_emitted_ruby_lacks_is_an_error() {
-    for target in [roundhouse::project::BuildTarget::Ruby, roundhouse::project::BuildTarget::Spinel] {
-        let (_emitted, errors) = app()
-            .write("app/models/shelf_report.rb", "module ShelfReport\n  def self.association_of(id)\n    Library.find(id).association(:books)\n  end\nend\n")
-            .emit(target);
-        assert!(
-            errors.iter().any(|e| e.contains("`Library#association` is called, but the emitted Ruby defines no such method")),
-            "{target:?}: {errors:?}"
-        );
-    }
+    let (_emitted, errors) = app()
+        .write("app/models/shelf_report.rb", "module ShelfReport\n  def self.association_of(id)\n    Library.find(id).association(:books)\n  end\nend\n")
+        .emit(roundhouse::project::BuildTarget::Spinel);
+    assert!(
+        errors.iter().any(|e| e.contains("`Library#association` is called, but the emitted Ruby defines no such method")),
+        "{errors:?}"
+    );
 }
 
 /// A receiver whose type names a model may hold the class itself, and a
