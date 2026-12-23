@@ -2210,11 +2210,7 @@ module ActiveRecord
               cc_iv = :"@#{cc}"
               if owner.instance_variable_defined?(cc_iv)
                 cur = owner.instance_variable_get(cc_iv).to_i
-                counted = [cur + delta, 0].max
-                owner.instance_variable_set(cc_iv, counted)
-                # Not a change of the owner's to save: the next one would write this count over the row's.
-                saved = owner.instance_variable_get(:@__last_saved_attributes)
-                saved[cc.to_s] = counted if saved.is_a?(Hash) && saved.key?(cc.to_s)
+                owner.instance_variable_set(cc_iv, [cur + delta, 0].max)
               end
             end
           end
