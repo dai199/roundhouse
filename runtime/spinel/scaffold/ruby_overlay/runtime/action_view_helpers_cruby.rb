@@ -316,7 +316,9 @@ module ActiveSupport
       end
     end
   end
+end
 
+module ActionView
   # Dynamic helper fallback for `Views::*` modules on CRuby when a template
   # calls `send(helper_name, ...)` (e.g. `send(:check_box_tag, ...)` or
   # `send(:radio_button_tag, ...)`). Consults the app-helper proxy first so app
