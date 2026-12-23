@@ -279,7 +279,9 @@ class GlobalID
   end
 
   module Identification
-    def self.included(base)
+    # Not `self.included`: the emit audit takes that hook to add any method, and would stop reporting those a model lacks.
+    def self.append_features(base)
+      super
       base.extend(ClassMethods)
     end
 
@@ -613,5 +615,7 @@ end
 module ActiveRecord
   class Base
     include GlobalID::Identification
+    # Not left to the hook above, which the emit audit does not read.
+    extend GlobalID::Identification::ClassMethods
   end
 end
