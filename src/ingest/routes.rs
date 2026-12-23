@@ -3551,6 +3551,8 @@ fn ingest_namespace_route(
                 note_required_format(call, file, cx, key.as_str(), &value, &mut defaults);
                 if key == "format" {
                     if value.as_false_node().is_some() {
+                        // Noted too: it masks the format an enclosing scope defaults to.
+                        note_scope_format(&value, file, &mut defaults);
                         format_disabled = Some("true");
                     } else if note_scope_format(&value, file, &mut defaults)
                         || value.as_true_node().is_some()
@@ -3674,6 +3676,7 @@ fn ingest_scope_route(
                         None => mask_all = true,
                     }
                     "format" if value.as_false_node().is_some() => {
+                        note_scope_format(&value, file, &mut defaults);
                         format_disabled = Some("true");
                     }
                     "format"

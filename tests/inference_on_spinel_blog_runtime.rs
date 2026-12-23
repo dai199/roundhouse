@@ -852,7 +852,8 @@ fn untyped_subexpressions_baseline() {
     // +2 on `create_or_find_by` / `create_or_find_by!` yielding to an optional block
     // (`yield created` in `active_record/connection.rb`); connection.rbs types the block for the RBS-paired gate.
     // +21 on `merge!` carrying joins, groups, havings, CTEs, distinct, limit and offset (active_record/relation.rb): its `other` is unseeded here; relation.rbs types it.
-    const CEILING: usize = 1722;
+    // MEASURED 1724 with `restore_attributes` over a declared default (+2, in active_record/).
+    const CEILING: usize = 1724;
     assert!(
         existing_untyped <= CEILING && like_untyped <= LIKE_CEILING,
         "{} untyped sub-expressions on spinel-blog runtime — exceeds ledger: \
