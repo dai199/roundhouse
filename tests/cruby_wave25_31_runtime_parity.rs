@@ -230,6 +230,11 @@ raise "counter_cache any? mismatch" unless board.items.any?
 raise "counter_cache empty? mismatch" if board.items.empty?
 created_items[0].destroy
 raise "counter_cache after destroy mismatch: #{board.items_count}" unless board.items_count == 1
+# A count the children moved is no change of the owner's: a later save must not write it over the row's.
+raise "counter left pending: #{board.changes.inspect}" if board.changed?
+Board.where(id: board.id).update_all(items_count: 40)
+board.update!(name: "Renamed")
+raise "counter written over: #{Board.find(board.id).items_count}" unless Board.find(board.id).items_count == 40
 
 # 11. ActiveSupport.parameterize / String#parameterize empty separator
 raise "ActiveSupport.parameterize failed" unless ActiveSupport.parameterize("Cópia Ágil!") == "copia-agil"
