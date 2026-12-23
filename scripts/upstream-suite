@@ -14,7 +14,8 @@
 #   -v                every failing assertion of a test, not only the first
 #   --survey DIR      run files from an upstream checkout that are not vendored
 #                     yet; prints counts and never consults the ledger
-#   --vendor DIR      copy the suite's listed files out of an upstream checkout
+#   --vendor DIR      copy the suite's listed files, and those they share, out of
+#                     an upstream checkout
 #
 # A suite is a directory under tests/upstream/; docs/development/upstream-suites.md
 # says what goes in it and how to add one for another gem.
@@ -42,6 +43,7 @@ class Suite
   end
 
   def files = config.fetch("files")
+  def shared = config.fetch("shared", [])
   def vendor = File.join(dir, "vendor")
   def ledger_path = File.join(dir, "ledger.json")
   def ledger = File.exist?(ledger_path) ? JSON.parse(File.read(ledger_path)) : {}
@@ -160,7 +162,7 @@ abort "upstream-suite: --survey and --vendor need a suite" if name.nil? && (opti
 
 suites = (name ? [name] : names).map { |n| Suite.new(n) }
 if options[:vendor]
-  suites.first.files.each do |file|
+  (suites.first.files + suites.first.shared).each do |file|
     to = File.join(suites.first.vendor, file)
     FileUtils.mkdir_p(File.dirname(to))
     FileUtils.cp(File.join(options[:vendor], file), to)

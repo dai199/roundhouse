@@ -22,7 +22,7 @@ that loads the real gem anyway fails, so a pass is always the runtime's.
 
 | Path | Content |
 |---|---|
-| `suite.json` | upstream repository, tag and commit; the `app` to emit; the `files` that run; `replaces`, the require paths the runtime stands in for; `survey`, the glob of upstream's test files |
+| `suite.json` | upstream repository, tag and commit; the `app` to emit; the `files` that run; `replaces`, the require paths the runtime stands in for; `survey`, the glob of upstream's test files; `shared`, optional, the files those tests load, copied beside them |
 | `vendor/` | those files, byte for byte, with upstream's license |
 | `support/` | files laid over `vendor/`, in place of the test helper that would load the gem |
 | `ledger.json` | tests that do not pass, by file and test name |
