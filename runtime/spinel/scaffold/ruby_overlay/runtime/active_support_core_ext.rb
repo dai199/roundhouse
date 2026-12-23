@@ -64,6 +64,22 @@ module Enumerable
   def compact_blank
     reject(&:blank?)
   end
+
+  def many?(&block)
+    cnt = 0
+    if block
+      any? do |*elements|
+        cnt += 1 if yield(*elements)
+        cnt > 1
+      end
+    else
+      any? { (cnt += 1) > 1 }
+    end
+  end
+
+  def exclude?(object)
+    !include?(object)
+  end
 end
 
 class Hash
@@ -72,6 +88,19 @@ class Hash
   # which is how campfire's `SetCurrentRequest` builds default_url_options.
   def compact_blank
     reject { |_k, v| v.blank? }
+  end
+
+  # ActiveSupport `Hash#except!` (core_ext/hash/except.rb): deletes the given
+  # keys in place and returns self.
+  def except!(*keys)
+    keys.each { |k| delete(k) }
+    self
+  end unless method_defined?(:except!)
+
+  # Rails' `Hash#to_query(namespace = nil)` (core_ext/object/to_query.rb),
+  # delegating to the ruby family's nested/sorted query serializer.
+  def to_query(namespace = nil)
+    ActionView::ViewHelpers.to_query_pairs(self, namespace.nil? ? "" : namespace.to_s)
   end
 end
 
@@ -84,6 +113,18 @@ end
 # carries safety across the value boundaries it can't — a `raw()`
 # label threaded through an app helper's parameter into `link_to`, or
 # a model method that ends in `.html_safe` (lobsters' Hat#to_html_label).
+class Object
+  def html_safe?
+    false
+  end unless method_defined?(:html_safe?)
+end
+
+class Numeric
+  def html_safe?
+    true
+  end
+end
+
 class SafeString < String
   def initialize(value)
     super(value)
@@ -115,13 +156,102 @@ class SafeString < String
 
   # Rails' `SafeBuffer#safe_concat`: appended as it is, the buffer still safe.
   def safe_concat(value)
-    concat(value.to_s)
+    String.instance_method(:concat).bind_call(self, value.to_s)
+  end
+
+  # Rails' `SafeBuffer#<<` / `concat` / `replace` / `insert` / `prepend` / `[]=`:
+  # escape untrusted writes while the buffer is safe, matching `safe_string_spinel.rb`.
+  def <<(other)
+    return super unless html_safe?
+    super(ActionView::ViewHelpers.html_escape(other))
+  end
+
+  def concat(*others)
+    return super unless html_safe?
+    super(*others.map { |o| ActionView::ViewHelpers.html_escape(o) })
+  end
+
+  def replace(other)
+    return super unless html_safe?
+    super(ActionView::ViewHelpers.html_escape(other))
+  end
+
+  def insert(index, other)
+    return super unless html_safe?
+    super(index, ActionView::ViewHelpers.html_escape(other))
+  end
+
+  def prepend(*others)
+    return super unless html_safe?
+    super(*others.map { |o| ActionView::ViewHelpers.html_escape(o) })
+  end
+
+  def []=(*args)
+    return super unless html_safe?
+    val = args.pop
+    super(*args, ActionView::ViewHelpers.html_escape(val))
+  end
+
+  # Rails' SafeBuffer marks itself unsafe on in-place mutations (`UNSAFE_STRING_METHODS`
+  # and `bytesplice`) so untrusted replacements cannot bypass escaping.
+  UNSAFE_STRING_METHODS = %w[
+    capitalize chomp chop delete delete_prefix delete_suffix
+    downcase lstrip next reverse rstrip scrub squeeze strip
+    succ swapcase tr tr_s unicode_normalize upcase
+  ].freeze
+
+  UNSAFE_STRING_METHODS.each do |unsafe_method|
+    next unless String.method_defined?(:"#{unsafe_method}!")
+    define_method(:"#{unsafe_method}!") do |*args|
+      @html_safe = false
+      super(*args)
+    end
+  end
+
+  def bytesplice(*args)
+    @html_safe = false
+    super
+  end
+
+  # Rails' SafeBuffer marks itself unsafe on in-place pattern replacements
+  # while forwarding `$~` to replacement blocks so `$1` and `Regexp.last_match`
+  # match inherited String#sub! / #gsub!.
+  def sub!(*args, &block)
+    @html_safe = false
+    if block
+      super(*args) do |*params|
+        set_block_back_references(block, $~)
+        block.call(*params)
+      end
+    else
+      super
+    end
+  end
+
+  def gsub!(*args, &block)
+    @html_safe = false
+    if block
+      super(*args) do |*params|
+        set_block_back_references(block, $~)
+        block.call(*params)
+      end
+    else
+      super
+    end
   end
 
   # Rails' `SafeBuffer#+`: still safe, the other side escaped unless it is safe too (a builder's `label + text_field`).
   def +(other)
     return String.new(self) + other.to_s unless html_safe?
     SafeString.new(String.new(self) + ActionView::ViewHelpers.html_escape(other))
+  end
+
+  private
+
+  def set_block_back_references(block, match_data)
+    block.binding.eval("proc { |m| $~ = m }").call(match_data)
+  rescue ArgumentError
+    # C-level Proc has no Ruby binding.
   end
 end
 
@@ -133,6 +263,11 @@ class String
   # AS specializes String#blank? to treat whitespace-only as blank.
   def blank?
     empty? || match?(/\A[[:space:]]*\z/)
+  end
+
+  # Rails' non-destructive form returns a squished copy (and marks a SafeString unsafe).
+  def squish
+    dup.squish!
   end
 
   # Rails' destructive form returns the receiver even when unchanged.
@@ -515,6 +650,12 @@ class String
     end
   end
 
+  unless method_defined?(:dasherize)
+    def dasherize
+      tr("_", "-")
+    end
+  end
+
   unless method_defined?(:demodulize)
     def demodulize
       (i = rindex("::")) ? self[(i + 2)..] : dup
@@ -581,6 +722,38 @@ class Array
     def extract_options!
       last.is_a?(Hash) && last.extractable_options? ? pop : {}
     end
+  end
+
+  # When an app helper or test passes an already-materialized Array into a
+  # method expecting a Relation that calls `find_each`, iterate cleanly.
+  unless method_defined?(:find_each)
+    def find_each(start: nil, finish: nil, batch_size: 1000, error_on_ignore: nil, order: :asc, &block)
+      return enum_for(:find_each, start: start, finish: finish, batch_size: batch_size, error_on_ignore: error_on_ignore, order: order) unless block_given?
+      each(&block)
+    end
+  end
+end
+
+# ActiveSupport's Numeric byte-size helpers (core_ext/numeric/bytes.rb):
+# `5.megabytes`, `1.megabyte`, `512.kilobytes`, etc.
+class Numeric
+  unless method_defined?(:bytes)
+    def bytes = self
+    alias_method :byte, :bytes
+    def kilobytes = self * 1024
+    alias_method :kilobyte, :kilobytes
+    def megabytes = self * 1024**2
+    alias_method :megabyte, :megabytes
+    def gigabytes = self * 1024**3
+    alias_method :gigabyte, :gigabytes
+    def terabytes = self * 1024**4
+    alias_method :terabyte, :terabytes
+    def petabytes = self * 1024**5
+    alias_method :petabyte, :petabytes
+    def exabytes = self * 1024**6
+    alias_method :exabyte, :exabytes
+    def zettabytes = self * 1024**7
+    alias_method :zettabyte, :zettabytes
   end
 end
 
@@ -854,6 +1027,135 @@ module I18n
   end
 end
 
+# Rails / i18n `I18n.exists?(key, locale = nil, **options)` (called by gems
+# like `json_schemer` and app code to check whether a translation key exists).
+module I18n
+  unless respond_to?(:exists?)
+    def self.exists?(key, _locale = nil, locale: nil, scope: nil, **_options)
+      target_locale = locale.nil? ? _locale : locale
+      loc = target_locale.nil? ? self.locale.to_s : locale_name(target_locale)
+      scope_str = scope_text(scope)
+      full = normalize_key(scope_str.empty? ? key.to_s : "#{scope_str}.#{key}")
+      leaves = runtime_leaves
+      nodes = runtime_nodes
+      opaque = runtime_opaque
+      runtime_chain(loc).any? do |l|
+        k = "#{l}.#{full}"
+        leaves.key?(k) || nodes.key?(k) || opaque.key?(k)
+      end
+    rescue Errno::ENOENT
+      false
+    end
+  end
+end
+
+# Rails 7.1+ `ActiveSupport::BroadcastLogger` subset on `Rails::Logger`:
+# `broadcast_to(*loggers)` and `stop_broadcasting_to(logger)` forward log lines
+# to attached loggers (e.g. StringIO loggers captured in tests).
+if defined?(Rails::Logger)
+  module Rails
+    class Logger
+      def broadcasts
+        @broadcasts ||= []
+      end
+
+      def broadcast_to(*loggers)
+        loggers.flatten.each { |l| broadcasts << l unless l.nil? || broadcasts.include?(l) }
+        self
+      end
+
+      def stop_broadcasting_to(logger)
+        broadcasts.delete(logger)
+        self
+      end
+
+      { debug: 0, info: 1, warn: 2, error: 3, fatal: 4 }.each do |lvl, sev|
+        orig = :"_rh_orig_#{lvl}"
+        next if method_defined?(orig)
+        alias_method orig, lvl
+        define_method(lvl) do |message = nil, &block|
+          self_accepts = lvl != :debug && (@level || 0) <= sev
+          targets = broadcasts.select do |b|
+            b.respond_to?(lvl) && (!b.respond_to?(:level) || !b.level.is_a?(Integer) || b.level <= sev)
+          end
+          return nil unless self_accepts || !targets.empty?
+          msg = message.nil? && block ? block.call : message
+          __send__(orig, msg) if self_accepts
+          targets.each { |b| b.public_send(lvl, msg) }
+          nil
+        end
+      end
+    end
+  end
+end
+
+# On CRuby, JSON request bodies and multipart uploads carry native booleans,
+# numbers, and ActionDispatch::Http::UploadedFile objects alongside Strings.
+# Keep those permitted scalars intact through `provided`, `str`, `scalar`,
+# `permitted`, and `scalar_list` (converting non-file scalars to String where
+# typed *Params factories expect Strings, and preserving UploadedFile objects
+# without `.to_s`-ing them), while keeping multiparameter parts strictly String
+# so unsupported non-String parts stay rejected.
+module Params
+  class << self
+    if method_defined?(:multiparameter_cast)
+      alias_method :__rh_multiparameter_cast, :multiparameter_cast
+
+      def multiparameter_cast(sub, key)
+        names = Params.multiparameter_names(sub, key)
+        return "" if names.any? { |name| !sub.fetch(name, nil).is_a?(String) }
+        __rh_multiparameter_cast(sub, key)
+      end
+    end
+
+    def provided(sub, key)
+      return false unless sub.key?(key)
+      value = sub.fetch(key, nil)
+      !value.nil? && !value.is_a?(Hash) && !value.is_a?(Array)
+    end
+
+    def str(sub, key, fallback)
+      return fallback unless sub.key?(key)
+      value = sub.fetch(key, nil)
+      return fallback if value.nil? || value.is_a?(Hash) || value.is_a?(Array)
+      value.is_a?(String) ? value + "" : value.to_s
+    end
+
+    def scalar(sub, key)
+      cast = Params.multiparameter_cast(sub, key)
+      return cast if cast != ""
+      return "" unless sub.key?(key)
+      value = sub.fetch(key, nil)
+      return "" if value.nil? || value.is_a?(Hash) || value.is_a?(Array)
+      return value if value.respond_to?(:original_filename)
+      value.is_a?(String) ? value + "" : value.to_s
+    end
+
+    def permitted(acc, params, key, name)
+      acc[name] = Params.scalar(params, key) if Params.provided(params, key)
+      acc
+    end
+
+    def scalar_list(sub, key)
+      out = []
+      return out unless Params.scalar_list_provided(sub, key)
+      value = sub.fetch(key, nil)
+      if value.is_a?(Array)
+        value.each do |item|
+          if item.nil?
+            out.push("")
+          elsif item.respond_to?(:original_filename)
+            out.push(item)
+          else
+            out.push(item.to_s)
+          end
+        end
+      end
+      out
+    end
+  end
+end
+
 require "digest"
 module ActiveSupport
   unless defined?(ActiveSupport::Digest)
@@ -886,8 +1188,28 @@ end
 if defined?(ActiveSupport::Notifications)
   module ActiveSupport
     module Notifications
+      SqlBind = Struct.new(:name, :value) unless const_defined?(:SqlBind, false)
+
+      def self.sql_binds_for(sql)
+        return [] unless sql.is_a?(String)
+        return [] unless sql.include?("=") || sql.include?("(")
+        stripped = sql.include?("'") ? sql.gsub(/'(?:''|[^'])*'/, "''") : sql
+        binds = []
+        stripped.scan(/\bIN\s*\(\s*(-?\d+(?:\s*,\s*-?\d+)*)\s*\)|=\s*(-?\d+)\b/i) do |in_list, eq_val|
+          if in_list
+            in_list.split(",").each { |n| binds << SqlBind.new(nil, n.strip.to_i) }
+          elsif eq_val
+            binds << SqlBind.new(nil, eq_val.to_i)
+          end
+        end
+        binds
+      end
+
       class Subscriber
         def notify(name, start, finish, wall, payload)
+          if name == "sql.active_record" && payload.is_a?(Hash) && !payload.key?(:binds)
+            payload[:binds] = ActiveSupport::Notifications.sql_binds_for(payload[:sql])
+          end
           if @monotonic
             @listener.call(name, start, finish, nil, payload)
           elsif @listener.arity == 1
@@ -1054,6 +1376,21 @@ if defined?(ActiveSupport::Notifications)
           Thread.current[:active_support_event_gc_ms] = prev_gc
         end
       end
+    end
+  end
+end
+
+# ActiveSupport's `Hash#assert_valid_keys(*valid_keys)` (core_ext/hash/keys.rb).
+class Hash
+  unless method_defined?(:assert_valid_keys)
+    def assert_valid_keys(*valid_keys)
+      valid_keys.flatten!
+      each_key do |k|
+        unless valid_keys.include?(k)
+          raise ArgumentError, "Unknown key: #{k.inspect}. Valid keys are: #{valid_keys.map(&:inspect).join(', ')}"
+        end
+      end
+      self
     end
   end
 end
