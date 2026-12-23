@@ -176,6 +176,7 @@ pub fn lower_test_modules_with_inner_opts(
         direct_helpers,
         ruby_family,
         false,
+        false,
     )
 }
 
@@ -191,6 +192,7 @@ pub fn lower_test_modules_with_inner_full(
     route_id_segments: &crate::det::HashMap<String, Vec<bool>>,
     direct_helpers: &crate::det::HashSet<String>,
     ruby_family: bool,
+    native_object_extend: bool,
     cruby: bool,
 ) -> Vec<LoweredTestModule> {
     let mut classes: HashMap<ClassId, ClassInfo> = HashMap::default();
@@ -518,7 +520,7 @@ pub fn lower_test_modules_with_inner_full(
             // `squish` on a typed String receiver — type-directed for
             // the same reason, and after the ordinal rewrite for no
             // reason but that the two are one re-type apart.
-            ordinal |= crate::lower::enumerable_ext::rewrite_body(&mut method.body);
+            ordinal |= crate::lower::enumerable_ext::rewrite_body_opts(&mut method.body, native_object_extend);
             ordinal |= crate::lower::group_count::rewrite_body(&mut method.body);
             if ordinal {
                 crate::lower::typing::type_method_body(method, &classes, &ivars);
