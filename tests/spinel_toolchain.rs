@@ -202,6 +202,10 @@ mod core_ext_calls;
 mod to_json_escapes_app;
 #[path = "spinel_toolchain/to_json_escapes.rs"]
 mod to_json_escapes;
+#[path = "support/helper_escaping_app.rs"]
+mod helper_escaping_app;
+#[path = "spinel_toolchain/helper_escaping.rs"]
+mod helper_escaping;
 #[path = "support/view_component_gem.rs"]
 mod view_component_gem;
 #[path = "spinel_toolchain/view_component.rs"]
@@ -1331,6 +1335,10 @@ mod errors_message;
 mod paperclip_app;
 #[path = "spinel_toolchain/paperclip.rs"]
 mod paperclip;
+#[path = "support/aws_s3_app.rs"]
+mod aws_s3_app;
+#[path = "spinel_toolchain/aws_s3.rs"]
+mod aws_s3;
 #[path = "support/paperclip_store_app.rs"]
 mod paperclip_store_app;
 #[path = "spinel_toolchain/paperclip_store.rs"]
