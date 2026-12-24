@@ -3317,9 +3317,17 @@ impl Analyzer {
                 ModelBodyItem::Unknown { expr, .. } => Some(expr),
                 _ => None,
             });
+            let constants = model.body.iter().filter_map(|item| match item {
+                ModelBodyItem::Unknown { expr, .. } => match &*expr.node {
+                    ExprNode::Assign { target: LValue::Const { path }, .. } => path.last(),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let owner = class_state::Owner { name: model.name.0.as_str(), constants: constants.collect() };
             let statements_ran = crate::class_body::of_model(model);
             let ran = crate::class_body::ClassBody { file: Some(model.span.file), statements: &statements_ran };
-            let class_side = class_state::class_bindings(model.name.0.as_str(), ran, methods.iter().copied(), class_body, statements, superclasses.contains(model.name.0.as_str()), app.pins_unresolved_params);
+            let class_side = class_state::class_bindings(&owner, ran, methods.iter().copied(), class_body, statements, superclasses.contains(model.name.0.as_str()), app.pins_unresolved_params);
 
             if !flow_ivars.is_empty() || !class_side.is_empty() {
                 // Re-seed ctx with discovered ivars alongside @attributes.
@@ -5119,8 +5127,9 @@ impl Analyzer {
             // methods write them, and the class object's.
             let mut flow_ivars = class_state::instance_writes(&lc.methods, app.pins_unresolved_params);
             let statements = lc.constants.iter().map(|(_, value)| value).chain(&lc.class_ivar_initializers).chain(&lc.unknown_calls);
+            let owner = class_state::Owner { name: lc_name.0.as_str(), constants: lc.constants.iter().map(|(name, _)| name).collect() };
             let ran = crate::class_body::ClassBody { file: None, statements: &lc.ran };
-            let class_side_flow = class_state::class_bindings(lc_name.0.as_str(), ran, &lc.methods, &lc.class_ivar_initializers, statements, superclasses.contains(lc_name.0.as_str()), app.pins_unresolved_params);
+            let class_side_flow = class_state::class_bindings(&owner, ran, &lc.methods, &lc.class_ivar_initializers, statements, superclasses.contains(lc_name.0.as_str()), app.pins_unresolved_params);
             if mailer_names.contains(&lc_name) {
                 let mut pending: Vec<ClassId> = lc.includes.clone();
                 let mut seen: crate::det::HashSet<ClassId> = crate::det::HashSet::default();
