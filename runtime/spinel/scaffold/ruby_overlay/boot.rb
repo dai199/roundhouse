@@ -433,6 +433,16 @@ end
 if defined?(ActiveSupport::Logger)
   module ActiveSupport
     class Logger
+      SEVERITY_NAMES = %w[debug info warn error fatal unknown].freeze
+      SEVERITY_MAP = {
+        "DEBUG" => ::Logger::DEBUG,
+        "INFO" => ::Logger::INFO,
+        "WARN" => ::Logger::WARN,
+        "ERROR" => ::Logger::ERROR,
+        "FATAL" => ::Logger::FATAL,
+        "UNKNOWN" => ::Logger::UNKNOWN
+      }.freeze
+
       unless const_defined?(:SimpleFormatter, false)
         class SimpleFormatter < ::Logger::Formatter
           def call(_severity, _timestamp, _progname, msg)
@@ -441,11 +451,143 @@ if defined?(ActiveSupport::Logger)
         end
       end
 
-      alias_method :_rh_orig_initialize, :initialize unless method_defined?(:_rh_orig_initialize)
+      unless const_defined?(:NullSink, false)
+        class NullSink
+          def <<(_str)
+            self
+          end
 
-      def initialize(io)
+          def write(str)
+            str.to_s.bytesize
+          end
+
+          def close
+            nil
+          end
+        end
+      end
+
+      alias_method :_rh_orig_initialize, :initialize unless method_defined?(:_rh_orig_initialize)
+      alias_method :_rh_orig_write_entry, :write_entry unless method_defined?(:_rh_orig_write_entry)
+
+      def initialize(logdev = nil, _shift_age = 0, _shift_size = 1_048_576, level: ::Logger::DEBUG, progname: "", formatter: nil, **_rest)
+        io = if logdev.nil?
+          NullSink.new
+        elsif logdev.is_a?(String)
+          File.open(logdev, "a")
+        else
+          logdev
+        end
         _rh_orig_initialize(io)
-        @formatter = SimpleFormatter.new
+        @formatter = formatter || SimpleFormatter.new
+        @progname = progname.nil? ? "" : progname.to_s
+        self.level = level
+      end
+
+      def _rh_local_level_key
+        @__rh_local_level_key ||= :"__rh_as_logger_local_level_#{object_id}"
+      end
+
+      def _rh_coerce_level(value)
+        return value if value.is_a?(Integer)
+        idx = SEVERITY_NAMES.index(value.to_s.downcase)
+        raise ArgumentError, "invalid log level: #{value}" if idx.nil?
+        idx
+      end
+
+      def local_level
+        Thread.current[_rh_local_level_key]
+      end
+
+      def local_level=(value)
+        Thread.current[_rh_local_level_key] = value.nil? ? nil : _rh_coerce_level(value)
+      end
+
+      def level
+        local_level || (@level ||= ::Logger::DEBUG)
+      end
+
+      def level=(value)
+        @level = _rh_coerce_level(value)
+      end
+
+      def debug?
+        level <= ::Logger::DEBUG
+      end
+
+      def info?
+        level <= ::Logger::INFO
+      end
+
+      def warn?
+        level <= ::Logger::WARN
+      end
+
+      def error?
+        level <= ::Logger::ERROR
+      end
+
+      def fatal?
+        level <= ::Logger::FATAL
+      end
+
+      def silence(temporary_level = ::Logger::ERROR)
+        previous = local_level
+        self.local_level = temporary_level
+        yield self
+      ensure
+        Thread.current[_rh_local_level_key] = previous
+      end
+
+      def write_entry(severity, message)
+        sev = SEVERITY_MAP[severity.to_s] || ::Logger::DEBUG
+        return nil if sev < level
+        _rh_orig_write_entry(severity, message)
+      end
+
+      def debug(message = nil, &block)
+        return nil unless debug?
+        write_entry("DEBUG", message.nil? && block ? block.call : message)
+      end
+
+      def info(message = nil, &block)
+        return nil unless info?
+        write_entry("INFO", message.nil? && block ? block.call : message)
+      end
+
+      def warn(message = nil, &block)
+        return nil unless warn?
+        write_entry("WARN", message.nil? && block ? block.call : message)
+      end
+
+      def error(message = nil, &block)
+        return nil unless error?
+        write_entry("ERROR", message.nil? && block ? block.call : message)
+      end
+
+      def fatal(message = nil, &block)
+        return nil unless fatal?
+        write_entry("FATAL", message.nil? && block ? block.call : message)
+      end
+    end
+
+    if const_defined?(:TaggedLogging, false)
+      class TaggedLogging
+        def level
+          @logger.respond_to?(:level) ? @logger.level : ::Logger::DEBUG
+        end
+
+        def level=(value)
+          @logger.level = value if @logger.respond_to?(:level=)
+        end
+
+        def silence(temporary_level = ::Logger::ERROR, &block)
+          if @logger.respond_to?(:silence)
+            @logger.silence(temporary_level) { block ? block.call(self) : nil }
+          else
+            block ? block.call(self) : nil
+          end
+        end
       end
     end
   end
@@ -536,6 +678,58 @@ if defined?(ActiveRecord::Encryption) && ActiveRecord::Encryption.respond_to?(:c
   end
 end
 
+# CRuby `I18n.t(key, default: nil)` parity: Rails returns `nil` when an explicit
+# `default: nil` (or a `default:` Array that reaches `nil`) misses, whereas the
+# strict shared `translate_runtime` returns `String` and treats `defaults.nil?`
+# as "no default supplied".
+begin
+  require_relative "runtime/i18n_locale"
+rescue LoadError
+end
+if defined?(::I18n) && ::I18n.respond_to?(:translate_runtime)
+  module RoundhouseCrubyI18nNilDefault
+    def translate_runtime(key, options, lazy_scope, in_view, raises)
+      if options.is_a?(Hash) && options.key?(:default)
+        default_opt = options[:default]
+        if default_opt.nil? || (default_opt.is_a?(Array) && default_opt.include?(nil))
+          loc = options.key?(:locale) ? locale_name(options[:locale]) : locale.to_s
+          scope = scope_text(options[:scope])
+          name = key.to_s
+          fallback_full = ""
+          if name.start_with?(".") && !lazy_scope.empty?
+            parts = lazy_scope.split("\u001c", 2)
+            primary_scope = parts[0].to_s
+            fallback_scope = parts[1].to_s
+            fallback_full = normalize_key(scope.empty? ? fallback_scope + name : scope + "." + fallback_scope + name) unless fallback_scope.empty?
+            name = primary_scope + name
+          end
+          full = normalize_key(scope.empty? ? name : scope + "." + name)
+          count = options[:count]
+          found = runtime_lookup(loc, full, count)
+          found = runtime_lookup(loc, fallback_full, count) if found.nil? && !fallback_full.empty?
+          return super unless found.nil?
+          return nil if default_opt.nil?
+          default_opt.each do |entry|
+            next if entry.nil?
+            if entry.is_a?(Symbol)
+              k = normalize_key(scope.empty? ? entry.to_s : scope + "." + entry.to_s)
+              unless runtime_lookup(loc, k, count).nil?
+                return super(key, options.merge(default: entry), lazy_scope, in_view, raises)
+              end
+            else
+              return super(key, options.merge(default: entry), lazy_scope, in_view, raises)
+            end
+          end
+          return nil
+        end
+      end
+      super
+    end
+  end
+  ::I18n.singleton_class.prepend(RoundhouseCrubyI18nNilDefault) unless ::I18n.singleton_class.ancestors.include?(RoundhouseCrubyI18nNilDefault)
+end
+
+# Prepended after the one above: a key that names a subtree has a value, whatever its `default:`.
 # CRuby I18n subtree Hash parity: when a dynamic key resolves to a translation
 # subtree (e.g. `I18n.t("reasons.#{nil}")` -> `"reasons"`), return the nested
 # Symbol-keyed Hash instead of raising `NotImplementedError`, matching Rails.
