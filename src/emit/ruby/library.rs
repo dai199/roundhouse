@@ -10340,7 +10340,7 @@ fn rewrite_helper_calls(
 /// — Rails skips the layout for those too), an already-wrapped Layouts
 /// call (idempotence), and a render whose layout `controller_layout`
 /// cannot pick, which ingest reported.
-pub(crate) fn apply_layout_lowering(lcs: &mut [LibraryClass], app: &App) {
+pub(crate) fn apply_layout_lowering(lcs: &mut [LibraryClass], app: &App, turbo_frame_layout: bool) {
     let layouts = crate::controller_layout::Layouts::new(&app.controllers, &app.views);
     let closures = crate::lower::view_to_library::view_ivar_closures(&app.views, &app.controllers);
     for lc in lcs.iter_mut() {
@@ -10352,7 +10352,7 @@ pub(crate) fn apply_layout_lowering(lcs: &mut [LibraryClass], app: &App) {
         // fragment loaded into a page that already has a layout — while
         // `show` and `edit` keep theirs.
         for m in &mut lc.methods {
-            let site = LayoutSite { layouts: &layouts, class: lc.name.0.as_str(), method: m.name.as_str() };
+            let site = LayoutSite { layouts: &layouts, class: lc.name.0.as_str(), method: m.name.as_str(), turbo_frame_layout };
             rewrite_layout_wrap(&mut m.body, app, &closures, &site);
         }
     }
@@ -10362,6 +10362,7 @@ struct LayoutSite<'s, 'a> {
     layouts: &'s crate::controller_layout::Layouts<'a>,
     class: &'s str,
     method: &'s str,
+    turbo_frame_layout: bool,
 }
 
 fn rewrite_layout_wrap(
@@ -10584,9 +10585,50 @@ fn rewrite_layout_wrap(
         return;
     };
     let inner = args[0].clone();
+    let explicit_layout = layout_kwarg.is_some();
     let wrap = |layout: &crate::controller_layout::Layout| match layout {
         crate::controller_layout::Layout::Template(name) => {
-            crate::lower::view_to_library::layout_wrap_expr_with(app, closures, name.as_str(), inner.clone())
+            let call = crate::lower::view_to_library::layout_wrap_expr_with(app, closures, name.as_str(), inner.clone())?;
+            if !explicit_layout && site.turbo_frame_layout {
+                // turbo-rails `Turbo::Frames::FrameRequest`: requests carrying
+                // a `Turbo-Frame` header render inside the minimal frame layout
+                // unless an explicit `layout:` option was passed.
+                let vh = Expr::new(
+                    span,
+                    ExprNode::Const {
+                        path: vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")],
+                    },
+                );
+                let cond = typed_layout_expr(
+                    span,
+                    ExprNode::Send {
+                        recv: Some(vh.clone()),
+                        method: Symbol::from("turbo_frame_request?"),
+                        args: Vec::new(),
+                        block: None,
+                        parenthesized: false,
+                    },
+                    crate::ty::Ty::Bool,
+                );
+                let frame_call = typed_layout_expr(
+                    span,
+                    ExprNode::Send {
+                        recv: Some(vh),
+                        method: Symbol::from("turbo_frame_layout"),
+                        args: vec![inner.clone()],
+                        block: None,
+                        parenthesized: true,
+                    },
+                    crate::ty::Ty::Str,
+                );
+                Some(typed_layout_expr(
+                    span,
+                    ExprNode::If { cond, then_branch: frame_call, else_branch: call },
+                    crate::ty::Ty::Str,
+                ))
+            } else {
+                Some(call)
+            }
         }
         _ => Some(inner.clone()),
     };

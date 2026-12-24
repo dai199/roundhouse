@@ -189,6 +189,13 @@ module ActionView
       !id.to_s.strip.empty?
     end
 
+    # turbo-rails `Turbo::Frames::FrameRequest`: minimal frame layout wrapper
+    # (`<html><head>…</head><body>…</body></html>`) preserving `content_for(:head)`.
+    def self.turbo_frame_layout(body)
+      head = content_for_get(:head)
+      "<html><head>" + (head.nil? ? "" : head) + "</head><body>" + body + "</body></html>"
+    end
+
     def self.number_helper_for_template(method, value, options = {})
       ActionView::Helpers::NumberHelper.template_number_helper(method, value, options)
     end
@@ -226,14 +233,18 @@ module ActionView
 
     # Rails' `ActionView::Helpers::TranslationHelper#localize` / `#l`:
     # formats a Time or Date with an explicit strftime String or an I18n
-    # `time.formats.*` / `date.formats.*` key (with Rails default fallbacks).
+    # `time.formats.*` / `date.formats.*` key (with Rails default fallbacks),
+    # expanding localized day/month/meridian names (`%a`, `%A`, `%b`, `%h`,
+    # `%B`, `%p`, `%P`) for the active or requested `locale`.
     def self.localize(object, format: :default, locale: nil)
       return "" if object.nil?
+      opts = {}
+      opts[:locale] = locale unless locale.nil?
       fmt = if format.is_a?(String)
         format
       else
         key = object.is_a?(Time) ? "time.formats.#{format}" : "date.formats.#{format}"
-        found = I18n.translate_runtime(key, {}, "", false, false)
+        found = I18n.translate_runtime(key, opts, "", false, false)
         if !found.start_with?("Translation missing:")
           found
         elsif object.is_a?(Time)
@@ -250,7 +261,75 @@ module ActionView
           end
         end
       end
-      object.strftime(fmt)
+      object.strftime(expand_localized_strftime(object, fmt, opts))
+    end
+
+    def self.localized_array_entry(key, index, opts)
+      arr = I18n.translate_nullable_items(key, opts)
+      return nil if arr.empty? || index < 0 || index >= arr.length
+      item = arr[index]
+      item.nil? ? nil : item.to_s
+    end
+
+    def self.expand_localized_strftime(object, fmt, opts)
+      out = +""
+      i = 0
+      n = fmt.length
+      while i < n
+        c = fmt[i, 1].to_s
+        if c == "%" && i + 1 < n
+          nxt = fmt[i + 1, 1].to_s
+          if nxt == "%"
+            out = out + "%%"
+            i = i + 2
+          else
+            j = i + 1
+            flags = +""
+            while j < n && "-_0^#".include?(fmt[j, 1].to_s)
+              flags = flags + fmt[j, 1].to_s
+              j = j + 1
+            end
+            while j < n && "0123456789".include?(fmt[j, 1].to_s)
+              j = j + 1
+            end
+            if j >= n
+              out = out + fmt[i, n - i].to_s
+              i = n
+            else
+              spec = fmt[j, 1].to_s
+              name = if spec == "a"
+                localized_array_entry("date.abbr_day_names", object.wday, opts)
+              elsif spec == "A"
+                localized_array_entry("date.day_names", object.wday, opts)
+              elsif spec == "b" || spec == "h"
+                localized_array_entry("date.abbr_month_names", object.month, opts)
+              elsif spec == "B"
+                localized_array_entry("date.month_names", object.month, opts)
+              elsif (spec == "p" || spec == "P") && object.is_a?(Time)
+                meridian_key = object.hour < 12 ? "time.am" : "time.pm"
+                found = I18n.translate_runtime(meridian_key, opts, "", false, false)
+                found.start_with?("Translation missing:") ? nil : found
+              else
+                nil
+              end
+              if name.nil?
+                out = out + fmt[i, j - i + 1].to_s
+              else
+                formatted = name
+                formatted = formatted.upcase if flags.include?("^")
+                formatted = formatted.swapcase if flags.include?("#")
+                formatted = formatted.downcase if spec == "P"
+                out = out + formatted.gsub("%", "%%")
+              end
+              i = j + 1
+            end
+          end
+        else
+          out = out + c
+          i = i + 1
+        end
+      end
+      out
     end
 
     def self.l(object, format: :default, locale: nil)

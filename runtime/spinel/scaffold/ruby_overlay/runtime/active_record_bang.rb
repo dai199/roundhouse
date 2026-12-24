@@ -3494,3 +3494,93 @@ module RoundhouseJsonColumn
     value.is_a?(Array) ? value.dup : value
   end
 end
+
+module ActiveRecord
+  class Base
+    # Runtime fallback for dynamic `Model.normalize_value_for(attr, value)` calls
+    # (when `attr` is not a compile-time symbol literal lowered by `normalizes.rs`).
+    def self.normalize_value_for(name, value)
+      meth = :"_normalize_#{name}"
+      respond_to?(meth) ? public_send(meth, value) : value
+    end
+  end
+
+  class Connection
+    def clear_cache!
+      Db.clear_query_cache! if defined?(Db) && Db.respond_to?(:clear_query_cache!)
+      nil
+    end
+  end
+
+  module ConnectionAdapters
+    class SQLite3Adapter
+      attr_reader :raw_connection
+
+      def initialize(config = {})
+        require "sqlite3"
+        cfg = config.is_a?(Hash) ? config : {}
+        db_opt = cfg[:database] || cfg["database"] || ":memory:"
+        path = db_opt.to_s == ":memory:" ? ":memory:" : self.class.resolve_path(db_opt)
+        @config = cfg
+        @raw_connection = ::SQLite3::Database.new(path)
+        pragmas = cfg[:pragmas] || cfg["pragmas"]
+        if pragmas.is_a?(Hash)
+          pragmas.each do |k, v|
+            next if v.nil?
+            key = k.to_s
+            next unless /\A[a-zA-Z0-9_]+\z/.match?(key)
+            val = case v
+                  when true then "ON"
+                  when false then "OFF"
+                  when Integer, Float then v.to_s
+                  else "'#{v.to_s.gsub("'", "''")}'"
+                  end
+            execute("PRAGMA #{key} = #{val}")
+          end
+        end
+      end
+
+      def active?
+        !@raw_connection.nil? && !@raw_connection.closed?
+      end
+
+      def execute(sql)
+        @raw_connection.execute(sql.to_s)
+      rescue ::SQLite3::Exception => e
+        raise ActiveRecord::StatementInvalid, e.message
+      end
+
+      def exec_query(sql)
+        execute(sql)
+      end
+
+      def select_rows(sql)
+        execute(sql)
+      end
+
+      def select_value(sql)
+        rows = execute(sql)
+        rows.is_a?(Array) && rows.first.is_a?(Array) ? rows.first.first : nil
+      end
+
+      def quote(value)
+        case value
+        when nil then "NULL"
+        when true then "1"
+        when false then "0"
+        when Integer, Float then value.to_s
+        else "'#{value.to_s.gsub("'", "''")}'"
+        end
+      end
+
+      def clear_cache!
+        nil
+      end
+
+      def disconnect!
+        return if @raw_connection.nil? || @raw_connection.closed?
+        @raw_connection.close
+      end
+    end
+  end
+end

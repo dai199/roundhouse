@@ -17,10 +17,13 @@ module ActionView
     def self.token_list: (*(String | Symbol | Integer | bool | Hash[String | Symbol, untyped] | Array[untyped] | nil) args) -> String
     def self.turbo_frame_request_id: () -> String?
     def self.turbo_frame_request?: () -> bool
+    def self.turbo_frame_layout: (String body) -> String
     def self.number_helper_for_template: (Symbol method, Object value, ?Hash[Symbol | String, number_option_value] options) -> String?
     def self.number_with_delimiter: (Object value, ?Hash[Symbol | String, number_option_value] options) -> String?
     def self.sanitize_to_id: (String name) -> String
     def self.localize: ((Time | Date)? object, ?format: Symbol | String, ?locale: (Symbol | String)?) -> String
+    def self.localized_array_entry: (String key, Integer index, Hash[Symbol, untyped] opts) -> String?
+    def self.expand_localized_strftime: ((Time | Date) object, String fmt, Hash[Symbol, untyped] opts) -> String
     def self.l: ((Time | Date)? object, ?format: Symbol | String, ?locale: (Symbol | String)?) -> String
     type html_option_value = String | Symbol | Integer | Float | bool | nil | Hash[Symbol | String, String | Symbol | Integer | Float | bool | nil] | Array[String | Symbol | nil]
     type radio_arg = String | Symbol | Integer | Float | bool | nil | Hash[Symbol | String, html_option_value]

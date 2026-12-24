@@ -345,10 +345,12 @@ pub(super) fn rewrite_render_to_views(
         }
     };
     // Dynamic positional template (`render template, status: :unprocessable_entity`
-    // in a controller helper such as `def form_error(error, template)`): expand to
-    // a `case template.to_s` over this controller's own action templates, with the
-    // original call as the `else` fallback so a variable holding an already-rendered
-    // HTML body string still passes through untouched.
+    // in a controller helper, or `render(frame_template)` calling a helper method):
+    // expand to a `case` over this controller's own action templates (matching
+    // both bare `"stem"` and controller-qualified `"dir/stem"`), evaluating a
+    // non-Var target expression once into a fresh local and keeping the original
+    // call as the `else` fallback so an already-rendered HTML body string still
+    // passes through untouched.
     let dynamic_expanded;
     let expr = if has_own_module {
         let mut own_templates: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
@@ -369,54 +371,118 @@ pub(super) fn rewrite_render_to_views(
             }
         }
         if !own_templates.is_empty() {
+            let controller_dir = crate::naming::rails_underscore(
+                controller_name.strip_suffix("Controller").unwrap_or(controller_name.as_str()),
+            );
+            let is_dynamic_template_arg = |arg: &Expr| -> bool {
+                if arg.decisions & crate::expr::ERASED_KEYWORD_SPLAT != 0 {
+                    return false;
+                }
+                match &*arg.node {
+                    ExprNode::Lit { .. }
+                    | ExprNode::Hash { .. }
+                    | ExprNode::KeywordSplat { .. }
+                    | ExprNode::ForwardKeywords
+                    | ExprNode::ForwardKeywordsWithPairs { .. } => false,
+                    ExprNode::Send { recv: Some(r), .. }
+                        if matches!(&*r.node, ExprNode::Const { path }
+                            if matches!(path.first().map(|s| s.as_str()), Some("Views" | "ActionView"))) =>
+                    {
+                        false
+                    }
+                    ExprNode::Send { recv: None, method, .. }
+                        if matches!(method.as_str(), "render_to_string" | "render") =>
+                    {
+                        false
+                    }
+                    _ => true,
+                }
+            };
             dynamic_expanded = map_expr(expr, &|e| match &*e.node {
                 ExprNode::Send { recv: None, method, args, block: None, .. }
-                    if method.as_str() == "render"
+                    if matches!(method.as_str(), "render" | "render_to_string")
                         && !args.is_empty()
-                        && matches!(&*args[0].node, ExprNode::Var { .. }) =>
+                        && is_dynamic_template_arg(&args[0]) =>
                 {
+                    let (prelude_assign, target_ref) = if matches!(&*args[0].node, ExprNode::Var { .. }) {
+                        (None, args[0].clone())
+                    } else {
+                        let tmp = alloc_temp("__rh_render_target");
+                        let assign = Expr::new(
+                            e.span,
+                            ExprNode::Assign {
+                                target: LValue::Var { id: VarId(0), name: tmp.clone() },
+                                value: args[0].clone(),
+                            },
+                        );
+                        let var_ref = Expr::new(e.span, ExprNode::Var { id: VarId(0), name: tmp });
+                        (Some(assign), var_ref)
+                    };
                     let scrutinee = Expr::new(
                         e.span,
                         ExprNode::Send {
-                            recv: Some(args[0].clone()),
+                            recv: Some(target_ref.clone()),
                             method: Symbol::from("to_s"),
                             args: Vec::new(),
                             block: None,
                             parenthesized: false,
                         },
                     );
-                    let mut arms: Vec<crate::expr::Arm> = own_templates
-                        .iter()
-                        .map(|stem| {
-                            let mut arm_args = vec![Expr::new(
-                                e.span,
-                                ExprNode::Lit { value: Literal::Sym { value: Symbol::from(*stem) } },
-                            )];
-                            arm_args.extend(args.iter().skip(1).cloned());
-                            crate::expr::Arm {
+                    let mut arms: Vec<crate::expr::Arm> = Vec::with_capacity(own_templates.len() * 2 + 1);
+                    for stem in &own_templates {
+                        let mut arm_args = vec![Expr::new(
+                            e.span,
+                            ExprNode::Lit { value: Literal::Sym { value: Symbol::from(*stem) } },
+                        )];
+                        arm_args.extend(args.iter().skip(1).cloned());
+                        let body = Expr::new(
+                            e.span,
+                            ExprNode::Send {
+                                recv: None,
+                                method: method.clone(),
+                                args: arm_args,
+                                block: None,
+                                parenthesized: true,
+                            },
+                        );
+                        arms.push(crate::expr::Arm {
+                            pattern: crate::expr::Pattern::Lit {
+                                value: Literal::Str { value: (*stem).to_string() },
+                            },
+                            guard: None,
+                            body: body.clone(),
+                        });
+                        if !controller_dir.is_empty() {
+                            arms.push(crate::expr::Arm {
                                 pattern: crate::expr::Pattern::Lit {
-                                    value: Literal::Str { value: (*stem).to_string() },
+                                    value: Literal::Str { value: format!("{controller_dir}/{stem}") },
                                 },
                                 guard: None,
-                                body: Expr::new(
-                                    e.span,
-                                    ExprNode::Send {
-                                        recv: None,
-                                        method: method.clone(),
-                                        args: arm_args,
-                                        block: None,
-                                        parenthesized: true,
-                                    },
-                                ),
-                            }
-                        })
-                        .collect();
+                                body,
+                            });
+                        }
+                    }
+                    let mut fallback_args = vec![target_ref];
+                    fallback_args.extend(args.iter().skip(1).cloned());
                     arms.push(crate::expr::Arm {
                         pattern: crate::expr::Pattern::Wildcard,
                         guard: None,
-                        body: e.clone(),
+                        body: Expr::new(
+                            e.span,
+                            ExprNode::Send {
+                                recv: None,
+                                method: method.clone(),
+                                args: fallback_args,
+                                block: None,
+                                parenthesized: true,
+                            },
+                        ),
                     });
-                    Some(Expr::new(e.span, ExprNode::Case { scrutinee, arms }))
+                    let case_expr = Expr::new(e.span, ExprNode::Case { scrutinee, arms });
+                    Some(match prelude_assign {
+                        Some(assign) => Expr::new(e.span, ExprNode::Seq { exprs: vec![assign, case_expr] }),
+                        None => case_expr,
+                    })
                 }
                 _ => None,
             });

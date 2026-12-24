@@ -322,6 +322,7 @@ pub fn apply_normalizes_finder_lowering(app: &mut App, target: crate::build_targ
         HashMap::default()
     };
     super::for_each_owned_hook_body(app, &mut |owner, body| rewrite(body, &normalized, &enums, owner));
+    super::for_each_test_body(app, &mut |body| rewrite(body, &normalized, &enums, None));
 }
 
 const FINDERS: &[&str] =
