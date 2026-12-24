@@ -110,7 +110,7 @@ text = body.each.to_a.join
 raise "status=#{status} body=#{text.inspect}" unless status == 200 && text == "Link expired|Missing detail for Ada|Controller fallback for Ada"
 puts "ok"
 "#,
-        );
+        ).assert_passes();
 }
 
 #[test]
