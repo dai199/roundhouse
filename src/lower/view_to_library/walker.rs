@@ -452,7 +452,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
         // accumulator name carries the slot so nested captures of
         // different slots can't shadow each other.
         ExprNode::Send { recv: None, method, args, block: Some(block), .. }
-            if method.as_str() == "content_for" && args.len() == 1 =>
+            if matches!(method.as_str(), "content_for" | "provide") && args.len() == 1 =>
         {
             let Some(slot) = extract_sym_or_str(&args[0]) else {
                 return vec![todo_io_append("dynamic content_for slot", stmt.span)];
@@ -506,10 +506,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
             if let Some(ViewHelperKind::ContentForSetter { slot, body }) =
                 classify_view_helper(method.as_str(), args)
             {
-                return vec![view_helpers_call(
-                    "content_for_set",
-                    vec![lit_sym(Symbol::from(slot)), body.clone()],
-                )];
+                return content_for_deposit(slot, body, ctx);
             }
             // Statement-position render (`<% render partial:
             // 'stories/subnav' %>` — no `=`): Rails evaluates the
@@ -956,6 +953,21 @@ fn emit_capture_return_append(arg: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
 /// from a `_buf = _buf + ARG` step. Splits into text-chunk vs.
 /// output-interpolation handling — the latter goes through the
 /// helper / partial / auto-escape classifiers.
+/// The value goes into the slot as `<%= value %>` would be written, since `yield :slot` and `content_for(:slot)` write the
+/// slot as it is: a title of a user's was markup in every layout's `<title>`.
+fn content_for_deposit(slot: &str, value: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
+    let set = |value: Expr| view_helpers_call("content_for_set", vec![lit_sym(Symbol::from(slot)), value]);
+    if let ExprNode::Lit { value: Literal::Str { value: text } } = &*value.node {
+        return vec![set(lit_str(super::html_escape_fold(text)))];
+    }
+    let cap = format!("cf_{slot}");
+    let cap_ctx = ViewCtx { accumulator: cap.clone(), ..ctx.inlined() };
+    let mut out = vec![assign_accumulator_string_new(&cap)];
+    out.extend(emit_io_append(value, &cap_ctx));
+    out.push(set(accumulator_result_ref(&cap)));
+    out
+}
+
 fn emit_io_append(arg: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
     // Text chunk → io << "literal".
     if let ExprNode::Lit { value: Literal::Str { .. } } = &*arg.node {
@@ -977,6 +989,13 @@ fn emit_io_append(arg: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
             args.iter_mut().skip(condition).for_each(|a| super::predicates::ground_blank_calls(a, ctx.app_has_own_blank));
         }
         inner = &grounded;
+    }
+
+    // `<%= content_for :page_title, x %>` deposits and shows nothing, as the setter answers nil.
+    if let ExprNode::Send { recv: None, method, args, block: None, .. } = &*inner.node
+        && let Some(ViewHelperKind::ContentForSetter { slot, body }) = classify_view_helper(method.as_str(), args)
+    {
+        return content_for_deposit(slot, body, ctx);
     }
 
     // `<%= yield %>` and `<%= yield :slot %>` — appears in layouts
@@ -2263,6 +2282,16 @@ fn receiver_classes(r: &Expr) -> Option<(Vec<String>, bool)> {
     (of(r.ty.as_ref()?, &mut out) && !out.is_empty()).then_some((out, false))
 }
 
+/// `ActionView::ViewHelpers.content_for_get(:slot)`, or its `.presence`.
+pub(super) fn reads_slot(e: &Expr) -> bool {
+    let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &*e.node else { return false };
+    match method.as_str() {
+        "content_for_get" => matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == "ViewHelpers")),
+        "presence" => args.is_empty() && reads_slot(r),
+        _ => false,
+    }
+}
+
 /// The value of a lowered expression that Rails holds as an html-safe
 /// buffer, ready to write unescaped, or `None` when it has to be escaped
 /// as a whole. A buffer is an escape the view helpers applied
@@ -2281,6 +2310,13 @@ pub(super) fn safe_buffer_value(e: &Expr, ctx: &ViewCtx) -> Option<Expr> {
         let left = safe_buffer_value(left, ctx)?;
         let right = view_helpers_call("html_escape", vec![right.clone()]);
         return Some(Expr::new(e.span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: *surface, left, right }));
+    }
+    // `content_for(:title) || @site.name`: the slot is a buffer, and what stands in for it is not.
+    if let ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface, left, right } = &*e.node
+        && reads_slot(left)
+    {
+        let right = safe_buffer_value(right, ctx).unwrap_or_else(|| view_helpers_call("html_escape", vec![coerce_to_s(right.clone())]));
+        return Some(Expr::new(e.span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: *surface, left: left.clone(), right }));
     }
     let ExprNode::Send { recv: Some(r), method, args, block: None, parenthesized } = &*e.node else {
         return None;

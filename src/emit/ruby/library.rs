@@ -9308,6 +9308,18 @@ fn view_helpers_path() -> Vec<Symbol> {
     vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")]
 }
 
+/// `value`, escaped unless a helper that answers markup made it.
+fn slot_text(value: &Expr, index: &HashMap<Symbol, ClassId>) -> Expr {
+    if is_html_safe_call(strip_to_s(value), index) || is_html_safe_text(value, index) {
+        return value.clone();
+    }
+    let send = |recv: Expr, name: &str, args: Vec<Expr>| {
+        Expr::new(value.span, ExprNode::Send { recv: Some(recv), method: Symbol::from(name), parenthesized: !args.is_empty(), args, block: None })
+    };
+    let text = send(value.clone(), "to_s", vec![]);
+    send(Expr::new(value.span, ExprNode::Const { path: view_helpers_path() }), "html_escape", vec![text])
+}
+
 /// `content_for(:slot)`, `content_for(:slot, value)` or `content_for(:slot)
 /// { … }` written bare in a helper module, as the view-slot call it is in
 /// Rails (`rewrite_helper_calls`). None for any other shape.
@@ -9319,7 +9331,7 @@ fn helper_content_for(
     let ExprNode::Send { recv: None, method, args, block, .. } = &*expr.node else {
         return None;
     };
-    if method.as_str() != "content_for" || index.contains_key(method) || own_methods.contains(method) {
+    if !matches!(method.as_str(), "content_for" | "provide") || index.contains_key(method) || own_methods.contains(method) {
         return None;
     }
     // A Symbol slot. Rails keys the slot by the name as given, so a String
@@ -9349,8 +9361,22 @@ fn helper_content_for(
         (2, None) if crate::lower::view::is_falsy_lit(&args[1]) => {
             return Some(call("content_for_get", vec![slot.clone()], None));
         }
-        (2, None) => args[1].clone(),
-        (1, Some(block)) => call("capture", vec![], Some(block.clone())),
+        // Not as it is: the slot is written into the page unescaped.
+        (2, None) => slot_text(&args[1], index),
+        (1, Some(block)) => {
+            let mut block = block.clone();
+            if let ExprNode::Lambda { body, .. } = &mut *block.node {
+                let last = match &mut *body.node {
+                    ExprNode::Seq { exprs } if !exprs.is_empty() => exprs.last_mut().expect("not empty"),
+                    _ => body,
+                };
+                // A name or text alone: a call here may be `concat`, which has written the page itself.
+                if matches!(&*last.node, ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Lit { .. } | ExprNode::StringInterp { .. }) {
+                    *last = slot_text(last, index);
+                }
+            }
+            call("capture", vec![], Some(block))
+        }
         _ => return None,
     };
     Some(call("content_for_set", vec![slot.clone(), value], None))
