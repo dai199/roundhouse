@@ -1687,8 +1687,19 @@ module ActiveRecord
     end
     private :_rh_decode_scalar_cell
 
+    def singleton_method_added(name)
+      @__rh_has_singleton_override = true if (name == :attributes || name == :changes_to_save) && !frozen?
+      super
+    end
+
+    def singleton_class
+      @__rh_has_singleton_override = true unless frozen?
+      super
+    end
+
     def changed?
       if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? &&
+         @__rh_has_singleton_override.nil? &&
          !respond_to?(:_rh_cow_dirty_baseline) && !self.class._rh_direct_hydration_blocked? &&
          self.class._rh_default_changes_to_save?
         return false
@@ -1700,7 +1711,7 @@ module ActiveRecord
       key = name.to_s
       forced = @__forced_changes
       return true if !forced.nil? && forced.include?(key)
-      if self.class._rh_default_changes_to_save?
+      if @__rh_has_singleton_override.nil? && self.class._rh_default_changes_to_save?
         cow_clean = @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && forced.nil? && !self.class._rh_direct_hydration_blocked?
         return false if cow_clean && !respond_to?(:_rh_cow_dirty_baseline)
         specs = self.class._rh_scalar_dirty_specs
@@ -1723,6 +1734,7 @@ module ActiveRecord
 
     def changes_to_save
       if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? &&
+         @__rh_has_singleton_override.nil? &&
          !respond_to?(:_rh_cow_dirty_baseline) && !self.class._rh_direct_hydration_blocked?
         return {}
       end
@@ -3268,7 +3280,11 @@ module ActiveRecord
     end
 
     def extend_object(obj)
-      ActiveRecord::Base._rh_bump_direct_hydration_epoch! if obj.is_a?(Module)
+      if obj.is_a?(Module)
+        ActiveRecord::Base._rh_bump_direct_hydration_epoch!
+      elsif obj.is_a?(ActiveRecord::Base) && !obj.frozen?
+        obj.instance_variable_set(:@__rh_has_singleton_override, true)
+      end
       super
     end
 

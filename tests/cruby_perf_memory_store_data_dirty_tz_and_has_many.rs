@@ -85,6 +85,7 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
   AllocatableData = Data.define(:value)
   AliasAllocNewData = Data.define(:leaves, :dates)
   UndefNewData = Data.define(:leaves, :dates)
+  UndefDeconstructData = Data.define(:value)
   PostWriteSabotageData = Data.define(:shared, :mutable)
   SharedLeafData = Data.define(:shared, :copies)
   CustomDeconstruct = Data.define(:a, :b) do
@@ -227,6 +228,14 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
       assert_equal [1], sab_hit.shared
       assert_equal [2], sab_hit.mutable
       assert sab_hit.frozen?
+
+      # 11. Data with undefined `deconstruct` falls back cleanly to Marshal without raising
+      UndefDeconstructData.undef_method(:deconstruct)
+      ud = UndefDeconstructData.new(+"snapshot")
+      assert store.write("undef_deconstruct", ud)
+      assert_equal 9, dumps, "expected undef_method :deconstruct Data to fall back to Marshal"
+      ud.value << "!"
+      assert_equal "snapshot", store.read("undef_deconstruct").value
     ensure
       Marshal.define_singleton_method(:dump, orig_dump)
       Marshal.define_singleton_method(:load, orig_load)
@@ -315,6 +324,21 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
     ensure
       RoundhouseJsonColumn.define_singleton_method(:load, orig_json_load)
     end
+
+    # Per-record singleton/extended `attributes` override is respected by scalar attribute_changed?
+    sing_item = Item.create!(project: proj, title: "Sing", priority: 3, flagged: false)
+    refute sing_item.priority_changed? # warms _rh_scalar_dirty_specs
+    sing_item.define_singleton_method(:attributes) { super().merge("priority" => 77) }
+    assert sing_item.priority_changed?, "expected singleton attributes override to bypass scalar shortcut"
+    assert_equal [3, 77], sing_item.changes_to_save["priority"]
+
+    ext_item = Item.create!(project: proj, title: "Ext", priority: 3, flagged: false)
+    refute ext_item.priority_changed?
+    ext_mod = Module.new
+    ext_mod.define_method(:attributes) { super().merge("priority" => 88) }
+    ext_item.extend(ext_mod)
+    assert ext_item.priority_changed?, "expected extended attributes override to bypass scalar shortcut"
+    assert_equal [3, 88], ext_item.changes_to_save["priority"]
 
     # Runtime `attributes` override invalidates cached scalar dirty specs
     saved_override = OverrideItem.create!(priority: 3)

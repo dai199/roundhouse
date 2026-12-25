@@ -799,6 +799,8 @@ module Rails
         !KERNEL_RESPOND_TO.bind_call(val, :marshal_dump, true) &&
         !KERNEL_RESPOND_TO.bind_call(val, :_dump, true) &&
         klass.instance_method(:deconstruct).owner == ::Data
+    rescue NameError
+      false
     end
 
     def plain_data_reconstructible?(klass)
