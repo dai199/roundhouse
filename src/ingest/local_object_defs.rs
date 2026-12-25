@@ -1,0 +1,169 @@
+//! `def params.format_date!(key)`: a method of one object, held in a local, for the rest of the method that defines it.
+//!
+//! No target defines a method on one object as it runs, so it is a lambda beside the object: `rh_params_format_date_bang =
+//! ->(key) { … }`, where `self` is the local, and `params.format_date!(k)` calls it.
+//!
+//! Taken only where the lambda answers as the method does. The site stays the `nested def` refusal otherwise:
+//! - the `def` is in a branch or a block, or its object is not a local assigned before it, or the local is assigned again;
+//! - the name is called on anything but that local, anywhere in the program: the object may have been passed there;
+//! - the name is one Ruby calls by itself (`to_s`, `each`), or is asked for as a symbol;
+//! - the body reads instance variables, which are the object's, or a call comes before the `def` or takes a block.
+
+use super::view_defs::{assigned, holds_def, lambda, lambda_name, stands_alone};
+use crate::App;
+use crate::det::HashSet;
+use crate::dialect::MethodReceiver;
+use crate::expr::{Expr, ExprNode, LValue, Literal};
+use crate::ident::{Symbol, VarId};
+use crate::span::{SourceFile, Span};
+
+const CALLED_BY_RUBY: &[&str] = &[
+    "to_s", "to_str", "inspect", "to_a", "to_ary", "to_h", "to_hash", "to_proc", "to_json", "as_json", "each", "hash", "eql?", "coerce", "call",
+    "initialize", "method_missing", "respond_to?", "respond_to_missing?", "nil?", "blank?", "present?", "empty?",
+];
+
+/// Kernel's own, which a bare call in the body still means.
+const KERNEL: &[&str] =
+    &["raise", "format", "sprintf", "puts", "print", "p", "pp", "warn", "rand", "sleep", "loop", "lambda", "proc", "catch", "throw", "Integer", "Float", "String", "Array", "Hash", "Rational", "BigDecimal"];
+
+pub(super) fn lower(app: &mut App, sources: &[SourceFile]) {
+    crate::lower::for_each_hook_body(app, &mut |body| {
+        if holds_def(body)
+            && let Some(lowered) = with_lambdas(body, sources)
+        {
+            *body = lowered;
+        }
+    });
+}
+
+fn with_lambdas(body: &Expr, sources: &[SourceFile]) -> Option<Expr> {
+    let ExprNode::Seq { exprs } = &*body.node else { return None };
+    let mut lowered = body.clone();
+    let mut found = false;
+    for at in 0..exprs.len() {
+        let Some(method) = exprs[at].nested_def() else { continue };
+        let Some(object) = object_of(exprs[at].span, sources) else { continue };
+        let name = Symbol::from(format!("rh_{object}_{}", lambda_name(&method.name).as_str().trim_start_matches("rh_")));
+        let mut own = HashSet::default();
+        assigned(&method.body, &mut own);
+        own.extend(method.params.iter().map(|p| p.name.clone()));
+        let mut locals = HashSet::default();
+        assigned(body, &mut locals);
+        let settled = exprs[..at].iter().any(|e| assigns(e, &object)) && !exprs[at..].iter().any(|e| assigns(e, &object));
+        let mut method = method.clone();
+        method.receiver = MethodReceiver::Instance;
+        let parts = || method.params.iter().filter_map(|p| p.default.as_ref()).chain([&method.body]);
+        if !settled
+            || own.contains(&object)
+            || own.contains(&name)
+            || locals.contains(&name)
+            || CALLED_BY_RUBY.contains(&method.name.as_str())
+            || !stands_alone(&method, &HashSet::default())
+            || parts().any(reads_ivar)
+            || !called_only_here(sources, object.as_str(), method.name.as_str())
+            || exprs[..at].iter().any(|e| mentions(e, &method.name))
+            || exprs[at + 1..].iter().chain(parts()).any(|e| called_otherwise(e, &object, &method.name))
+        {
+            continue;
+        }
+        let called = method.name.clone();
+        method.params.iter_mut().filter_map(|p| p.default.as_mut()).chain([&mut method.body]).for_each(|e| on_object(e, &object));
+        let ExprNode::Seq { exprs: out } = &mut *lowered.node else { return None };
+        let span = out[at].span;
+        out[at] = Expr::new(span, ExprNode::Assign { target: LValue::Var { id: VarId(0), name: name.clone() }, value: lambda(method, span) });
+        out.iter_mut().for_each(|e| through_lambda(e, &object, &called, &name));
+        found = true;
+    }
+    found.then_some(lowered)
+}
+
+/// `params` of the `def params.name` at `span`; `None` for `self` and a constant.
+fn object_of(span: Span, sources: &[SourceFile]) -> Option<Symbol> {
+    let text = (span.file.0 as usize).checked_sub(1).and_then(|i| sources.get(i))?.text.get(span.start as usize..span.end as usize)?;
+    let (object, _) = text.strip_prefix("def")?.trim_start().split_once('.')?;
+    let local = object.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && object.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    (local && object != "self").then(|| Symbol::from(object))
+}
+
+fn assigns(e: &Expr, local: &Symbol) -> bool {
+    let mut out = HashSet::default();
+    assigned(e, &mut out);
+    out.contains(local)
+}
+
+fn reads_ivar(e: &Expr) -> bool {
+    let mut found = match &*e.node {
+        ExprNode::Ivar { .. } => true,
+        ExprNode::Assign { target: LValue::Ivar { .. }, .. } | ExprNode::OpAssign { target: LValue::Ivar { .. }, .. } => true,
+        ExprNode::MultiAssign { targets, .. } => targets.iter().any(|t| matches!(t, LValue::Ivar { .. })),
+        _ => false,
+    };
+    e.node.for_each_child(&mut |c| found = found || reads_ivar(c));
+    found
+}
+
+/// Whether every `.name` of the program follows a local of a `def local.name` in the same file.
+fn called_only_here(sources: &[SourceFile], object: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    sources.iter().all(|source| {
+        let text = source.text.as_str();
+        text.match_indices(name).all(|(at, _)| {
+            if text[at + name.len()..].starts_with(word) || text[..at].ends_with(word) {
+                return true;
+            }
+            let Some(before) = text[..at].strip_suffix('.') else {
+                return !text[..at].ends_with(':');
+            };
+            let on = &before[before.trim_end_matches(word).len()..];
+            on == "self" || on == object && text.contains(&format!("def {on}.{name}"))
+        })
+    })
+}
+
+fn mentions(e: &Expr, method: &Symbol) -> bool {
+    let mut found = matches!(&*e.node, ExprNode::Send { method: called, .. } if called == method);
+    e.node.for_each_child(&mut |c| found = found || mentions(c, method));
+    found
+}
+
+fn called_otherwise(e: &Expr, object: &Symbol, method: &Symbol) -> bool {
+    let mut found = match &*e.node {
+        ExprNode::Send { recv, method: called, block, .. } if called == method => {
+            block.is_some()
+                || !recv.as_ref().is_some_and(|r| match &*r.node {
+                    ExprNode::Var { name, .. } => name == object,
+                    // In the `def`'s own body.
+                    ExprNode::SelfRef => true,
+                    _ => false,
+                })
+        }
+        ExprNode::Lit { value: Literal::Sym { value } } => value == method,
+        _ => false,
+    };
+    e.node.for_each_child(&mut |c| found = found || called_otherwise(c, object, method));
+    found
+}
+
+/// The body as read from outside the object: `self`, and a call with no receiver, are the local's.
+fn on_object(e: &mut Expr, object: &Symbol) {
+    e.node.for_each_child_mut(&mut |c| on_object(c, object));
+    let local = |span| Expr::new(span, ExprNode::Var { id: VarId(0), name: object.clone() });
+    let span = e.span;
+    match &mut *e.node {
+        ExprNode::SelfRef => *e = local(span),
+        ExprNode::Send { recv: recv @ None, method, .. } if !KERNEL.contains(&method.as_str()) => *recv = Some(local(span)),
+        _ => {}
+    }
+}
+
+fn through_lambda(e: &mut Expr, object: &Symbol, called: &Symbol, lambda: &Symbol) {
+    e.node.for_each_child_mut(&mut |c| through_lambda(c, object, called, lambda));
+    if let ExprNode::Send { recv: Some(recv), method, parenthesized, .. } = &mut *e.node
+        && method == called
+        && matches!(&*recv.node, ExprNode::Var { name, .. } if name == object)
+    {
+        *recv = Expr::new(recv.span, ExprNode::Var { id: VarId(0), name: lambda.clone() });
+        *method = Symbol::from("call");
+        *parenthesized = true;
+    }
+}

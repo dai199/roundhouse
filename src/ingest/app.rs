@@ -1404,7 +1404,8 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                             &model_bases,
                         ))?
                     {
-                        if let Some(model) = maybe_model {
+                        if let Some(mut model) = maybe_model {
+                            super::model::unroot_framework_mixins(&mut model);
                             // Classes nested in the model's body are
                             // classes of their own — the model walk
                             // skips them, and the same library ingest
@@ -1618,7 +1619,8 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                     &source, &path_str, &app.schema, &table_prefixes, &base_prefixes, &enum_constants,
                     &model_bases,
                 ) {
-                    Ok(Some(model)) => {
+                    Ok(Some(mut model)) => {
+                        super::model::unroot_framework_mixins(&mut model);
                         let outer = model.name.clone();
                         app.models.push(model);
                         if !gem_libs.iter().any(|lib| entry.starts_with(lib)) {
@@ -4042,6 +4044,7 @@ end
     super::const_class_eval::lift(&mut app, &sources, &const_resolver.for_sources(&sources), &mut concern_class_method_spans);
     // An object a constant holds with methods of its own, before anything reads the constant's value.
     super::singleton_object::lower(&mut app, &sources);
+    super::local_object_defs::lower(&mut app, &sources);
     // Before the concern splices: what a `ClassMethods` body's call defines is copied onto the includers with the rest.
     for (owner, span) in super::configured_superclass::expand_load_time_definers(&mut app, &sources) {
         if let Some(carrier) = concern_class_method_spans.iter_mut().find(|c| c.owner == owner) {
@@ -4453,6 +4456,7 @@ end
     super::simple_format_sanitize::expand(&mut app);
     super::render_layout_choice::expand(&mut app);
     super::controller_delegates::expand(&mut app);
+    super::prepended_module::splice(&mut app);
     super::active_model_super::rewrite(&mut app);
     super::queue_adapter_reader::synthesize(&mut app);
     super::container_specialize::specialize(&mut app);
