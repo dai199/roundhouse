@@ -49,7 +49,7 @@ fn a_method_the_object_may_be_asked_elsewhere_is_reported() {
             .write("app/models/odd.rb", &format!("class Odd\n  def self.asked\n    {body}\n  end\nend\n"))
             .emit(roundhouse::project::BuildTarget::Ruby);
         // The one the body is about, where another beside it is refused for a reason of its own.
-        let name = ["up_p", "two", "to_int", "to_s", "total", "weigh"].into_iter().find(|n| body.contains(&format!("def left.{n}"))).unwrap_or("mark");
+        let name = ["up_p", "one", "to_int", "to_s", "total", "weigh"].into_iter().find(|n| body.contains(&format!("def left.{n}"))).unwrap_or("mark");
         assert!(errors.iter().any(|e| e.contains(&format!("`def {name}` nested"))), "{body}: {errors:#?}");
     }
 }
