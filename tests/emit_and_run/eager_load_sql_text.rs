@@ -76,6 +76,17 @@ const BOARD: &str = r##"class Board
   def self.of_a_third_table
     show(Article.eager_load(:comments).joins("INNER JOIN comments others ON others.article_id = articles.id").where("others.commenter <> 'Dan' AND articles.title <> 'First'").order("comments.id"))
   end
+
+  def self.by_a_key_of_both
+    show(Article.eager_load(:comments).where("comments.body <> 'spam'").order(id: :desc).order("comments.id"))
+  end
+
+  # Text stays as written: one query reads both tables, and each has an `id`.
+  def self.by_a_name_of_both
+    show(Article.eager_load(:comments).order("id DESC"))
+  rescue ActiveRecord::StatementInvalid
+    "ambiguous"
+  end
 end
 "##;
 
@@ -85,7 +96,7 @@ const SEED: &str = r#"[["First", [["Ann", "first"], ["Bob", "spam"], ["Cy", "kep
 end
 "#;
 
-const ANSWERS: &str = "puts Board.kept, Board.bound, Board.named, Board.negated, Board.beside_a_hash, Board.unqualified, Board.read_again({ name: 'Dan' }), Board.asked_once({ name: 'Bob' }), Board.aliased, Board.either, Board.widened, Board.latest, Board.quietest, Board.asked_again, Board.beside_another_list, Board.of_a_third_table\n";
+const ANSWERS: &str = "puts Board.kept, Board.bound, Board.named, Board.negated, Board.beside_a_hash, Board.unqualified, Board.read_again({ name: 'Dan' }), Board.asked_once({ name: 'Bob' }), Board.aliased, Board.either, Board.widened, Board.latest, Board.quietest, Board.asked_again, Board.beside_another_list, Board.of_a_third_table, Board.by_a_key_of_both, Board.by_a_name_of_both\n";
 
 const NOTES: &str = "  has_many :notes, class_name: \"Comment\"\n";
 
@@ -106,6 +117,8 @@ Third,First,Second
 Ann,Bob,Cy | Bob,Ann,Dan
 1 of 3 | 2 of 3
 Second: Bob,Ann,Dan | Third: Ann
+Second: Bob,Dan | First: Ann,Cy
+ambiguous
 ";
 
 fn app() -> emit_and_run::Overlay {
@@ -119,6 +132,23 @@ fn sql_text_filters_the_eager_loaded_rows() {
     let run = app().run_ruby(&format!("Comment.delete_all\nArticle.delete_all\n{SEED}{ANSWERS}"));
     run.assert_passes();
     assert_eq!(run.stdout, EXPECTED);
+}
+
+/// SQLite looks for an ORDER BY name among the aliases, PostgreSQL among all the output columns: there the comments' own
+/// `id` was the one `order("id DESC")` found (`tests/eager_load_join_pg_runtime.rs`). Only the statement tells here.
+/// The alias of a column named like a keyword is in quotes.
+#[test]
+fn the_comments_columns_have_no_name_an_app_gives() {
+    let table = "  create_table \"comments\", force: :cascade do |t|\n";
+    let run = app().edit("db/schema.rb", table, &format!("{table}    t.integer \"order\"\n")).run_ruby(&format!(
+        r#"{SEED}sent = []
+counter = ->(event) {{ sent << event.payload[:sql] }}
+ActiveSupport::Notifications.subscribed(counter, "sql.active_record") {{ Board.aliased }}
+puts sent.last[/\ASELECT (.*?) FROM/, 1].split(", ").grep_v(/\A"comments"\."\w+" AS ("?)__rh_\w+\1\z/)
+"#
+    ));
+    run.assert_passes();
+    assert_eq!(run.stdout, "articles.*\nLENGTH(articles.title) AS size\n");
 }
 
 #[test]

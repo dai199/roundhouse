@@ -2713,8 +2713,9 @@ module ActiveRecord
       @joins.each { |clause| rows.append_join_clauses!(clause) }
       # Ties in the order a preload gives them.
       rows.order_sql!(key)
-      # Not under their aliases: an ORDER BY name is the parents' column, or a `select`'s alias.
-      columns = @model._columns_sql.gsub(/ AS [^,]+/, "")
+      # Under names no app gives, as Rails' `t1_r0`: an ORDER BY name is the parents' column, or a `select`'s alias, and
+      # PostgreSQL looks for it among the output columns first, where one without an alias goes by its own name.
+      columns = @model._columns_sql.gsub(/("\."(?:[^"]|"")*" AS "?)/, "\\1__rh_")
       select = query.select_sql_value
       columns = "#{columns}, #{select}" unless select.nil?
       seen = {}
