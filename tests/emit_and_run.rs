@@ -120,7 +120,6 @@ mod grouped_collection_select;
 mod view_defs_app;
 #[path = "emit_and_run/view_defs.rs"]
 mod view_defs;
-||||||| 048a9c43c1a
 #[path = "support/prepended_form_app.rs"]
 mod prepended_form_app;
 #[path = "emit_and_run/prepended_form.rs"]
