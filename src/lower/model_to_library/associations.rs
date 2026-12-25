@@ -240,7 +240,12 @@ pub(super) fn push_association_methods(
     // type, so there it stores the sentinel (`fk_sentinel`).
     let keeps_nil = runtime_relation == super::RuntimeRelation::Present;
     let owner = &model.name;
-    for (span, assoc) in model.spanned_associations() {
+    let declared: Vec<_> = model.spanned_associations().into_iter().collect();
+    for (at, (span, assoc)) in declared.iter().copied().enumerate() {
+        // Not each declaration of a name: the last one replaces the others, and a second reader left the first one's body unfinished.
+        if declared[at + 1..].iter().any(|(_, later)| later.name() == assoc.name()) {
+            continue;
+        }
         let before = methods.len();
         match assoc {
             Association::HasMany {

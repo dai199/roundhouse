@@ -22186,6 +22186,9 @@ mod rebuild_with_old_violations;
 
 #[path = "emit_and_run/first_or_create_held_list.rs"]
 mod first_or_create_held_list;
+
+#[path = "emit_and_run/through_declared_twice.rs"]
+mod through_declared_twice;
 #[path = "emit_and_run/model_delegate_to_reader.rs"]
 mod model_delegate_to_reader;
 #[path = "emit_and_run/private_calls.rs"]
