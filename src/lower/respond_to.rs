@@ -47,6 +47,7 @@ pub fn apply(
     registry: &HashMap<ClassId, ClassInfo>,
     target: crate::build_target::BuildTarget,
 ) {
+    drop_unanswered_branches(app, registry);
     use crate::build_target::BuildTarget;
     if matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Roda | BuildTarget::Futamura) {
         return;
@@ -112,6 +113,71 @@ pub(crate) struct Surface<'a> {
 /// `x.singleton_class`, to another such name, or as a block parameter
 /// (which may iterate classes) is not folded: its `respond_to?` asks the
 /// class side.
+/// `respond_to?(:inactive?) && status_previous_change == …` in a model's own method (a concern's, copied in): where neither
+/// the model nor a class below it answers the name, what the guard keeps from running is left out. Every target: the
+/// guarded call names a method the model does not have, which no emitted class defines.
+fn drop_unanswered_branches(app: &mut crate::app::App, registry: &HashMap<ClassId, ClassInfo>) {
+    let model_parents: HashMap<ClassId, Option<ClassId>> = app.models.iter().map(|m| (m.name.clone(), m.parent.clone())).collect();
+    let surface = Surface { registry, model_parents };
+    let models: crate::det::HashSet<ClassId> = app.models.iter().map(|m| m.name.clone()).collect();
+    let below = |class: &ClassId, owner: &ClassId| {
+        let mut at = Some(class.clone());
+        for _ in 0..32 {
+            let Some(id) = at else { return false };
+            if id == *owner {
+                return true;
+            }
+            at = registry.get(&id).and_then(|c| c.parent.clone());
+        }
+        // Too deep to say.
+        true
+    };
+    super::for_each_sided_hook_body(app, &mut |owner, side, body| {
+        let Some(owner) = owner.filter(|o| models.contains(*o) && side == Some(crate::dialect::MethodReceiver::Instance)) else { return };
+        fold_unanswered(body, &|name| {
+            responds(&surface, owner, name) == Some(false)
+                && registry.keys().filter(|class| *class != owner && below(class, owner)).all(|class| responds(&surface, class, name) == Some(false))
+        });
+    });
+}
+
+/// Whether `e` is, or has become, false for want of the method it asks for.
+fn fold_unanswered(e: &mut Expr, missing: &dyn Fn(&Symbol) -> bool) -> bool {
+    match &mut *e.node {
+        ExprNode::Send { recv, method, args, block: None, .. }
+            if method.as_str() == "respond_to?" && recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)) =>
+        {
+            matches!(args.as_slice(), [name] if matches!(&*name.node, ExprNode::Lit { value: Literal::Sym { value } } if missing(value)))
+        }
+        ExprNode::BoolOp { op: crate::expr::BoolOpKind::And, left, right, .. } => {
+            if !fold_unanswered(left, missing) {
+                fold_unanswered(right, missing);
+                return false;
+            }
+            *e.node = ExprNode::Lit { value: Literal::Bool { value: false } };
+            e.ty = Some(Ty::Bool);
+            true
+        }
+        ExprNode::If { cond, then_branch, else_branch } => {
+            let never = fold_unanswered(cond, missing);
+            fold_unanswered(else_branch, missing);
+            if never {
+                let other = std::mem::replace(else_branch, Expr::new(e.span, ExprNode::Seq { exprs: Vec::new() }));
+                *e = other;
+            } else {
+                fold_unanswered(then_branch, missing);
+            }
+            false
+        }
+        _ => {
+            e.node.for_each_child_mut(&mut |c| {
+                fold_unanswered(c, missing);
+            });
+            false
+        }
+    }
+}
+
 fn class_bindings(e: &Expr, out: &mut crate::det::HashSet<Symbol>) {
     use crate::expr::LValue;
     let name_of = |target: &LValue| match target {

@@ -1,0 +1,13 @@
+LINES = []
+user = User.create!(name: "u", status: "active")
+LINES << [user.sync_action, user.sync_state, user.sync_note].inspect
+user.update!(status: "inactive", updated_at: Time.utc(2025, 1, 2))
+LINES << [user.sync_action, user.sync_state, user.sync_note].inspect
+user = User.find(user.id)
+user.update!(name: "v", updated_at: Time.utc(2025, 1, 3))
+LINES << user.sync_action.inspect
+item = Item.create!(name: "i")
+LINES << [item.sync_action, item.sync_state, item.sync_note].inspect
+item.update!(name: "j", updated_at: Time.utc(2025, 1, 2))
+LINES << item.sync_action.inspect
+LINES << [Post.create!(title: "p").sync_note, RankedPost.create!(title: "r").sync_note].inspect

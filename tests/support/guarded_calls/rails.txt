@@ -1,0 +1,6 @@
+["CREATE", "active", "unranked"]
+["DELETE", "inactive", "asleep"]
+"UPDATE"
+["CREATE", "none", "unranked"]
+"UPDATE"
+["unranked", "sync of r"]

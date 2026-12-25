@@ -23763,6 +23763,10 @@ mod has_one_writer;
 mod seed_helpers;
 #[path = "emit_and_run/has_one_attribute.rs"]
 mod has_one_attribute;
+#[path = "support/guarded_calls_app.rs"]
+mod guarded_calls_app;
+#[path = "emit_and_run/guarded_calls.rs"]
+mod guarded_calls;
 #[path = "emit_and_run/has_one_validate.rs"]
 mod has_one_validate;
 #[path = "emit_and_run/has_many_target.rs"]
