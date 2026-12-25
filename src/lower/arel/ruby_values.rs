@@ -121,7 +121,7 @@ fn normalize_predicate(predicate: &mut Predicate, schema: &Schema, enums: Column
         Predicate::Eq(col, Value::Runtime { expr, ty }) => {
             let column = schema.tables.get(&col.table.0)
                 .and_then(|table| table.columns.iter().find(|c| c.name == col.column));
-            let nullable_column = column.is_some_and(|column| column.nullable && !column.primary_key);
+            let nullable_column = column.is_some_and(|column| !column.refuses_null() && !column.primary_key);
             let nullable_value = expr.ty.as_ref().is_some_and(is_nullable);
             let nullable = nullable_column || nullable_value;
             if let Some(column) = column {

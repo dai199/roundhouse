@@ -295,7 +295,6 @@ fn materialize_models_with_param_binds(
         &crate::lower::model_to_library::hydration_keeps_defaults(app),
         &relation_arg_slots,
         cruby,
-        cruby,
     ).0;
     (lcs, params_specs)
 }
@@ -376,6 +375,7 @@ pub(crate) fn apply_model_lowering(mut lcs: &mut Vec<LibraryClass>, app: &App) {
     library::apply_has_one_builders(lcs, app);
     // An STI row hydrates as its subclass (no-op for apps with no STI).
     library::apply_sti_hydration(&mut lcs, app);
+    library::apply_loaded_row_seeds(lcs, app);
     // Rails' `reload` raises `ActiveRecord::RecordNotFound` when the row no
     // longer exists in the database (after finalizing the statement).
     library::apply_reload_not_found(&mut lcs, app);

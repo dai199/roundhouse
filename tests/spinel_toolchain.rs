@@ -1667,3 +1667,7 @@ mod model_name_collision;
 mod frozen_directive_app;
 #[path = "spinel_toolchain/frozen_directive.rs"]
 mod frozen_directive;
+#[path = "support/unassigned_not_null_app.rs"]
+mod unassigned_not_null_app;
+#[path = "spinel_toolchain/unassigned_not_null.rs"]
+mod unassigned_not_null;

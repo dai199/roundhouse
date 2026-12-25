@@ -927,6 +927,7 @@ mod tests {
             default_expression: None,
             legacy_default_persistence: false,
             nil_until_saved: false,
+            enum_input_kept: false,
             primary_key: false,
             generated: None,
             generated_text_compatible: None,

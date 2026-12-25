@@ -368,7 +368,7 @@ pub fn column_definition_sql(col: &Column, dialect: Dialect) -> String {
             GeneratedColumnStorage::Virtual => "VIRTUAL",
         });
     }
-    if !col.nullable {
+    if col.refuses_null() {
         line.push_str(" NOT NULL");
     }
     if let Some(default) = dialect.column_default(col) {
@@ -1725,6 +1725,7 @@ mod tests {
             default_expression: None,
             legacy_default_persistence: false,
             nil_until_saved: false,
+            enum_input_kept: false,
             primary_key,
             generated: None,
             generated_text_compatible: None,

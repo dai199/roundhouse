@@ -96,10 +96,13 @@ pub struct Column {
     /// Target lowering may leave computed defaults on the legacy persistence path.
     #[serde(skip)]
     pub legacy_default_persistence: bool,
-    /// The primary key, or an enum's column, of a target that holds Rails' nil on a record not saved yet; the others
-    /// keep the `0` sentinel, which an Integer enum reads as the label stored as 0.
+    /// A key, an enum's column, or a column with no default, that the ruby family holds as Rails' nil on a record not
+    /// saved yet (`refuses_null`); the others keep a sentinel, which an Integer enum reads as the label stored as 0.
     #[serde(skip)]
     pub nil_until_saved: bool,
+    /// An enum's column of the ruby family, whose write keeps the input's own type until it is cast.
+    #[serde(skip)]
+    pub enum_input_kept: bool,
     pub primary_key: bool,
     /// The SQL expression and storage mode of a generated column. The
     /// declared `col_type` remains the column's result type; generated
@@ -158,6 +161,17 @@ impl Column {
     /// Whether the record's slot for a column that is not the key holds nil.
     pub fn holds_nil(&self) -> bool {
         (self.nullable || self.nil_until_saved) && !self.primary_key
+    }
+
+    /// Not `!nullable`: a NOT NULL column a record holds nil until assigned is `nullable` too.
+    pub fn refuses_null(&self) -> bool {
+        !self.nullable || self.nil_until_saved
+    }
+
+    pub(crate) fn starts_nil_though_not_null(&self) -> bool {
+        // The save stamps these two, so no unassigned one reaches the row.
+        let stamped = matches!(self.col_type, ColumnType::DateTime) && matches!(self.name.as_str(), "created_at" | "updated_at");
+        !self.nullable && !self.primary_key && !stamped && self.default.is_none() && self.default_expression.is_none() && self.generated.is_none()
     }
 
     pub fn persisted_computed_default(&self) -> Option<&str> {

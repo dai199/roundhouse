@@ -10766,7 +10766,7 @@ fn specialized_date_json_normalizes_unset_nonnullable_storage() {
         .edit("db/schema.rb", "t.date \"due_on\"", "t.date \"due_on\", null: false")
         .run_ruby(r#"
 entry = CalendarEntry.new
-raise entry.due_on_raw.inspect unless entry.due_on_raw == ""
+raise entry.due_on_raw.inspect unless entry.due_on_raw.nil?
 raise entry.due_on.inspect unless entry.due_on.nil?
 raise entry[:due_on].inspect unless entry[:due_on].nil?
 raise "unset Date alias changed" unless entry.shifted_attribute(1).nil?
@@ -25055,3 +25055,7 @@ mod model_name_collision;
 mod frozen_directive_app;
 #[path = "emit_and_run/frozen_directive.rs"]
 mod frozen_directive;
+#[path = "support/unassigned_not_null_app.rs"]
+mod unassigned_not_null_app;
+#[path = "emit_and_run/unassigned_not_null.rs"]
+mod unassigned_not_null;
