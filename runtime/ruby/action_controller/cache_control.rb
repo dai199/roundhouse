@@ -227,12 +227,14 @@ module ActionController
         end
       end
 
-      @headers["Cache-Control"] = options.join(", ")
+      cc_header = options.join(", ")
+      @headers["Cache-Control"] = cc_header
 
       # A layout that varies on `Turbo-Frame` must declare that variant on
-      # publicly cacheable responses (both frame and full-page) so shared HTTP
-      # caches such as ThrusterCache key the two representations separately.
-      if vary_on_turbo_frame? && control[:public] && !control[:no_store] && !control[:no_cache]
+      # cacheable responses (both public and fresh private caches, and both
+      # frame and full-page representations) so neither shared caches such as
+      # ThrusterCache nor browser caches reuse the wrong layout.
+      if vary_on_turbo_frame? && cache_control_cacheable?(cc_header)
         vary = @headers["Vary"]
         if vary.nil? || vary.strip.empty?
           @headers["Vary"] = "Turbo-Frame"
@@ -240,6 +242,26 @@ module ActionController
           @headers["Vary"] = vary + ", Turbo-Frame"
         end
       end
+    end
+
+    def cache_control_cacheable?(cc)
+      return false if vary_header_has_token?(cc, "no-store") || vary_header_has_token?(cc, "no-cache")
+      return true if vary_header_has_token?(cc, "public")
+      parts = cc.split(",")
+      i = 0
+      fresh = false
+      while i < parts.length
+        part = parts[i]
+        if !part.nil?
+          token = part.strip.downcase
+          if token.start_with?("max-age=")
+            secs = token[8, token.length - 8].to_s.to_i
+            fresh = true if secs > 0
+          end
+        end
+        i += 1
+      end
+      fresh
     end
 
     def vary_header_has_token?(vary, target)

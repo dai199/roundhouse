@@ -24,6 +24,7 @@ module ActionController
     # The store's current state as a plain Hash — see the .rb.
     def cache_control_as_hash: () -> Hash[Symbol, untyped]
     def commit_cache_control!: () -> void
+    def cache_control_cacheable?: (String cc) -> bool
     def vary_header_has_token?: (String vary, String target) -> bool
   end
 end

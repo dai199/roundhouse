@@ -283,17 +283,12 @@ module ActionView
             out = out + "%%"
             i = i + 2
           else
-            j = i + 1
-            flags = +""
-            while j < n && "-_0^#".include?(fmt[j, 1].to_s)
-              flags = flags + fmt[j, 1].to_s
-              j = j + 1
-            end
-            width = +""
-            while j < n && "0123456789".include?(fmt[j, 1].to_s)
-              width = width + fmt[j, 1].to_s
-              j = j + 1
-            end
+            # Match `I18n::Backend::Base#translate_localization_format`: only
+            # localize `%a`, `%^a`, `%A`, `%^A`, `%b`, `%^b`, `%B`, `%^B`,
+            # `%p`, and `%P`, leaving width/flag-modified directives (e.g.
+            # `%12B`, `%#b`) and `%h` intact for `strftime`.
+            upcase_flag = nxt == "^"
+            j = upcase_flag ? i + 2 : i + 1
             if j >= n
               out = out + fmt[i, n - i].to_s
               i = n
@@ -303,11 +298,11 @@ module ActionView
                 localized_array_entry("date.abbr_day_names", object.wday, opts)
               elsif spec == "A"
                 localized_array_entry("date.day_names", object.wday, opts)
-              elsif spec == "b" || spec == "h"
+              elsif spec == "b"
                 localized_array_entry("date.abbr_month_names", object.month, opts)
               elsif spec == "B"
                 localized_array_entry("date.month_names", object.month, opts)
-              elsif (spec == "p" || spec == "P") && object.is_a?(Time)
+              elsif !upcase_flag && (spec == "p" || spec == "P") && object.is_a?(Time)
                 meridian_key = object.hour < 12 ? "time.am" : "time.pm"
                 found = I18n.translate_runtime(meridian_key, opts, "", false, false)
                 found.start_with?("Translation missing:") ? nil : found
@@ -315,27 +310,21 @@ module ActionView
                 nil
               end
               if name.nil?
-                out = out + fmt[i, j - i + 1].to_s
+                out = out + fmt[i, 1].to_s
+                i = i + 1
               else
                 formatted = if spec == "p"
-                  flags.include?("#") ? name.downcase : name.upcase
+                  name.upcase
                 elsif spec == "P"
-                  (flags.include?("^") || flags.include?("#")) ? name.upcase : name.downcase
-                elsif flags.include?("^") || flags.include?("#")
+                  name.downcase
+                elsif upcase_flag
                   name.upcase
                 else
                   name
                 end
-                if !width.empty? && !flags.include?("-")
-                  pad_len = width.to_i - formatted.length
-                  if pad_len > 0
-                    pad = flags.include?("0") ? "0" : " "
-                    formatted = (pad * pad_len) + formatted
-                  end
-                end
                 out = out + formatted.gsub("%", "%%")
+                i = j + 1
               end
-              i = j + 1
             end
           end
         else

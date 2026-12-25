@@ -39,9 +39,11 @@ Rails.application.routes.draw do
     get :forced_layout, on: :collection
     get :fresh_page, on: :collection
     get :public_cached, on: :collection
+    get :private_cached, on: :collection
     get :dynamic_opts, on: :collection
     get :dynamic_to_string, on: :collection
   end
+  resources :modals, only: [:index]
 end
 "#;
 
@@ -62,6 +64,7 @@ class ItemsController < ApplicationController
 
   def fresh_page
     @items = ["Fresh"]
+    expires_in 60, public: true
     fresh_when(etag: "v1")
     render :index unless performed?
   end
@@ -69,6 +72,12 @@ class ItemsController < ApplicationController
   def public_cached
     @items = ["Pub"]
     expires_in 60, public: true
+    render :index
+  end
+
+  def private_cached
+    @items = ["Priv"]
+    expires_in 60
     render :index
   end
 
@@ -117,6 +126,20 @@ const APP_LAYOUT_HTML: &str = r#"<!DOCTYPE html>
   </body>
 </html>
 "#;
+
+const MODAL_LAYOUT_HTML: &str = r#"<turbo-frame id="modal-shell"><%= yield %></turbo-frame>"#;
+
+const MODALS_CONTROLLER_RB: &str = r#"
+class ModalsController < ApplicationController
+  layout "modal"
+
+  def index
+    @label = "InsideModal"
+  end
+end
+"#;
+
+const MODALS_INDEX_HTML: &str = r#"<p class="modal-body"><%= @label %></p>"#;
 
 const ITEMS_INDEX_HTML: &str = r#"<% content_for(:head) do %><meta name="view" content="index"><% end %>
 <section class="items-page"><%= @items.join(",") %></section>
@@ -188,9 +211,11 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
     assert_includes response.body, '<nav class="app-nav">Main Navigation</nav>'
     assert_includes response.body, '<section class="items-page">Forced</section>'
 
-    # Conditional GET ETag varies between full-page and Turbo-Frame responses
+    # Conditional GET ETag varies between full-page and Turbo-Frame responses,
+    # and early 304 preserves Vary: Turbo-Frame
     get fresh_page_items_path
     assert_response :success
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
     full_etag = response.headers["ETag"]
     assert full_etag
     get fresh_page_items_path, headers: { "Turbo-Frame" => "item-results", "If-None-Match" => full_etag }
@@ -199,14 +224,27 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
     refute_equal full_etag, frame_etag
     get fresh_page_items_path, headers: { "Turbo-Frame" => "item-results", "If-None-Match" => frame_etag }
     assert_response :not_modified
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
 
-    # Publicly cacheable layout-wrapped actions carry Vary: Turbo-Frame on both representations
+    # Both public and cacheable private implicit-layout actions carry Vary: Turbo-Frame
     get public_cached_items_path
     assert_response :success
     assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
     get public_cached_items_path, headers: { "Turbo-Frame" => "item-results" }
     assert_response :success
     assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
+
+    get private_cached_items_path
+    assert_response :success
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
+    get private_cached_items_path, headers: { "Turbo-Frame" => "item-results" }
+    assert_response :success
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
+
+    # Class-declared `layout "modal"` is preserved even on Turbo-Frame requests
+    get modals_path, headers: { "Turbo-Frame" => "modal-shell" }
+    assert_response :success
+    assert_includes response.body, '<turbo-frame id="modal-shell"><p class="modal-body">InsideModal</p></turbo-frame>'
   end
 
   test "dynamic render(frame_template) dispatches bare and controller-qualified templates once" do
@@ -240,11 +278,11 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
       assert_equal "%b novembro", I18n.l(date, format: "%%b %B")
       assert_equal "dom, domingo", I18n.l(date, format: "%a, %A")
       assert_equal "Nov/2026", I18n.l(date, format: :short_month, locale: :en)
-      assert_equal "    November", I18n.l(date, format: "%12B", locale: :en)
-      assert_equal "0000November", I18n.l(date, format: "%012B", locale: :en)
-      assert_equal "November", I18n.l(date, format: "%-12B", locale: :en)
-      assert_equal "NOV", I18n.l(date, format: "%#b", locale: :en)
-      assert_equal "NOV", I18n.l(date, format: "%^#b", locale: :en)
+      # Directives outside i18n's localization rules (`%h`, width/flag-modified) pass through to strftime
+      assert_equal "Nov /     November", I18n.l(date, format: "%h / %12B")
+      assert_equal "0000November", I18n.l(date, format: "%012B")
+      assert_equal "November", I18n.l(date, format: "%-12B")
+      assert_equal "NOV", I18n.l(date, format: "%#b")
       pm_time = Time.utc(2026, 11, 1, 15, 0)
       assert_equal "15:00 TARDE", I18n.l(pm_time, format: "%H:%M %p")
       assert_equal "15:00 tarde", I18n.l(pm_time, format: "%H:%M %P")
@@ -284,16 +322,19 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
         conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
         conn.execute("INSERT INTO notes (body) VALUES (#{conn.quote("hello's")})")
         assert_equal [["hello's"]], conn.select_rows("SELECT body FROM notes")
-        res = conn.exec_query("SELECT ? AS n", "SQL", [7])
-        assert_equal ["n"], res.columns
-        assert_equal [[7]], res.rows
+        res = conn.exec_query("SELECT ? AS n, ? AS n", "SQL", [7, 8])
+        assert_equal ["n", "n"], res.columns
+        assert_equal [[7, 8]], res.rows
+        upd = conn.exec_query("UPDATE notes SET body = ? WHERE body = ?", "SQL", ["updated", "hello's"])
+        assert_equal 1, upd.affected_rows
+        assert_equal [["updated"]], conn.select_rows("SELECT body FROM notes")
       ensure
         conn.disconnect!
       end
 
       ro_conn = ActiveRecord::ConnectionAdapters::SQLite3Adapter.new(database: "file:#{db_path}?mode=ro")
       begin
-        assert_equal [["hello's"]], ro_conn.select_rows("SELECT body FROM notes")
+        assert_equal [["updated"]], ro_conn.select_rows("SELECT body FROM notes")
         assert_raises(ActiveRecord::StatementInvalid) do
           ro_conn.execute("INSERT INTO notes (body) VALUES ('blocked')")
         end
@@ -339,10 +380,13 @@ fn cruby_turbo_frame_layout_dynamic_render_localize_normalizes_and_error_asserti
             )
             .write("app/models/account.rb", ACCOUNT_RB)
             .write("app/controllers/items_controller.rb", ITEMS_CONTROLLER_RB)
+            .write("app/controllers/modals_controller.rb", MODALS_CONTROLLER_RB)
             .write("app/views/layouts/application.html.erb", APP_LAYOUT_HTML)
+            .write("app/views/layouts/modal.html.erb", MODAL_LAYOUT_HTML)
             .write("app/views/items/index.html.erb", ITEMS_INDEX_HTML)
             .write("app/views/items/list_results.html.erb", ITEMS_LIST_RESULTS_HTML)
             .write("app/views/items/list_page.html.erb", ITEMS_LIST_PAGE_HTML)
+            .write("app/views/modals/index.html.erb", MODALS_INDEX_HTML)
             .write("config/locales/en.yml", LOCALE_EN_YML)
             .write("config/locales/pt-BR.yml", LOCALE_PT_BR_YML)
             .write("config/routes.rb", ROUTES_RB)

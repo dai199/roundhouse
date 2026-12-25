@@ -1738,6 +1738,28 @@ module ActiveRecord
   end
 
   class Result
+    def self._from_positional(columns, positional_rows, affected_rows = -1)
+      hash_rows = positional_rows.map do |r|
+        h = {}
+        columns.each_with_index { |c, idx| h[c] = r[idx] }
+        h
+      end
+      res = new(hash_rows, affected_rows, columns)
+      res.instance_variable_set(:@__rh_positional_rows, positional_rows)
+      res
+    end
+
+    def columns
+      return @columns if @__rh_positional_rows && !@columns.nil?
+      return @rows[0].keys unless @rows.empty?
+      @columns.nil? ? [] : @columns
+    end
+
+    def rows
+      return @__rh_positional_rows if @__rh_positional_rows
+      @rows.map { |row| row.values }
+    end
+
     def length
       @rows.length
     end
@@ -3636,12 +3658,8 @@ module ActiveRecord
         ensure
           stmt.close
         end
-        hash_rows = raw_rows.map do |r|
-          h = {}
-          cols.each_with_index { |c, idx| h[c] = r[idx] }
-          h
-        end
-        ActiveRecord::Result.new(hash_rows, -1, cols)
+        affected = cols.empty? ? @raw_connection.changes : -1
+        ActiveRecord::Result._from_positional(cols, raw_rows, affected)
       rescue ::SQLite3::Exception => e
         raise ActiveRecord::StatementInvalid, e.message
       end
