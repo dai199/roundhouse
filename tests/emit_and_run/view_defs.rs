@@ -39,6 +39,10 @@ fn a_def_that_is_no_lambda_is_reported() {
         // Names a lambda has not, or that would hide it.
         "<% def one = 1 %><%= send(:one) %>\n",
         "<% def one = 1 %><%= respond_to?(\"one\") %>\n",
+        "<% def one(n) = n > 1 %><%= [1].map(&method(:one)).size %>\n",
+        "<% [3] => [rh_one] %><% def one = 1 %><%= one %><%= rh_one %>\n",
+        "<% def shown(name) = name && content_tag(:b, name) %><%= shown(nil).nil? %>\n",
+        "<% def one\n  [1].map { |rand| rand }\n  rand > 1\nend %><%= one %>\n",
         "<% def one = 1 %><% def two(rh_one) = one %><%= two(nil) %>\n",
         "<% def ok? = 1 %><% def ok_p = 2 %><%= ok? %><%= ok_p %>\n",
     ] {

@@ -33,7 +33,8 @@ pub(super) fn lower(app: &mut App) {
         .chain(app.generated_helper_methods.values().flatten().cloned())
         .collect();
     for view in &mut app.views {
-        if !holds_def(&view.body) {
+        // What a pattern binds on the page is no local that `assigned` lists.
+        if !holds_def(&view.body) || holds_pattern(&view.body) {
             continue;
         }
         let mut locals = HashSet::default();
@@ -52,6 +53,12 @@ pub(super) fn lower(app: &mut App) {
 fn holds_def(e: &Expr) -> bool {
     let mut found = e.nested_def().is_some();
     e.node.for_each_child(&mut |c| found = found || holds_def(c));
+    found
+}
+
+fn holds_pattern(e: &Expr) -> bool {
+    let mut found = matches!(&*e.node, ExprNode::CaseMatch { .. } | ExprNode::MatchPredicate { .. } | ExprNode::MatchRequired { .. });
+    e.node.for_each_child(&mut |c| found = found || holds_pattern(c));
     found
 }
 
@@ -217,8 +224,6 @@ fn stands_alone(method: &MethodDef, locals: &HashSet<Symbol>) -> bool {
     fn takes_or_reads(e: &Expr, locals: &HashSet<Symbol>) -> bool {
         let here = match &*e.node {
             ExprNode::Yield { .. } | ExprNode::Super { .. } => true,
-            // What a pattern binds is no local that `assigned` lists.
-            ExprNode::CaseMatch { .. } | ExprNode::MatchPredicate { .. } | ExprNode::MatchRequired { .. } => true,
             ExprNode::Send { recv: None, method, args, .. } => {
                 matches!(method.as_str(), "block_given?" | "__method__" | "__callee__") || args.is_empty() && locals.contains(method)
             }
@@ -236,13 +241,17 @@ fn stands_alone(method: &MethodDef, locals: &HashSet<Symbol>) -> bool {
         !(required && open)
     });
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    // Its own too, those of its blocks included: the lambda declares them all, and one would hide a method of the name.
+    let mut hidden = locals.clone();
+    assigned(&method.body, &mut hidden);
     ordered
         && method.receiver == MethodReceiver::Instance
         && method.name.as_str().trim_end_matches(['?', '!']).chars().all(word)
         && method.block_param.is_none()
         && !method.has_anonymous_block
         && method.unsupported_formals.is_none()
-        && !takes_or_reads(&method.body, locals)
+        && !holds_pattern(&method.body)
+        && !takes_or_reads(&method.body, &hidden)
         && !method.params.iter().filter_map(|p| p.default.as_ref()).any(|d| {
             // The lambda's own locals begin after its parameters.
             let mut set = HashSet::default();
@@ -328,20 +337,28 @@ fn calls_stand(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
                     }
                 }
             }
+            // `_buf = _buf + (…)`.
+            ExprNode::Assign { target: LValue::Var { name, .. }, value } => {
+                if let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &*value.node
+                    && method.as_str() == "+"
+                    && matches!(&*r.node, ExprNode::Var { name: read, .. } if read == name)
+                {
+                    return args.iter().all(|written| walk(written, names, defined, Use::Written));
+                }
+            }
+            // `&method(:more?)`.
+            ExprNode::MethodRef { name, .. } if names.contains_key(name) => return false,
+            // `(…).to_s`, as ERB writes a value.
+            ExprNode::Send { recv: Some(recv), method, args, block: None, .. } if to == Use::Written && method.as_str() == "to_s" && args.is_empty() => {
+                return walk(recv, names, defined, to);
+            }
             _ => {}
         }
         let to = match &*e.node {
-            // `_buf = _buf + (…)`.
-            ExprNode::Assign { target: LValue::Var { name, .. }, value }
-                if matches!(&*value.node, ExprNode::Send { recv: Some(r), method, .. }
-                    if method.as_str() == "+" && matches!(&*r.node, ExprNode::Var { name: read, .. } if read == name)) =>
-            {
-                Use::Written
-            }
             // A text of its own, whatever goes in it.
-            ExprNode::StringInterp { .. } if to != Use::Written => Use::Dropped,
-            _ if to != Use::Written => Use::Kept,
-            _ => to,
+            ExprNode::StringInterp { .. } => if to == Use::Written { to } else { Use::Dropped },
+            // An argument or a receiver: what it is handed to may tell nil from the text `raw` makes of it.
+            _ => Use::Kept,
         };
         let mut ok = true;
         e.node.for_each_child(&mut |c| ok = ok && walk(c, names, defined, to));
