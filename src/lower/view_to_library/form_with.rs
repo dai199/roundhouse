@@ -76,7 +76,9 @@ pub(super) fn emit_form_tag_inline(args: &[Expr], block: &Expr, ctx: &ViewCtx) -
         model: Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Nil }),
         model_name: String::new(),
         action: route_helperize(action_arg.clone(), &route_helpers, ctx),
+        // Under a String key too: `form_tag` stringifies its options.
         method: tag_option(&opts_entries, "method")
+            .or_else(|| opts_entries.iter().rev().find(|(k, _)| str_or_sym_literal(k).as_deref() == Some("method")).map(|(_, v)| v.clone()))
             .filter(|m| !matches!(&*m.node, ExprNode::Lit { value: Literal::Nil }) && str_or_sym_literal(m).as_deref() != Some(""))
             .unwrap_or_else(|| lit_sym(Symbol::from("post"))),
         opts_entries,
@@ -700,10 +702,9 @@ fn tag_option_in_html(entries: &[(Expr, Expr)], name: &str) -> Option<Expr> {
 
 /// A `<form>` option as Rails takes it: `html:`'s entry over the top-level one (`options.slice(...).merge!(html)`).
 fn tag_option(entries: &[(Expr, Expr)], name: &str) -> Option<Expr> {
-    let is_sym = |k: &Expr| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } });
-    let under = |sym: bool| entries.iter().rev().find(|(k, _)| is_sym(k) == sym && str_or_sym_literal(k).as_deref() == Some(name));
-    // A String key only where there is no Symbol one, which it does not override.
-    tag_option_in_html(entries, name).or_else(|| under(true).or_else(|| under(false)).map(|(_, v)| v.clone()))
+    let key_is = |k: &Expr, want: &str| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == want);
+    tag_option_in_html(entries, name)
+        .or_else(|| entries.iter().rev().find(|(k, _)| key_is(k, name)).map(|(_, v)| v.clone()))
 }
 
 /// `authenticity_token: false` drops Rails' token input (a form posting to another site).
