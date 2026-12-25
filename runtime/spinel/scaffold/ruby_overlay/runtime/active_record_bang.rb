@@ -1626,10 +1626,18 @@ module ActiveRecord
       float_opt: true,
     }.freeze
 
+    def self._rh_default_changes_to_save?
+      epoch = ActiveRecord::Base._rh_prepend_epoch
+      return @_rh_default_cts if @_rh_default_cts_epoch == epoch && !@_rh_default_cts.nil?
+      @_rh_default_cts_epoch = epoch
+      @_rh_default_cts = instance_method(:changes_to_save).owner.equal?(ActiveRecord::Base)
+    end
+
     def self._rh_scalar_dirty_specs
       epoch = ActiveRecord::Base._rh_prepend_epoch
       return @_rh_scalar_dirty_specs if @_rh_scalar_dirty_epoch == epoch && !@_rh_scalar_dirty_specs.nil?
       @_rh_scalar_dirty_epoch = epoch
+      return @_rh_scalar_dirty_specs = false unless _rh_default_changes_to_save?
       unless respond_to?(:_rh_hydrate_specs) && respond_to?(:schema_columns) &&
              respond_to?(:_rh_direct_hydration_owner) && equal?(_rh_direct_hydration_owner)
         return @_rh_scalar_dirty_specs = false
@@ -1681,7 +1689,8 @@ module ActiveRecord
 
     def changed?
       if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? &&
-         !respond_to?(:_rh_cow_dirty_baseline) && !self.class._rh_direct_hydration_blocked?
+         !respond_to?(:_rh_cow_dirty_baseline) && !self.class._rh_direct_hydration_blocked? &&
+         self.class._rh_default_changes_to_save?
         return false
       end
       !changes_to_save.empty?
@@ -1691,19 +1700,21 @@ module ActiveRecord
       key = name.to_s
       forced = @__forced_changes
       return true if !forced.nil? && forced.include?(key)
-      cow_clean = @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && forced.nil? && !self.class._rh_direct_hydration_blocked?
-      return false if cow_clean && !respond_to?(:_rh_cow_dirty_baseline)
-      specs = self.class._rh_scalar_dirty_specs
-      if specs && (entry = specs[key])
-        return false if cow_clean
-        unloaded = @__unloaded_columns
-        if unloaded.nil? || !unloaded.include?(entry[3])
-          base = @__last_saved_attributes
-          if !base.nil?
-            return base[key] != instance_variable_get(entry[2]) if base.key?(key)
-          elsif @__rh_raw_cols.nil? && @__rh_raw_row.is_a?(::Array)
-            prev = _rh_decode_scalar_cell(@__rh_raw_row[entry[0]], entry[1])
-            return prev != instance_variable_get(entry[2])
+      if self.class._rh_default_changes_to_save?
+        cow_clean = @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && forced.nil? && !self.class._rh_direct_hydration_blocked?
+        return false if cow_clean && !respond_to?(:_rh_cow_dirty_baseline)
+        specs = self.class._rh_scalar_dirty_specs
+        if specs && (entry = specs[key])
+          return false if cow_clean
+          unloaded = @__unloaded_columns
+          if unloaded.nil? || !unloaded.include?(entry[3])
+            base = @__last_saved_attributes
+            if !base.nil?
+              return base[key] != instance_variable_get(entry[2]) if base.key?(key)
+            elsif @__rh_raw_cols.nil? && @__rh_raw_row.is_a?(::Array)
+              prev = _rh_decode_scalar_cell(@__rh_raw_row[entry[0]], entry[1])
+              return prev != instance_variable_get(entry[2])
+            end
           end
         end
       end

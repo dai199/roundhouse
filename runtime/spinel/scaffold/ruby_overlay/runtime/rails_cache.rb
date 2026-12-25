@@ -62,15 +62,19 @@ module Rails
     # overridable via `MemoryStore.new(size: bytes)` or `ENV["ROUNDHOUSE_CACHE_BYTES"]`.
     DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 
-    # Bound core reflection helpers so `Data.define(:class, :is_a?, ...)`
-    # member readers cannot shadow reflection calls on `Data` instances.
+    # Bound core reflection and allocation helpers so `Data.define(:class, :is_a?, ...)`
+    # member readers or post-write constructor overrides cannot break reflection or decode.
     KERNEL_CLASS = ::Kernel.instance_method(:class)
     KERNEL_IS_A = ::Kernel.instance_method(:is_a?)
     KERNEL_FROZEN = ::Kernel.instance_method(:frozen?)
+    KERNEL_FREEZE = ::Kernel.instance_method(:freeze)
     KERNEL_IVARS = ::Kernel.instance_method(:instance_variables)
     KERNEL_SINGLETON_METHODS = ::Kernel.instance_method(:singleton_methods)
     KERNEL_RESPOND_TO = ::Kernel.instance_method(:respond_to?)
+    CLASS_ALLOCATE = ::Class.instance_method(:allocate)
     DATA_DECONSTRUCT = defined?(::Data) ? ::Data.instance_method(:deconstruct) : nil
+    DATA_DECONSTRUCT_KEYS = defined?(::Data) ? ::Data.instance_method(:deconstruct_keys) : nil
+    DATA_INITIALIZE = defined?(::Data) ? ::Data.instance_method(:initialize) : nil
     DATA_NEW_PARAMS = [[:rest]].freeze
 
     # Wrapper for deeply-immutable values (primitives, frozen Strings/SafeStrings/
@@ -828,6 +832,8 @@ module Rails
         return 2
       end
       if val.instance_of?(String)
+        cached = states[val]
+        return cached == 4 ? 2 : 1 unless cached.nil?
         budget[0] -= 1
         return 0 if budget[0] < 0
         return 0 unless val.instance_variables.empty? && val.singleton_methods.empty?
@@ -835,16 +841,30 @@ module Rails
           bs = val.bytesize
           bytes_acc[0] += (bs <= 23 ? 40 : 40 + bs)
         end
-        return val.frozen? ? 2 : 1
+        if val.frozen?
+          states[val] = 4
+          return 2
+        end
+        states[val] = 3
+        return 1
       end
       if defined?(Date) && val.instance_of?(Date)
+        cached = states[val]
+        return cached == 4 ? 2 : 1 unless cached.nil?
         budget[0] -= 1
         return 0 if budget[0] < 0
         return 0 unless val.instance_variables.empty? && val.singleton_methods.empty?
         bytes_acc[0] += 64 if bytes_acc
-        return val.frozen? ? 2 : 1
+        if val.frozen?
+          states[val] = 4
+          return 2
+        end
+        states[val] = 3
+        return 1
       end
       if plain_safe_string?(val)
+        cached = states[val]
+        return 2 unless cached.nil?
         budget[0] -= 1
         # Not a copy made here for a mutable one: Marshal reads a list of 40 a quarter faster, and writes it in half the time.
         return 0 if budget[0] < 0 || !val.frozen?
@@ -852,14 +872,22 @@ module Rails
           bs = val.bytesize
           bytes_acc[0] += (bs <= 23 ? 40 : 40 + bs)
         end
+        states[val] = 4
         return 2
       end
       if val.instance_of?(Time)
+        cached = states[val]
+        return cached == 4 ? 2 : 1 unless cached.nil?
         budget[0] -= 1
         return 0 if budget[0] < 0
         return 0 unless plain_time?(val)
         bytes_acc[0] += 64 if bytes_acc
-        return val.frozen? ? 2 : 1
+        if val.frozen?
+          states[val] = 4
+          return 2
+        end
+        states[val] = 3
+        return 1
       end
       return 0 if depth >= FAST_PATH_MAX_DEPTH
       return 0 if visiting.key?(val)
@@ -996,15 +1024,13 @@ module Rails
         return val.frozen? ? out.freeze : out
       end
       if DATA_DECONSTRUCT && KERNEL_IS_A.bind_call(val, ::Data)
-        fields = DATA_DECONSTRUCT.bind_call(val)
-        n = fields.length
-        copied = Array.new(n)
-        i = 0
-        while i < n
-          copied[i] = deep_copy_plain(fields[i], memo, immutable_nodes, collect_imm)
-          i += 1
-        end
-        out = KERNEL_CLASS.bind_call(val).new(*copied)
+        klass = KERNEL_CLASS.bind_call(val)
+        fields = DATA_DECONSTRUCT_KEYS.bind_call(val, nil)
+        copied = {}
+        fields.each { |k, v| copied[k] = deep_copy_plain(v, memo, immutable_nodes, collect_imm) }
+        out = CLASS_ALLOCATE.bind_call(klass)
+        DATA_INITIALIZE.bind_call(out, **copied)
+        KERNEL_FREEZE.bind_call(out) unless KERNEL_FROZEN.bind_call(out)
         memo[val] = out
         return out
       end

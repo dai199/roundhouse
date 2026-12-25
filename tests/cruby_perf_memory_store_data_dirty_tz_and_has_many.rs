@@ -85,6 +85,8 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
   AllocatableData = Data.define(:value)
   AliasAllocNewData = Data.define(:leaves, :dates)
   UndefNewData = Data.define(:leaves, :dates)
+  PostWriteSabotageData = Data.define(:shared, :mutable)
+  SharedLeafData = Data.define(:shared, :copies)
   CustomDeconstruct = Data.define(:a, :b) do
     def deconstruct
       [a]
@@ -203,6 +205,28 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
       store.write("empty_imm_mut", empty_imm)
       assert_equal 8, dumps, "expected empty frozen container not to trigger CopyBox for mutable Data"
       assert_equal [1, 2], store.read("empty_imm_mut").list
+
+      # 9. Shared large leaf String referenced 40x inside Data is counted once in byte budget
+      big_str = "x" * 1_048_576
+      shared_pkt = SharedLeafData.new([1].freeze, Array.new(40, big_str))
+      assert store.write("shared_leaf_data", shared_pkt), "expected shared 1 MiB String x40 to fit in default 32 MiB store"
+      assert_equal 8, dumps
+      shared_hit = store.read("shared_leaf_data")
+      assert_equal 40, shared_hit.copies.length
+      assert shared_hit.copies[0].equal?(shared_hit.copies[39]), "expected shared leaf identity preserved on CopyBox decode"
+      refute shared_hit.copies[0].equal?(big_str), "expected mutable shared String copied on decode"
+
+      # 10. Post-write constructor/initialize redefinition does not break CopyBox Data decode
+      sab = PostWriteSabotageData.new([1].freeze, [2])
+      assert store.write("post_write_sabotage", sab)
+      assert_equal 8, dumps
+      PostWriteSabotageData.define_singleton_method(:new) { |*| raise "sabotaged new" }
+      PostWriteSabotageData.define_singleton_method(:allocate) { raise "sabotaged allocate" }
+      PostWriteSabotageData.define_method(:initialize) { |*| raise "sabotaged initialize" }
+      sab_hit = store.read("post_write_sabotage")
+      assert_equal [1], sab_hit.shared
+      assert_equal [2], sab_hit.mutable
+      assert sab_hit.frozen?
     ensure
       Marshal.define_singleton_method(:dump, orig_dump)
       Marshal.define_singleton_method(:load, orig_load)
@@ -304,6 +328,21 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
     refute OverrideItem._rh_scalar_dirty_specs, "expected runtime attributes override to invalidate scalar dirty specs"
     assert saved_override.priority_changed?, "expected runtime attributes override to be seen by attribute_changed?"
     assert_equal [3, 999], saved_override.changes_to_save["priority"]
+
+    # Runtime `changes_to_save` override is respected by both changed? and attribute_changed?
+    clean_proj = Project.find(proj.id)
+    refute clean_proj.changed?
+    refute clean_proj.name_changed?
+    cts_active = true
+    cts_mod = Module.new
+    cts_mod.define_method(:changes_to_save) { cts_active ? super().merge("name" => ["Alpha", "Beta"]) : super() }
+    clean_proj.class.prepend(cts_mod)
+    begin
+      assert clean_proj.changed?, "expected changed? to respect runtime changes_to_save override"
+      assert clean_proj.name_changed?, "expected attribute_changed? to respect runtime changes_to_save override"
+    ensure
+      cts_active = false
+    end
   end
 
   test "ActiveSupport::TimeZone#parse canonical ASCII fast path matches Date._parse across UTC, offsets, and DST" do
