@@ -1,0 +1,36 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [all, nolib, onlylib]
+        n: [1, 2]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_SPLIT_DEBUGINFO: "off"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - run: |
+          export RUSTC_WORKSPACE_WRAPPER="$PWD/scripts/ci-rustc-test-opt0"
+          case ${{ matrix.what }} in all) s="--lib --bins --test all_tests";; nolib) s="--bins --test all_tests";; onlylib) s="--lib";; esac
+          cargo fetch --locked
+          cargo test --locked --no-run $s --timings > log.txt 2>&1 || { tail -30 log.txt; exit 1; }
+          python3 - <<'P'
+          import re,json,glob
+          s=open(sorted(glob.glob("target/cargo-timings/cargo-timing*.html"))[0]).read()
+          U=json.loads(re.search(r"const UNIT_DATA = (\[.*?\]);",s,re.S).group(1))
+          r=[u for u in U if u["name"]=="roundhouse" and u["duration"]>20]
+          t=min(u["start"] for u in r)
+          print("MEASURE ${{ matrix.what }} ${{ matrix.n }} own crates", round(max(u["start"]+u["duration"] for u in r)-t), "s;", [(u.get("target","").strip() or "lib", round(u["start"]-t), round(u["duration"])) for u in r])
+          P
+          grep -m1 "model name" /proc/cpuinfo; nproc
