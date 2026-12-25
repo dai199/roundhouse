@@ -181,7 +181,12 @@ module ActionController
     def commit_cache_control!
       control = ActionController.parse_cache_control_header(@headers["Cache-Control"])
       stated = cache_control_as_hash
-      return if control.empty? && stated.empty?
+      if control.empty? && stated.empty?
+        if vary_on_turbo_frame? && (!@headers["ETag"].nil? || !@headers["Last-Modified"].nil?)
+          append_vary_turbo_frame!
+        end
+        return
+      end
 
       unless stated.empty?
         control.delete(:no_cache)
@@ -230,38 +235,27 @@ module ActionController
       cc_header = options.join(", ")
       @headers["Cache-Control"] = cc_header
 
-      # A layout that varies on `Turbo-Frame` must declare that variant on
-      # cacheable responses (both public and fresh private caches, and both
-      # frame and full-page representations) so neither shared caches such as
-      # ThrusterCache nor browser caches reuse the wrong layout.
+      # A layout that varies on `Turbo-Frame` must declare that variant on any
+      # storable response (including `max-age=0` and `no-cache`, which permit
+      # storage with revalidation, and excluding `no-store`) so neither shared
+      # caches nor browser caches reuse the wrong layout.
       if vary_on_turbo_frame? && cache_control_cacheable?(cc_header)
-        vary = @headers["Vary"]
-        if vary.nil? || vary.strip.empty?
-          @headers["Vary"] = "Turbo-Frame"
-        elsif !vary_header_has_token?(vary, "turbo-frame") && !vary_header_has_token?(vary, "*")
-          @headers["Vary"] = vary + ", Turbo-Frame"
-        end
+        append_vary_turbo_frame!
       end
     end
 
-    def cache_control_cacheable?(cc)
-      return false if vary_header_has_token?(cc, "no-store") || vary_header_has_token?(cc, "no-cache")
-      return true if vary_header_has_token?(cc, "public")
-      parts = cc.split(",")
-      i = 0
-      fresh = false
-      while i < parts.length
-        part = parts[i]
-        if !part.nil?
-          token = part.strip.downcase
-          if token.start_with?("max-age=")
-            secs = token[8, token.length - 8].to_s.to_i
-            fresh = true if secs > 0
-          end
-        end
-        i += 1
+    def append_vary_turbo_frame!
+      vary = @headers["Vary"]
+      if vary.nil? || vary.strip.empty?
+        @headers["Vary"] = "Turbo-Frame"
+      elsif !vary_header_has_token?(vary, "turbo-frame") && !vary_header_has_token?(vary, "*")
+        @headers["Vary"] = vary + ", Turbo-Frame"
       end
-      fresh
+      nil
+    end
+
+    def cache_control_cacheable?(cc)
+      !cc.strip.empty? && !vary_header_has_token?(cc, "no-store")
     end
 
     def vary_header_has_token?(vary, target)

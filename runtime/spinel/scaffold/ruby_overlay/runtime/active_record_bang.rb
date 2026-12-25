@@ -3700,6 +3700,7 @@ module ActiveRecord
             b
           end
         end
+        changes_before = @raw_connection.total_changes
         stmt = @raw_connection.prepare(sql.to_s)
         cols = []
         raw_rows = []
@@ -3710,7 +3711,7 @@ module ActiveRecord
         ensure
           stmt.close
         end
-        affected = cols.empty? ? @raw_connection.changes : -1
+        affected = cols.empty? ? (@raw_connection.total_changes > changes_before ? @raw_connection.changes : 0) : -1
         ActiveRecord::Result._from_positional(cols, raw_rows, affected)
       rescue ::SQLite3::Exception => e
         raise ActiveRecord::StatementInvalid, e.message

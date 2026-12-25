@@ -40,6 +40,10 @@ Rails.application.routes.draw do
     get :fresh_page, on: :collection
     get :public_cached, on: :collection
     get :private_cached, on: :collection
+    get :revalidate_cached, on: :collection
+    get :no_cache_page, on: :collection
+    get :stale_lm_page, on: :collection
+    get :no_store_page, on: :collection
     get :dynamic_opts, on: :collection
     get :dynamic_to_string, on: :collection
   end
@@ -78,6 +82,31 @@ class ItemsController < ApplicationController
   def private_cached
     @items = ["Priv"]
     expires_in 60
+    render :index
+  end
+
+  def revalidate_cached
+    @items = ["Reval"]
+    expires_in 0
+    render :index
+  end
+
+  def no_cache_page
+    @items = ["NoCache"]
+    response.headers["Cache-Control"] = "no-cache"
+    render :index
+  end
+
+  def stale_lm_page
+    @items = ["StaleLM"]
+    if stale?(last_modified: Time.utc(2026, 1, 1, 12, 0, 0))
+      render :index
+    end
+  end
+
+  def no_store_page
+    @items = ["NoStore"]
+    no_store
     render :index
   end
 
@@ -241,6 +270,29 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
 
+    # Revalidatable responses (`expires_in 0`, `no-cache`, `stale?(last_modified:)`)
+    # also carry Vary: Turbo-Frame; `no-store` omits it
+    get revalidate_cached_items_path
+    assert_response :success
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
+
+    get no_cache_page_items_path
+    assert_response :success
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
+
+    get stale_lm_page_items_path, headers: { "Turbo-Frame" => "item-results" }
+    assert_response :success
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
+    lm = response.headers["Last-Modified"]
+    assert lm
+    get stale_lm_page_items_path, headers: { "Turbo-Frame" => "item-results", "If-Modified-Since" => lm }
+    assert_response :not_modified
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
+
+    get no_store_page_items_path
+    assert_response :success
+    refute_includes response.headers["Vary"].to_s, "Turbo-Frame"
+
     # Class-declared `layout "modal"` is preserved even on Turbo-Frame requests
     get modals_path, headers: { "Turbo-Frame" => "modal-shell" }
     assert_response :success
@@ -327,6 +379,8 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
         assert_equal [[7, 8]], res.rows
         upd = conn.exec_query("UPDATE notes SET body = ? WHERE body = ?", "SQL", ["updated", "hello's"])
         assert_equal 1, upd.affected_rows
+        pragma_res = conn.exec_query("PRAGMA foreign_keys = ON")
+        assert_equal 0, pragma_res.affected_rows
         assert_equal [["updated"]], conn.select_rows("SELECT body FROM notes")
       ensure
         conn.disconnect!
