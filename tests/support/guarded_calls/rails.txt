@@ -4,4 +4,4 @@
 ["CREATE", "none", "unranked"]
 "UPDATE"
 ["unranked", "sync of r"]
-[[1], [2], true, [], [], false]
+[[[1], [2], true], [[], [], false]]
