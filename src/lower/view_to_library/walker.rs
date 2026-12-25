@@ -2299,6 +2299,8 @@ fn slot_value(e: &Expr, marked: &dyn Fn(&Expr) -> Option<Expr>) -> Option<Expr> 
             let right = marked(right).unwrap_or_else(|| view_helpers_call("html_escape", vec![coerce_to_s(right.clone())]));
             Some(Expr::new(e.span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: *surface, left, right }))
         }
+        // A `link_to`'s options are not lowered yet.
+        ExprNode::Send { recv: None, method, args, block: None, .. } if method.as_str() == "content_for" && args.len() == 1 => Some(e.clone()),
         ExprNode::Send { recv: Some(r), method, args, block: None, .. } => {
             let on = |name: &str| matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == name));
             let is_slot = match (method.as_str(), args.as_slice()) {
