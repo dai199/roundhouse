@@ -7,17 +7,21 @@ use crate::expr::{Expr, ExprNode, InterpPart, Literal};
 use crate::ident::Symbol;
 use crate::ty::Ty;
 
+const LINKS: [&str; 4] = ["link_to", "link_to_if", "link_to_unless", "link_to_unless_current"];
+
 pub fn apply_link_method_option_lowering(app: &mut App) {
     // An app's own `link_to` takes its own options.
-    let own: Vec<Symbol> = ["link_to", "link_to_if", "link_to_unless", "link_to_unless_current"]
+    let own: Vec<Symbol> = LINKS
         .into_iter()
         .map(Symbol::from)
-        .filter(|name| app.helper_method_index.contains_key(name))
+        .filter(|name| app.helper_method_index.contains_key(name) || app.view_visible_controller_methods.contains(name))
         .collect();
     for view in &mut app.views {
         rewrite(&mut view.body, &own);
     }
     for class in &mut app.library_classes {
+        let mut own = own.clone();
+        own.extend(class.methods.iter().map(|m| m.name.clone()).filter(|name| LINKS.contains(&name.as_str())));
         for method in &mut class.methods {
             rewrite(&mut method.body, &own);
         }
@@ -61,41 +65,45 @@ fn convert(entries: &mut Vec<(Expr, Expr)>) {
         e.ty = Some(Ty::Sym);
         e
     };
-    if let Some(at) = entries.iter().position(|entry| named(entry, "remote")) {
-        let (name, value) = entries.remove(at);
+    // Each takes its option's place, so that the values run in the order they are written.
+    let take = |entries: &mut Vec<(Expr, Expr)>, name: &str, as_name: &str| {
+        let at = entries.iter().position(|entry| named(entry, name))?;
+        let (key_of, value) = entries.remove(at);
+        if matches!(&*value.node, ExprNode::Lit { value: Literal::Nil | Literal::Bool { value: false } }) {
+            return None;
+        }
+        let before = entries[..at].iter().filter(|entry| named(entry, as_name)).count();
+        entries.retain(|entry| !named(entry, as_name));
+        Some((at - before, key(&key_of, as_name), value))
+    };
+    if let Some((at, name, value)) = take(entries, "remote", "data-remote") {
         let on = str_lit(&value, "true");
         let shown = match &*value.node {
-            ExprNode::Lit { value: Literal::Nil | Literal::Bool { value: false } } => None,
-            ExprNode::Lit { .. } => Some(on),
+            ExprNode::Lit { .. } => on,
             _ => {
                 let nil = Expr::new(value.span, ExprNode::Lit { value: Literal::Nil });
-                Some(Expr::new(value.span, ExprNode::If { cond: value.clone(), then_branch: on, else_branch: nil }))
+                Expr::new(value.span, ExprNode::If { cond: value.clone(), then_branch: on, else_branch: nil })
             }
         };
-        if let Some(shown) = shown {
-            entries.push((key(&name, "data-remote"), shown));
-        }
+        entries.insert(at, (name, shown));
     }
-    let Some(at) = entries.iter().position(|entry| named(entry, "method")) else { return };
-    let (name, value) = entries.remove(at);
-    if matches!(&*value.node, ExprNode::Lit { value: Literal::Nil }) {
+    let Some((at, name, value)) = take(entries, "method", "data-method") else { return };
+    let shown = literal(&value).map(|verb| str_lit(&value, &verb)).unwrap_or_else(|| value.clone());
+    entries.insert(at, (name.clone(), shown));
+    if literal(&value).is_some_and(|verb| verb.eq_ignore_ascii_case("get")) {
         return;
     }
-    if !literal(&value).is_some_and(|verb| verb.eq_ignore_ascii_case("get")) {
-        match entries.iter_mut().find(|entry| named(entry, "rel")) {
-            None => entries.push((key(&name, "rel"), str_lit(&value, "nofollow"))),
-            Some((_, rel)) if matches!(&*rel.node, ExprNode::Lit { value: Literal::Nil }) => *rel = str_lit(rel, "nofollow"),
-            Some((_, rel)) => match literal(rel) {
-                Some(text) if text.contains("nofollow") => {}
-                Some(text) => *rel = str_lit(rel, format!("{text} nofollow").trim_start()),
-                None => {
-                    let parts = vec![InterpPart::Expr { expr: rel.clone() }, InterpPart::Text { value: " nofollow".to_string() }];
-                    *rel = Expr::new(rel.span, ExprNode::StringInterp { parts });
-                    rel.ty = Some(Ty::Str);
-                }
-            },
-        }
+    match entries.iter_mut().find(|entry| named(entry, "rel")) {
+        None => entries.push((key(&name, "rel"), str_lit(&value, "nofollow"))),
+        Some((_, rel)) if matches!(&*rel.node, ExprNode::Lit { value: Literal::Nil }) => *rel = str_lit(rel, "nofollow"),
+        Some((_, rel)) => match literal(rel) {
+            Some(text) if text.contains("nofollow") => {}
+            Some(text) => *rel = str_lit(rel, format!("{text} nofollow").trim_start()),
+            None => {
+                let parts = vec![InterpPart::Expr { expr: rel.clone() }, InterpPart::Text { value: " nofollow".to_string() }];
+                *rel = Expr::new(rel.span, ExprNode::StringInterp { parts });
+                rel.ty = Some(Ty::Str);
+            }
+        },
     }
-    let shown = literal(&value).map(|verb| str_lit(&value, &verb)).unwrap_or(value);
-    entries.push((key(&name, "data-method"), shown));
 }

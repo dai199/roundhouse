@@ -14,6 +14,8 @@ end
 const VIEW: &str = r##"[1]<%= link_to "x", "/a", method: :delete %>
 [2]<%= link_to "x", "/a", method: "post", rel: "me", class: "c" %>
 [16]<%= link_to "x", "/a", "method" => "delete", rel: nil %><%= form_tag("/x", "method" => "put") do %>in<% end %><%= button_tag nil %>
+[17]<% verb = @article.body == "b" ? :get : :put %><%= form_tag("/x", method: verb) do %>in<% end %><%= form_tag("/x", method: nil) do %>on<% end %>
+[18]<% verb = :delete %><%= link_to "x", "/a", method: verb, "data-method" => "put", title: (verb = :get).to_s %><%= link_to "y", "/a", method: false %>
 [3]<%= link_to "x", "/a", method: :get %>
 [4]<%= link_to "x", "/a", remote: true, data: { a: 1 } %>
 [5]<%= link_to "/a", method: :put do %><b>x</b><% end %>
@@ -33,6 +35,7 @@ pub const SCRIPT: &str = r##"page = Views::Articles.show(Article.new(title: "t",
 want = {
   "1" => ["data-method=\"delete\"", "rel=\"nofollow\""], "2" => ["data-method=\"post\"", "rel=\"me nofollow\"", "class=\"c\""],
   "16" => ["data-method=\"delete\"", "rel=\"nofollow\"", "name=\"_method\" value=\"put\"", ">Button</button>"],
+  "17" => [" method=\"get\">in</form>", " method=\"post\">on</form>"], "18" => ["data-method=\"delete\"", "title=\"get\"", "<a href=\"/a\">y</a>"],
   "3" => ["data-method=\"get\""], "4" => ["data-remote=\"true\"", "data-a=\"1\""], "5" => ["data-method=\"put\"", "><b>x</b></a>"],
   "6" => ["data-method=\"delete\"", "rel=\"nofollow\""], "7" => ["data-method=\"delete\"", "href=\"/articles/t\"", "class=\"r\""],
   "8" => ["class=\"c\"", " method=\"post\"", "name=\"_method\" value=\"delete\"", "in</form>"], "9" => [" method=\"get\"", ">in</form>"],
@@ -44,6 +47,7 @@ want.each { |n, parts| parts.each { |part| raise "#{n}: no #{part} in #{lines[n]
 saved = Views::Articles.show(Article.create!(title: "Saved one", body: "Long enough a body"))[/^\[15\].*/]
 raise saved unless saved.scan(/name="_method" value="(\w+)"/).flatten == ["patch", "delete"]
 raise lines["3"] if lines["3"].include?("rel=")
+raise lines["18"] if lines["18"].include?("put")
 raise lines["9"] if lines["9"].include?("_method")
 raise page if page.include?(" remote=") || page.include?("size=") || page.include?("<a method=")
 puts "methods passed"
