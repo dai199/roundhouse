@@ -9317,6 +9317,31 @@ fn view_helpers_path() -> Vec<Symbol> {
     vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")]
 }
 
+/// The text a `content_for` block answers, on each path it can take.
+fn escape_block_text(e: &mut Expr, index: &HashMap<Symbol, ClassId>) {
+    match &mut *e.node {
+        ExprNode::Seq { exprs } => {
+            if let Some(last) = exprs.last_mut() {
+                escape_block_text(last, index);
+            }
+        }
+        ExprNode::If { then_branch, else_branch, .. } => {
+            escape_block_text(then_branch, index);
+            escape_block_text(else_branch, index);
+        }
+        ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Lit { .. } | ExprNode::StringInterp { .. } => *e = slot_text(e, index),
+        // `concat` has written the page itself, and a list's `each` answers no text.
+        ExprNode::Send { recv, method, .. } => {
+            let writes = recv.is_none() && matches!(method.as_str(), "concat" | "safe_concat");
+            let text = matches!(e.ty.as_ref().map(crate::ty::Ty::peel_nilable), Some(crate::ty::Ty::Str));
+            if text && !writes {
+                *e = slot_text(e, index);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// `value`, escaped unless a helper that answers markup made it.
 fn slot_text(value: &Expr, index: &HashMap<Symbol, ClassId>) -> Expr {
     if is_html_safe_call(strip_to_s(value), index) || is_html_safe_text(value, index) {
@@ -9375,14 +9400,7 @@ fn helper_content_for(
         (1, Some(block)) => {
             let mut block = block.clone();
             if let ExprNode::Lambda { body, .. } = &mut *block.node {
-                let last = match &mut *body.node {
-                    ExprNode::Seq { exprs } if !exprs.is_empty() => exprs.last_mut().expect("not empty"),
-                    _ => body,
-                };
-                // A name or text alone: a call here may be `concat`, which has written the page itself.
-                if matches!(&*last.node, ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Lit { .. } | ExprNode::StringInterp { .. }) {
-                    *last = slot_text(last, index);
-                }
+                escape_block_text(body, index);
             }
             call("capture", vec![], Some(block))
         }

@@ -460,7 +460,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
             let ExprNode::Lambda { body, .. } = &*block.node else {
                 return vec![todo_io_append("content_for block shape", stmt.span)];
             };
-            let cap = format!("cf_{slot}");
+            let cap = slot_accumulator(slot);
             let cap_ctx = ViewCtx { accumulator: cap.clone(), ..ctx.inlined() };
             let mut out = vec![assign_accumulator_string_new(&cap)];
             if body_writes_erb_buf(body) {
@@ -953,6 +953,12 @@ fn emit_capture_return_append(arg: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
 /// from a `_buf = _buf + ARG` step. Splits into text-chunk vs.
 /// output-interpolation handling — the latter goes through the
 /// helper / partial / auto-escape classifiers.
+/// A String slot (`"og-title"`) need not be a name.
+fn slot_accumulator(slot: &str) -> String {
+    let name: String = slot.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    format!("cf_{name}")
+}
+
 /// What a block answers. Its text is Ruby's, not the template's, which `emit_io_append` would write as it is.
 fn block_text(value: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
     match &*value.node {
@@ -968,7 +974,7 @@ fn content_for_deposit(slot: &str, value: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
     if let ExprNode::Lit { value: Literal::Str { value: text } } = &*value.node {
         return vec![set(lit_str(super::html_escape_fold(text)))];
     }
-    let cap = format!("cf_{slot}");
+    let cap = slot_accumulator(slot);
     let cap_ctx = ViewCtx { accumulator: cap.clone(), ..ctx.inlined() };
     let mut out = vec![assign_accumulator_string_new(&cap)];
     out.extend(emit_io_append(value, &cap_ctx));
