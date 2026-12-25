@@ -5773,6 +5773,15 @@ fn enum_label_values(
         // The same mapping written as `STATUSES.map { |s| [s, s.to_s] }.to_h`.
         "to_h" if call.arguments().is_none() && call.block().is_none() => {
             let Some(map) = recv.as_call_node() else { return Ok(None) };
+            // `{ … }.sort.to_h`: pairs compare by their labels, of which no two are alike.
+            if constant_id_str(&map.name()) == "sort" && map.arguments().is_none() && map.block().is_none() {
+                let Some(source) = map.receiver().filter(|s| s.as_hash_node().is_some()) else { return Ok(None) };
+                let sorted = enum_label_values(&source, file, consts, resolve_constant)?.map(dedup_mapping_labels);
+                return Ok(sorted.map(|mut pairs| {
+                    pairs.sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
+                    pairs
+                }));
+            }
             if constant_id_str(&map.name()) != "map" || !is_identity_pair_block(&map) {
                 return Ok(None);
             }
