@@ -116,6 +116,10 @@ mod grouped_calculation_types;
 mod grouped_collection_select_app;
 #[path = "emit_and_run/grouped_collection_select.rs"]
 mod grouped_collection_select;
+#[path = "support/prepended_form_app.rs"]
+mod prepended_form_app;
+#[path = "emit_and_run/prepended_form.rs"]
+mod prepended_form;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "emit_and_run/form_choice_fields.rs"]
