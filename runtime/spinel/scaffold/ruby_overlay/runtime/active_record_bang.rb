@@ -1790,6 +1790,28 @@ module ActiveRecord
   end
 
   class Result
+    def self._from_positional(columns, positional_rows, affected_rows = -1)
+      hash_rows = positional_rows.map do |r|
+        h = {}
+        columns.each_with_index { |c, idx| h[c] = r[idx] }
+        h
+      end
+      res = new(hash_rows, affected_rows, columns)
+      res.instance_variable_set(:@__rh_positional_rows, positional_rows)
+      res
+    end
+
+    def columns
+      return @columns if @__rh_positional_rows && !@columns.nil?
+      return @rows[0].keys unless @rows.empty?
+      @columns.nil? ? [] : @columns
+    end
+
+    def rows
+      return @__rh_positional_rows if @__rh_positional_rows
+      @rows.map { |row| row.values }
+    end
+
     def length
       @rows.length
     end
@@ -2030,7 +2052,8 @@ module ActiveModel
     end unless const_defined?(:Value)
 
     class Boolean < Value
-      FALSE_VALUES = [false, 0, "0", :"0", "f", :f, "F", :F, "false", :false, "FALSE", :FALSE, "off", :off, "OFF", :OFF].freeze
+      require "set"
+      FALSE_VALUES = Set[false, 0, "0", :"0", "f", :f, "F", :F, "false", :false, "FALSE", :FALSE, "off", :off, "OFF", :OFF].freeze
 
       def cast(value)
         return nil if value.nil? || value == ""
@@ -2921,6 +2944,13 @@ module ActiveRecord
   end
 
   class Base
+    # Not `_assign_mass_attribute`, which knows the names the model itself declares: a parent class, a module or a gem may give a writer too.
+    def _assign_unlisted_attribute(name, value)
+      setter = "#{name}="
+      respond_to?(setter) ? public_send(setter, value) : _unknown_mass_attribute(name.to_s)
+      nil
+    end
+
     EMPTY_MODELS = [].freeze
     @cruby_subclasses = []
     @__rh_models_by_table = nil
@@ -3567,5 +3597,180 @@ module RoundhouseJsonColumn
 
   def self.snap_value(value)
     value.is_a?(Array) ? value.dup : value
+  end
+end
+
+module ActiveRecord
+  class Base
+    # Runtime fallback for dynamic `Model.normalize_value_for(attr, value)` calls
+    # (when `attr` is not a compile-time symbol literal lowered by `normalizes.rs`).
+    def self.normalize_value_for(name, value)
+      meth = :"_normalize_#{name}"
+      return public_send(meth, value) if respond_to?(meth)
+      return value unless respond_to?(:schema_column_types)
+      case schema_column_types[name.to_sym]
+      when :integer, :bigint
+        ActiveRecord::Type::Integer.new.cast(value)
+      when :string, :text
+        ActiveRecord::Type::String.new.cast(value)
+      when :boolean
+        value.nil? ? nil : ActiveSupport.cast_boolean(value)
+      when :float
+        return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+        value.respond_to?(:to_f) ? value.to_f : value
+      when :decimal
+        return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+        defined?(BigDecimal) ? (value.is_a?(BigDecimal) ? value : BigDecimal(value.to_s)) : value.to_f
+      else
+        value
+      end
+    end
+  end
+
+  class Connection
+    def clear_cache!
+      if defined?(Db)
+        if Db.respond_to?(:empty_query_cache)
+          Db.empty_query_cache
+        elsif Db.respond_to?(:query_cache_enabled?) && Db.query_cache_enabled?
+          Db.query_cache_end
+          Db.query_cache_begin
+        end
+      end
+      nil
+    end
+  end
+
+  module ConnectionAdapters
+    class SQLite3Adapter
+      attr_reader :raw_connection
+
+      def initialize(config = {})
+        require "sqlite3"
+        cfg = config.is_a?(Hash) ? config : {}
+        db_opt = cfg[:database] || cfg["database"] || ":memory:"
+        raw_db = db_opt.to_s
+        @config = cfg
+        @raw_connection = if raw_db == ":memory:"
+          ::SQLite3::Database.new(":memory:")
+        elsif raw_db.start_with?("file:")
+          query = raw_db.split("?", 2)[1].to_s
+          mode_param = query.split("&").find { |p| p.start_with?("mode=") }
+          mode = mode_param ? mode_param.split("=", 2)[1] : nil
+          flags = case mode
+                  when "ro"
+                    ::SQLite3::Constants::Open::READONLY | ::SQLite3::Constants::Open::URI
+                  when "rw"
+                    ::SQLite3::Constants::Open::READWRITE | ::SQLite3::Constants::Open::URI
+                  else
+                    ::SQLite3::Constants::Open::READWRITE | ::SQLite3::Constants::Open::CREATE | ::SQLite3::Constants::Open::URI
+                  end
+          ::SQLite3::Database.new(raw_db, flags: flags)
+        else
+          resolved = self.class.resolve_path(db_opt)
+          if defined?(::SqliteAdapter) && ::SqliteAdapter.respond_to?(:create_parent_directory)
+            ::SqliteAdapter.create_parent_directory(resolved)
+          else
+            require "fileutils"
+            dir = File.dirname(resolved)
+            FileUtils.mkdir_p(dir) unless dir.empty? || dir == "." || Dir.exist?(dir)
+          end
+          ::SQLite3::Database.new(resolved)
+        end
+        timeout = cfg.key?(:timeout) ? cfg[:timeout] : cfg["timeout"]
+        if !timeout.nil?
+          ms = timeout.is_a?(Integer) ? timeout : Integer(timeout.to_s, 10, exception: false)
+          if !ms.nil? && ms >= 0
+            if @raw_connection.respond_to?(:busy_handler_timeout=)
+              @raw_connection.busy_handler_timeout = ms
+            elsif @raw_connection.respond_to?(:busy_timeout=)
+              @raw_connection.busy_timeout = ms
+            end
+          end
+        end
+        pragmas = cfg[:pragmas] || cfg["pragmas"]
+        explicit_fk = pragmas.is_a?(Hash) && (pragmas.key?(:foreign_keys) || pragmas.key?("foreign_keys"))
+        execute("PRAGMA foreign_keys = ON") unless explicit_fk
+        if pragmas.is_a?(Hash)
+          pragmas.each do |k, v|
+            next if v.nil?
+            key = k.to_s
+            next unless /\A[a-zA-Z0-9_]+\z/.match?(key)
+            val = case v
+                  when true then "ON"
+                  when false then "OFF"
+                  when Integer, Float then v.to_s
+                  else "'#{v.to_s.gsub("'", "''")}'"
+                  end
+            execute("PRAGMA #{key} = #{val}")
+          end
+        end
+      end
+
+      def active?
+        !@raw_connection.nil? && !@raw_connection.closed?
+      end
+
+      def execute(sql)
+        @raw_connection.execute(sql.to_s)
+      rescue ::SQLite3::Exception => e
+        raise ActiveRecord::StatementInvalid, e.message
+      end
+
+      def exec_query(sql, _name = "SQL", binds = [], prepare: false)
+        bind_vals = Array(binds).map do |b|
+          if b.respond_to?(:value_for_database)
+            b.value_for_database
+          elsif b.respond_to?(:value)
+            b.value
+          else
+            b
+          end
+        end
+        changes_before = @raw_connection.total_changes
+        stmt = @raw_connection.prepare(sql.to_s)
+        cols = []
+        raw_rows = []
+        begin
+          cols = stmt.columns.map(&:to_s)
+          result_set = bind_vals.empty? ? stmt.execute : stmt.execute(*bind_vals)
+          raw_rows = result_set.to_a
+        ensure
+          stmt.close
+        end
+        affected = cols.empty? ? (@raw_connection.total_changes > changes_before ? @raw_connection.changes : 0) : -1
+        ActiveRecord::Result._from_positional(cols, raw_rows, affected)
+      rescue ::SQLite3::Exception => e
+        raise ActiveRecord::StatementInvalid, e.message
+      end
+
+      def select_rows(sql)
+        execute(sql)
+      end
+
+      def select_value(sql)
+        rows = execute(sql)
+        rows.is_a?(Array) && rows.first.is_a?(Array) ? rows.first.first : nil
+      end
+
+      def quote(value)
+        case value
+        when nil then "NULL"
+        when true then "1"
+        when false then "0"
+        when Integer, Float then value.to_s
+        else "'#{value.to_s.gsub("'", "''")}'"
+        end
+      end
+
+      def clear_cache!
+        nil
+      end
+
+      def disconnect!
+        return if @raw_connection.nil? || @raw_connection.closed?
+        @raw_connection.close
+      end
+    end
   end
 end

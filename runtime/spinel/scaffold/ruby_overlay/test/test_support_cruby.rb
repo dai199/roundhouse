@@ -846,49 +846,8 @@ class TestBase
     end
   end
 
-  # Rails' `ActiveSupport::Testing::ErrorReporterAssertions#assert_error_reported`
-  # and `#assert_no_error_reported`.
-  class RoundhouseErrorCollector
-    attr_reader :reports
-
-    def initialize
-      @reports = []
-    end
-
-    def report(error, handled:, severity:, context:, source:)
-      @reports << { error: error, handled: handled, severity: severity, context: context, source: source }
-    end
-  end
-
-  def assert_error_reported(error_class = StandardError, message = nil, &block)
-    collector = RoundhouseErrorCollector.new
-    reporter = defined?(Rails) && Rails.respond_to?(:error) ? Rails.error : ActiveSupport.error_reporter
-    reporter.subscribe(collector)
-    begin
-      yield
-    ensure
-      reporter.unsubscribe(collector)
-    end
-    matched = collector.reports.find { |r| r[:error].is_a?(error_class) }
-    return matched if matched
-    detail = "Expected #{error_class} to be reported, but got #{collector.reports.map { |r| r[:error].class }.inspect}"
-    raise(message ? "#{message}: #{detail}" : detail)
-  end
-
-  def assert_no_error_reported(error_class = Exception, message = nil, &block)
-    collector = RoundhouseErrorCollector.new
-    reporter = defined?(Rails) && Rails.respond_to?(:error) ? Rails.error : ActiveSupport.error_reporter
-    reporter.subscribe(collector)
-    begin
-      yield
-    ensure
-      reporter.unsubscribe(collector)
-    end
-    matched = collector.reports.find { |r| r[:error].is_a?(error_class) }
-    return nil unless matched
-    detail = "Expected no #{error_class} to be reported, but #{matched[:error].class}: #{matched[:error].message} was reported"
-    raise(message ? "#{message}: #{detail}" : detail)
-  end
+  # Rails' `ActiveSupport::Testing::ErrorReporterAssertions` (`capture_error_reports`,
+  # `assert_error_reported`, `assert_no_error_reported`) is mixed in below on `TestBase`.
 
   def self.inherited(subclass)
     super
@@ -1630,3 +1589,62 @@ if defined?(ActiveRecord::Relation)
   end
   ActiveRecord::Relation.prepend(RoundhouseRelationStubWhere)
 end
+
+# Rails 8.1 `ActiveSupport::Testing::ErrorReporterAssertions`: capture and
+# assert errors reported through `Rails.error` (`ActiveSupport::ErrorReporter`).
+module ActiveSupport
+  if defined?(ErrorReporter) && !ErrorReporter.const_defined?(:ErrorReport, false)
+    class ErrorReporter
+      ErrorReport = Struct.new(:error, :handled, :severity, :context, :source, keyword_init: true) do
+        def handled?
+          !!handled
+        end
+      end
+    end
+  end
+
+  module Testing
+    module ErrorReporterAssertions
+      def capture_error_reports(error_class = StandardError, &block)
+        captured = []
+        collector = Object.new
+        collector.define_singleton_method(:report) do |error, handled:, severity:, context:, source: nil|
+          if error.is_a?(error_class)
+            captured << ActiveSupport::ErrorReporter::ErrorReport.new(
+              error: error,
+              handled: handled,
+              severity: severity,
+              context: context,
+              source: source
+            )
+          end
+        end
+        reporter = defined?(Rails) && Rails.respond_to?(:error) ? Rails.error : ActiveSupport.error_reporter
+        reporter.subscribe(collector) if reporter
+        begin
+          block.call if block
+        ensure
+          reporter.unsubscribe(collector) if reporter
+        end
+        captured
+      end
+
+      def assert_error_reported(error_class = StandardError, message = nil, &block)
+        reports = capture_error_reports(error_class, &block)
+        return reports.first unless reports.empty?
+        detail = "Expected #{error_class} to be reported, but none was reported"
+        raise Minitest::Assertion, (message ? "#{message}: #{detail}" : detail)
+      end
+
+      def assert_no_error_reported(error_class = Exception, message = nil, &block)
+        reports = capture_error_reports(error_class, &block)
+        return nil if reports.empty?
+        matched = reports.first
+        detail = "Expected no #{error_class} to be reported, but #{matched.error.class}: #{matched.error.message} was reported"
+        raise Minitest::Assertion, (message ? "#{message}: #{detail}" : detail)
+      end
+    end
+  end
+end
+
+TestBase.include(ActiveSupport::Testing::ErrorReporterAssertions) if defined?(TestBase)
