@@ -4,10 +4,10 @@
 //! the method does.
 //!
 //! What a lambda would answer otherwise keeps the `nested def` report:
-//! - a `def` called from outside the block or the branch it is written in, one that takes a block or yields, one whose default assigns a local, and a name
-//!   defined twice;
+//! - a `def` called from outside the block or the branch it is written in, one that takes a block or yields, one whose
+//!   default assigns a local, and a name defined twice;
 //! - a call that comes before the `def`, or from the body of an earlier one: Ruby finds the method by then only at run time;
-//! - a method asked for by name (`send(:more?)`), which a lambda has none of;
+//! - a method asked for by name (`send(:more?)`, `defined?(more?)`), which a lambda has none of;
 //! - a call in the body of the name of one of the template's locals, which a lambda reads and a method does not;
 //! - one whose answer is written, or kept, without it being known for markup or for text: a value's mark of safety does not
 //!   outlive a call on Spinel. One that answers only markup is called inside `raw`.
@@ -296,6 +296,12 @@ enum Use {
     Dropped,
 }
 
+fn calls_any(e: &Expr, names: &HashMap<Symbol, Made>) -> bool {
+    let mut found = matches!(&*e.node, ExprNode::Send { method, .. } if names.contains_key(method));
+    e.node.for_each_child(&mut |c| found = found || calls_any(c, names));
+    found
+}
+
 /// Whether every call of `names` comes after its `def`, a call from a `def` counted where that one stands, takes no block,
 /// and is written as what it is known to be.
 fn calls_stand(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
@@ -354,6 +360,8 @@ fn calls_stand(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
                     return args.iter().all(|written| walk(written, names, defined, Use::Written));
                 }
             }
+            // Its operand is no child of it, being only asked about.
+            ExprNode::Defined { operand } if calls_any(operand, names) => return false,
             // `&method(:more?)`.
             ExprNode::MethodRef { name, .. } if names.contains_key(name) => return false,
             // `(…).to_s`, as ERB writes a value.
