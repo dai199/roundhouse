@@ -4188,6 +4188,7 @@ end
     // After the splice: `include Discard::Model` can arrive through a concern.
     super::discard::expand_discard_models(&mut app)?;
     super::closure_tree::expand(&mut app)?;
+    super::lockbox::expand(&mut app)?;
     // After the splice (a concern's `included do` can write it), before a concern's own `to_param` is copied in.
     super::to_param_macro::expand_to_param_macros(&mut app);
     // After the splice for the same reason; reads the initializers for an
@@ -4254,6 +4255,7 @@ end
     super::vite::lower_vite_tags(&mut app);
     super::form_record_lists::specialize_view_locals(&mut app);
     super::form_record_lists::specialize(&mut app);
+    super::view_defs::lower(&mut app);
     super::form_partial_record::add(&mut app);
     super::yield_partials::specialize(&mut app);
     super::computed_partials::dispatch(&mut app);
