@@ -475,9 +475,9 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                         for s in lead {
                             out.extend(walk_stmt(s, &cap_ctx));
                         }
-                        out.extend(emit_io_append(last, &cap_ctx));
+                        out.extend(block_text(last, &cap_ctx));
                     }
-                    _ => out.extend(emit_io_append(body, &cap_ctx)),
+                    _ => out.extend(block_text(body, &cap_ctx)),
                 }
             }
             // The capture is an ACCUMULATOR, and on a strict target
@@ -953,6 +953,14 @@ fn emit_capture_return_append(arg: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
 /// from a `_buf = _buf + ARG` step. Splits into text-chunk vs.
 /// output-interpolation handling — the latter goes through the
 /// helper / partial / auto-escape classifiers.
+/// What a block answers. Its text is Ruby's, not the template's, which `emit_io_append` would write as it is.
+fn block_text(value: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
+    match &*value.node {
+        ExprNode::Lit { value: Literal::Str { value: text } } => vec![accumulator_append_call(lit_str(super::html_escape_fold(text)), ctx)],
+        _ => emit_io_append(value, ctx),
+    }
+}
+
 /// The value goes into the slot as `<%= value %>` would be written, since `yield :slot` and `content_for(:slot)` write the
 /// slot as it is: a title of a user's was markup in every layout's `<title>`.
 fn content_for_deposit(slot: &str, value: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
@@ -2282,13 +2290,50 @@ fn receiver_classes(r: &Expr) -> Option<(Vec<String>, bool)> {
     (of(r.ty.as_ref()?, &mut out) && !out.is_empty()).then_some((out, false))
 }
 
-/// `ActionView::ViewHelpers.content_for_get(:slot)`, or its `.presence`.
-pub(super) fn reads_slot(e: &Expr) -> bool {
-    let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &*e.node else { return false };
-    match method.as_str() {
-        "content_for_get" => matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == "ViewHelpers")),
-        "presence" => args.is_empty() && reads_slot(r),
-        _ => false,
+/// A slot's text, which was escaped when it went in: `content_for(:title)`, its `presence`, or it `|| @site.name`, where
+/// what stands in for it is not escaped yet. `marked` answers a stand-in that is.
+fn slot_value(e: &Expr, marked: &dyn Fn(&Expr) -> Option<Expr>) -> Option<Expr> {
+    match &*e.node {
+        ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface, left, right } => {
+            let left = slot_value(left, marked)?;
+            let right = marked(right).unwrap_or_else(|| view_helpers_call("html_escape", vec![coerce_to_s(right.clone())]));
+            Some(Expr::new(e.span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: *surface, left, right }))
+        }
+        ExprNode::Send { recv: Some(r), method, args, block: None, .. } => {
+            let on = |name: &str| matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == name));
+            let is_slot = match (method.as_str(), args.as_slice()) {
+                ("content_for_get" | "get_slot", [_]) => on("ViewHelpers"),
+                ("presence", []) => slot_value(r, marked).is_some(),
+                ("presence", [text]) => on("ActiveSupport") && slot_value(text, marked).is_some(),
+                _ => false,
+            };
+            is_slot.then(|| e.clone())
+        }
+        _ => None,
+    }
+}
+
+/// The escapes left around a slot's text once a view is lowered, in an attribute mostly (`content: content_for(:og)`):
+/// a second one showed `&amp;lt;`.
+pub(super) fn escape_slots_once(e: &mut Expr) {
+    e.node.for_each_child_mut(&mut escape_slots_once);
+    let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &mut *e.node else { return };
+    if !matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == "ViewHelpers")) {
+        return;
+    }
+    match (method.as_str(), args.as_mut_slice()) {
+        ("html_escape", [text]) => {
+            if let Some(slot) = slot_value(unwrap_to_s(text), &|_| None) {
+                *e = coerce_to_s(slot);
+            }
+        }
+        ("tag_attr" | "nested_tag_attr", [_, value]) => {
+            if let Some(slot) = slot_value(value, &|_| None) {
+                *value = slot;
+                *method = Symbol::from("slot_attr");
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2311,12 +2356,8 @@ pub(super) fn safe_buffer_value(e: &Expr, ctx: &ViewCtx) -> Option<Expr> {
         let right = view_helpers_call("html_escape", vec![right.clone()]);
         return Some(Expr::new(e.span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: *surface, left, right }));
     }
-    // `content_for(:title) || @site.name`: the slot is a buffer, and what stands in for it is not.
-    if let ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface, left, right } = &*e.node
-        && reads_slot(left)
-    {
-        let right = safe_buffer_value(right, ctx).unwrap_or_else(|| view_helpers_call("html_escape", vec![coerce_to_s(right.clone())]));
-        return Some(Expr::new(e.span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: *surface, left: left.clone(), right }));
+    if let Some(slot) = slot_value(e, &|other| safe_buffer_value(other, ctx)) {
+        return Some(slot);
     }
     let ExprNode::Send { recv: Some(r), method, args, block: None, parenthesized } = &*e.node else {
         return None;

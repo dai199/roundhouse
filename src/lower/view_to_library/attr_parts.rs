@@ -150,12 +150,6 @@ fn push_attr_by(parts: &mut Vec<InterpPart>, key: &str, value: &Expr, at_run_tim
         ExprNode::Send { recv: Some(text), method, args, block: None, .. } if method.as_str() == "html_safe" && args.is_empty() => {
             Some(view_helpers_call("raw", vec![text.clone()]))
         }
-        // `href: content_for(:back) || root_path`: the slot is escaped already, the path is not.
-        ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface, left, right } if super::walker::reads_slot(left) => {
-            let right = view_helpers_call("html_escape", vec![lit_str_coerce(right.clone())]);
-            let either = ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: *surface, left: left.clone(), right };
-            Some(view_helpers_call("raw", vec![Expr::new(value.span, either)]))
-        }
         _ => None,
     };
     let value = marked.as_ref().unwrap_or(value);

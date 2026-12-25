@@ -285,6 +285,10 @@ mod select_pairs_required_app;
 mod time_zone_readers_app;
 #[path = "spinel_toolchain/time_zone_readers.rs"]
 mod time_zone_readers;
+#[path = "support/slot_text_app.rs"]
+mod slot_text_app;
+#[path = "spinel_toolchain/slot_text.rs"]
+mod slot_text;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "spinel_toolchain/time_current_zone.rs"]
