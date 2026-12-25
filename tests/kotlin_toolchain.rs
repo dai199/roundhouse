@@ -27,6 +27,9 @@ mod false_or_default_app;
 #[path = "support/i18n_locales_app.rs"]
 #[allow(dead_code)]
 mod i18n_locales_app;
+#[path = "support/jvm_accessor_app.rs"]
+#[allow(dead_code)]
+mod jvm_accessor_app;
 #[path = "support/mixed_ivar_app.rs"]
 #[allow(dead_code)]
 mod mixed_ivar_app;
@@ -404,5 +407,18 @@ fn mixed_ivars_run() {
             c.processAction(action)
             if (!c.body.toString().contains("<p>$page</p>")) throw AssertionError("$action: ${c.body}")
         }
+"#);
+}
+
+#[test]
+#[ignore]
+fn methods_named_as_accessors_run() {
+    run_probe(jvm_accessor_app::probe_app(), "AccessorProbeTest", r#"        val got = Widget.accessorAnswers()
+        val want = listOf<Any?>("gslredtruekept", "red", "s", "n:w", "w", "5", "no argument")
+        if (got != want) throw AssertionError("accessors: $got")
+        val c = ProbesController()
+        c.requestMethod = "GET"
+        c.processAction("show")
+        if (!c.body.toString().contains("<p>lp</p>")) throw AssertionError("show: ${c.body}")
 "#);
 }
