@@ -9,8 +9,8 @@
 //!    mapping or calling `column_bound_value` per element, while falling back for
 //!    records, nils, Ranges, and out-of-range Integers.
 //! 4. `Db._fetch_rows_from_handle` performs a two-phase byte-budget pre-check before
-//!    calling `dup_row_strings` on >256 KiB QueryCache-bypassed results, caches 4–10 KB
-//!    multi-clause SQL statements up to 12 KiB, and sets default `cache_size = -32768`.
+//!    calling `dup_row_strings` on >256 KiB QueryCache-bypassed results and caches
+//!    4–10 KB multi-clause SQL statements up to 12 KiB.
 
 #[path = "support/emit_and_run.rs"]
 mod emit_and_run;

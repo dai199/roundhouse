@@ -273,7 +273,7 @@ module Db
     # the read() copy. Harmless on :memory: (pages are already heap).
     cache_kb = ENV["ROUNDHOUSE_SQLITE_CACHE_SIZE"]
     mmap_bytes = ENV["ROUNDHOUSE_SQLITE_MMAP_SIZE"]
-    db.execute("PRAGMA cache_size=#{cache_kb && !cache_kb.empty? ? cache_kb.to_i : -32768}")
+    db.execute("PRAGMA cache_size=#{cache_kb && !cache_kb.empty? ? cache_kb.to_i : -16384}")
     db.execute("PRAGMA mmap_size=#{mmap_bytes && !mmap_bytes.empty? ? mmap_bytes.to_i : 268435456}")
     # Not SQLite's default (off): Rails' DEFAULT_PRAGMAS turn it on, as db.rb's PRAGMAS do.
     db.execute("PRAGMA foreign_keys=ON")
