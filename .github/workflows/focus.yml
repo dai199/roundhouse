@@ -1,0 +1,38 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["base ltooff", "ltooff base", "base ltooff ", "ltooff base "]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_SPLIT_DEBUGINFO: "off"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - run: |
+          export RUSTC_WORKSPACE_WRAPPER="$PWD/scripts/ci-rustc-test-opt0"
+          for w in ${{ matrix.order }}; do
+            export CARGO_TARGET_DIR="$PWD/target/$w"
+            [ $w = ltooff ] && export CARGO_PROFILE_TEST_LTO=off || unset CARGO_PROFILE_TEST_LTO
+            cargo build --locked --profile test --bin roundhouse 2>&1 | tail -1
+            touch src/lib.rs
+            a=$(awk '/^cpu /{print $2+$3+$4}' /proc/stat); t=$(date +%s)
+            cargo build --locked --profile test --bin roundhouse > log.txt 2>&1 || { tail -30 log.txt; exit 1; }
+            echo "MEASURE $w wall $(( $(date +%s) - t )) s cpu $(( ($(awk '/^cpu /{print $2+$3+$4}' /proc/stat) - a) / 100 )) s, binary $(stat -c %s $CARGO_TARGET_DIR/debug/roundhouse)"
+            ls $CARGO_TARGET_DIR/debug
+          done
+          for r in 1 2 3; do for w in base ltooff; do for t in ruby spinel rust; do
+            a=$(date +%s%N); for k in 1 2 3; do target/$w/debug/roundhouse --target $t fixtures/tiny-blog-uuid -o /tmp/o-$w-$t > /tmp/l.txt 2>&1 || true; done; echo "MEASURE run $w $t $(( ($(date +%s%N) - a) / 3000000 )) ms"
+          done; done; done
+          diff -r /tmp/o-base-ruby /tmp/o-ltooff-ruby && echo "MEASURE same output $(find /tmp/o-base-ruby -type f | wc -l) files"
+          grep -m1 "model name" /proc/cpuinfo; nproc
