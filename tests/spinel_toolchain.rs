@@ -231,6 +231,10 @@ mod core_ext_calendar;
 mod core_ext_calls_app;
 #[path = "spinel_toolchain/core_ext_calls.rs"]
 mod core_ext_calls;
+#[path = "support/grouped_collection_select_app.rs"]
+mod grouped_collection_select_app;
+#[path = "spinel_toolchain/grouped_collection_select.rs"]
+mod grouped_collection_select;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "spinel_toolchain/form_choice_fields.rs"]
@@ -239,6 +243,10 @@ mod form_choice_fields;
 mod temporal_fields_app;
 #[path = "spinel_toolchain/temporal_fields.rs"]
 mod temporal_fields;
+#[path = "support/json_separators_app.rs"]
+mod json_separators_app;
+#[path = "spinel_toolchain/json_separators.rs"]
+mod json_separators;
 #[path = "support/to_json_escapes_app.rs"]
 mod to_json_escapes_app;
 #[path = "spinel_toolchain/to_json_escapes.rs"]

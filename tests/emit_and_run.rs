@@ -104,6 +104,10 @@ mod broadcasts_to_record;
 mod grouped_aggregates;
 #[path = "emit_and_run/grouped_calculation_types.rs"]
 mod grouped_calculation_types;
+#[path = "support/grouped_collection_select_app.rs"]
+mod grouped_collection_select_app;
+#[path = "emit_and_run/grouped_collection_select.rs"]
+mod grouped_collection_select;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "emit_and_run/form_choice_fields.rs"]
@@ -17470,6 +17474,10 @@ mod helper_escaping_app;
 mod helper_escaping;
 #[path = "emit_and_run/class_body_unknown_call.rs"]
 mod class_body_unknown_call;
+#[path = "support/json_separators_app.rs"]
+mod json_separators_app;
+#[path = "emit_and_run/json_separators.rs"]
+mod json_separators;
 #[path = "support/to_json_escapes_app.rs"]
 mod to_json_escapes_app;
 #[path = "emit_and_run/to_json_escapes.rs"]
@@ -20927,6 +20935,12 @@ fn render_inertia_answers_html_and_json_visits() {
             "config/initializers/inertia_rails.rb",
             "InertiaRails.configure do |config|\n  config.use_script_element_for_initial_page = true\nend\n",
         )
+        // The page inside `<script>` is escaped all the same.
+        .edit(
+            "config/application.rb",
+            "config.load_defaults 8.1\n",
+            "config.load_defaults 8.1\n    config.active_support.escape_html_entities_in_json = false\n",
+        )
         .write(
             "app/controllers/pages_controller.rb",
             r#"class PagesController < ApplicationController
@@ -20946,6 +20960,7 @@ end
 
 class PagesControllerTest < ActionDispatch::IntegrationTest
   test "a first visit renders the page object inside the layout" do
+    assert_equal "\"<\"", "<".to_json
     get "/pages/show"
     assert_response :success
     page = %({"component":"pages/show","props":{"title":"Hello \\u003c/script\\u003e","count":#{Article.count},"label":"eager-lambda"},) +
@@ -22172,6 +22187,9 @@ mod change_table_migrations;
 
 #[path = "emit_and_run/rebuild_with_old_violations.rs"]
 mod rebuild_with_old_violations;
+
+#[path = "emit_and_run/first_or_create_held_list.rs"]
+mod first_or_create_held_list;
 #[path = "emit_and_run/model_delegate_to_reader.rs"]
 mod model_delegate_to_reader;
 #[path = "emit_and_run/private_calls.rs"]
@@ -24838,6 +24856,14 @@ gem_reader!(a_rooted_name_is_the_view_context_beside_a_shadow, memoized_reader::
 mod handed_values;
 #[path = "emit_and_run/written_forms.rs"]
 mod written_forms;
+#[path = "emit_and_run/view_constant_duration.rs"]
+mod view_constant_duration;
+#[path = "emit_and_run/bang_statement.rs"]
+mod bang_statement;
+#[path = "emit_and_run/redirect_to_options_hash.rs"]
+mod redirect_to_options_hash;
+#[path = "emit_and_run/eager_load_sql_text.rs"]
+mod eager_load_sql_text;
 /// `class ::GemPresenter::Base` is that class, whatever module it is written in.
 gem_reader!(an_absolute_owner_is_declared_from_inside_another_module, memoized_reader::ABSOLUTE_OWNER);
 

@@ -210,7 +210,17 @@ module ActiveSupport
         Regexp.new("\\A[[:space:]]*\\z".encode(value.encoding), Regexp::FIXEDENCODING).match?(value)
       end
     else
-      value.respond_to?(:empty?) ? !!value.empty? : false
+      # A record answers for itself. `ActiveRecord::Core` declares both
+      # predicates — `def blank? = false` and `def present? = true`, both
+      # `:nodoc:` — so a record never reaches `Object#blank?` in Rails and
+      # its `empty?` is never asked, whatever it would say. Asked here, an
+      # app that declares `empty?` on `ApplicationRecord` answered `blank?`
+      # for a record that is there.
+      if defined?(::ActiveRecord::Base) && value.is_a?(::ActiveRecord::Base)
+        false
+      else
+        value.respond_to?(:empty?) ? !!value.empty? : false
+      end
     end
   end
 
@@ -764,7 +774,7 @@ module ActiveSupport
   # separators U+2028/U+2029 as `\u2028`/`\u2029`, which Rails escapes
   # here even where `ActiveSupport::JSON.encode` leaves them.
   def self.json_escape(s)
-    JsonBuilder.escape_html_entities(s).gsub("\u2028", "\\u2028").gsub("\u2029", "\\u2029")
+    JsonBuilder.escape_angles(s).gsub("\u2028", "\\u2028").gsub("\u2029", "\\u2029")
   end
 
   # Rails' `Array#excluding` (`Array#without` is its alias): Array#-
