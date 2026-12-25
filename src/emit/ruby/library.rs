@@ -497,7 +497,7 @@ pub(super) fn emit_library_class_decls(app: &App) -> Vec<EmittedFile> {
         });
         lms
     };
-    super::par_render::map(app, classes, &roots, |(lc, kids)| {
+    let files = super::par_render::map(app, classes, &roots, |(lc, kids)| {
         let lc: &LibraryClass = lc;
         // `underscore`, not `snake_case`: a namespaced reopen
         // (lobsters' `ActiveRecord::Base.q`, `Net::HTTP`,
@@ -517,8 +517,15 @@ pub(super) fn emit_library_class_decls(app: &App) -> Vec<EmittedFile> {
     })
     .into_iter()
     .flatten()
-    .fold((Vec::<EmittedFile>::new(), HashMap::<PathBuf, usize>::default()), |(mut out, mut at), file| {
-        // Not left to the tree's last-wins dedupe: a module opened in two files (rolify's `Rolify`) would lose one opening's methods.
+    .collect();
+    append_shared_paths(files)
+}
+
+// Not left to the tree's last-wins dedupe: a module opened in two files (rolify's `Rolify`) would lose one opening's methods.
+pub(super) fn append_shared_paths(files: Vec<EmittedFile>) -> Vec<EmittedFile> {
+    let mut out: Vec<EmittedFile> = Vec::with_capacity(files.len());
+    let mut at: HashMap<PathBuf, usize> = HashMap::default();
+    for file in files {
         match at.get(&file.path) {
             Some(&i) if out[i].content == file.content => {}
             Some(&i) => {
@@ -530,9 +537,8 @@ pub(super) fn emit_library_class_decls(app: &App) -> Vec<EmittedFile> {
                 out.push(file);
             }
         }
-        (out, at)
-    })
-    .0
+    }
+    out
 }
 
 /// A class opened in several gem files (graphql-client's `Client`, in
@@ -13662,7 +13668,7 @@ pub(crate) fn apply_hydration_nil_lowering(lcs: &mut [LibraryClass], app: &App) 
         let nullable: BTreeSet<Symbol> = table
             .columns
             .iter()
-            .filter(|c| c.nullable && !c.primary_key && c.name.as_str() != "id")
+            .filter(|c| c.holds_nil() && c.name.as_str() != "id")
             .map(|c| c.name.clone())
             .collect();
         // Not the 0 sentinel for a primary key a `select` left out: Rails answers nil there.
@@ -20069,6 +20075,11 @@ fn writer_column(name: &Symbol) -> Symbol {
 /// `x` in the `ActiveRecord.enum_*(x.to_s, ...)` a write casts through.
 fn enum_cast_input(e: &Expr) -> Option<Expr> {
     if let ExprNode::Send { method, args, .. } = &*e.node
+        && matches!(method.as_str(), "enum_cast_int" | "enum_stored_int")
+    {
+        return args.first().cloned();
+    }
+    if let ExprNode::Send { method, args, .. } = &*e.node
         && matches!(method.as_str(), "enum_int" | "enum_int_or_nil" | "enum_str" | "enum_str_or_nil" | "enum_str_kept" | "enum_str_kept_or_nil" | "enum_int_kept")
         && let Some(first) = args.first()
     {
@@ -20132,7 +20143,8 @@ fn collect_numericality_checks(e: &Expr, out: &mut BTreeSet<Symbol>) {
 /// as given (`ActiveSupport.numericality_number(nil, @attr)`): `"12"` and
 /// `" 12 "` are numbers, `"12abc"` is not, and `only_integer` reads the raw
 /// text, so `"7.0"` is not an integer. The attribute keeps the String. A
-/// column's check is `apply_typed_writer_cast_lowering`'s.
+/// number column's check is `apply_typed_writer_cast_lowering`'s; a text
+/// column holds the String as an untyped attribute does.
 pub(crate) fn parse_untyped_numericality_input(lcs: &mut [LibraryClass], app: &App) {
     use crate::dialect::{ModelBodyItem, ValidationRule};
     for model in &app.models {
@@ -20140,7 +20152,14 @@ pub(crate) fn parse_untyped_numericality_input(lcs: &mut [LibraryClass], app: &A
             .schema
             .tables
             .get(&model.table.0)
-            .map(|table| table.columns.iter().map(|c| c.name.clone()).collect())
+            .map(|table| {
+                table
+                    .columns
+                    .iter()
+                    .filter(|c| !matches!(c.col_type, crate::schema::ColumnType::String { .. } | crate::schema::ColumnType::Text))
+                    .map(|c| c.name.clone())
+                    .collect()
+            })
             .unwrap_or_default();
         let untyped: BTreeSet<Symbol> = model
             .body
