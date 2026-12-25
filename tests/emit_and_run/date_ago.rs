@@ -20,6 +20,15 @@ fn a_range_from_a_time_to_a_date_elsewhere_is_reported() {
     }
 }
 
+/// A relation of no known class, asked for a column some model has as a date: Rails would cast the Time.
+#[test]
+fn a_range_on_what_may_be_a_date_column_is_reported() {
+    let (_tree, errors) = app()
+        .edit("app/models/item.rb", "  def self.through(rows)", "  def self.never_called(rows) = rows.where(day: day.ago(1.month)..day)\n  def self.through(rows)")
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.iter().any(|e| e.contains("a Range between a Time and a Date")), "{errors:#?}");
+}
+
 /// A signature's `Time` is a class to the typer, not its own type of one.
 #[test]
 fn a_declared_time_and_date_answer_alike() {

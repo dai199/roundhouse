@@ -201,6 +201,12 @@ fn split_mixed_bounds(expr: &mut Expr, dates: &DateColumns) {
         if !has_mixed_bounds(value) {
             continue;
         }
+        // Left to be reported: a date column asks for the Time as its Date, and whether this one is a date column is not known.
+        if relation.is_none()
+            && !matches!(&*key.node, ExprNode::Lit { value: crate::expr::Literal::Sym { value: column } } if !dates.values().any(|columns| columns.contains(column)))
+        {
+            continue;
+        }
         let ExprNode::Range { begin, exclusive, .. } = &mut *value.node else { continue };
         let from = begin.take();
         let open = Expr::new(value.span, ExprNode::Range { begin: from, end: None, exclusive: *exclusive });
