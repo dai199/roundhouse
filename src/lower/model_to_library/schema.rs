@@ -402,13 +402,17 @@ fn push_schema_integer_query_limits(methods: &mut Vec<MethodDef>, model: &Model,
         })
         .map(|(c, limit)| (lit_sym(c.name.clone()), lit_int(limit)))
         .collect();
+    push_schema_integer_hash(methods, model, "schema_integer_query_limits", entries);
+}
+
+fn push_schema_integer_hash(methods: &mut Vec<MethodDef>, model: &Model, name: &str, entries: Vec<(Expr, Expr)>) {
     let ty = Ty::Hash { key: std::sync::Arc::new(Ty::Sym), value: std::sync::Arc::new(Ty::Int) };
     methods.push(MethodDef {
         visibility: crate::dialect::MethodVisibility::Public,
         unsupported_formals: None,
         has_anonymous_block: false,
         name_span: Span::synthetic(),
-        name: Symbol::from("schema_integer_query_limits"),
+        name: Symbol::from(name),
         receiver: MethodReceiver::Class,
         params: Vec::new(),
         body: with_ty(Expr::new(Span::synthetic(), ExprNode::Hash { entries, kwargs: false }), ty.clone()),
@@ -420,6 +424,42 @@ fn push_schema_integer_query_limits(methods: &mut Vec<MethodDef>, model: &Model,
         mutates_self: false,
         block_param: None,
     });
+}
+
+/// The digits after the point of each decimal column that has a precision, 0 when it names no scale.
+pub(crate) fn decimal_scales(table: &Table) -> Vec<(Symbol, i64)> {
+    let scale = |c: &Column| match c.col_type {
+        // Not a bare `t.decimal`: Rails rounds only to a scale the schema gives.
+        crate::schema::ColumnType::Decimal { precision: Some(_), scale } if !c.array => Some((c.name.clone(), i64::from(scale.unwrap_or(0)))),
+        _ => None,
+    };
+    table.columns.iter().filter_map(scale).collect()
+}
+
+/// `value` as Rails casts it for a decimal column of `scale` digits.
+fn cast_to_decimal_scale(value: Expr, scale: i64) -> Expr {
+    let cast = Expr::new(Span::synthetic(), ExprNode::Send {
+        recv: Some(Expr::new(Span::synthetic(), ExprNode::Const { path: vec![Symbol::from("ActiveSupport")] })),
+        method: Symbol::from("cast_decimal_to_scale"),
+        args: vec![value, lit_int(scale)],
+        block: None,
+        parenthesized: true,
+    });
+    with_ty(cast, Ty::Union { variants: vec![Ty::Float, Ty::Nil].into() })
+}
+
+fn push_schema_decimal_scales(methods: &mut Vec<MethodDef>, model: &Model, table: &Table) {
+    let Some(decorated) = query_decorated_columns(model) else { return };
+    let entries: Vec<_> = decimal_scales(table)
+        .into_iter()
+        .filter(|(name, _)| !model.enums.contains_key(name) && !decorated.contains(name))
+        .map(|(name, scale)| (lit_sym(name), lit_int(scale)))
+        .collect();
+    // Not an empty Hash: the base class answers that, and a model without such a column needs no method.
+    if entries.is_empty() {
+        return;
+    }
+    push_schema_integer_hash(methods, model, "schema_decimal_scales", entries);
 }
 
 /// `def self._condition_model(name)`: the model a condition under another
@@ -1109,6 +1149,7 @@ pub(super) fn push_schema_methods(
             });
         }
         push_schema_integer_query_limits(methods, model, table);
+        push_schema_decimal_scales(methods, model, table);
         push_schema_uuid_query_columns(methods, model, table);
         push_condition_model(methods, model, models);
     }
@@ -6193,6 +6234,7 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model, runtime_rela
     let name = Symbol::from("name");
     let value = Symbol::from("value");
     let ruby_family = runtime_relation == super::RuntimeRelation::Present;
+    let scales = if ruby_family { decimal_scales(table) } else { Vec::new() };
     let send = |recv, method, args| Expr::new(Span::synthetic(), ExprNode::Send {
         recv: Some(recv), method: Symbol::from(method), args, block: None, parenthesized: true,
     });
@@ -6219,13 +6261,11 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model, runtime_rela
             } else {
                 col_ty.clone()
             };
-            let cast_arg = Expr::new(
-                Span::synthetic(),
-                ExprNode::Cast {
-                    value: var_ref(value.clone()),
-                    target_ty,
-                },
-            );
+            let scale = scales.iter().find(|(name, _)| *name == c.name).map(|(_, scale)| *scale);
+            let cast_arg = match scale {
+                Some(scale) => cast_to_decimal_scale(var_ref(value.clone()), scale),
+                None => Expr::new(Span::synthetic(), ExprNode::Cast { value: var_ref(value.clone()), target_ty }),
+            };
             let mut pre_stmts: Vec<Expr> = Vec::new();
             let casted_value = crate::lower::has_json::column_assign(
                 model,
