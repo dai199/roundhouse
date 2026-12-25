@@ -16,6 +16,7 @@ pub fn app() -> Overlay {
         .write("app/models/concerns/syncs.rb", include_str!("guarded_calls/syncs.rb"))
         .write("app/models/user.rb", &class("User"))
         .write("app/models/item.rb", &class("Item"))
+        .write("app/models/note.rb", &class("Note"))
         .write("app/models/post.rb", &class("Post"))
         .write("app/models/ranked_post.rb", &class("RankedPost"))
 }

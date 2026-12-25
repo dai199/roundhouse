@@ -11,3 +11,4 @@ LINES << [item.sync_action, item.sync_state, item.sync_note].inspect
 item.update!(name: "j", updated_at: Time.utc(2025, 1, 2))
 LINES << item.sync_action.inspect
 LINES << [Post.create!(title: "p").sync_note, RankedPost.create!(title: "r").sync_note].inspect
+LINES << Post.asked.inspect

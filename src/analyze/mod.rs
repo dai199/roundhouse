@@ -1110,7 +1110,7 @@ impl Analyzer {
                 }
                 cls.instance_methods.insert(name, ty.clone());
                 cls.instance_methods.entry(writer).or_insert(ty);
-                for (name, ty) in association_builder_members(assoc) {
+                for (name, ty) in association_builder_members(assoc, &app.models) {
                     cls.instance_methods.entry(name).or_insert(ty);
                 }
             }
@@ -1157,7 +1157,7 @@ impl Analyzer {
                                 }
                                 cls.instance_methods.entry(name).or_insert(ty.clone());
                                 cls.instance_methods.entry(writer).or_insert(ty);
-                                for (name, ty) in association_builder_members(assoc) {
+                                for (name, ty) in association_builder_members(assoc, &app.models) {
                                     cls.instance_methods.entry(name).or_insert(ty);
                                 }
                             }
@@ -10745,13 +10745,18 @@ fn unknown_association_targets(app: &App, classes: &HashMap<ClassId, ClassInfo>)
 /// association, nil when there is none. campfire's `User::Bot` does
 /// `user.create_webhook!(url:)` on a `has_one :webhook`. Collections
 /// build through their proxy (`user.posts.build`), which the Array
-/// representation already answers, so `has_many` contributes nothing
-/// here.
-fn association_builder_members(assoc: &crate::dialect::Association) -> Vec<(Symbol, Ty)> {
+/// representation already answers, so `has_many` contributes only
+/// `<singular>_ids` (`synth_has_many_id_reader`).
+fn association_builder_members(assoc: &crate::dialect::Association, models: &[crate::dialect::Model]) -> Vec<(Symbol, Ty)> {
     use crate::dialect::Association;
     let (name, target) = match assoc {
         Association::BelongsTo { name, target, polymorphic: false, .. }
         | Association::HasOne { name, target, .. } => (name, target),
+        Association::HasMany { name, target, .. } => {
+            let ids = format!("{}_ids", crate::naming::singularize(name.as_str()));
+            let id = crate::lower::model_to_library::associations::record_id_ty(models, target);
+            return vec![(Symbol::from(ids), Ty::Array { elem: id.into() })];
+        }
         _ => return Vec::new(),
     };
     let record = Ty::Class { id: target.clone(), args: vec![].into() };
