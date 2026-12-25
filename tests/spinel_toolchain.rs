@@ -177,6 +177,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/nil_range_app.rs"]
+mod nil_range_app;
+#[path = "spinel_toolchain/nil_range.rs"]
+mod nil_range;
 #[path = "support/date_ago_app.rs"]
 mod date_ago_app;
 #[path = "spinel_toolchain/date_ago.rs"]

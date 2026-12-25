@@ -5440,7 +5440,7 @@ fn range_condition_fragment(
     let col = format!("\"{table}\".\"{key}\"");
     let mut binds: Vec<Expr> = Vec::new();
     let sql = match &*v.node {
-        ExprNode::Range { .. } => range_clause(&col, v, &mut binds)?,
+        ExprNode::Range { .. } => range_clause(&col, v, &mut binds, ctx.owner_objects)?,
         // `where(connected_at: [ nil, ...CONNECTION_TTL.ago ])` — an
         // ARRAY of alternatives, which Rails ORs together, splitting
         // `nil` out as `IS NULL`. The runtime's `column_predicate`
@@ -5460,7 +5460,7 @@ fn range_condition_fragment(
                     ExprNode::Lit { value: Literal::Nil } => {
                         arms.push(format!("{col} IS NULL"));
                     }
-                    ExprNode::Range { .. } => arms.push(range_clause(&col, el, &mut binds)?),
+                    ExprNode::Range { .. } => arms.push(range_clause(&col, el, &mut binds, ctx.owner_objects)?),
                     _ => return None,
                 }
             }
@@ -5484,15 +5484,15 @@ fn range_condition_fragment(
 /// Rails renders a Range as `>=` / `<=`, `<` for an exclusive end, and
 /// either half alone for a beginless or endless one. A range with
 /// NEITHER end (`nil..nil`) has no comparison to make and declines.
-fn range_clause(col: &str, e: &Expr, binds: &mut Vec<Expr>) -> Option<String> {
+fn range_clause(col: &str, e: &Expr, binds: &mut Vec<Expr>, runtime_ranges: bool) -> Option<String> {
     let ExprNode::Range { begin, end, exclusive } = &*e.node else { return None };
     let mut clauses: Vec<String> = Vec::new();
     if let Some(b) = begin {
-        clauses.push(bound_clause(col, ">=", b, binds)?);
+        clauses.push(bound_clause(col, ">=", b, binds, runtime_ranges)?);
     }
     if let Some(x) = end {
         // `a...b` excludes its end; `a..b` includes it.
-        clauses.push(bound_clause(col, if *exclusive { "<" } else { "<=" }, x, binds)?);
+        clauses.push(bound_clause(col, if *exclusive { "<" } else { "<=" }, x, binds, runtime_ranges)?);
     }
     if clauses.is_empty() {
         return None;
@@ -5506,13 +5506,29 @@ fn range_clause(col: &str, e: &Expr, binds: &mut Vec<Expr>) -> Option<String> {
     })
 }
 
+/// A value the lowering wrote without a type, which is one all the same: a literal, or a call of the runtime's own
+/// (`ActiveSupport.now`) other than the one that answers nil for nil.
+fn never_nil(e: &Expr) -> bool {
+    match &*e.node {
+        ExprNode::Lit { value } => !matches!(value, Literal::Nil),
+        ExprNode::StringInterp { .. } => true,
+        ExprNode::Send { recv: Some(r), method, .. } => {
+            matches!(&*r.node, ExprNode::Const { path } if matches!(path.last().map(|s| s.as_str()), Some("ActiveSupport" | "Time" | "Date")))
+                && !matches!(method.as_str(), "value_to_date" | "date_of_time")
+        }
+        _ => false,
+    }
+}
+
 /// One end's comparison. An end that may be nil at run time is no bound
 /// there, as Rails reads `nil..b`: `(? IS NULL OR col >= ?)`, which binds
-/// it twice, so only a plain read takes it and any other declines.
-fn bound_clause(col: &str, op: &str, bound: &Expr, binds: &mut Vec<Expr>) -> Option<String> {
+/// it twice, so only a plain read takes it and any other declines. One of
+/// no known type may be nil too: where the runtime reads a Range, it does.
+fn bound_clause(col: &str, op: &str, bound: &Expr, binds: &mut Vec<Expr>, runtime_ranges: bool) -> Option<String> {
     let nilable = match bound.ty.as_ref() {
         Some(crate::ty::Ty::Nil) => true,
         Some(crate::ty::Ty::Union { variants }) => variants.iter().any(|v| matches!(v, crate::ty::Ty::Nil)),
+        None | Some(crate::ty::Ty::Untyped | crate::ty::Ty::Var { .. }) => runtime_ranges && !never_nil(bound),
         _ => false,
     };
     if !nilable {
