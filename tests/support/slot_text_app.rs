@@ -20,7 +20,7 @@ const VIEW: &str = r##"<% content_for :title, @article.title %><% provide :kind,
 [10]<%= content_for(:block) %>
 [11]<%= (content_for(:none) || @article.title).presence %>
 [12]<%= tag.meta content: (content_for(:none) || @article.title).presence %>
-[13]<%= content_for(:none) || @none || "Fallback" %>
+[13]<%= content_for(:none) || (@article.title if @article.body == "none") || nil || "Fallback" %>
 [14]<%= tag.meta content: content_for(:none) || content_for(:title) %>
 [15]<% content_for :"og-title" do %>a<% content_for :"og-title", @article.title %>b<% end %><%= yield :"og-title" %>
 "##;

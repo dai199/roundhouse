@@ -2305,7 +2305,7 @@ fn slot_value(e: &Expr, marked: &dyn Fn(&Expr) -> Option<Expr>) -> Option<Expr> 
         ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface, left, right } => {
             let left = slot_value(left, marked)?;
             let right = slot_value(right, marked).or_else(|| marked(right)).unwrap_or_else(|| {
-                if matches!(right.ty, Some(crate::ty::Ty::Str)) || matches!(&*right.node, ExprNode::Lit { .. } | ExprNode::StringInterp { .. }) {
+                if matches!(right.ty, Some(crate::ty::Ty::Str)) || matches!(&*right.node, ExprNode::Lit { value: Literal::Str { .. } } | ExprNode::StringInterp { .. }) {
                     view_helpers_call("html_escape", vec![coerce_to_s(right.clone())])
                 } else {
                     // Not `html_escape(right.to_s)`: a nil as "" would end the chain before `|| "Site"`.
