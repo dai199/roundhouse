@@ -1,12 +1,18 @@
 class Parts
+  NONE = "none"
+
+  class Joined
+    def self.of(texts) = texts.map(&:to_i).join("-")
+  end
+
   def self.of(given)
     key = "outer"
     left = given.dup
 
     def left.take!(name)
       key = (1..3).map { |i| delete("#{name}(#{i}i)") }
-      return "none" unless key.any?
-      key.map(&:to_i).join("-")
+      return NONE unless key.any?
+      Joined.of(key)
     end
 
     def left.both = [take!("a"), self.take!("b")]

@@ -13,7 +13,7 @@ use super::view_defs::{assigned, holds_def, lambda, lambda_name, stands_alone};
 use crate::App;
 use crate::det::HashSet;
 use crate::dialect::MethodReceiver;
-use crate::expr::{Expr, ExprNode, LValue, Literal};
+use crate::expr::{Expr, ExprNode, LValue, Literal, UNINDEXED_SCOPE_CONST_REF};
 use crate::ident::{Symbol, VarId};
 use crate::span::{SourceFile, Span};
 
@@ -27,16 +27,31 @@ const KERNEL: &[&str] =
     &["raise", "format", "sprintf", "puts", "print", "p", "pp", "warn", "rand", "sleep", "loop", "lambda", "proc", "catch", "throw", "Integer", "Float", "String", "Array", "Hash", "Rational", "BigDecimal"];
 
 pub(super) fn lower(app: &mut App, sources: &[SourceFile]) {
-    crate::lower::for_each_hook_body(app, &mut |body| {
+    if !sources.iter().any(|source| defines_on_local(&source.text)) {
+        return;
+    }
+    let classes = app.library_classes.iter().map(|c| c.name.0.to_string()).chain(app.models.iter().map(|m| m.name.0.to_string()));
+    let values = app.library_classes.iter().flat_map(|c| c.constants.iter().map(move |(name, _)| format!("{}::{name}", c.name.0)));
+    let declared: HashSet<String> = classes.chain(values).collect();
+    crate::lower::for_each_owned_hook_body(app, &mut |owner, body| {
         if holds_def(body)
-            && let Some(lowered) = with_lambdas(body, sources)
+            && let Some(lowered) = with_lambdas(body, sources, owner.map_or("", |o| o.0.as_str()), &declared)
         {
             *body = lowered;
         }
     });
 }
 
-fn with_lambdas(body: &Expr, sources: &[SourceFile]) -> Option<Expr> {
+/// Whether some `def local.name` is written, `def self.name` aside.
+fn defines_on_local(text: &str) -> bool {
+    text.match_indices("def ").any(|(at, def)| {
+        let rest = text[at + def.len()..].trim_start();
+        let word = &rest[..rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len())];
+        word != "self" && word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && rest[word.len()..].starts_with('.')
+    })
+}
+
+fn with_lambdas(body: &Expr, sources: &[SourceFile], owner: &str, declared: &HashSet<String>) -> Option<Expr> {
     let ExprNode::Seq { exprs } = &*body.node else { return None };
     let mut lowered = body.clone();
     let mut found = false;
@@ -67,7 +82,11 @@ fn with_lambdas(body: &Expr, sources: &[SourceFile]) -> Option<Expr> {
             continue;
         }
         let called = method.name.clone();
-        method.params.iter_mut().filter_map(|p| p.default.as_mut()).chain([&mut method.body]).for_each(|e| on_object(e, &object));
+        method.params.iter_mut().filter_map(|p| p.default.as_mut()).chain([&mut method.body]).for_each(|e| {
+            on_object(e, &object);
+            super::app::qualify_carried_constants(e, &format!("{owner}::_"), declared);
+            unindexed(e);
+        });
         let ExprNode::Seq { exprs: out } = &mut *lowered.node else { return None };
         let span = out[at].span;
         out[at] = Expr::new(span, ExprNode::Assign { target: LValue::Var { id: VarId(0), name: name.clone() }, value: lambda(method, span) });
@@ -154,6 +173,14 @@ fn on_object(e: &mut Expr, object: &Symbol) {
         ExprNode::Send { recv: recv @ None, method, .. } if !KERNEL.contains(&method.as_str()) => *recv = Some(local(span)),
         _ => {}
     }
+}
+
+/// Rubydex reads no body of a `def` on a local, so its constants are not looked up at their spans.
+fn unindexed(e: &mut Expr) {
+    if matches!(&*e.node, ExprNode::Const { .. }) {
+        e.decisions |= UNINDEXED_SCOPE_CONST_REF;
+    }
+    e.node.for_each_child_mut(&mut unindexed);
 }
 
 fn through_lambda(e: &mut Expr, object: &Symbol, called: &Symbol, lambda: &Symbol) {
