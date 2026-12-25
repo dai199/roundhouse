@@ -63,7 +63,7 @@ module Rails
     DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 
     # Wrapper for deeply-immutable values (primitives, frozen Strings/SafeStrings/
-    # Times/Dates, deeply frozen plain Arrays/Hashes) returned zero-copy on read.
+    # Times/Dates, deeply frozen plain Arrays/Hashes/Data) returned zero-copy on read.
     class ImmutableBox
       attr_reader :value, :bytes
       def initialize(value, bytes = 64)
@@ -282,10 +282,13 @@ module Rails
         expires_at = ttl ? monotonic_now + ttl.to_f : opts[:expires_at]&.to_f
       end
       # Freeze plain Strings and SafeStrings so `read_str` can hand them back
-      # without a copy while `read` still dups. Deeply immutable graphs avoid
-      # Marshal and read zero-copy; plain mutable Array/Hash graphs copy
-      # directly without Marshal; Data, Struct, records, and custom classes
-      # stay on Marshal (Marshal copies them in C faster than a Ruby walk).
+      # without a copy while `read` still dups. Deeply immutable graphs
+      # (including plain `Data` instances) avoid Marshal and read zero-copy;
+      # plain mutable Array/Hash graphs and mixed `Data` graphs carrying
+      # deeply immutable container/`Data` subtrees copy directly without
+      # Marshal; mutable `Data` without frozen subtrees, Struct, records, and
+      # custom classes stay on Marshal (Marshal copies them in C faster than a
+      # Ruby walk).
       encoded = encode(value)
       k = entry_key(key, opts)
       version = entry_version(key, opts)
@@ -677,11 +680,15 @@ module Rails
     # Entry = [encoded_value, expires_at_or_nil, version_or_nil, estimated_bytes].
     # - Plain String / SafeString: frozen copy (shared zero-copy by `read_str`,
     #   dup'd by `read`, preserving `SafeString#html_safe?` without Marshal).
-    # - ImmutableBox: deeply frozen/primitive value returned zero-copy.
-    # - CopyBox: acyclic plain Ruby graph (Array/Hash/String/Time/
-    #   Date) copied on write and on read (preserving DAG identity).
-    # - 1-elem Array: Marshal'd payload for Data, Struct, records, custom
-    #   classes, a mutable SafeString inside a graph, ivar-bearing objects, cycles, and oversized graphs.
+    # - ImmutableBox: deeply frozen/primitive value (including plain Data)
+    #   returned zero-copy.
+    # - CopyBox: acyclic plain Ruby graph (Array/Hash/String/Time/Date, plus
+    #   plain Data holding deeply immutable container/Data subtrees) copied on
+    #   write and on read (preserving DAG identity and sharing immutable
+    #   subtrees zero-copy).
+    # - 1-elem Array: Marshal'd payload for mutable Data without frozen
+    #   subtrees, Struct, records, custom classes, a mutable SafeString inside
+    #   a graph, ivar-bearing objects, cycles, and oversized graphs.
     def encode(value)
       if value.nil? || value.equal?(true) || value.equal?(false) ||
          value.instance_of?(Float) || value.instance_of?(Symbol)
@@ -710,7 +717,7 @@ module Rails
         if value.instance_variables.empty? && value.singleton_methods.empty?
           return value.frozen? ? ImmutableBox.new(value, 64) : CopyBox.new(value.dup, nil, 64)
         end
-      elsif value.instance_of?(Array) || value.instance_of?(Hash)
+      elsif value.instance_of?(Array) || value.instance_of?(Hash) || plain_data?(value)
         states = {}.compare_by_identity
         bytes_acc = [0]
         state = classify_plain_graph(value, 0, {}.compare_by_identity, states, [FAST_PATH_MAX_NODES], bytes_acc)
@@ -720,7 +727,7 @@ module Rails
             used_imm = {}.compare_by_identity
             copied = deep_copy_plain(value, {}.compare_by_identity, states, used_imm)
             return CopyBox.new(copied, used_imm.empty? ? nil : used_imm, bytes_acc[0])
-          else
+          elsif !plain_data?(value)
             copied = deep_copy_plain(value, {}.compare_by_identity)
             return CopyBox.new(copied, nil, bytes_acc[0])
           end
@@ -767,11 +774,22 @@ module Rails
         val.singleton_methods.empty?
     end
 
+    def plain_data?(val)
+      return false unless defined?(::Data) && val.is_a?(::Data)
+      klass = val.class
+      !klass.name.nil? &&
+        val.instance_variables.empty? &&
+        val.singleton_methods.empty? &&
+        !val.respond_to?(:marshal_dump, true) &&
+        !val.respond_to?(:_dump, true) &&
+        klass.instance_method(:deconstruct).owner == ::Data
+    end
+
     # Single-pass graph classifier and exact byte estimator:
     # - 2: deeply immutable plain graph (returned zero-copy via ImmutableBox or
     #      skipped inside CopyBox reads)
     # - 1: acyclic plain graph containing at least one mutable node (CopyBox)
-    # - 0: cyclic, custom/Data/Struct/ivar-bearing, holding a mutable SafeString, too deep, or over node budget (Marshal)
+    # - 0: cyclic, mutable Data without frozen subtrees, Struct, custom/ivar-bearing, holding a mutable SafeString, too deep, or over node budget (Marshal)
     def classify_plain_graph(val, depth, visiting, states, budget, bytes_acc = nil)
       if val.nil? || val.equal?(true) || val.equal?(false) ||
          val.instance_of?(Float) || val.instance_of?(Symbol)
@@ -870,6 +888,41 @@ module Rails
         states[val] = state
         return state
       end
+      if plain_data?(val)
+        visiting[val] = true
+        fields = val.deconstruct
+        all_imm = true
+        has_imm_subtree = false
+        i = 0
+        n = fields.length
+        bytes_acc[0] += 40 + n * 8 if bytes_acc
+        while i < n
+          f = fields[i]
+          st = classify_plain_graph(f, depth + 1, visiting, states, budget, bytes_acc)
+          if st == 0
+            visiting.delete(val)
+            return 0
+          end
+          if st == 2 && (f.instance_of?(Array) || f.instance_of?(Hash) || (defined?(::Data) && f.is_a?(::Data)))
+            has_imm_subtree = true
+          end
+          all_imm = false if st != 2
+          i += 1
+        end
+        visiting.delete(val)
+        if all_imm
+          states[val] = 2
+          return 2
+        end
+        klass = val.class
+        if has_imm_subtree &&
+           klass.instance_method(:initialize).owner == ::Data &&
+           klass.method(:new).source_location.nil?
+          states[val] = 1
+          return 1
+        end
+        return 0
+      end
       0
     end
 
@@ -912,6 +965,19 @@ module Rails
         memo[val] = out
         val.each { |k, v| out[deep_copy_plain(k, memo, immutable_nodes, collect_imm)] = deep_copy_plain(v, memo, immutable_nodes, collect_imm) }
         return val.frozen? ? out.freeze : out
+      end
+      if defined?(::Data) && val.is_a?(::Data)
+        fields = val.deconstruct
+        n = fields.length
+        copied = Array.new(n)
+        i = 0
+        while i < n
+          copied[i] = deep_copy_plain(fields[i], memo, immutable_nodes, collect_imm)
+          i += 1
+        end
+        out = val.class.new(*copied)
+        memo[val] = out
+        return out
       end
       val
     end

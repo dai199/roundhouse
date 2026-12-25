@@ -250,13 +250,22 @@ module ActiveRecord
     # so `==` stays symmetric, as Rails' is for a new record built with an
     # id (`Article.new(id: 1) == Article.find(1)`).
     def ==(other)
-      super ||
-        (other.instance_of?(self.class) && _equality_key? && other._equality_key? && other.id == id)
+      return true if equal?(other)
+      return false unless other.instance_of?(self.class)
+      my_id = id
+      other_id = other.id
+      return false unless my_id == other_id
+      (!my_id.nil? && my_id != 0 && my_id != "") || (_equality_key? && other._equality_key?)
     end
     alias eql? ==
 
     def hash
-      _equality_key? ? [self.class, id].hash : super
+      my_id = id
+      if (!my_id.nil? && my_id != 0 && my_id != "") || persisted? || destroyed?
+        self.class.hash ^ my_id.hash
+      else
+        super
+      end
     end
 
     # AR core's `<=>`: records of one class order by their keys
@@ -1608,7 +1617,100 @@ module ActiveRecord
       end
     end
 
+    SCALAR_DIRTY_KINDS = {
+      int: true,
+      int_opt: true,
+      bool: true,
+      bool_opt: true,
+      float: true,
+      float_opt: true,
+    }.freeze
+
+    def self._rh_scalar_dirty_specs
+      return @_rh_scalar_dirty_specs unless @_rh_scalar_dirty_specs.nil?
+      unless respond_to?(:_rh_hydrate_specs) && respond_to?(:schema_columns) &&
+             respond_to?(:_rh_direct_hydration_owner) && equal?(_rh_direct_hydration_owner)
+        return @_rh_scalar_dirty_specs = false
+      end
+      return @_rh_scalar_dirty_specs = false if respond_to?(:_rh_direct_hydration_blocked?) && _rh_direct_hydration_blocked?
+      specs = _rh_hydrate_specs
+      coded = respond_to?(:schema_coded_columns) ? schema_coded_columns : nil
+      api_cast = respond_to?(:schema_attribute_api_casting_names) ? schema_attribute_api_casting_names : nil
+      enums = respond_to?(:defined_enums) ? defined_enums : nil
+      col_types = respond_to?(:schema_column_types) ? schema_column_types : nil
+      out = {}
+      schema_columns.each_with_index do |col_sym, idx|
+        col_str = col_sym.to_s
+        spec = specs[col_str]
+        next if spec.nil?
+        kind = spec[0]
+        next unless SCALAR_DIRTY_KINDS.key?(kind)
+        next if coded && coded.include?(col_sym)
+        next if api_cast && api_cast.include?(col_sym)
+        next if enums && enums.key?(col_str)
+        if col_types
+          ct = col_types[col_sym]
+          next if ct == :json || ct == :jsonb || ct == :binary || ct == :decimal
+        end
+        out[col_str] = [idx, kind, spec[1], col_sym].freeze
+      end
+      @_rh_scalar_dirty_specs = out.empty? ? false : out.freeze
+    end
+
+    def _rh_decode_scalar_cell(raw_val, kind)
+      case kind
+      when :int
+        raw_val.instance_of?(::Integer) ? raw_val : ::Db._row_int(raw_val)
+      when :int_opt
+        (raw_val.nil? || raw_val.instance_of?(::Integer)) ? raw_val : ::Db._row_int_opt(raw_val)
+      when :bool
+        raw_val == 1 ? true : (raw_val == 0 ? false : ::Db._row_bool(raw_val))
+      when :bool_opt
+        raw_val.nil? ? nil : (raw_val == 1 ? true : (raw_val == 0 ? false : ::Db._row_bool_opt(raw_val)))
+      when :float
+        raw_val.instance_of?(::Float) ? raw_val : ::Db._row_float(raw_val)
+      when :float_opt
+        (raw_val.nil? || raw_val.instance_of?(::Float)) ? raw_val : ::Db._row_float_opt(raw_val)
+      else
+        raw_val
+      end
+    end
+    private :_rh_decode_scalar_cell
+
+    def changed?
+      if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? && !respond_to?(:_rh_cow_dirty_baseline)
+        return false
+      end
+      !changes_to_save.empty?
+    end
+
+    def attribute_changed?(name)
+      key = name.to_s
+      forced = @__forced_changes
+      return true if !forced.nil? && forced.include?(key)
+      cow_clean = @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && forced.nil?
+      return false if cow_clean && !respond_to?(:_rh_cow_dirty_baseline)
+      specs = self.class._rh_scalar_dirty_specs
+      if specs && (entry = specs[key])
+        return false if cow_clean
+        unloaded = @__unloaded_columns
+        if unloaded.nil? || !unloaded.include?(entry[3])
+          base = @__last_saved_attributes
+          if !base.nil?
+            return base[key] != instance_variable_get(entry[2]) if base.key?(key)
+          elsif @__rh_raw_cols.nil? && @__rh_raw_row.is_a?(::Array)
+            prev = _rh_decode_scalar_cell(@__rh_raw_row[entry[0]], entry[1])
+            return prev != instance_variable_get(entry[2])
+          end
+        end
+      end
+      changes_to_save.key?(key)
+    end
+
     def changes_to_save
+      if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? && !respond_to?(:_rh_cow_dirty_baseline)
+        return {}
+      end
       previous = _dirty_baseline
       defaults = previous.nil? ? self.class._new_record_defaults_snapshot : nil
       touched = @__touched_updated_at
