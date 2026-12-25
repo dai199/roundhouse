@@ -1,7 +1,7 @@
 # Writes `rails.txt`: what the closure_tree gem (9.8.0) answers for the same models.
 require_relative "../rails_oracle"
-gem "closure_tree", "9.8.0"
 RailsOracle.activate("activerecord", sqlite3: ">= 2.9")
+gem "closure_tree", "9.8.0"
 require "active_support/all"
 require "active_record"
 require "closure_tree"

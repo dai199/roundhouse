@@ -144,6 +144,9 @@ fn tree_of(model: &Model, args: &[Expr], app: &App) -> Result<Tree, String> {
     if !["ancestor_id", "descendant_id", "generations"].iter().all(|c| has(&tree.hierarchy_table, c)) {
         return Err(format!("the schema has no table `{}` with the gem's columns", tree.hierarchy_table));
     }
+    if !has(&tree.table, "id") || model.primary_key.as_ref().is_some_and(|key| key.as_str() != "id") {
+        return Err("its primary key is not `id`".into());
+    }
     if !has(&tree.table, &tree.parent) {
         return Err(format!("`{}` has no column `{}`", tree.table, tree.parent));
     }
@@ -205,7 +208,7 @@ impl Tree {
     roots.first
   end
   def self.rebuild!
-    ::{hierarchy}.delete_all
+    ::{hierarchy}.connection.execute("DELETE FROM {hierarchy_table} WHERE ancestor_id NOT IN (SELECT id FROM {table}) OR descendant_id NOT IN (SELECT id FROM {table})")
     roots.each {{ |node| node.rebuild! }}
     nil
   end

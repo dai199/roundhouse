@@ -18,6 +18,7 @@ fn an_option_that_is_not_modelled_is_reported() {
         ("dependent: :adopt", "`dependent:` is other than"),
         ("hierarchy_table_name: \"none\"", "no table `none`"),
         ("parent_column_name: \"none\"", "has no column `none`"),
+        ("order: \"name\"\n  self.primary_key = \"name\"", "its primary key is not `id`"),
     ] {
         let model = include_str!("../support/closure_tree/region.rb").replace("has_closure_tree order: \"name\"", &format!("has_closure_tree {options}"));
         let tree = [

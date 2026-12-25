@@ -1,1 +1,1 @@
-LINES = Region.asked << Shelf.asked << Shelf.filled
+LINES = Region.asked << Shelf.asked << Shelf.filled << Shelf.rebuilt
