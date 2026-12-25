@@ -1,5 +1,5 @@
 //! A `has_many … through:` declared twice under one name: the last
-//! declaration is the association, read and preloaded, as on Rails.
+//! declaration is the association, read, preloaded and written, as on Rails.
 
 use super::emit_and_run;
 
@@ -9,12 +9,12 @@ fn the_last_declaration_of_a_through_is_read() {
         .edit(
             "db/schema.rb",
             "  create_table \"articles\"",
-            "  create_table \"labels\", force: :cascade do |t|\n    t.string \"text\"\n  end\n\n  create_table \"labelings\", force: :cascade do |t|\n    t.integer \"article_id\"\n    t.integer \"label_id\"\n  end\n\n  create_table \"articles\"",
+            "  create_table \"labels\", force: :cascade do |t|\n    t.string \"text\"\n  end\n\n  create_table \"labelings\", force: :cascade do |t|\n    t.integer \"article_id\"\n    t.integer \"label_id\"\n    t.integer \"old_label_id\"\n  end\n\n  create_table \"articles\"",
         )
         .write("app/models/label.rb", "class Label < ApplicationRecord\n  has_many :labelings\nend\n")
         .write(
             "app/models/labeling.rb",
-            "class Labeling < ApplicationRecord\n  belongs_to :article\n  belongs_to :label\nend\n",
+            "class Labeling < ApplicationRecord\n  belongs_to :article\n  belongs_to :label, optional: true\n  belongs_to :old_label, class_name: \"Label\", optional: true\nend\n",
         )
         .edit(
             "app/models/article.rb",
@@ -25,6 +25,10 @@ fn the_last_declaration_of_a_through_is_read() {
   has_many :picked, -> { where(text: "b") }, through: :labelings, source: :label
   has_many :labels, through: :labelings
   has_many :labels, through: :labelings
+  has_many :chosen, through: :labelings, source: :label
+  has_many :chosen, -> { where(text: "b") }, through: :labelings, source: :label
+  has_many :given, through: :labelings, source: :old_label
+  has_many :given, through: :labelings, source: :label
 
   def self.read_labels
     article = Article.create!(title: "Labeled", body: "A body that is long enough")
@@ -33,11 +37,25 @@ fn the_last_declaration_of_a_through_is_read() {
     preloaded = Article.includes(:picked).find(article.id)
     [ fresh.picked.map(&:text), fresh.labels.map(&:text).sort, preloaded.picked.map(&:text) ]
   end
+
+  def self.preload_chosen
+    Article.includes(:chosen).order(:id).last.chosen.map(&:text)
+  end
+
+  def self.write_given
+    article = Article.create!(title: "Written", body: "A body that is long enough")
+    label = Label.create!(text: "c")
+    article.given = [ label ]
+    row = Labeling.order(:id).last
+    [ row.label_id == label.id, row.old_label_id, Article.find(article.id).given.map(&:text) ]
+  end
 "#,
         )
         .run_ruby(
             r#"got = Article.read_labels
 raise got.inspect unless got == [["b"], ["a", "b"], ["b"]]
+got = [Article.preload_chosen, Article.write_given]
+raise got.inspect unless got == [["b"], [true, nil, ["c"]]]
 puts "the last declaration is read"
 "#,
         );
