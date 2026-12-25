@@ -30,6 +30,12 @@ fn a_method_the_object_may_be_asked_elsewhere_is_reported() {
         "left = Scales.new\n    def left.mark = secret\n    left.mark",
         "left = {}\n    def left.format(x) = x\n    def left.mark = format(1)\n    left.mark",
         "left = 1\n    def left.mark = 2\n    left.mark",
+        "left = {}\n    def left.mark = 1\n    [left.mark, defined?(left.mark)]",
+        "left = {}.freeze\n    def left.mark = 1\n    left.mark",
+        "left = {}\n    left.freeze\n    def left.mark = 1\n    left.mark",
+        "left = {}\n    def left.mark = later\n    def left.later = 2\n    left.mark",
+        // The name a lambda would take is asked for here.
+        "left = {}\n    def left.mark = 1\n    [left.mark, rh_left_mark]",
         // Not the object the method was defined on.
         "left = {}\n    def left.mark = 1\n    left = {}\n    left.mark",
         "left = {}\n    left.mark if left.any?\n    def left.mark = 1\n    left.mark",
@@ -42,6 +48,8 @@ fn a_method_the_object_may_be_asked_elsewhere_is_reported() {
             .write("app/models/scales.rb", "class Scales\n  def self.of(thing) = thing.weigh\n  private def secret = 5\nend\n")
             .write("app/models/odd.rb", &format!("class Odd\n  def self.asked\n    {body}\n  end\nend\n"))
             .emit(roundhouse::project::BuildTarget::Ruby);
-        assert!(errors.iter().any(|e| e.contains("nested def")), "{body}: {errors:#?}");
+        // The one the body is about, where another beside it is refused for a reason of its own.
+        let name = ["up_p", "two", "to_int", "to_s", "total", "weigh"].into_iter().find(|n| body.contains(&format!("def left.{n}"))).unwrap_or("mark");
+        assert!(errors.iter().any(|e| e.contains(&format!("`def {name}` nested"))), "{body}: {errors:#?}");
     }
 }

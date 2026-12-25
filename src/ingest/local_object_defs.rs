@@ -10,7 +10,9 @@
 //!   name worked out as it runs;
 //! - the body reads instance variables, which are the object's, runs a block on another object (`instance_eval`), or calls a
 //!   method some class of the app keeps private, or one it defines under a name of Kernel's;
-//! - a call comes before the `def` or takes a block, or the `def` is the last statement, whose answer is the method's name.
+//! - the object is frozen, or a text or a number, which takes no method of its own;
+//! - `defined?` is asked of anything beside it;
+//! - a call comes before the `def`, is in the body of an earlier one, or takes a block, or the `def` is the last statement, whose answer is the method's name.
 
 use super::view_defs::{assigned, holds_def, lambda, lambda_name, stands_alone};
 use crate::App;
@@ -77,12 +79,17 @@ fn with_lambdas(body: &Expr, sources: &[SourceFile], owner: &str, declared: &Has
     let ExprNode::Seq { exprs } = &*body.node else { return None };
     let mut lowered = body.clone();
     let mut made = Vec::new();
-    // Every name bound here, in each `def` too, and each lambda's as it is made.
+    if exprs.iter().any(asks_defined) || exprs.iter().filter_map(|e| e.nested_def()).any(|m| asks_defined(&m.body)) {
+        return None;
+    }
+    // Every name bound, read or called here, in each `def` too, and each lambda's as it is made.
     let mut taken = HashSet::default();
     assigned(body, &mut taken);
+    named(body, &mut taken);
     let mut kernel = not_bare.kernel.clone();
     for method in exprs.iter().filter_map(|e| e.nested_def()) {
         assigned(&method.body, &mut taken);
+        named(&method.body, &mut taken);
         taken.extend(method.params.iter().map(|p| p.name.clone()));
         kernel.extend(Some(method.name.clone()).filter(|name| KERNEL.contains(&name.as_str())));
     }
@@ -101,7 +108,8 @@ fn with_lambdas(body: &Expr, sources: &[SourceFile], owner: &str, declared: &Has
         if !settled
             || own.contains(&object)
             || taken.contains(&name)
-            || exprs[..at].iter().any(|e| assigns_immediate(e, &object))
+            || exprs[..at].iter().any(|e| takes_no_method(e, &object))
+            || exprs[at + 1..].iter().filter_map(|e| e.nested_def()).any(|later| parts().any(|e| asks_itself(e, &later.name)))
             || CALLED_BY_RUBY.contains(&method.name.as_str())
             || !stands_alone(&method, &HashSet::default())
             || parts().any(|e| reads_ivar(e) || misreads_bare(e, &not_bare.private, &kernel))
@@ -156,10 +164,45 @@ fn reads_ivar(e: &Expr) -> bool {
     found
 }
 
-/// `left = 1`: Ruby raises, as a number and a symbol take no method of their own.
-fn assigns_immediate(e: &Expr, local: &Symbol) -> bool {
-    matches!(&*e.node, ExprNode::Assign { target: LValue::Var { name, .. }, value }
-        if name == local && matches!(&*value.node, ExprNode::Lit { value: Literal::Int { .. } | Literal::Float { .. } | Literal::Sym { .. } }))
+/// `left = 1`, `left = {}.freeze`, `left.freeze`: Ruby raises at the `def`.
+fn takes_no_method(e: &Expr, local: &Symbol) -> bool {
+    fn freezes(e: &Expr) -> bool {
+        let mut found = matches!(&*e.node, ExprNode::Send { method, .. } if method.as_str() == "freeze");
+        e.node.for_each_child(&mut |c| found = found || freezes(c));
+        found
+    }
+    freezes(e)
+        || matches!(&*e.node, ExprNode::Assign { target: LValue::Var { name, .. }, value }
+            if name == local
+                && matches!(&*value.node, ExprNode::Range { .. } | ExprNode::Lit { value: Literal::Int { .. } | Literal::Float { .. } | Literal::Sym { .. } | Literal::Str { .. } }))
+}
+
+/// Every name read or called with no receiver.
+fn named(e: &Expr, out: &mut HashSet<Symbol>) {
+    match &*e.node {
+        ExprNode::Var { name, .. } => {
+            out.insert(name.clone());
+        }
+        ExprNode::Send { recv: None, method, .. } => {
+            out.insert(method.clone());
+        }
+        _ => {}
+    }
+    e.node.for_each_child(&mut |c| named(c, out));
+}
+
+fn asks_defined(e: &Expr) -> bool {
+    let mut found = matches!(&*e.node, ExprNode::Defined { .. });
+    e.node.for_each_child(&mut |c| found = found || asks_defined(c));
+    found
+}
+
+/// Whether a `def`'s body calls `method` on its own object.
+fn asks_itself(e: &Expr, method: &Symbol) -> bool {
+    let mut found = matches!(&*e.node, ExprNode::Send { recv, method: called, .. }
+        if called == method && recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)));
+    e.node.for_each_child(&mut |c| found = found || asks_itself(c, method));
+    found
 }
 
 /// Whether a call with no receiver would not be answered as the object answers it, once written `object.name`.
