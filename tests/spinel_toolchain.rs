@@ -179,6 +179,10 @@ mod helper_returned_tags;
 mod extension_gem_package_app;
 #[path = "support/date_ago_app.rs"]
 mod date_ago_app;
+#[path = "support/shop_labels_app.rs"]
+mod shop_labels_app;
+#[path = "spinel_toolchain/shop_labels.rs"]
+mod shop_labels;
 #[path = "spinel_toolchain/date_ago.rs"]
 mod date_ago;
 #[path = "support/find_or_create_scopes_app.rs"]
@@ -485,6 +489,10 @@ mod action_mailer_smtp_app;
 mod after_commit_on_list;
 #[path = "support/after_commit_on_list_app.rs"]
 mod after_commit_on_list_app;
+#[path = "spinel_toolchain/decimal_scale.rs"]
+mod decimal_scale;
+#[path = "support/decimal_scale_app.rs"]
+mod decimal_scale_app;
 #[path = "spinel_toolchain/attributes_writer.rs"]
 mod attributes_writer;
 #[path = "support/attributes_writer_app.rs"]

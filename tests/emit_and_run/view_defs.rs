@@ -28,12 +28,21 @@ fn a_def_that_is_no_lambda_is_reported() {
         "<% def shown(name) = user_box(name) %><%= shown(\"a\") %>\n",
         "<% def shown(name) = label_tag(name) %><%= shown(\"a\") %>\n",
         "<% def shown(name) = name %><% kept = shown(\"a\") %><%= kept %>\n",
+        "<% def shown(name) = name && content_tag(:b, name) %><%= shown(nil) ? 1 : 2 %>\n",
+        "<% def shown(name) = name && content_tag(:b, name) %><%= shown(nil) || 2 %>\n",
+        // A pattern's local is the method's.
+        "<% at = 1 %><% def one(n)\n  n => [at]\n  1\nend %><% one([2]) %><%= at %>\n",
+        "<% def one = \"#{__callee__}\" %><%= one %>\n",
         // A default's local is the method's.
         "<% at = 1 %><% def one(n = (at = 2)) = n + 1 %><%= one > 2 %><%= at %>\n",
         "<% def one(n = two) = n > 1 %><%= one %><% def two = 2 > 1 %><%= two %>\n",
         // Names a lambda has not, or that would hide it.
         "<% def one = 1 %><%= send(:one) %>\n",
         "<% def one = 1 %><%= respond_to?(\"one\") %>\n",
+        "<% def one(n) = n > 1 %><%= [1].map(&method(:one)).size %>\n",
+        "<% [3] => [rh_one] %><% def one = 1 %><%= one %><%= rh_one %>\n",
+        "<% def shown(name) = name && content_tag(:b, name) %><%= shown(nil).nil? %>\n",
+        "<% def one\n  [1].map { |rand| rand }\n  rand > 1\nend %><%= one %>\n",
         "<% def one = 1 %><% def two(rh_one) = one %><%= two(nil) %>\n",
         "<% def ok? = 1 %><% def ok_p = 2 %><%= ok? %><%= ok_p %>\n",
     ] {
