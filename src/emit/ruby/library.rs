@@ -19732,6 +19732,7 @@ pub(crate) fn apply_typed_writer_cast_lowering(lcs: &mut [LibraryClass], app: &A
                     .collect()
             })
             .unwrap_or_default();
+        let mut scales: HashMap<Symbol, i64> = table.map(|t| crate::lower::model_to_library::schema::decimal_scales(t).into_iter().collect()).unwrap_or_default();
         // A model's `attribute :name, :type` writers cast as ActiveModel's
         // types do, as `ingest::active_model_attributes` casts a plain
         // class's: an `ActiveModel::Model` form's and an ActiveRecord
@@ -19762,6 +19763,8 @@ pub(crate) fn apply_typed_writer_cast_lowering(lcs: &mut [LibraryClass], app: &A
                     "datetime" => "cast_datetime",
                     _ => continue,
                 };
+                // Not the column's scale: the type the model names replaces the column's, and it has none.
+                scales.remove(&name);
                 casts.insert(name, cast);
             }
         }
@@ -19837,6 +19840,9 @@ pub(crate) fn apply_typed_writer_cast_lowering(lcs: &mut [LibraryClass], app: &A
                 continue;
             }
             cast_param_reads(value, &param, cast);
+            if let Some(scale) = scales.get(&col) {
+                cast_to_scale(value, *scale);
+            }
             widen_cast_writer_signature(m);
             cast_cols.insert(col.clone());
             if checked.contains(&col) {
@@ -19854,6 +19860,18 @@ pub(crate) fn apply_typed_writer_cast_lowering(lcs: &mut [LibraryClass], app: &A
                 widen_cast_writer_signature(m);
             }
         }
+    }
+}
+
+fn cast_to_scale(e: &mut Expr, scale: i64) {
+    e.node.for_each_child_mut(&mut |c| cast_to_scale(c, scale));
+    if let ExprNode::Send { recv: Some(r), method, args, .. } = &mut *e.node
+        && method.as_str() == "cast_decimal"
+        && args.len() == 1
+        && matches!(&*r.node, ExprNode::Const { path } if path.len() == 1 && path[0].as_str() == "ActiveSupport")
+    {
+        *method = Symbol::from("cast_decimal_to_scale");
+        args.push(sp_expr(ExprNode::Lit { value: Literal::Int { value: scale } }));
     }
 }
 

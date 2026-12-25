@@ -11741,6 +11741,7 @@ const RUBY_SPINEL_ONLY_METHODS: &[(&str, &str)] = &[
     ("ActiveSupport", "cast_db_time"),
     ("ActiveSupport", "cast_float"),
     ("ActiveSupport", "cast_decimal"),
+    ("ActiveSupport", "cast_decimal_to_scale"),
     ("ActiveSupport", "numericality_number"),
     ("ActiveSupport", "numericality_bound"),
     ("ActiveSupport", "cast_boolean"),
