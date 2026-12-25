@@ -156,6 +156,7 @@ pub mod delegate;
 mod acts_as_tenant;
 mod acts_as_votable;
 mod discard;
+pub(crate) mod lockbox;
 mod to_param_macro;
 mod model_callbacks;
 pub(crate) mod multi_constants;
