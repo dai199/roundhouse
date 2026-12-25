@@ -249,7 +249,9 @@ impl<K: Clone + Eq + std::hash::Hash, V: Joinable> Entries<K, V> {
                 continue;
             }
             // Not a move toward a pin: what it did not know answered, as a fact reaches it down a call chain.
-            if old.refined_by(value) && self.tracks.get(key).is_none_or(|t| t.pinned.is_none()) {
+            // Counted when each answers the other (`Array[Integer | untyped]` and `untyped | Array[Integer]`): nothing
+            // was learned, and exempt both ways the two would alternate to the cap.
+            if old.refined_by(value) && !value.refined_by(old) && self.tracks.get(key).is_none_or(|t| t.pinned.is_none()) {
                 continue;
             }
             let track = self.tracks.entry(key.clone()).or_insert_with(|| Track {
@@ -455,6 +457,18 @@ mod tests {
         let (held, entries) = rounds(&values);
         assert_eq!(held.last(), values.last());
         assert_eq!((entries.cycles, entries.widened), (0, 0));
+    }
+
+    #[test]
+    fn values_that_answer_each_other_are_pinned() {
+        let array = |elem: Ty| Ty::Array { elem: std::sync::Arc::new(elem) };
+        let inside = array(body::union_of(Ty::Int, Ty::Untyped));
+        let beside = body::union_of(Ty::Untyped, array(Ty::Int));
+        assert!(inside.refined_by(&beside) && beside.refined_by(&inside));
+        let values: Vec<Ty> = (0..20).map(|i| if i % 2 == 0 { inside.clone() } else { beside.clone() }).collect();
+        let (held, entries) = rounds(&values);
+        assert_eq!((entries.cycles, entries.widened), (1, 0));
+        assert!(held[1..].iter().all(|ty| *ty == held[1]), "still moving: {held:#?}");
     }
 
     // `Array[untyped]`, `Array[Array[untyped]]`, …: one unknown arm each round, which the exemption would let nest forever.
