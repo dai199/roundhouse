@@ -25059,3 +25059,7 @@ mod frozen_directive;
 mod unassigned_not_null_app;
 #[path = "emit_and_run/unassigned_not_null.rs"]
 mod unassigned_not_null;
+#[path = "support/callback_or_assign_app.rs"]
+mod callback_or_assign_app;
+#[path = "emit_and_run/callback_or_assign.rs"]
+mod callback_or_assign;
