@@ -177,6 +177,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/date_ago_app.rs"]
+mod date_ago_app;
+#[path = "spinel_toolchain/date_ago.rs"]
+mod date_ago;
 #[path = "support/find_or_create_scopes_app.rs"]
 mod find_or_create_scopes_app;
 #[path = "spinel_toolchain/find_or_create_scopes.rs"]
@@ -369,6 +373,22 @@ mod cable_broadcast_json;
 mod encrypted_session_cookie_contract;
 #[path = "spinel_toolchain/encrypted_session_cookie.rs"]
 mod encrypted_session_cookie;
+#[path = "support/hash_enumerator_with_index.rs"]
+mod hash_enumerator_with_index_contract;
+#[path = "spinel_toolchain/hash_enumerator_with_index.rs"]
+mod hash_enumerator_with_index;
+#[path = "support/optional_block_param_yield.rs"]
+mod optional_block_param_yield_contract;
+#[path = "spinel_toolchain/optional_block_param_yield.rs"]
+mod optional_block_param_yield;
+#[path = "support/param_selector_send.rs"]
+mod param_selector_send_contract;
+#[path = "spinel_toolchain/param_selector_send.rs"]
+mod param_selector_send;
+#[path = "support/validates_computed_constants.rs"]
+mod validates_computed_constants_contract;
+#[path = "spinel_toolchain/validates_computed_constants.rs"]
+mod validates_computed_constants;
 #[path = "support/each_with_index.rs"]
 mod each_with_index_contract;
 #[path = "spinel_toolchain/each_with_index.rs"]
@@ -1543,3 +1563,63 @@ mod splat_constants;
 mod singleton_mixins_app;
 #[path = "spinel_toolchain/singleton_mixins.rs"]
 mod singleton_mixins;
+
+#[path = "support/tag_argument_order_app.rs"]
+mod tag_argument_order_app;
+#[path = "spinel_toolchain/tag_argument_order.rs"]
+mod tag_argument_order;
+
+#[path = "support/helper_method_scope_app.rs"]
+mod helper_method_scope_app;
+#[path = "spinel_toolchain/helper_method_scope.rs"]
+mod helper_method_scope;
+
+#[path = "support/alias_after_private_app.rs"]
+mod alias_after_private_app;
+#[path = "spinel_toolchain/alias_after_private.rs"]
+mod alias_after_private;
+
+#[path = "support/prepended_own_def_app.rs"]
+mod prepended_own_def_app;
+#[path = "spinel_toolchain/prepended_own_def.rs"]
+mod prepended_own_def;
+#[path = "support/numericality_read_bounds_app.rs"]
+mod numericality_read_bounds_app;
+#[path = "spinel_toolchain/numericality_read_bounds.rs"]
+mod numericality_read_bounds;
+#[path = "support/inherited_column_reader_app.rs"]
+mod inherited_column_reader_app;
+#[path = "spinel_toolchain/inherited_column_reader.rs"]
+mod inherited_column_reader;
+#[path = "support/attribute_api_super_app.rs"]
+mod attribute_api_super_app;
+#[path = "spinel_toolchain/attribute_api_super.rs"]
+mod attribute_api_super;
+#[path = "support/enum_input_type_app.rs"]
+mod enum_input_type_app;
+#[path = "spinel_toolchain/enum_input_type.rs"]
+mod enum_input_type;
+#[path = "support/model_same_file_reopen_app.rs"]
+mod model_same_file_reopen_app;
+#[path = "spinel_toolchain/model_same_file_reopen.rs"]
+mod model_same_file_reopen;
+#[path = "support/singleton_object_app.rs"]
+mod singleton_object_app;
+#[path = "spinel_toolchain/singleton_object.rs"]
+mod singleton_object;
+#[path = "support/loop_hook_alias_app.rs"]
+mod loop_hook_alias_app;
+#[path = "spinel_toolchain/loop_hook_alias.rs"]
+mod loop_hook_alias;
+#[path = "support/loop_alias_reader_splat_app.rs"]
+mod loop_alias_reader_splat_app;
+#[path = "spinel_toolchain/loop_alias_reader_splat.rs"]
+mod loop_alias_reader_splat;
+#[path = "support/model_name_collision_app.rs"]
+mod model_name_collision_app;
+#[path = "spinel_toolchain/model_name_collision.rs"]
+mod model_name_collision;
+#[path = "support/frozen_directive_app.rs"]
+mod frozen_directive_app;
+#[path = "spinel_toolchain/frozen_directive.rs"]
+mod frozen_directive;

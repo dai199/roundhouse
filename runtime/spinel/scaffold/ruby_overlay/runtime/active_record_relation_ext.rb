@@ -113,6 +113,31 @@ module ActiveRecord
     # Public, as the shared method it replaces is.
     public
 
+    # Fast-path homogeneous in-range Integer arrays in `list_predicate` before
+    # the shared implementation allocates an intermediate mapped Array and calls
+    # `column_bound_value` per element. Non-Array inputs, UUID columns, records,
+    # nils, Ranges, Strings, and out-of-range Integers fall through unchanged.
+    alias_method :rh_shared_list_predicate, :list_predicate
+
+    def list_predicate(col, qcol, val)
+      if val.instance_of?(Array)
+        snap = val.frozen? ? val : val.dup
+        return "1=0" if snap.empty?
+        unless uuid_query_column?(col)
+          limit = integer_query_limit(col)
+          if limit > 0
+            max = limit == 4 ? 2147483647 : 9223372036854775807
+            min = -max - 1
+            return "#{qcol} IN (#{snap.join(", ")})" if snap.all? { |x| x.instance_of?(Integer) && x >= min && x <= max }
+          elsif snap.all? { |x| x.instance_of?(Integer) }
+            return "#{qcol} IN (#{snap.join(", ")})"
+          end
+        end
+        return rh_shared_list_predicate(col, qcol, snap)
+      end
+      rh_shared_list_predicate(col, qcol, val)
+    end
+
     # Rails' HomogeneousIn of plain Integers. When every value is an Integer
     # inside the column's limit (4 bytes, or 8 for any other limit), the
     # shared walk keeps each as given: the list is written from them
@@ -604,6 +629,10 @@ module ActiveRecord
       end
       custom_decode = if target_model.method(:decode_plucked).owner == ActiveRecord::Base.singleton_class
         false
+      elsif target_model.respond_to?(:_rh_decode_plucked_cols) &&
+            target_model.respond_to?(:_rh_decode_plucked_as_written) &&
+            target_model.method(:decode_plucked) == target_model.method(:_rh_decode_plucked_as_written)
+        !target_col.nil? && target_model._rh_decode_plucked_cols.key?(target_col)
       elsif !allow_probe || col_type == :json || col_type == :jsonb ||
             (target_model.respond_to?(:schema_json_coder_columns) && target_model.schema_json_coder_columns.include?(target_col))
         true
@@ -2656,7 +2685,10 @@ module ActiveRecord
 
       def find_or_create_by(conditions = {}, &block)
         begin
-          _relation.find_or_create_by(conditions, &block)
+          rec = _relation.find_or_create_by(conditions, &block)
+          # Not one it found: Rails leaves the list it holds as it was read.
+          Array.instance_method(:push).bind_call(self, rec) if rec.previously_new_record? && rec.persisted? && none? { |r| r.equal?(rec) }
+          rec
         ensure
           _reset_owner_cache!
         end
@@ -2664,7 +2696,10 @@ module ActiveRecord
 
       def find_or_create_by!(conditions = {}, &block)
         begin
-          _relation.find_or_create_by!(conditions, &block)
+          rec = _relation.find_or_create_by!(conditions, &block)
+          # Not one it found: Rails leaves the list it holds as it was read.
+          Array.instance_method(:push).bind_call(self, rec) if rec.previously_new_record? && rec.persisted? && none? { |r| r.equal?(rec) }
+          rec
         ensure
           _reset_owner_cache!
         end

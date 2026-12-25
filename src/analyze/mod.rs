@@ -39,6 +39,7 @@ mod class_new;
 pub(crate) use body::{creates_rows, indexed_pluck, string_answers};
 #[cfg(test)]
 pub(crate) use body::counted_first_last;
+pub(crate) use body::HashEnumerator;
 pub(crate) use body::{ConstResolver, ConstResolverTask, definition_index, has_ambiguous_namespace, is_core_runtime_namespace, is_core_value_constant, platform_constant_type};
 pub use body::DefinitionIndex;
 pub use body::PreparedConstResolver;
@@ -48,6 +49,7 @@ pub mod preload;
 pub mod block_refine;
 pub mod mutates_self;
 mod registry;
+pub(crate) use registry::view::VIEW_HELPERS;
 
 /// A job's fields and hooks only the ruby family's runtime defines (runtime/spinel/active_job_serialization.rb).
 pub const ACTIVE_JOB_RUBY_FIELDS: &[&str] = &[
@@ -13853,6 +13855,9 @@ fn register_ar_attributes(body: &[ModelBodyItem], methods: &mut HashMap<Symbol, 
             .and_then(|t| api_attribute_ty(t.as_str()))
             .unwrap_or(Ty::Untyped);
         methods.entry(name.clone()).or_insert(ar_attribute_reader_ty(&ty));
+        // What `super` in an overriding accessor calls (`column_accessors::rewrite_super`).
+        methods.entry(Symbol::from(format!("_read_{}_raw", name.as_str()))).or_insert(ar_attribute_reader_ty(&ty));
+        methods.entry(Symbol::from(format!("_write_{}_raw", name.as_str()))).or_insert(ar_attribute_reader_ty(&ty));
         let setter = Symbol::from(format!("{}=", name.as_str()));
         methods.entry(setter).or_insert(ty.clone());
         let predicate = Symbol::from(format!("{}?", name.as_str()));
