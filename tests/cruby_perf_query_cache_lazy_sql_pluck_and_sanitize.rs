@@ -65,14 +65,14 @@ class PerfQueryCachePluckSanitizeTest < ActiveSupport::TestCase
     owner = Owner.create!(name: "Alice", verified: true)
     Entry.create!(owner: owner, title: "Row1", active: true)
 
-    # Wide SELECT projection (> 2048 bytes before FROM, short tail <= 2048 bytes) MUST be cached.
-    cols = (0...120).map { |i| %("entries"."id" AS c#{i}) }.join(", ")
+    # Wide SELECT projection (> 12 KiB before FROM, short tail <= 12 KiB) MUST be cached.
+    cols = (0...600).map { |i| %("entries"."id" AS c#{i}) }.join(", ")
     wide_select_sql = "SELECT #{cols} FROM entries WHERE entries.id = 1"
     assert_operator wide_select_sql.bytesize, :>, Db::STMT_CACHE_MAX_SQL_BYTES
     assert_operator wide_select_sql.bytesize, :<, Db::STMT_CACHE_MAX_TOTAL_SQL_BYTES
 
-    # Giant transient IN (...) tail (> 2048 bytes after FROM) MUST skip stmt cache.
-    wide_ids = (1..600).to_a
+    # Giant transient IN (...) tail (> 12 KiB after FROM) MUST skip stmt cache.
+    wide_ids = (1..3000).to_a
     wide_tail_sql = "SELECT id FROM entries WHERE id IN (#{wide_ids.join(',')})"
     assert_operator wide_tail_sql.bytesize, :>, Db::STMT_CACHE_MAX_SQL_BYTES
 
@@ -224,8 +224,8 @@ class PerfQueryCachePluckSanitizeTest < ActiveSupport::TestCase
     assert_equal %(SELECT COUNT(*) FROM "entries"), frozen_seen.first[:sql]
     assert frozen_seen.first.frozen?
 
-    # Non-SELECT >2KB statements (e.g., UPDATE ... FROM) stay uncached
-    long_update = "UPDATE entries SET title = '#{"x" * 2500}' FROM owners WHERE entries.owner_id = owners.id"
+    # Non-SELECT >12KB statements (e.g., UPDATE ... FROM) stay uncached
+    long_update = "UPDATE entries SET title = '#{"x" * 13_000}' FROM owners WHERE entries.owner_id = owners.id"
     refute Db.stmt_cacheable_sql?(long_update)
 
     # QueryCache replay isolates mutable String cells across repeated reads

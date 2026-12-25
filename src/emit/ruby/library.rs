@@ -16628,6 +16628,13 @@ fn emit_library_class_decl_inner(
         if super::record_reads::marks_as_written(lc, m) {
             writeln!(s, "{body_pad}alias_method :_attributes_as_written, :attributes").unwrap();
         }
+        if super::record_reads::marks_decode_plucked_as_written(lc, m) {
+            writeln!(
+                s,
+                "{body_pad}singleton_class.alias_method :_rh_decode_plucked_as_written, :decode_plucked"
+            )
+            .unwrap();
+        }
         if super::record_reads::marks_direct_hydration_baseline(m) {
             writeln!(
                 s,
