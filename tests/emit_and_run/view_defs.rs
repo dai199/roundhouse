@@ -13,6 +13,8 @@ fn a_def_that_is_no_lambda_is_reported() {
     for template in [
         // Defined where the branch runs.
         "<% if @names.any? %><% def one = 1 %><% end %><%= one %>\n",
+        "<%= content_tag(:p) do %><% def one = 1 %><%= one %><% end %><%= one %>\n",
+        "<% [1, 2].each do |n| %><%= n > 1 ? one : 0 %><% def one = 1 %><% end %>\n",
         "<% def each_name\n  yield 1\nend %><% each_name { |n| } %>\n",
         // Before its `def`, Ruby has no such method.
         "<%= one %><% def one = 1 %>\n",

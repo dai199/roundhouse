@@ -4,7 +4,7 @@
 //! the method does.
 //!
 //! What a lambda would answer otherwise keeps the `nested def` report:
-//! - a `def` in a block or a branch, one that takes a block or yields, one whose default assigns a local, and a name
+//! - a `def` called from outside the block or the branch it is written in, one that takes a block or yields, one whose default assigns a local, and a name
 //!   defined twice;
 //! - a call that comes before the `def`, or from the body of an earlier one: Ruby finds the method by then only at run time;
 //! - a method asked for by name (`send(:more?)`), which a lambda has none of;
@@ -176,18 +176,22 @@ fn answer_of(method: &MethodDef, made: &HashMap<Symbol, Made>, own: &HashSet<Sym
 
 /// The template's statements with each `def` as its lambda, and what they are called; `None` where one cannot be.
 fn defs_as_lambdas(body: &mut Expr, locals: &HashSet<Symbol>, own: &HashSet<Symbol>) -> Option<HashMap<Symbol, Made>> {
-    fn statements(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) -> bool {
-        match &mut *e.node {
-            ExprNode::Seq { exprs } => exprs.iter_mut().all(|e| statements(e, f)),
-            _ => f(e),
+    // Only a statement of a list: one alone in its block has nothing after it to call it.
+    fn defs(e: &mut Expr, listed: bool, f: &mut dyn FnMut(&mut Expr) -> bool) -> bool {
+        if e.nested_def().is_some() {
+            return listed && f(e);
         }
+        let list = matches!(&*e.node, ExprNode::Seq { .. });
+        let mut ok = true;
+        e.node.for_each_child_mut(&mut |c| ok = ok && defs(c, list, f));
+        ok
     }
     // A lambda's name must reach it from the page and from inside each other lambda.
     let mut taken = locals.clone();
     bound_in_defs(body, &mut taken);
     let mut names: HashMap<Symbol, Made> = HashMap::default();
-    let ok = statements(body, &mut |statement| {
-        let Some(method) = statement.nested_def().cloned() else { return !holds_def(statement) };
+    let ok = defs(body, true, &mut |statement| {
+        let Some(method) = statement.nested_def().cloned() else { return false };
         let name = lambda_name(&method.name);
         if !taken.insert(name.clone()) || names.contains_key(&method.name) || !stands_alone(&method, locals) {
             return false;
@@ -305,7 +309,11 @@ fn calls_stand(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
         match &*e.node {
             ExprNode::Seq { exprs } => {
                 let end = exprs.len().saturating_sub(1);
-                return exprs.iter().enumerate().all(|(i, e)| walk(e, names, defined, if i == end { to } else { Use::Dropped }));
+                // A lambda is a local of the block it is written in, and none after it.
+                let before = defined.clone();
+                let ok = exprs.iter().enumerate().all(|(i, e)| walk(e, names, defined, if i == end { to } else { Use::Dropped }));
+                *defined = before;
+                return ok;
             }
             ExprNode::If { cond, then_branch, else_branch } => {
                 return walk(cond, names, defined, Use::Tested) && walk(then_branch, names, defined, to) && walk(else_branch, names, defined, to);
