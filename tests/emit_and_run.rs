@@ -116,6 +116,10 @@ mod grouped_calculation_types;
 mod grouped_collection_select_app;
 #[path = "emit_and_run/grouped_collection_select.rs"]
 mod grouped_collection_select;
+#[path = "support/view_defs_app.rs"]
+mod view_defs_app;
+#[path = "emit_and_run/view_defs.rs"]
+mod view_defs;
 #[path = "support/prepended_form_app.rs"]
 mod prepended_form_app;
 #[path = "emit_and_run/prepended_form.rs"]
@@ -694,6 +698,10 @@ mod cable_broadcast_json;
 mod encrypted_session_cookie_contract;
 #[path = "emit_and_run/encrypted_session_cookie.rs"]
 mod encrypted_session_cookie;
+#[path = "support/link_and_form_methods_app.rs"]
+mod link_and_form_methods_app;
+#[path = "emit_and_run/link_and_form_methods.rs"]
+mod link_and_form_methods;
 #[path = "support/select_pairs_required_app.rs"]
 mod select_pairs_required_app;
 #[path = "emit_and_run/select_pairs_required.rs"]
