@@ -35,6 +35,10 @@ mod duration_defined_units;
 mod form_field_attribute_order;
 #[path = "emit_and_run/nullable_column_to_s.rs"]
 mod nullable_column_to_s;
+#[path = "support/find_or_create_scopes_app.rs"]
+mod find_or_create_scopes_app;
+#[path = "emit_and_run/find_or_create_scopes.rs"]
+mod find_or_create_scopes;
 #[path = "emit_and_run/find_or_create_block_before_hook.rs"]
 mod find_or_create_block_before_hook;
 #[path = "emit_and_run/eager_load_conditions.rs"]
@@ -215,6 +219,10 @@ mod previewer_open_tempfile_app;
 mod previewer_open_tempfile;
 #[path = "emit_and_run/framework_surface_rest.rs"]
 mod framework_surface_rest;
+#[path = "support/rails_cache_entries_app.rs"]
+mod rails_cache_entries_app;
+#[path = "emit_and_run/rails_cache_entries.rs"]
+mod rails_cache_entries;
 #[path = "support/time_zone_readers_app.rs"]
 mod time_zone_readers_app;
 #[path = "emit_and_run/time_zone_readers.rs"]
@@ -24579,6 +24587,8 @@ mod module_conditional_constant_app;
 mod module_conditional_constant;
 #[path = "emit_and_run/serialize_yaml.rs"]
 mod serialize_yaml;
+#[path = "emit_and_run/static_rows_macro.rs"]
+mod static_rows_macro;
 #[path = "emit_and_run/static_data_macro.rs"]
 mod static_data_macro;
 #[path = "support/loaded_framework_branch_app.rs"]
