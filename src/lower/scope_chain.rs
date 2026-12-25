@@ -5553,15 +5553,21 @@ fn range_clause(col: &str, e: &Expr, binds: &mut Vec<Expr>, runtime_ranges: bool
     })
 }
 
-/// A value the lowering wrote without a type, which is one all the same: a literal, or a call of the runtime's own
-/// (`ActiveSupport.now`) other than the one that answers nil for nil.
+/// A value the lowering wrote without a type that is one all the same: a literal, or one of the runtime's clock and calendar
+/// functions that answer nil for nothing (`presence` and `date_of_time` do).
 fn never_nil(e: &Expr) -> bool {
+    const CLOCK: &[&str] = &["now", "present", "local_time", "ago", "since", "advance", "change_time", "time_at_epoch", "in_time_zone", "date_current"];
     match &*e.node {
         ExprNode::Lit { value } => !matches!(value, Literal::Nil),
         ExprNode::StringInterp { .. } => true,
         ExprNode::Send { recv: Some(r), method, .. } => {
-            matches!(&*r.node, ExprNode::Const { path } if matches!(path.last().map(|s| s.as_str()), Some("ActiveSupport" | "Time" | "Date")))
-                && !matches!(method.as_str(), "value_to_date" | "date_of_time")
+            let method = method.as_str();
+            matches!(&*r.node, ExprNode::Const { path }
+                if path.last().is_some_and(|s| match s.as_str() {
+                    "ActiveSupport" => CLOCK.contains(&method) || method.starts_with("beginning_of_") || method.starts_with("end_of_"),
+                    "Time" | "Date" => matches!(method, "now" | "new" | "utc" | "at" | "today" | "current"),
+                    _ => false,
+                }))
         }
         _ => false,
     }
