@@ -42,6 +42,10 @@ module ActiveRecord
       EMPTY_SCHEMA_HASH
     end
 
+    def self.schema_decimal_scales
+      EMPTY_SCHEMA_HASH
+    end
+
     def self._rh_assoc_proxy_slots(name)
       epoch = ActiveRecord::Base._rh_assoc_slots_epoch
       if @_rh_assoc_slots_epoch != epoch
@@ -1735,6 +1739,8 @@ module ActiveRecord
     # instead of Ruby's `Hash#to_s` / `Array#to_s`.
     def self._written_sql(column, value)
       value = encode_written(column, value) if value.is_a?(Array)
+      scale = schema_decimal_scales[column.to_sym]
+      return ActiveRecord.adapter.escape_value(ActiveSupport.cast_decimal_to_scale(value, scale)) unless scale.nil? || value.nil?
       return _written_text_sql(column.to_sym, value) if value.is_a?(String)
       value = JSON.generate(value) if value.is_a?(Hash) || value.is_a?(Array)
       ActiveRecord.adapter.escape_value(value)
