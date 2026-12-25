@@ -13,6 +13,14 @@ enum RhInt {
     }
 }
 
+// Not `??` on the value itself: Ruby's `||` takes the right side for `false` too
+enum RhBool {
+    static func truthy<T>(_ value: T?) -> T? {
+        if let flag = value as? Bool, !flag { return nil }
+        return value
+    }
+}
+
 enum RhString {
     // Ruby's String#[](index): a one-character String, nil past the end
     static func at(_ s: String, _ index: Int) -> String? {

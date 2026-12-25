@@ -27,5 +27,6 @@ pub mod seed_sql;
 pub mod set_op;
 pub mod string_bytes;
 pub mod sub;
+pub mod truth;
 
 pub mod utf8_chr;

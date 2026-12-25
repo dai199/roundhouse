@@ -21,6 +21,9 @@ mod scratch;
 #[path = "support/emit_and_run.rs"]
 #[allow(dead_code)]
 mod emit_and_run;
+#[path = "support/false_or_default_app.rs"]
+#[allow(dead_code)]
+mod false_or_default_app;
 #[path = "support/i18n_locales_app.rs"]
 #[allow(dead_code)]
 mod i18n_locales_app;
@@ -353,4 +356,35 @@ fn controller_ivars_named_like_base_state_render() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn run_probe(app: emit_and_run::Overlay, name: &str, body: &str) {
+    let (emitted, errors) = app.emit(roundhouse::project::BuildTarget::Kotlin);
+    assert!(errors.is_empty(), "{errors:?}");
+    std::fs::write(
+        emitted.join(format!("src/test/kotlin/{name}.kt")),
+        format!("package roundhouse\n\nclass {name} {{\n    @org.junit.jupiter.api.Test\n    fun answersAsRuby() {{\n{body}    }}\n}}\n"),
+    )
+    .expect("write probe test");
+    let mut cmd = Command::new("gradle");
+    cmd.args(["test", "--tests", &format!("roundhouse.{name}"), "--console=plain", "--no-daemon", "-q"]).current_dir(&emitted);
+    if let Ok(jh) = std::env::var("KOTLIN_JAVA_HOME").or_else(|_| std::env::var("JAVA_HOME")) {
+        cmd.env("JAVA_HOME", jh);
+    }
+    let output = cmd.output().expect("run gradle test");
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore]
+fn false_takes_the_default_of_an_or() {
+    run_probe(false_or_default_app::probe_app(), "OrProbeTest", r#"        val got = Article.orAnswers()
+        val want = listOf<Any?>("none", "none", true, "s", 0L, "d", "d", "x", true, true, true, "d", true, "last", "x", "x", "filled", "x", true, false)
+        if (got != want) throw AssertionError("or: $got")
+"#);
 }

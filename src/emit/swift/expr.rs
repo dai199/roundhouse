@@ -18,6 +18,7 @@ use crate::det::{HashMap, HashSet};
 
 use crate::expr::{Arm, BoolOpKind, Expr, ExprNode, InterpPart, LValue, Literal, OpAssignOp, Pattern};
 
+use crate::emit::shared::truth::OrLeft;
 use super::naming::camel;
 use super::ty::swift_ty;
 
@@ -1073,6 +1074,13 @@ fn count_assigns(
     }
 }
 
+fn target_may_be_false(target: &LValue) -> bool {
+    match target {
+        LValue::Ivar { name } => crate::emit::shared::truth::ty_may_be_false(instance_prop_ty(name.as_str()).as_ref()),
+        _ => true,
+    }
+}
+
 fn emit_op_assign(target: &LValue, op: OpAssignOp, value: &Expr) -> String {
     let t = match target {
         LValue::Var { name, .. } => camel(name.as_str()),
@@ -1087,6 +1095,7 @@ fn emit_op_assign(target: &LValue, op: OpAssignOp, value: &Expr) -> String {
     };
     let v = emit_expr(value);
     match op {
+        OpAssignOp::OrOr if target_may_be_false(target) => format!("{t} = RhBool.truthy({t}) ?? {v}"),
         OpAssignOp::OrOr => format!("{t} = {t} ?? {v}"),
         OpAssignOp::AndAnd => format!("if {t} != nil {{ {t} = {v} }}"),
         OpAssignOp::Add => format!("{t} += {v}"),
@@ -1727,7 +1736,11 @@ fn emit_bool_op(op: BoolOpKind, left: &Expr, right: &Expr, e: &Expr) -> String {
         // over `[String: Any?]` is `Any??` → `Any?`, which interpolates
         // as "Optional(…)"); `as? T ?? literal` yields plain T.
         BoolOpKind::Or => {
-            if matches!(e.ty.as_ref(), Some(crate::ty::Ty::Bool)) {
+            let or_left = crate::emit::shared::truth::or_left(left, e);
+            // Not `??` alone: it tests nil, and a `false` left takes the default in Ruby too.
+            let open = if crate::emit::shared::truth::boolean_beside_another_type(left, e) { " as Any?" } else { "" };
+            let truthy = |l: String| if or_left == OrLeft::NilOrFalse { format!("RhBool.truthy({l}{open})") } else { l };
+            if or_left == OrLeft::Logical {
                 format!("{l} || {r}")
             } else if is_map_read_shape(left) {
                 let cast = match &*right.node {
@@ -1738,11 +1751,12 @@ fn emit_bool_op(op: BoolOpKind, left: &Expr, right: &Expr, e: &Expr) -> String {
                     _ => None,
                 };
                 match cast {
-                    Some(t) => format!("({l} as? {t} ?? {r})"),
-                    None => format!("({l} ?? {r})"),
+                    Some(t) if t != "Bool" => format!("({l} as? {t} ?? {r})"),
+                    Some(t) => format!("({} ?? {r})", truthy(format!("{l} as? {t}"))),
+                    None => format!("({} ?? {r})", truthy(l)),
                 }
             } else {
-                format!("({l} ?? {r})")
+                format!("({} ?? {r})", truthy(l))
             }
         }
     }
