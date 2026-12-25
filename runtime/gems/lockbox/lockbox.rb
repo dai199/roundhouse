@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 # lockbox 2.2.0's encryption of a text attribute: AES-256-GCM under a key derived from the master key for the table and the
 # column. What it writes the gem reads, and the other way.
 require "openssl"
