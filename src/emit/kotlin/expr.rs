@@ -921,7 +921,7 @@ fn emit_node(n: &ExprNode, e: &Expr) -> String {
         // field reads through `.get()`.
         ExprNode::Ivar { name } => {
             let n = camel(name.as_str());
-            if is_object_tl_field(&n) {
+            let read = if is_object_tl_field(&n) {
                 format!("{n}.get()")
             } else if is_param(name.as_str()) {
                 // A parameter of the same name (`head(status)` reading
@@ -929,6 +929,11 @@ fn emit_node(n: &ExprNode, e: &Expr) -> String {
                 format!("this.{}", nonnull_read(n))
             } else {
                 nonnull_read(n)
+            };
+            // Not the bare read: the property holds a union, and Kotlin smart-casts no mutable property.
+            match crate::emit::shared::mixed_ivars::narrowed(name, e.ty.as_ref()) {
+                Some(ty) => format!("({read} as {})", kotlin_ty(&ty)),
+                None => read,
             }
         }
         ExprNode::SelfRef => "this".to_string(),

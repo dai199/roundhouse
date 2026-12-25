@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use crate::dialect::{AccessorKind, LibraryClass, MethodDef, MethodReceiver};
 use crate::emit::EmittedFile;
+use crate::emit::shared::mixed_ivars;
 use crate::expr::{Expr, ExprNode, LValue};
 use crate::ty::{FnTy, Ty};
 
@@ -90,6 +91,7 @@ pub fn emit_function_module(funcs: &[crate::dialect::LibraryFunction]) -> Option
 /// (e.g. `inflector.rb`). The module name comes from the methods'
 /// `enclosing_class`.
 pub fn emit_module(methods: &[MethodDef]) -> Result<String, String> {
+    mixed_ivars::leave();
     set_instance_prop_types(crate::det::HashMap::default());
     set_current_class("");
     let name = methods
@@ -153,6 +155,7 @@ fn emit_object_body_ivars(
 }
 
 pub fn emit_library_class(lc: &LibraryClass) -> String {
+    mixed_ivars::enter(lc);
     let name = lc.name.0.as_str();
     let class_name = type_name(name);
     register_params_for(&class_name, &lc.methods);
@@ -260,6 +263,12 @@ pub fn emit_library_class(lc: &LibraryClass) -> String {
                 }
             }
             AccessorKind::Method => {}
+        }
+    }
+
+    for (name, ty) in mixed_ivars::current() {
+        if let Some(declared) = prop_types.get_mut(&camel(name.as_str())) {
+            *declared = ty;
         }
     }
 
@@ -596,6 +605,8 @@ pub fn emit_test_class(
     for m in &lc.methods {
         collect_ivars(&m.body, &mut body_ivars);
     }
+    mixed_ivars::register(std::slice::from_ref(lc), false);
+    mixed_ivars::enter(lc);
     let inferred_ivar_types = infer_body_ivar_types(&lc.methods);
 
     // Every test class extends the hand-written RoundhouseTestCase
@@ -787,6 +798,7 @@ fn instance_member_names(lc: &LibraryClass) -> HashSet<String> {
 /// participate in inheritance). Called for the runtime classes (via the
 /// `kotlin_units` transform) and the model classes (before they render).
 pub fn register_class_hierarchy(classes: &[LibraryClass]) {
+    mixed_ivars::register(classes, false);
     for lc in classes {
         if lc.is_module {
             continue;
@@ -984,13 +996,15 @@ fn wrap_return(e: &Expr) -> String {
         _ => {}
     }
     // Not the assignment alone: Ruby's assignment answers the value, and a value method must return it
-    if let ExprNode::Assign { target: target @ (crate::expr::LValue::Var { .. } | crate::expr::LValue::Ivar { .. }), .. } = &*e.node {
+    if let ExprNode::Assign { target: target @ (crate::expr::LValue::Var { .. } | crate::expr::LValue::Ivar { .. }), value } = &*e.node {
         let read = match target {
             crate::expr::LValue::Var { id, name } => ExprNode::Var { id: *id, name: name.clone() },
             crate::expr::LValue::Ivar { name } => ExprNode::Ivar { name: name.clone() },
             _ => unreachable!(),
         };
-        return format!("{}\nreturn {}", emit_expr(e), emit_expr(&Expr::new(e.span, read)));
+        let mut read = Expr::new(e.span, read);
+        read.ty = value.ty.clone();
+        return format!("{}\nreturn {}", emit_expr(e), emit_expr(&read));
     }
     let s = emit_expr(e);
     // A `raise Class, msg` send emits as a `throw` (type `Nothing`); like a
@@ -1278,7 +1292,7 @@ fn infer_body_ivar_types(methods: &[MethodDef]) -> BTreeMap<String, Ty> {
     for m in methods {
         collect_ivar_literal_types(&m.body, &mut out);
     }
-
+    out.extend(mixed_ivars::current().into_iter().map(|(name, ty)| (camel(name.as_str()), ty)));
     out
 }
 

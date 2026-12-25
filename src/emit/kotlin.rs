@@ -47,6 +47,7 @@ pub fn emit(app: &App) -> Vec<EmittedFile> {
     expr::reset_object_accessors();
     expr::reset_class_hierarchy();
     expr::reset_method_params();
+    super::shared::mixed_ivars::reset();
     let runtime_units = crate::runtime_loader::kotlin_units(|_path, classes| {
         library::register_object_accessors(&classes);
         // Register the runtime classes (Base, …) for override resolution

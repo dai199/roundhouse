@@ -994,12 +994,17 @@ fn emit_node(n: &ExprNode, e: &Expr) -> String {
         }
         ExprNode::Ivar { name } => {
             let n = camel(name.as_str());
-            if is_object_tl_field(&n) {
+            let read = if is_object_tl_field(&n) {
                 // `ThreadLocal<T>.Value` is annotated maybe-null; the field is
                 // always initialized, so a null-forgiving read is safe.
                 format!("{n}.Value!")
             } else {
                 nonnull_read(ivar_name(name.as_str()))
+            };
+            // Not the bare read: the property holds a union, which C# unboxes only to the type it holds.
+            match crate::emit::shared::mixed_ivars::narrowed(name, e.ty.as_ref()) {
+                Some(ty) => format!("(({}){read}!)", csharp_ty(&ty)),
+                None => read,
             }
         }
         ExprNode::SelfRef => {

@@ -16,6 +16,7 @@ pub mod eq;
 pub mod fn_call;
 pub mod hoist;
 pub mod interp;
+pub mod mixed_ivars;
 pub mod modulo;
 pub mod mul;
 pub mod operand;

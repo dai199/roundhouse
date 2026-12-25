@@ -1320,10 +1320,15 @@ fn emit_node(n: &ExprNode, e: &Expr) -> String {
             // A parameter of the same name (`head(status)` reading
             // `@status`) shadows the bare property.
             let n = if is_param(name.as_str()) { format!("self.{n}") } else { n };
-            if NONNULL_PROPS.with(|s| s.borrow().contains(&camel(name.as_str()))) {
+            let read = if NONNULL_PROPS.with(|s| s.borrow().contains(&camel(name.as_str()))) {
                 format!("{n}!")
             } else {
                 n
+            };
+            // Not the bare read: the property holds a union, and Swift narrows no property.
+            match crate::emit::shared::mixed_ivars::narrowed(name, e.ty.as_ref()) {
+                Some(ty) => format!("({read} as! {})", swift_ty(&ty)),
+                None => read,
             }
         }
         ExprNode::SelfRef => "self".to_string(),

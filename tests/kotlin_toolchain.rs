@@ -27,6 +27,9 @@ mod false_or_default_app;
 #[path = "support/i18n_locales_app.rs"]
 #[allow(dead_code)]
 mod i18n_locales_app;
+#[path = "support/mixed_ivar_app.rs"]
+#[allow(dead_code)]
+mod mixed_ivar_app;
 #[path = "support/record_slice_app.rs"]
 #[allow(dead_code)]
 mod record_slice_app;
@@ -386,5 +389,20 @@ fn false_takes_the_default_of_an_or() {
     run_probe(false_or_default_app::probe_app(), "OrProbeTest", r#"        val got = Article.orAnswers()
         val want = listOf<Any?>("none", "none", true, "s", 0L, "d", "d", "x", true, true, true, "d", true, "last", "x", "x", "filled", "x", true, false)
         if (got != want) throw AssertionError("or: $got")
+"#);
+}
+
+#[test]
+#[ignore]
+fn mixed_ivars_run() {
+    run_probe(mixed_ivar_app::probe_app(), "MixedIvarProbeTest", r#"        val got = Widget.tagAnswers()
+        val want = listOf<Any?>(true, "none", "tag=none", 2L, "tag=2", false, 5L, "ABC", "new", "new", 3L, 3L, 1.5, 0L, "b")
+        if (got != want) throw AssertionError("ivars: $got")
+        for ((action, page) in listOf("show" to "s", "count" to "5", "owner" to "7")) {
+            val c = ProbesController()
+            c.requestMethod = "GET"
+            c.processAction(action)
+            if (!c.body.toString().contains("<p>$page</p>")) throw AssertionError("$action: ${c.body}")
+        }
 "#);
 }
