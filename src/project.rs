@@ -14573,6 +14573,7 @@ fn apply_gem_runtime_demand(files: &mut Vec<(String, String)>, app: &App) -> Res
         ("aws_sdk_s3", bucket || !crate::lower::aws_s3::uses(app).is_empty()),
         ("activerecord_import", crate::lower::activerecord_import::called(app)),
         ("paperclip", crate::ingest::paperclip::used(app)),
+        ("lockbox", crate::ingest::lockbox::used(app)),
     ];
     for (gem, _) in gems.into_iter().filter(|(_, used)| *used) {
         let dir = format!("runtime/gems/{gem}");

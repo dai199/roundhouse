@@ -177,6 +177,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/lockbox_app.rs"]
+mod lockbox_app;
+#[path = "spinel_toolchain/lockbox.rs"]
+mod lockbox;
 #[path = "support/date_ago_app.rs"]
 mod date_ago_app;
 #[path = "support/shop_labels_app.rs"]
@@ -307,6 +311,10 @@ fn ordinary_class_body_calls_run_natively() {
         .run_spinel_with_rbs(class_body_calls_contract::ASSERTIONS)
         .assert_passes();
 }
+#[path = "support/link_and_form_methods_app.rs"]
+mod link_and_form_methods_app;
+#[path = "spinel_toolchain/link_and_form_methods.rs"]
+mod link_and_form_methods;
 #[path = "support/select_pairs_required_app.rs"]
 mod select_pairs_required_app;
 #[path = "support/rails_cache_entries_app.rs"]
