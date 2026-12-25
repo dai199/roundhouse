@@ -700,9 +700,10 @@ fn tag_option_in_html(entries: &[(Expr, Expr)], name: &str) -> Option<Expr> {
 
 /// A `<form>` option as Rails takes it: `html:`'s entry over the top-level one (`options.slice(...).merge!(html)`).
 fn tag_option(entries: &[(Expr, Expr)], name: &str) -> Option<Expr> {
-    let key_is = |k: &Expr, want: &str| str_or_sym_literal(k).is_some_and(|key| key == want);
-    tag_option_in_html(entries, name)
-        .or_else(|| entries.iter().rev().find(|(k, _)| key_is(k, name)).map(|(_, v)| v.clone()))
+    let is_sym = |k: &Expr| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } });
+    let under = |sym: bool| entries.iter().rev().find(|(k, _)| is_sym(k) == sym && str_or_sym_literal(k).as_deref() == Some(name));
+    // A String key only where there is no Symbol one, which it does not override.
+    tag_option_in_html(entries, name).or_else(|| under(true).or_else(|| under(false)).map(|(_, v)| v.clone()))
 }
 
 /// `authenticity_token: false` drops Rails' token input (a form posting to another site).
