@@ -18,6 +18,18 @@ fn a_method_the_object_may_be_asked_elsewhere_is_reported() {
         "left = {}\n    def left.mark = 1\n    left.send(:mark)",
         "left = {}\n    def left.to_s = \"mine\"\n    \"#{left}\"",
         "left = {}\n    def left.weigh = 1\n    Scales.of(left)",
+        "left = {}\n    def left.mark = 1\n    left.public_send(\"mark\")",
+        "left = {}\n    def left.to_int = 7\n    Integer(left)",
+        // As the last statement, it answers `:mark`.
+        "left = {}\n    def left.mark = 1",
+        // Two lambdas of one name, and one a parameter would hide.
+        "left = {}\n    def left.up? = 1\n    def left.up_p = 2\n    [left.up?, left.up_p]",
+        "left = {}\n    def left.one = 1\n    def left.two(rh_left_one) = one\n    left.two(3)",
+        // Another `self`, a method only the object may call, and one of Kernel's name.
+        "left = []\n    def left.total = [1, 2].instance_eval { size }\n    left.total",
+        "left = Scales.new\n    def left.mark = secret\n    left.mark",
+        "left = {}\n    def left.format(x) = x\n    def left.mark = format(1)\n    left.mark",
+        "left = 1\n    def left.mark = 2\n    left.mark",
         // Not the object the method was defined on.
         "left = {}\n    def left.mark = 1\n    left = {}\n    left.mark",
         "left = {}\n    left.mark if left.any?\n    def left.mark = 1\n    left.mark",
@@ -27,7 +39,7 @@ fn a_method_the_object_may_be_asked_elsewhere_is_reported() {
         "left = {}\n    def left.mark = yield\n    left.mark { 1 }",
     ] {
         let (_tree, errors) = app()
-            .write("app/models/scales.rb", "class Scales\n  def self.of(thing) = thing.weigh\nend\n")
+            .write("app/models/scales.rb", "class Scales\n  def self.of(thing) = thing.weigh\n  private def secret = 5\nend\n")
             .write("app/models/odd.rb", &format!("class Odd\n  def self.asked\n    {body}\n  end\nend\n"))
             .emit(roundhouse::project::BuildTarget::Ruby);
         assert!(errors.iter().any(|e| e.contains("nested def")), "{body}: {errors:#?}");
