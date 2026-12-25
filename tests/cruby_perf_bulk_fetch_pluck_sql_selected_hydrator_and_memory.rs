@@ -148,10 +148,10 @@ class PerfBulkFetchTest < ActiveSupport::TestCase
     i1 = Item.create!(group: g, title: "A", body: "x" * 100, points: 1)
     i2 = Item.create!(group: g, title: "B", body: "y" * 100, points: 2)
 
-    # Short preload IN (...) lists remain cacheable while huge (>2 KiB post-FROM) lists bypass statement cache.
+    # Short preload IN (...) lists remain cacheable while huge (>12 KiB post-FROM) lists bypass statement cache.
     assert Db.stmt_cacheable_sql?("SELECT id FROM items WHERE id IN (1, 2, 3)")
     assert Db.stmt_cacheable_sql?("SELECT id FROM items WHERE id IN (?, ?, ?)")
-    refute Db.stmt_cacheable_sql?("SELECT id FROM items WHERE id IN (#{(1..600).to_a.join(', ')})")
+    refute Db.stmt_cacheable_sql?("SELECT id FROM items WHERE id IN (#{(1..3000).to_a.join(', ')})")
 
     # Wide integer rows account for per-column array slot storage
     assert_operator Db.row_approx_bytes(Array.new(120, 1)), :>=, 960

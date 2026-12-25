@@ -61,16 +61,6 @@ begin
   unsafe_hit = store.read("frag_unsafe")
   raise "expected unsafe SafeString back" unless unsafe_hit.instance_of?(SafeString) && !unsafe_hit.html_safe?
 
-  # 2. Plain Array/Hash graphs containing SafeString bypass Marshal and preserve safety/isolation
-  nested_safe = SafeString.new("<em>M</em>")
-  store.write("plain_graph", { title: nested_safe, items: [1, +"a"] })
-  nested_safe.safe_concat("!")
-  pg1 = store.read("plain_graph")
-  raise "expected nested SafeString safe" unless pg1[:title].instance_of?(SafeString) && pg1[:title].html_safe? && pg1[:title] == "<em>M</em>"
-  pg1[:items] << 2
-  pg2 = store.read("plain_graph")
-  raise "read mutation leaked in plain graph" unless pg2[:items] == [1, "a"]
-
   # 3. Deeply immutable plain Arrays/Hashes return zero-copy; CopyBox shares immutable subtrees
   deep_sub = [{ x: 1, y: 2 }.freeze, { x: 3, y: 4 }.freeze].freeze
   store.write("frozen_arr", deep_sub)
@@ -106,7 +96,7 @@ begin
   64.times { |idx| shard_set[store.send(:shard_of, "metric/v6/#{idx}/30d-29926770/#{idx * 75}//1798027527/")] = true }
   raise "expected keys with shared prefix/suffix to spread across shards, got only #{shard_set.size}" unless shard_set.size >= 16
 
-  raise "expected 0 Marshal dumps/loads for SafeString/plain Array/Hash fast paths, got #{marshal_dumps}/#{marshal_loads}" unless marshal_dumps == 0 && marshal_loads == 0
+  raise "expected 0 Marshal dumps/loads for single SafeString/plain Array/Hash fast paths, got #{marshal_dumps}/#{marshal_loads}" unless marshal_dumps == 0 && marshal_loads == 0
 
   # 5. Data and Struct stay on Marshal (faster in C), preserving isolation, DAG identity, and SafeString safety
   row = MetricRow.new(name: SafeString.new("<b>alpha</b>"), items: [1, 2])
@@ -126,6 +116,22 @@ begin
   st.tags << "c"
   s1 = store.read("entry_struct")
   raise "expected EntryStruct" unless s1[0].instance_of?(EntryStruct) && s1[0].tags == ["a", "b"]
+
+  # 5c. A mutable SafeString inside a graph is left to Marshal, a frozen one is shared; both keep safety/isolation
+  before_nested = marshal_dumps
+  nested_safe = SafeString.new("<em>M</em>")
+  store.write("plain_graph", { title: nested_safe, items: [1, +"a"] })
+  raise "expected a nested mutable SafeString to use Marshal" unless marshal_dumps == before_nested + 1
+  nested_safe.safe_concat("!")
+  pg1 = store.read("plain_graph")
+  raise "expected nested SafeString safe" unless pg1[:title].instance_of?(SafeString) && pg1[:title].html_safe? && pg1[:title] == "<em>M</em>"
+  pg1[:items] << 2
+  pg2 = store.read("plain_graph")
+  raise "read mutation leaked in plain graph" unless pg2[:items] == [1, "a"]
+  store.write("frozen_fragments", [SafeString.new("<i>f</i>").freeze, +"g"])
+  raise "expected a frozen nested SafeString to bypass Marshal" unless marshal_dumps == before_nested + 1
+  ff = store.read("frozen_fragments")
+  raise "expected the frozen fragment" unless ff[0].instance_of?(SafeString) && ff[0].html_safe? && ff == ["<i>f</i>", "g"]
 
   # 5b. Singleton-method String / extended SafeString fall back to Marshal
   before_sm = marshal_dumps

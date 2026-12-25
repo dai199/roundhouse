@@ -291,8 +291,8 @@ class PerfPhase2Test < ActiveSupport::TestCase
     author = Author.create!(name: "BigSql")
     Document.create!(author: author, name: "Target")
 
-    # Query exceeding STMT_CACHE_MAX_SQL_BYTES (2048) executes cleanly and is not retained in stmt cache
-    wide_ids = (1..600).to_a
+    # Query exceeding STMT_CACHE_MAX_SQL_BYTES (12 KiB) executes cleanly and is not retained in stmt cache
+    wide_ids = (1..3000).to_a
     sql = "SELECT id FROM documents WHERE id IN (#{wide_ids.join(',')})"
     assert_operator sql.bytesize, :>, Db::STMT_CACHE_MAX_SQL_BYTES
     Db.with_connection do
@@ -300,7 +300,7 @@ class PerfPhase2Test < ActiveSupport::TestCase
       assert_equal 1, rows.length
       dbh = Db.send(:current_dbh)
       cache = dbh.instance_variable_get(:@rh_stmt_cache)
-      refute cache&.key?(sql), "expected >2KB SQL statement to bypass prepared-statement cache"
+      refute cache&.key?(sql), "expected >12KB SQL statement to bypass prepared-statement cache"
     end
 
     # MemoryStore caps per-shard entries and sweeps expired entries first
