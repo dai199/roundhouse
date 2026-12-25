@@ -24,6 +24,7 @@ const VIEW: &str = r##"[1]<%= link_to "x", "/a", method: :delete %>
 [11]<%= button_tag %><%= button_tag "Go", type: "button" %>
 [12]<%= form_with(model: @article) do |f| %><%= f.button %><% end %>
 [13]<%= text_area_tag "a", "b", size: "10x5" %>
+[15]<%= button_to "Go", @article %><%= button_to "Go", @article, method: :delete %>
 [14]<%= link_to "x", "/a", method: (@article.body == "b" ? :patch : :post) %>
 "##;
 
@@ -38,6 +39,9 @@ want = {
 }
 lines = page.split(/^\[(\d+)\]/).drop(1).each_slice(2).to_h
 want.each { |n, parts| parts.each { |part| raise "#{n}: no #{part} in #{lines[n]}" unless lines[n].include?(part) } }
+raise lines["15"] unless lines["15"].scan("_method").size == 1
+saved = Article.create!(title: "Saved one", body: "Long enough a body")
+raise "patch" unless Views::Articles.show(saved)[/^\[15\].*/].include?("name=\"_method\" value=\"patch\"")
 raise lines["3"] if lines["3"].include?("rel=")
 raise lines["9"] if lines["9"].include?("_method")
 raise page if page.include?(" remote=") || page.include?("size=") || page.include?("<a method=")

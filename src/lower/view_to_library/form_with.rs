@@ -1886,7 +1886,7 @@ pub(super) fn form_model_class(model: &Expr, parameter: &str, ctx: &ViewCtx) -> 
 /// knows (an ivar, local or bare reader), so `persisted?` is defined on
 /// it. A constructed `X.new` is never persisted and form objects aren't
 /// known models, so both keep the POST default.
-fn is_known_model_record(model: &Expr, ctx: &ViewCtx) -> bool {
+pub(super) fn is_known_model_record(model: &Expr, ctx: &ViewCtx) -> bool {
     let name = match &*model.node {
         ExprNode::Var { name, .. } | ExprNode::Ivar { name } => name.as_str(),
         ExprNode::Send { recv: None, method, args, block: None, .. } if args.is_empty() => {
