@@ -36,7 +36,41 @@ pub(crate) fn rewrite_string_to_date(expr: &mut Expr) {
     }
 }
 
+fn is_only(e: &Expr, wanted: &Ty) -> bool {
+    match e.ty.as_ref() {
+        Some(Ty::Union { variants }) => variants.iter().any(|v| v == wanted) && variants.iter().all(|v| v == wanted || matches!(v, Ty::Nil)),
+        Some(ty) => ty == wanted,
+        None => false,
+    }
+}
+
+pub(crate) fn is_time_beside_date(left: &Expr, right: &Expr) -> bool {
+    is_only(left, &Ty::Time) && is_only(right, &Ty::Date) || is_only(left, &Ty::Date) && is_only(right, &Ty::Time)
+}
+
+/// `time < date`: Rails compares the two as DateTimes, where a Date is midnight in UTC, whatever the zone. Ruby raises, and
+/// answers false for `==`.
+fn compare_with_date(expr: &mut Expr) {
+    let ExprNode::Send { recv: Some(left), method, args, block: None, .. } = &mut *expr.node else { return };
+    if !matches!(method.as_str(), "<" | "<=" | ">" | ">=" | "==" | "!=" | "<=>") {
+        return;
+    }
+    let [right] = &mut args[..] else { return };
+    if !is_time_beside_date(left, right) {
+        return;
+    }
+    let date = if is_only(left, &Ty::Date) { left } else { right };
+    let ty = match &date.ty {
+        Some(Ty::Union { .. }) => Ty::Union { variants: vec![Ty::Time, Ty::Nil].into() },
+        _ => Ty::Time,
+    };
+    let given = std::mem::replace(date, Expr::new(date.span, ExprNode::Seq { exprs: Vec::new() }));
+    *date.node = active_support_call("date_in_utc", vec![given]);
+    date.ty = Some(ty);
+}
+
 pub(crate) fn rewrite_node(expr: &mut Expr) {
+    compare_with_date(expr);
     // Crystal prints these names literally. The rewrite used to live in
     // `emit/crystal/expr.rs`. `time_current` calls the same function on
     // the node it just built (`Time.current`, `to_fs(:iso8601)`).

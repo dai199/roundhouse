@@ -186,13 +186,17 @@ fn split_mixed_bounds(expr: &mut Expr, dates: &DateColumns) {
         }
         _ => None,
     };
-    let Some(model) = relation else { return };
+    // One of no known class is still split: left whole, it raises.
+    let chained = matches!(&*expr.node, ExprNode::Send { recv: Some(_), method, block: None, .. } if method.as_str() == "where");
+    if relation.is_none() && !chained {
+        return;
+    }
     let ExprNode::Send { recv, args, .. } = &mut *expr.node else { return };
     let [arg] = &mut args[..] else { return };
     let ExprNode::Hash { entries, kwargs } = &mut *arg.node else { return };
     for (key, value) in entries {
         if let ExprNode::Lit { value: crate::expr::Literal::Sym { value: column } } = &*key.node
-            && dates.get(&model).is_some_and(|columns| columns.contains(column))
+            && relation.as_ref().and_then(|model| dates.get(model)).is_some_and(|columns| columns.contains(column))
         {
             cast_to_date(value);
         }
@@ -207,7 +211,7 @@ fn split_mixed_bounds(expr: &mut Expr, dates: &DateColumns) {
             value.span,
             ExprNode::Send { recv: recv.take(), method: Symbol::from("where"), args: vec![hash], block: None, parenthesized: true },
         );
-        chain.ty = Some(Ty::Relation { of: model.clone() });
+        chain.ty = relation.clone().map(|of| Ty::Relation { of });
         *recv = Some(chain);
     }
 }

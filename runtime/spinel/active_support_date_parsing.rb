@@ -80,6 +80,12 @@ module ActiveSupport
     local_time(d.year, d.month, d.day, 0, 0, 0, 0)
   end
 
+  # What a time beside a Date is compared with; nil stays nil, for `==`.
+  def self.date_in_utc(date)
+    return nil if date.nil?
+    Time.utc(date.year, date.month, date.day)
+  end
+
   def self.date_beginning_of_day(date)
     date_at_midnight(date)
   end

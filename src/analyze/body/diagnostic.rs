@@ -67,6 +67,8 @@ fn binop_incompatible(op: &str, r: &Expr, rhs: &Expr) -> bool {
             use crate::emit::shared::modulo::{ModuloCase, classify_modulo};
             matches!(classify_modulo(r, rhs), ModuloCase::Incompatible)
         }
+        // A Time beside a Date compares, as in Rails (`lower::time_calendar::compare_with_date`).
+        "<" | "<=" | ">" | ">=" if crate::lower::time_calendar::is_time_beside_date(r, rhs) => false,
         "<" | "<=" | ">" | ">=" => {
             use crate::emit::shared::cmp::{CmpCase, classify_cmp};
             matches!(classify_cmp(r, rhs), CmpCase::Incompatible)
