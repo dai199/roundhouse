@@ -121,17 +121,19 @@ module ActiveRecord
 
     def list_predicate(col, qcol, val)
       if val.instance_of?(Array)
-        return "1=0" if val.empty?
+        snap = val.frozen? ? val : val.dup
+        return "1=0" if snap.empty?
         unless uuid_query_column?(col)
           limit = integer_query_limit(col)
           if limit > 0
             max = limit == 4 ? 2147483647 : 9223372036854775807
             min = -max - 1
-            return "#{qcol} IN (#{val.join(", ")})" if val.all? { |x| x.instance_of?(Integer) && x >= min && x <= max }
-          elsif val.all? { |x| x.instance_of?(Integer) }
-            return "#{qcol} IN (#{val.join(", ")})"
+            return "#{qcol} IN (#{snap.join(", ")})" if snap.all? { |x| x.instance_of?(Integer) && x >= min && x <= max }
+          elsif snap.all? { |x| x.instance_of?(Integer) }
+            return "#{qcol} IN (#{snap.join(", ")})"
           end
         end
+        return rh_shared_list_predicate(col, qcol, snap)
       end
       rh_shared_list_predicate(col, qcol, val)
     end
