@@ -561,7 +561,7 @@ fn implicit_record_send(e: &Expr) -> bool {
 /// three tagged sites, so nothing else observes its iolist shape.
 fn try_string_builder(e: &Expr) -> Option<String> {
     match e.hint().as_ref()? {
-        IrHint::MutableStringLiteral => None, // emitted as the plain literal
+        IrHint::MutableStringLiteral | IrHint::FrozenStringLiteral => None, // emitted as the plain literal
         IrHint::StrictLambdaBlock | IrHint::TakesRowApart => None,
         IrHint::StringBuilderInit => match &*e.node {
             ExprNode::Assign { target: LValue::Var { name, .. }, .. } => Some(format!("{name} = []")),
@@ -1899,6 +1899,8 @@ fn emit_send(recv: Option<&Expr>, method: &str, args: &[Expr]) -> String {
             ("upcase", 0) => return format!("String.upcase({r_s})"),
             ("downcase", 0) => return format!("String.downcase({r_s})"),
             ("strip", 0) => return format!("String.trim({r_s})"),
+            ("lstrip", 0) => return format!("String.trim_leading({r_s})"),
+            ("rstrip", 0) => return format!("String.trim_trailing({r_s})"),
             ("split", 1) => return format!("String.split({r_s}, {})", emit_expr(&args[0])),
             ("start_with?", 1) => {
                 return format!("String.starts_with?({r_s}, {})", emit_expr(&args[0]))

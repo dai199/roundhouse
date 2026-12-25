@@ -1470,6 +1470,7 @@ module ActiveRecord
     end
 
     def _attach_association_owner(owner, assoc_name, fk_col = nil, type_col = nil, type_val = nil)
+      @list_seeds = @scope_attributes
       @__assoc_owner = owner
       @__assoc_name = assoc_name
       @__assoc_fk = fk_col
@@ -1581,6 +1582,14 @@ module ActiveRecord
       rec
     end
     private :_create_through_assoc
+
+    def hold_in_list(record)
+      if @list_target.is_a?(ActiveRecord::Associations::CollectionProxy)
+        @list_target._hold(record)
+      elsif @list_target.is_a?(Array) && !@list_target.frozen?
+        @list_target << record
+      end
+    end
 
     def create(conditions = {}, &block)
       _create_through_assoc(conditions, false, &block)
@@ -2448,6 +2457,16 @@ module ActiveRecord
         @_relation_source = relation
       end
 
+      # Not `<<`, which saves the record, nor a read of the rows again, which loses what is changed in them. The Relation
+      # behind may hold the read's rows in an Array of its own.
+      def _hold(record)
+        source = @_relation_source
+        rows = source.is_a?(Array) ? source.last : source.instance_variable_get(:@records)
+        push = Array.instance_method(:<<)
+        push.bind_call(self, record) unless frozen?
+        push.bind_call(rows, record) if rows.is_a?(Array) && !rows.equal?(self) && !rows.frozen?
+      end
+
       # Built before the proxy is frozen: it could not be kept after, and a `reset` would be lost with it.
       def freeze
         _relation
@@ -2637,7 +2656,10 @@ module ActiveRecord
 
       def find_or_create_by(conditions = {}, &block)
         begin
-          _relation.find_or_create_by(conditions, &block)
+          rec = _relation.find_or_create_by(conditions, &block)
+          # Not one it found: Rails leaves the list it holds as it was read.
+          Array.instance_method(:push).bind_call(self, rec) if rec.previously_new_record? && rec.persisted? && none? { |r| r.equal?(rec) }
+          rec
         ensure
           _reset_owner_cache!
         end
@@ -2645,7 +2667,10 @@ module ActiveRecord
 
       def find_or_create_by!(conditions = {}, &block)
         begin
-          _relation.find_or_create_by!(conditions, &block)
+          rec = _relation.find_or_create_by!(conditions, &block)
+          # Not one it found: Rails leaves the list it holds as it was read.
+          Array.instance_method(:push).bind_call(self, rec) if rec.previously_new_record? && rec.persisted? && none? { |r| r.equal?(rec) }
+          rec
         ensure
           _reset_owner_cache!
         end

@@ -117,6 +117,8 @@ pub mod errors_index;
 pub mod job_class_side;
 pub mod transaction_after_commit;
 pub mod module_mattr_storage;
+mod class_lists;
+mod condition_assign;
 pub mod counter_cache_target;
 pub mod job_payload;
 mod recurring_tasks;
@@ -271,6 +273,7 @@ pub use create_block::apply_create_block_inline;
 pub use duration::apply_duration_lowering;
 pub use and_return::apply_and_return_lowering;
 pub use first_or_create::apply_first_or_create_lowering;
+pub(crate) use first_or_create::needs_ruby_runtime;
 pub use authenticate_by::apply_authenticate_by_lowering;
 pub use group_count::apply_group_count_lowering;
 pub use dead_default::apply_dead_default_lowering;
@@ -554,6 +557,8 @@ const POST_ANALYZE_PASS_ORDER: &[(&str, &[&str])] = &[
     // fusing with mid would skip mid rewrites on those new children.
     // Must not move after `kwsplat` (would change kwsplat's view of
     // argument lists).
+    // Before `tag_builder`, which takes a `tag.div` call apart.
+    ("class_lists", &[]),
     ("view_helper_proxy", &[]),
     ("tag_builder", &["view_helper_proxy"]),
     // Independent rewrites after tag_builder, before kwsplat: one fused
@@ -828,6 +833,8 @@ const POST_ANALYZE_PASS_ORDER: &[(&str, &[&str])] = &[
     // so every target (Spinel, Rust, TypeScript, …) emits a concrete regex
     // rather than an undefined `EMAIL_REGEXP` identifier.
     ("stdlib_regexp_consts", &[]),
+    // Last: the passes above read a condition as the app wrote it.
+    ("condition_assign", &["stdlib_regexp_consts"]),
 ];
 
 /// True iff `POST_ANALYZE_PASS_ORDER` is a valid topological order —
@@ -1092,6 +1099,8 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("controller_class_render");
     ran!("sum_symbol");
     ran!("uploaded_copy_stream");
+    diags.extend(class_lists::apply(app, target));
+    ran!("class_lists");
     diags.extend(view_helper_proxy::apply_view_helper_proxy_lowering(app, target));
     ran!("view_helper_proxy");
     diags.extend(tag_builder::apply_tag_builder_lowering(app, registry));
@@ -1265,6 +1274,8 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("respond_to");
     lower_stdlib_regexp_consts(app);
     ran!("stdlib_regexp_consts");
+    condition_assign::apply(app, target);
+    ran!("condition_assign");
     #[cfg(debug_assertions)]
     debug_assert_eq!(
         executed,
