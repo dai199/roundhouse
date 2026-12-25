@@ -834,6 +834,10 @@ mod action_mailer_smtp_app;
 mod after_commit_on_list;
 #[path = "support/after_commit_on_list_app.rs"]
 mod after_commit_on_list_app;
+#[path = "emit_and_run/decimal_scale.rs"]
+mod decimal_scale;
+#[path = "support/decimal_scale_app.rs"]
+mod decimal_scale_app;
 #[path = "emit_and_run/attributes_writer.rs"]
 mod attributes_writer;
 #[path = "support/attributes_writer_app.rs"]
