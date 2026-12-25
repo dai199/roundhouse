@@ -305,7 +305,7 @@ impl Tree {
 {orphans}  end
   def rebuild!
     delete_hierarchy_references unless @_ct_new
-    ::{hierarchy}.create!(ancestor_id: id, descendant_id: id, generations: 0)
+    ::{hierarchy}.create!(ancestor: self, descendant: self, generations: 0)
     unless root?
       db = ::{hierarchy}.connection
       db.execute("INSERT INTO {hierarchy_table} (ancestor_id, descendant_id, generations) SELECT x.ancestor_id, #{{db.quote(id)}}, x.generations + 1 FROM {hierarchy_table} x WHERE x.descendant_id = #{{db.quote({parent})}}")
