@@ -88,7 +88,7 @@ fn cruby_perf_router_index_guarded_dispatch_and_sqlite_temp_store() {
             "class ApplicationController < ActionController::Base\nend\n",
         )
         .write("app/controllers/widgets_controller.rb", WIDGETS_CONTROLLER)
-        .run_ruby(
+        .run_ruby_env(
             r##"
 def check!(cond, msg)
   raise "ASSERTION FAILED: #{msg}" unless cond
@@ -254,6 +254,15 @@ exp_root = ActionDispatch::Router.match_from("GET", "/", catch_all_unfrozen, 0)
 got_root = ActionDispatch::Router.match_from("GET", "/", catch_all_table, 0)
 check!(exp_root&.controller == got_root&.controller && exp_root&.path_params == got_root&.path_params, "root catch-all mismatch")
 
+# Binary-search resumption across many guarded dynamic candidates (including past tail).
+guarded_chain = (0...16).map { |i| route_cls.new("GET", "/:slug", :"c#{i}", :show, nil, "", "", i, -1) }.freeze
+guarded_unfrozen = guarded_chain.dup
+(0..18).each do |st|
+  exp = ActionDispatch::Router.match_from("GET", "/item", guarded_unfrozen, st)
+  got = ActionDispatch::Router.match_from("GET", "/item", guarded_chain, st)
+  check!(exp&.controller == got&.controller && exp&.index == got&.index, "guarded chain mismatch at start=#{st}")
+end
+
 # 4. SQLite connections default PRAGMA temp_store to MEMORY (2) and allowlist ENV overrides.
 val = ActiveRecord::Base.connection.select_value("PRAGMA temp_store")
 check!(val.to_i == 2, "expected default PRAGMA temp_store=MEMORY (2), got #{val.inspect}")
@@ -280,6 +289,7 @@ end
 
 puts "ROUTER_INDEX_AND_TEMP_STORE_OK"
 "##,
+            &[("ROUNDHOUSE_SQLITE_TEMP_STORE", "")],
         );
 
     run.assert_passes();

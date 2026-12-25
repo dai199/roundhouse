@@ -336,19 +336,33 @@ module ActionDispatch
       lead = count > 1 ? path_parts[1].to_s : ""
       cands = index.candidates_for(method_upcase, lead, count)
       return nil if cands.nil? || cands.empty?
-      i = 0
       n = cands.length
+      if start <= 0 || cands[0][1] >= start
+        i = 0
+      elsif cands[n - 1][1] < start
+        return nil
+      else
+        lo = 1
+        hi = n - 1
+        while lo < hi
+          mid = (lo + hi) >> 1
+          if cands[mid][1] < start
+            lo = mid + 1
+          else
+            hi = mid
+          end
+        end
+        i = lo
+      end
       while i < n
         pair = cands[i]
         idx = pair[1]
-        if idx >= start
-          route = pair[0]
-          if (route.globbed ? count >= route.part_count : count == route.part_count) &&
-             !(unpeeled && format_held_param_tail(route))
-            params = match_parts(route.pattern_parts, path_parts, route.int_params, format, route.seg_constraints)
-            unless params.nil?
-              return ActionDispatch::Router::MatchResult.new(route.controller, route.action, params, route.req_format, idx, route.guard, route.defaults)
-            end
+        route = pair[0]
+        if (route.globbed ? count >= route.part_count : count == route.part_count) &&
+           !(unpeeled && format_held_param_tail(route))
+          params = match_parts(route.pattern_parts, path_parts, route.int_params, format, route.seg_constraints)
+          unless params.nil?
+            return ActionDispatch::Router::MatchResult.new(route.controller, route.action, params, route.req_format, idx, route.guard, route.defaults)
           end
         end
         i += 1
