@@ -442,7 +442,8 @@ impl SelectorCalls<'_> {
             None | Some((ExprNode::SelfRef, _)) => match owner {
                 // Not only the class's own calls: a module's reach what its includers have beside it.
                 Some(c) => self.related(c, &key.0) || !self.answers(c, &key.1),
-                None => true,
+                // Not a class's own method: `self` is a view or a test there, and a bare `load "script"` is Kernel's.
+                None => !key.2,
             },
             Some((ExprNode::Const { path }, ty)) => match self.resolve(owner, path) {
                 Some(c) => self.extended.get(&c).is_some_and(|m| m.contains(&key.0)) || self.related(&c, &key.0),
