@@ -46,8 +46,7 @@ pub(super) struct FormWithComponents {
 /// shape as `emit_form_with_inline` minus the record/builder
 /// machinery: open `<form>` tag (action spliced through html_escape,
 /// literal opts as compile-time attributes), the CSRF hidden input
-/// (Rails embeds it for this always-POST form; no `_method` override —
-/// form_tag never PATCHes here), the walked block body against the
+/// (none for a GET form) and the `_method` override, the walked block body against the
 /// outer accumulator, `</form>`. Byte-matches the CRuby overlay's
 /// runtime form_tag, which the bench replay exercises. The action goes
 /// through `route_helperize`, so bare path helpers and model-named
@@ -77,9 +76,7 @@ pub(super) fn emit_form_tag_inline(args: &[Expr], block: &Expr, ctx: &ViewCtx) -
         model: Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Nil }),
         model_name: String::new(),
         action: route_helperize(action_arg.clone(), &route_helpers, ctx),
-        // Unused by the open-tag emission (it hard-codes POST), but
-        // the components struct carries it for shape parity.
-        method: lit_sym(Symbol::from("post")),
+        method: tag_option(&opts_entries, "method").unwrap_or_else(|| lit_sym(Symbol::from("post"))),
         opts_entries,
         id_prefix: String::new(),
     };
@@ -89,7 +86,17 @@ pub(super) fn emit_form_tag_inline(args: &[Expr], block: &Expr, ctx: &ViewCtx) -
     bind_form_options_if_needed(&mut out, &mut comps.opts_entries, &mut empty_lead, false, ctx);
     let multipart = explicit_multipart(&comps.opts_entries);
     emit_open_form_tag(&mut out, &comps, ctx, multipart);
-    out.push(accumulator_append_call(csrf_token_input_for(&comps.action, &comps.method), ctx));
+    if !is_get(&comps.method) {
+        // Bound once: the override and the token read one evaluation of `method:`.
+        let method_var = Symbol::from("tag_form_method_rh");
+        out.push(Expr::new(
+            Span::synthetic(),
+            ExprNode::Assign { target: LValue::Var { id: VarId(0), name: method_var.clone() }, value: comps.method.clone() },
+        ));
+        let method = Expr::new(Span::synthetic(), ExprNode::Var { id: VarId(0), name: method_var });
+        out.push(accumulator_append_call(view_helpers_call("method_override_input", vec![method.clone()]), ctx));
+        out.push(accumulator_append_call(csrf_token_input_for(&comps.action, &method), ctx));
+    }
     out.extend(walk_body(body, &ctx.inlined()));
     out.push(accumulator_append_call(lit_str("</form>".to_string()), ctx));
     out
