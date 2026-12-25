@@ -11,6 +11,7 @@ pub fn app() -> Overlay {
         .write("db/schema.rb", include_str!("closure_tree/schema.rb"))
         .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n")
         .write("app/models/region.rb", include_str!("closure_tree/region.rb"))
+        .write("app/models/book.rb", include_str!("closure_tree/book.rb"))
         .write("app/models/shelf.rb", include_str!("closure_tree/shelf.rb"))
 }
 

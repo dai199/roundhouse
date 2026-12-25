@@ -10,5 +10,5 @@ ActiveRecord::Schema.verbose = false
 class ApplicationRecord < ActiveRecord::Base
   self.abstract_class = true
 end
-%w[schema region shelf probe].each { |file| load File.join(__dir__, "#{file}.rb") }
+%w[schema book region shelf probe].each { |file| load File.join(__dir__, "#{file}.rb") }
 File.write(File.join(__dir__, "rails.txt"), LINES.join("\n") + "\n")

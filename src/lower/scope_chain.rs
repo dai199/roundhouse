@@ -7127,6 +7127,21 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                     *expr = put(span, owner, Symbol::from(format!("__build_{}", aname.as_str())), vec![built], None, true);
                     return None;
                 }
+                // Not with the seeds below: they refuse a scoped association, and `<<` takes nothing of its scope.
+                if aargs.is_empty() && method.as_str() == "<<" && args.len() == 1 && block.is_none() {
+                    let owner = match &*ir.node {
+                        ExprNode::SelfRef => ctx.instance_self.clone(),
+                        _ => assoc_read_target(ir, aname, ctx.assocs).and_then(|(owner, _, _)| owner),
+                    };
+                    if owner.is_some_and(|m| ctx.assocs.has_many_held.contains(&(m, aname.clone()))) {
+                        let (callee, arg) = match pushed_records(&args[0]) {
+                            Some(records) => (format!("__push_all_{aname}"), records),
+                            None => (format!("__push_{aname}"), args[0].clone()),
+                        };
+                        *expr = put(span, Some(ir.clone()), Symbol::from(callee), vec![arg], None, true);
+                        return None;
+                    }
+                }
                 if aargs.is_empty() {
                     let is_constructor = matches!(method.as_str(), "build" | "new" | "create" | "create!");
                     // (target, fk, owner-id expression)
@@ -7180,15 +7195,12 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                         {
                             assoc_owner_seed_for(ctx, aname, ir, span, false)
                         }
-                        // The same for `<<` onto a has_many the owner holds,
-                        // and for its `update(attrs)`: each keeps the owner as
-                        // its one receiver (`Article.find(id).comments << c`,
-                        // `Kennel.find(id).dogs.update(age: 7)`).
-                        _ if (method.as_str() == "<<"
-                            || (method.as_str() == "update"
-                                && block.is_none()
-                                && matches!(args.as_slice(), [arg] if matches!(&*arg.node, ExprNode::Hash { .. }))))
-                            && args.len() == 1
+                        // The same for a held has_many's `update(attrs)`, which
+                        // keeps the owner as its one receiver
+                        // (`Kennel.find(id).dogs.update(age: 7)`).
+                        _ if method.as_str() == "update"
+                            && block.is_none()
+                            && matches!(args.as_slice(), [arg] if matches!(&*arg.node, ExprNode::Hash { .. }))
                             && assoc_read_target(ir, aname, ctx.assocs)
                                 .and_then(|(owner, _, _)| owner)
                                 .is_some_and(|m| ctx.assocs.has_many_held.contains(&(m, aname.clone()))) =>
@@ -7268,19 +7280,6 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                         let held = owner_model
                             .as_ref()
                             .is_some_and(|m| ctx.assocs.has_many_held.contains(&(m.clone(), aname.clone())));
-                        // `<<` on a model that holds the association: its
-                        // generated `__push_<name>` holds the record on a
-                        // new owner, or sets the key and saves it.
-                        // An Array is each of its records (Rails'
-                        // `concat(records.flatten)`): `__push_all_<name>`.
-                        if held && method.as_str() == "<<" && args.len() == 1 {
-                            let (callee, arg) = match pushed_records(&args[0]) {
-                                Some(records) => (format!("__push_all_{aname}"), records),
-                                None => (format!("__push_{aname}"), args[0].clone()),
-                            };
-                            *expr = put(span, Some(ir.clone()), Symbol::from(callee), vec![arg], None, true);
-                            return None;
-                        }
                         // `owner.items.update(attrs)` — Rails'
                         // `CollectionProxy#update` updates each record the
                         // association holds (`to_a`, held records included)
