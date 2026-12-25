@@ -162,6 +162,7 @@ module ActionController
     def vary_on_accept: () -> bool
     def vary_on_accept=: (bool) -> bool
     def _vary_turbo_frame!: () -> nil
+    def vary_on_turbo_frame?: () -> bool
     # Rails' `_set_vary_header` (render, send_data); see the .rb.
     def apply_vary_header: () -> nil
     def path_parameters: () -> Hash[String, String]

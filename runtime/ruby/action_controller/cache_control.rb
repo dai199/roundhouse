@@ -232,7 +232,7 @@ module ActionController
       # A layout that varies on `Turbo-Frame` must declare that variant on
       # publicly cacheable responses (both frame and full-page) so shared HTTP
       # caches such as ThrusterCache key the two representations separately.
-      if @vary_on_turbo_frame && control[:public] && !control[:no_store] && !control[:no_cache]
+      if vary_on_turbo_frame? && control[:public] && !control[:no_store] && !control[:no_cache]
         vary = @headers["Vary"]
         if vary.nil? || vary.strip.empty?
           @headers["Vary"] = "Turbo-Frame"

@@ -20,7 +20,6 @@ module ActionController
     # read the ivar `initialize` (base.rb) already constructs.
     @cache_control: ActionController::CacheControlStore
     @headers: ActionController::HeaderStore
-    @vary_on_turbo_frame: bool
     def cache_control: () -> ActionController::CacheControlStore
     # The store's current state as a plain Hash — see the .rb.
     def cache_control_as_hash: () -> Hash[Symbol, untyped]

@@ -1084,6 +1084,10 @@ module ActionController
       nil
     end
 
+    def vary_on_turbo_frame?
+      @vary_on_turbo_frame
+    end
+
     def apply_vary_header
       return nil unless @vary_on_accept
       vary = @headers["Vary"]
