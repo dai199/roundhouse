@@ -20,4 +20,6 @@ class Parts
     taken = left.both
     [taken, left.take!("a"), left.size, key, given.size].inspect
   end
+
+  def self.history(text) = Form::History.new({ "name" => "h", "start_date" => text }).label
 end

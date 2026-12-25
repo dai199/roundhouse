@@ -54,7 +54,7 @@ fn defines_on_local(text: &str) -> bool {
 fn with_lambdas(body: &Expr, sources: &[SourceFile], owner: &str, declared: &HashSet<String>) -> Option<Expr> {
     let ExprNode::Seq { exprs } = &*body.node else { return None };
     let mut lowered = body.clone();
-    let mut found = false;
+    let mut made = Vec::new();
     for at in 0..exprs.len() {
         let Some(method) = exprs[at].nested_def() else { continue };
         let Some(object) = object_of(exprs[at].span, sources) else { continue };
@@ -90,10 +90,14 @@ fn with_lambdas(body: &Expr, sources: &[SourceFile], owner: &str, declared: &Has
         let ExprNode::Seq { exprs: out } = &mut *lowered.node else { return None };
         let span = out[at].span;
         out[at] = Expr::new(span, ExprNode::Assign { target: LValue::Var { id: VarId(0), name: name.clone() }, value: lambda(method, span) });
-        out.iter_mut().for_each(|e| through_lambda(e, &object, &called, &name));
-        found = true;
+        made.push((object, called, name));
     }
-    found.then_some(lowered)
+    // Once each is a lambda: one of them may call another.
+    for (object, called, name) in &made {
+        through_lambda(&mut lowered, object, called, name);
+    }
+    let answered = made.iter().all(|(object, called, _)| !calls_on(&lowered, object, called));
+    (!made.is_empty() && answered).then_some(lowered)
 }
 
 /// `params` of the `def params.name` at `span`; `None` for `self` and a constant.
@@ -183,9 +187,16 @@ fn unindexed(e: &mut Expr) {
     e.node.for_each_child_mut(&mut unindexed);
 }
 
+fn calls_on(e: &Expr, object: &Symbol, method: &Symbol) -> bool {
+    let mut found = matches!(&*e.node, ExprNode::Send { recv: Some(recv), method: called, .. }
+        if called == method && matches!(&*recv.node, ExprNode::Var { name, .. } if name == object));
+    e.node.for_each_child(&mut |c| found = found || calls_on(c, object, method));
+    found
+}
+
 fn through_lambda(e: &mut Expr, object: &Symbol, called: &Symbol, lambda: &Symbol) {
     e.node.for_each_child_mut(&mut |c| through_lambda(c, object, called, lambda));
-    if let ExprNode::Send { recv: Some(recv), method, parenthesized, .. } = &mut *e.node
+    if let ExprNode::Send { recv: Some(recv), method, block: None, parenthesized, .. } = &mut *e.node
         && method == called
         && matches!(&*recv.node, ExprNode::Var { name, .. } if name == object)
     {
