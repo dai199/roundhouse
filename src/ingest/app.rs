@@ -932,7 +932,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     let lock = vfs.read_to_string(&dir.join("Gemfile.lock")).ok().map(|text| {
         let mut lock = crate::gems::Lockfile::parse(&text);
         if let Ok(gemfile) = vfs.read_to_string(&dir.join("Gemfile")) {
-            lock.gemfile_requires = crate::gems::gemfile_requires(&gemfile);
+            lock.read_gemfile(&gemfile);
         }
         lock
     });
@@ -1040,7 +1040,10 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
         if let Ok(text) = vfs.read_to_string(&lock_path) {
             let mut lock = crate::gems::Lockfile::parse(&text);
             if let Ok(gemfile) = vfs.read_to_string(&dir.join("Gemfile")) {
-                lock.gemfile_requires = crate::gems::gemfile_requires(&gemfile);
+                lock.read_gemfile(&gemfile);
+            }
+            if let Ok(application) = vfs.read_to_string(&dir.join("config/application.rb")) {
+                lock.required_groups = crate::gems::bundler_require_groups(&application);
             }
             lock.source = app.extensions.source_gems.clone();
             lock.source.extend(auto_sourced.iter().cloned());
