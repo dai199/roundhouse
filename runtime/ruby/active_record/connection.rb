@@ -927,6 +927,10 @@ module ActiveRecord
       {}
     end
 
+    def self.schema_decimal_scales
+      {}
+    end
+
     # The model a condition under another name (`where(comments: { … })`)
     # is on (Relation#column_predicate). Models with associations list
     # theirs.
@@ -2600,6 +2604,8 @@ module ActiveRecord
     # adapter's quoting.
     def self._written_sql(column, value)
       value = encode_written(column, value) if value.is_a?(Array)
+      scale = schema_decimal_scales[column.to_sym]
+      return ActiveRecord.adapter.escape_value(ActiveSupport.cast_decimal_to_scale(value, scale)) unless scale.nil? || value.nil?
       return _written_text_sql(column.to_sym, value) if value.is_a?(String)
       ActiveRecord.adapter.escape_value(value)
     end

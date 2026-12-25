@@ -116,6 +116,10 @@ mod grouped_calculation_types;
 mod grouped_collection_select_app;
 #[path = "emit_and_run/grouped_collection_select.rs"]
 mod grouped_collection_select;
+#[path = "support/prepended_form_app.rs"]
+mod prepended_form_app;
+#[path = "emit_and_run/prepended_form.rs"]
+mod prepended_form;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "emit_and_run/form_choice_fields.rs"]
@@ -834,6 +838,10 @@ mod action_mailer_smtp_app;
 mod after_commit_on_list;
 #[path = "support/after_commit_on_list_app.rs"]
 mod after_commit_on_list_app;
+#[path = "emit_and_run/decimal_scale.rs"]
+mod decimal_scale;
+#[path = "support/decimal_scale_app.rs"]
+mod decimal_scale_app;
 #[path = "emit_and_run/attributes_writer.rs"]
 mod attributes_writer;
 #[path = "support/attributes_writer_app.rs"]
@@ -23749,6 +23757,10 @@ mod compiled_rooted_constants;
 mod serializable_resource_as_json;
 #[path = "emit_and_run/belongs_to_target.rs"]
 mod belongs_to_target;
+#[path = "support/shop_labels_app.rs"]
+mod shop_labels_app;
+#[path = "emit_and_run/shop_labels.rs"]
+mod shop_labels;
 #[path = "emit_and_run/has_one_writer.rs"]
 mod has_one_writer;
 #[path = "emit_and_run/seed_helpers.rs"]
