@@ -8927,7 +8927,7 @@ fn is_html_safe_call(e: &Expr, index: &HashMap<Symbol, ClassId>) -> bool {
     let joined =
         path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::");
     if joined.ends_with("ViewHelpers") {
-        return is_view_helper_element(method.as_str()) || method.as_str() == "content_for_get";
+        return is_view_helper_element(method.as_str()) || joined == "ActionView::ViewHelpers" && method.as_str() == "content_for_get";
     }
     // Not every app helper: one whose every return is plain text is a String Rails escapes.
     if !index.values().any(|cid| cid.0.as_str() == joined) {
@@ -9317,29 +9317,27 @@ fn view_helpers_path() -> Vec<Symbol> {
     vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")]
 }
 
-/// The text a `content_for` block answers, on each path it can take.
+/// The text a `content_for` block answers, on each path it can take: escaped at run time where it is a String, unless a
+/// helper that answers markup made it.
 fn escape_block_text(e: &mut Expr, index: &HashMap<Symbol, ClassId>) {
     match &mut *e.node {
-        ExprNode::Seq { exprs } => {
-            if let Some(last) = exprs.last_mut() {
-                escape_block_text(last, index);
-            }
-        }
+        ExprNode::Seq { exprs } => return exprs.last_mut().into_iter().for_each(|last| escape_block_text(last, index)),
         ExprNode::If { then_branch, else_branch, .. } => {
             escape_block_text(then_branch, index);
-            escape_block_text(else_branch, index);
+            return escape_block_text(else_branch, index);
         }
-        ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Lit { .. } | ExprNode::StringInterp { .. } => *e = slot_text(e, index),
-        // `concat` has written the page itself, and a list's `each` answers no text.
-        ExprNode::Send { recv, method, .. } => {
-            let writes = recv.is_none() && matches!(method.as_str(), "concat" | "safe_concat");
-            let text = matches!(e.ty.as_ref().map(crate::ty::Ty::peel_nilable), Some(crate::ty::Ty::Str));
-            if text && !writes {
-                *e = slot_text(e, index);
-            }
-        }
+        ExprNode::Case { arms, .. } => return arms.iter_mut().for_each(|arm| escape_block_text(&mut arm.body, index)),
+        // It has written the page itself.
+        ExprNode::Send { recv: None, method, .. } if matches!(method.as_str(), "concat" | "safe_concat") => return,
         _ => {}
     }
+    if is_html_safe_call(strip_to_s(e), index) || is_html_safe_text(e, index) {
+        return;
+    }
+    let span = e.span;
+    let text = std::mem::replace(e, Expr::new(span, ExprNode::Seq { exprs: vec![] }));
+    let helpers = Expr::new(span, ExprNode::Const { path: view_helpers_path() });
+    *e = Expr::new(span, ExprNode::Send { recv: Some(helpers), method: Symbol::from("block_text"), args: vec![text], block: None, parenthesized: true });
 }
 
 /// `value`, escaped unless a helper that answers markup made it.
@@ -9388,6 +9386,10 @@ fn helper_content_for(
             },
         )
     };
+    // Rails' `provide` answers nil, and never the slot.
+    if method.as_str() == "provide" && block.is_none() && (args.len() == 1 || args.len() == 2 && crate::lower::view::is_falsy_lit(&args[1])) {
+        return Some(Expr::new(span, ExprNode::Lit { value: crate::expr::Literal::Nil }));
+    }
     let value = match (args.len(), block) {
         (1, None) => return Some(call("content_for_get", vec![slot.clone()], None)),
         // No content reads the slot, as Rails' `content_for` does when

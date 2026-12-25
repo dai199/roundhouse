@@ -42,6 +42,20 @@ end
     end
   end
 
+  def put_case(value, mode)
+    content_for(:probe_case) do
+      case mode
+      when :text then value
+      when :count then 42
+      else content_tag(:i, value)
+      end
+    end
+  end
+
+  def put_nothing
+    provide(:probe_case, nil)
+  end
+
   def put_markup(value)
     content_for(:probe_markup, content_tag(:b, value))
   end
@@ -62,6 +76,8 @@ end
         .write("app/views/probes/deposit.html.erb", r##"<%= put_slot "val" %><%= put_block_slot %><%= put_title "From a helper" %>
 <%= put_slot "<i>" if params[:markup] %><%= put_block_title "<u>&" %><%= put_markup "<" %><% probe = Article.new(title: "<s>", body: "b") %><%= put_block_call(probe, true) %><%= put_block_call(probe, false) %>
 <p id="c">[<%= yield :probe_call %>]</p>
+<%= put_case("<c>", :text) %><%= put_case("<c>", :count) %><%= put_case("<c>", :tag) %>
+<p id="k">[<%= yield :probe_case %>|<%= put_nothing %>]</p>
 <p id="t">[<%= yield :probe_text %>|<%= content_for(:probe_markup) %>]</p>
 <p id="r">[<%= read_slot %>|<%= content_for(:probe_block) %>|<%= read_missing.nil? %>|<%= read_nil %>|<%= content_for(:probe_slot, nil) %>]</p>
 "##)
@@ -84,6 +100,7 @@ class ProbesControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, "<title>From a helper</title>"
     assert_includes response.body, "[&lt;u&gt;&amp;|<b>&lt;</b>]"
     assert_includes response.body, "[&lt;s&gt;<b>&lt;s&gt;</b>]"
+    assert_includes response.body, "[&lt;c&gt;<i>&lt;c&gt;</i>|]"
     get "/probes/deposit?markup=1"
     assert_includes response.body, "[val&lt;i&gt;|blk"
   end

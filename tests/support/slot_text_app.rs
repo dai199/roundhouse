@@ -18,6 +18,11 @@ const VIEW: &str = r##"<% content_for :title, @article.title %><% provide :kind,
 [8]<%= tag.meta content: content_for(:title) %>
 [9]<%= tag.meta content: content_for(:none) %>
 [10]<%= content_for(:block) %>
+[11]<%= (content_for(:none) || @article.title).presence %>
+[12]<%= tag.meta content: (content_for(:none) || @article.title).presence %>
+[13]<%= content_for(:none) || @none || "Fallback" %>
+[14]<%= tag.meta content: content_for(:none) || content_for(:title) %>
+[15]<% content_for :"og-title" do %>a<% content_for :"og-title", @article.title %>b<% end %><%= yield :"og-title" %>
 "##;
 
 const LAYOUT: &str = r##"<title><%= content_for(:title) || "Site" %></title><meta name="t" content="<%= yield :title %>"><%= yield %>"##;
@@ -27,6 +32,7 @@ t = "&lt;/title&gt;&lt;script&gt;&amp;"
 want = {
   "1" => "a &lt;b&gt;", "2" => t, "3" => "#{t}<hr>&lt;", "4" => "<a href=\"/x?a&amp;b\">a&amp;b</a>", "5" => "a &lt;b&gt;", "6" => t,
   "7" => "<a href=\"/a?b=1&amp;c=2\">x</a>", "8" => "<meta content=\"#{t}\">", "9" => "<meta>", "10" => "<i title=\"q\">#{t}</i>",
+  "11" => t, "12" => "<meta content=\"#{t}\">", "13" => "Fallback", "14" => "<meta content=\"#{t}\">", "15" => "#{t}ab",
 }
 want.each { |n, value| raise "#{n}: want #{value} in #{page}" unless page.include?("[#{n}]#{value}\n") }
 raise page unless page.start_with?("<title>#{t}</title><meta name=\"t\" content=\"#{t}\">")

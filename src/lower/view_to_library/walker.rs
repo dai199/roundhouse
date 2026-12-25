@@ -452,7 +452,7 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
         // accumulator name carries the slot so nested captures of
         // different slots can't shadow each other.
         ExprNode::Send { recv: None, method, args, block: Some(block), .. }
-            if matches!(method.as_str(), "content_for" | "provide") && args.len() == 1 =>
+            if matches!(method.as_str(), "content_for" | "provide") && args.len() == 1 && !ctx.app_helper_names.contains(method.as_str()) =>
         {
             let Some(slot) = extract_sym_or_str(&args[0]) else {
                 return vec![todo_io_append("dynamic content_for slot", stmt.span)];
@@ -503,8 +503,8 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
             if let Some(out) = emit_turbo_drive_directive(method.as_str(), args, stmt.span) {
                 return out;
             }
-            if let Some(ViewHelperKind::ContentForSetter { slot, body }) =
-                classify_view_helper(method.as_str(), args)
+            if !ctx.app_helper_names.contains(method.as_str())
+                && let Some(ViewHelperKind::ContentForSetter { slot, body }) = classify_view_helper(method.as_str(), args)
             {
                 return content_for_deposit(slot, body, ctx);
             }
@@ -974,7 +974,8 @@ fn content_for_deposit(slot: &str, value: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
     if let ExprNode::Lit { value: Literal::Str { value: text } } = &*value.node {
         return vec![set(lit_str(super::html_escape_fold(text)))];
     }
-    let cap = slot_accumulator(slot);
+    // Its own, not the slot's block's, which this may stand in.
+    let cap = format!("{}_at_{}", slot_accumulator(slot), value.span.start);
     let cap_ctx = ViewCtx { accumulator: cap.clone(), ..ctx.inlined() };
     let mut out = vec![assign_accumulator_string_new(&cap)];
     out.extend(emit_io_append(value, &cap_ctx));
@@ -1007,6 +1008,7 @@ fn emit_io_append(arg: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
 
     // `<%= content_for :page_title, x %>` deposits and shows nothing, as the setter answers nil.
     if let ExprNode::Send { recv: None, method, args, block: None, .. } = &*inner.node
+        && !ctx.app_helper_names.contains(method.as_str())
         && let Some(ViewHelperKind::ContentForSetter { slot, body }) = classify_view_helper(method.as_str(), args)
     {
         return content_for_deposit(slot, body, ctx);
@@ -2302,20 +2304,39 @@ fn slot_value(e: &Expr, marked: &dyn Fn(&Expr) -> Option<Expr>) -> Option<Expr> 
     match &*e.node {
         ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface, left, right } => {
             let left = slot_value(left, marked)?;
-            let right = marked(right).unwrap_or_else(|| view_helpers_call("html_escape", vec![coerce_to_s(right.clone())]));
+            let right = slot_value(right, marked).or_else(|| marked(right)).unwrap_or_else(|| {
+                if matches!(right.ty, Some(crate::ty::Ty::Str)) || matches!(&*right.node, ExprNode::Lit { .. } | ExprNode::StringInterp { .. }) {
+                    view_helpers_call("html_escape", vec![coerce_to_s(right.clone())])
+                } else {
+                    // Not `html_escape(right.to_s)`: a nil as "" would end the chain before `|| "Site"`.
+                    view_helpers_call("escaped_or_nil", vec![right.clone()])
+                }
+            });
             Some(Expr::new(e.span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: *surface, left, right }))
         }
         // A `link_to`'s options are not lowered yet.
         ExprNode::Send { recv: None, method, args, block: None, .. } if method.as_str() == "content_for" && args.len() == 1 => Some(e.clone()),
         ExprNode::Send { recv: Some(r), method, args, block: None, .. } => {
-            let on = |name: &str| matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == name));
-            let is_slot = match (method.as_str(), args.as_slice()) {
-                ("content_for_get" | "get_slot", [_]) => on("ViewHelpers"),
-                ("presence", []) => slot_value(r, marked).is_some(),
-                ("presence", [text]) => on("ActiveSupport") && slot_value(text, marked).is_some(),
-                _ => false,
-            };
-            is_slot.then(|| e.clone())
+            let on = |owner: &[&str]| matches!(&*r.node, ExprNode::Const { path } if path.iter().map(|s| s.as_str()).eq(owner.iter().copied()));
+            match (method.as_str(), args.as_slice()) {
+                ("content_for_get" | "get_slot", [_]) if on(&["ActionView", "ViewHelpers"]) => Some(e.clone()),
+                // Around what was escaped just now, not around the text as it was written.
+                ("presence", []) => {
+                    let mut out = e.clone();
+                    if let ExprNode::Send { recv, .. } = &mut *out.node {
+                        *recv = Some(slot_value(r, marked)?);
+                    }
+                    Some(out)
+                }
+                ("presence", [text]) if on(&["ActiveSupport"]) => {
+                    let mut out = e.clone();
+                    if let ExprNode::Send { args, .. } = &mut *out.node {
+                        args[0] = slot_value(text, marked)?;
+                    }
+                    Some(out)
+                }
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -2326,7 +2347,7 @@ fn slot_value(e: &Expr, marked: &dyn Fn(&Expr) -> Option<Expr>) -> Option<Expr> 
 pub(super) fn escape_slots_once(e: &mut Expr) {
     e.node.for_each_child_mut(&mut escape_slots_once);
     let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &mut *e.node else { return };
-    if !matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == "ViewHelpers")) {
+    if !matches!(&*r.node, ExprNode::Const { path } if path.iter().map(|s| s.as_str()).eq(["ActionView", "ViewHelpers"])) {
         return;
     }
     match (method.as_str(), args.as_mut_slice()) {
