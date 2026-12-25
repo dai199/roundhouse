@@ -8755,6 +8755,15 @@ fn element_helpers(
             tails(&m.body, &mut out);
             returns(&m.body, &mut out);
             let element = |e: &Expr| match &*strip_to_s(e).node {
+                // What a slot answers was escaped on its way in.
+                ExprNode::Send { recv: None, method, args, block: None, .. }
+                    if method.as_str() == "content_for"
+                        && (args.len() == 1 || args.len() == 2 && crate::lower::view::is_falsy_lit(&args[1]))
+                        && !defines(module, "content_for")
+                        && !index.contains_key(method) =>
+                {
+                    true
+                }
                 ExprNode::Send { recv: None, method, block, .. } => {
                     if block_breaks(block) || (block.is_some() && (defines(module, method.as_str()) || index.contains_key(method))) {
                         false
@@ -8771,7 +8780,7 @@ fn element_helpers(
                     ExprNode::Const { path } => {
                         let joined = path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::");
                         if joined == "ActionView::ViewHelpers" {
-                            !block_breaks(block) && is_strict_view_element(method.as_str())
+                            method.as_str() == "content_for_get" || !block_breaks(block) && is_strict_view_element(method.as_str())
                         } else {
                             block.is_none() && found.contains(&(joined, method.as_str().to_string()))
                         }
@@ -8918,7 +8927,7 @@ fn is_html_safe_call(e: &Expr, index: &HashMap<Symbol, ClassId>) -> bool {
     let joined =
         path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::");
     if joined.ends_with("ViewHelpers") {
-        return is_view_helper_element(method.as_str());
+        return is_view_helper_element(method.as_str()) || method.as_str() == "content_for_get";
     }
     // Not every app helper: one whose every return is plain text is a String Rails escapes.
     if !index.values().any(|cid| cid.0.as_str() == joined) {
