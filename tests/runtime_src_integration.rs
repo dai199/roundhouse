@@ -1629,7 +1629,8 @@ fn every_runtime_method_body_concretely_typed() {
     // `blank?` saves Rails from asking. The ceiling is the measure.
     // MEASURED 1405 with the rows of an eager load asked of the relation that joins them (`Relation#eager_rows_loaded?`, +2 in
     // active_record/relation.rb): the mark a row carries is connection.rb's, whose signatures relation.rb is typed without here.
-    const CEILING: usize = 1405;
+    // MEASURED 1406 with `_assign_unlisted_attribute` (+1, connection.rb): what `new` or `update` was given for a name is of any class.
+    const CEILING: usize = 1406;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

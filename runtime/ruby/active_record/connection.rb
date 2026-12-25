@@ -840,6 +840,12 @@ module ActiveRecord
       _unknown_mass_attribute(name)
     end
 
+    # A name `new` or `update` was given and does not read itself.
+    def _assign_unlisted_attribute(name, value)
+      _assign_mass_attribute(name.to_s, value)
+      nil
+    end
+
     def _unknown_mass_attribute(name)
       raise ActiveModel::UnknownAttributeError.new(self, name, "unknown attribute '#{name}' for #{self.class.name}.")
     end

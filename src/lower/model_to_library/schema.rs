@@ -4654,6 +4654,9 @@ fn synth_initialize(
 
     stmts.extend(assoc_writes);
     let defers = model_declares_after_initialize(model);
+    if runtime_relation == super::RuntimeRelation::Present {
+        stmts.push(assign_unlisted_attributes(&stmts, &attrs));
+    }
     if defers {
         let hook = Expr::new(
             Span::synthetic(),
@@ -7379,6 +7382,68 @@ fn synth_mass_attribute_writer(model: &Model, table: &Table) -> MethodDef {
     }
 }
 
+/// `attrs.each_key`, handing each name that `stmts` does not read from `attrs` to `_assign_unlisted_attribute`.
+// Not left alone: a name nothing here reads (`tag_ids`, a writer of a parent class, a typo) lost its value without a word.
+fn assign_unlisted_attributes(stmts: &[Expr], attrs: &Symbol) -> Expr {
+    fn names_read(e: &Expr, attrs: &Symbol, names: &mut std::collections::BTreeSet<Symbol>) {
+        match &*e.node {
+            ExprNode::Send { recv: Some(recv), method, args, .. }
+                if matches!(method.as_str(), "[]" | "key?") && matches!(&*recv.node, ExprNode::Var { name, .. } if name == attrs) =>
+            {
+                if let [Expr { node, .. }] = args.as_slice()
+                    && let ExprNode::Lit { value: Literal::Sym { value } } = &**node
+                {
+                    names.insert(value.clone());
+                }
+            }
+            ExprNode::Case { arms, .. } => {
+                names.extend(arms.iter().filter_map(|arm| match &arm.pattern {
+                    crate::expr::Pattern::Lit { value: Literal::Sym { value } } => Some(value.clone()),
+                    _ => None,
+                }));
+            }
+            _ => {}
+        }
+        e.node.for_each_child(&mut |child| names_read(child, attrs, names));
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for stmt in stmts {
+        names_read(stmt, attrs, &mut names);
+    }
+    let syn = |node| Expr::new(Span::synthetic(), node);
+    let key = Symbol::from("__rh_name");
+    let key_ref = || syn(ExprNode::Var { id: crate::ident::VarId(0), name: key.clone() });
+    let value = syn(ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("[]"), args: vec![key_ref()], block: None, parenthesized: false });
+    let assign = syn(ExprNode::Send {
+        recv: None,
+        method: Symbol::from("_assign_unlisted_attribute"),
+        args: vec![key_ref(), value],
+        block: None,
+        parenthesized: true,
+    });
+    let mut arms: Vec<crate::expr::Arm> = names
+        .into_iter()
+        .map(|name| crate::expr::Arm { pattern: crate::expr::Pattern::Lit { value: Literal::Sym { value: name } }, guard: None, body: nil_lit() })
+        .collect();
+    // Not a `case` with only an `else`, which Ruby does not parse: a model may have no column.
+    let body = if arms.is_empty() {
+        assign
+    } else {
+        arms.push(crate::expr::Arm { pattern: crate::expr::Pattern::Wildcard, guard: None, body: assign });
+        syn(ExprNode::Case { scrutinee: key_ref(), arms })
+    };
+    let block = syn(ExprNode::Lambda {
+        params: vec![key.clone()],
+        rest_param: None,
+        extra_params: Vec::new(),
+        block_param: None,
+        block_locals: Vec::new(),
+        body,
+        block_style: Default::default(),
+    });
+    syn(ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("each_key"), args: Vec::new(), block: Some(block), parenthesized: false })
+}
+
 fn synth_update_hash(
     owner: &ClassId,
     model: &Model,
@@ -7705,6 +7770,9 @@ fn synth_update_hash(
         ));
     }
 
+    if runtime_relation == super::RuntimeRelation::Present {
+        stmts.push(assign_unlisted_attributes(&stmts, &attrs));
+    }
     stmts.push(Expr::new(
         Span::synthetic(),
         ExprNode::Send {
