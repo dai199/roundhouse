@@ -347,6 +347,10 @@ mod human_attribute_name_dynamic;
 mod params_symbol_key_nul;
 #[path = "emit_and_run/boot_with_options.rs"]
 mod boot_with_options;
+#[path = "support/params_sent_nil_app.rs"]
+mod params_sent_nil_app;
+#[path = "emit_and_run/params_sent_nil.rs"]
+mod params_sent_nil;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "emit_and_run/params_inherited_json.rs"]

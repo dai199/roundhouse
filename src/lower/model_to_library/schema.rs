@@ -1729,6 +1729,48 @@ fn field_storage_setter(table: &Table, field: &Symbol) -> Symbol {
     }
 }
 
+/// Not one converted write: a nil the request sent has no text to convert, and is assigned as `attributes=` assigns it.
+fn params_field_assign(
+    model: &Model,
+    table: Option<&Table>,
+    spec: &crate::lower::controller_to_library::params::ParamsSpec,
+    field: &Symbol,
+    recv: Expr,
+    p_field: Expr,
+) -> Expr {
+    use crate::lower::controller_to_library::params::{field_ty, written_scalar_ty};
+    let send = |method: Symbol, value: Expr| {
+        Expr::new(
+            Span::synthetic(),
+            ExprNode::Send { recv: Some(recv.clone()), method, args: vec![value], block: None, parenthesized: false },
+        )
+    };
+    let (setter, value) = params_field_write(model, table, spec, field, p_field.clone());
+    let nilable = matches!(field_ty(spec, field), Ty::Union { variants } if variants.contains(&Ty::Nil));
+    let col = table.and_then(|table| table.columns.iter().find(|c| c.name == *field));
+    let converts = match col {
+        Some(col) => matches!(ty_of_column(&col.col_type), Ty::Int | Ty::Float | Ty::Bool),
+        None => typed_store_attr_ty(model, field).is_some(),
+    };
+    if !nilable || !converts || written_scalar_ty(spec, field).is_some()
+        || spec.nested_fields.contains_key(field) || spec.file_fields.contains(field)
+    {
+        return send(setter, value);
+    }
+    let nil = || with_ty(nil_lit(), Ty::Nil);
+    let nil_setter = col
+        .and_then(|col| mass_assigned_column(model, col, nil()))
+        .map_or_else(|| setter.clone(), |(writer, _)| Symbol::from(writer));
+    Expr::new(
+        Span::synthetic(),
+        ExprNode::If {
+            cond: with_ty(no_arg_send(p_field, "nil?"), Ty::Bool),
+            then_branch: send(nil_setter, nil()),
+            else_branch: send(setter, value),
+        },
+    )
+}
+
 /// The writer one params field goes through and the value it is handed.
 /// A column a merge or a `[]=` writes a non-String value (`written_scalar_ty`)
 /// is assigned as `attributes=` assigns it; any other field keeps its
@@ -1881,12 +1923,7 @@ fn typed_param_value(model: &Model, table: &Table, field: &Symbol, value: Expr) 
 /// refused as a contradicted `--rbs` seed on upstream lobsters' User.
 /// This remains the fallback for virtual fields absent from the schema.
 fn typed_store_param_value(model: &crate::dialect::Model, field: &Symbol, value: Expr) -> Expr {
-    let attr_ty = crate::lower::typed_store::typed_store_decls(&model.body)
-        .into_iter()
-        .flat_map(|(_, attrs)| attrs)
-        .find(|a| a.name == *field && !a.is_array)
-        .and_then(|a| crate::analyze::typed_store_ty(a.decl_ty.as_str()));
-    match attr_ty {
+    match typed_store_attr_ty(model, field) {
         Some(Ty::Int) => no_arg_send(value, "to_i"),
         Some(Ty::Float) => no_arg_send(value, "to_f"),
         Some(Ty::Bool) => Expr::new(
@@ -1895,6 +1932,14 @@ fn typed_store_param_value(model: &crate::dialect::Model, field: &Symbol, value:
         ),
         _ => value,
     }
+}
+
+fn typed_store_attr_ty(model: &crate::dialect::Model, field: &Symbol) -> Option<Ty> {
+    crate::lower::typed_store::typed_store_decls(&model.body)
+        .into_iter()
+        .flat_map(|(_, attrs)| attrs)
+        .find(|a| a.name == *field && !a.is_array)
+        .and_then(|a| crate::analyze::typed_store_ty(a.decl_ty.as_str()))
 }
 
 /// `recv.<method>` with no arguments or block (e.g. `@col.nil?`, `cond.!`).
@@ -2649,17 +2694,7 @@ pub(super) fn push_from_params_method(
                 parenthesized: false,
             },
         );
-        let (setter, value) = params_field_write(model, table, spec, field, p_field);
-        let assign = Expr::new(
-            Span::synthetic(),
-            ExprNode::Send {
-                recv: Some(var_ref(instance.clone())),
-                method: setter,
-                args: vec![value],
-                block: None,
-                parenthesized: false,
-            },
-        );
+        let assign = params_field_assign(model, table, spec, field, var_ref(instance.clone()), p_field);
         // The params class carries a `<field>_provided` flag. Rails'
         // `new(attrs)` never sees an absent key, so assigning one here
         // would write `""` over the column default.
@@ -7004,17 +7039,7 @@ fn synth_update_typed(
                 },
             )
         };
-        let (setter, value) = params_field_write(model, Some(table), spec, field, p_field);
-        let assign_call = Expr::new(
-            Span::synthetic(),
-            ExprNode::Send {
-                recv: Some(self_ref()),
-                method: setter,
-                args: vec![value],
-                block: None,
-                parenthesized: false,
-            },
-        );
+        let assign_call = params_field_assign(model, Some(table), spec, field, self_ref(), p_field);
         // `if p.<field>.nil? then nil else self.<field>= p.<field> end`
         // — equivalent to `self.<field> = p.<field> unless p.<field>.nil?`.
         stmts.push(Expr::new(

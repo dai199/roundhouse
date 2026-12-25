@@ -99,6 +99,10 @@ mod module_conditional_constant_app;
 mod module_conditional_constant;
 #[path = "support/addressable_gem.rs"]
 mod addressable_gem;
+#[path = "support/params_sent_nil_app.rs"]
+mod params_sent_nil_app;
+#[path = "spinel_toolchain/params_sent_nil.rs"]
+mod params_sent_nil;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "spinel_toolchain/params_inherited_json.rs"]

@@ -856,10 +856,10 @@ pub(crate) fn lower_models_inner_with_ruby_values(
                 .insert(setter_name, crate::dialect::AccessorKind::AttributeWriter);
         };
         for field in &spec.fields {
-            let ty = if spec.nested_fields.contains_key(field) {
-                crate::lower::controller_to_library::params::field_ty(spec, field)
+            let ty = if spec.file_fields.contains(field) && !spec.nested_fields.contains_key(field) {
+                Ty::Str
             } else {
-                crate::lower::controller_to_library::params::written_scalar_ty(spec, field).unwrap_or(Ty::Str)
+                crate::lower::controller_to_library::params::field_ty(spec, field)
             };
             register(crate::lower::controller_to_library::params::slot_name(field), ty);
             register(
