@@ -116,6 +116,10 @@ mod grouped_calculation_types;
 mod grouped_collection_select_app;
 #[path = "emit_and_run/grouped_collection_select.rs"]
 mod grouped_collection_select;
+#[path = "support/prepended_form_app.rs"]
+mod prepended_form_app;
+#[path = "emit_and_run/prepended_form.rs"]
+mod prepended_form;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "emit_and_run/form_choice_fields.rs"]
@@ -231,6 +235,10 @@ mod rails_cache_entries;
 mod time_zone_readers_app;
 #[path = "emit_and_run/time_zone_readers.rs"]
 mod time_zone_readers;
+#[path = "support/slot_text_app.rs"]
+mod slot_text_app;
+#[path = "emit_and_run/slot_text.rs"]
+mod slot_text;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "emit_and_run/time_current_zone.rs"]
