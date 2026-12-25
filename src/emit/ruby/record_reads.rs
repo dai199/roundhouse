@@ -94,6 +94,7 @@ pub(super) fn apply(
             install_direct_hydration(lc, plan);
         }
         install_cruby_preload_tree(lc);
+        install_decode_plucked_metadata(lc);
         install_index_ivar_table(lc);
         compact_mass_attribute_writer(lc);
         dedup_update_methods(lc);
@@ -433,6 +434,17 @@ pub(super) fn marks_as_written(lc: &LibraryClass, method: &MethodDef) -> bool {
     method.receiver == MethodReceiver::Instance && method.name.as_str() == "attributes" && lc.methods.iter().any(|m| asks(&m.body))
 }
 
+pub(super) fn marks_decode_plucked_as_written(lc: &LibraryClass, method: &MethodDef) -> bool {
+    method.receiver == MethodReceiver::Class
+        && method.name.as_str() == "decode_plucked"
+        && method.name_span.is_synthetic()
+        && lc.methods.iter().any(|m| {
+            m.receiver == MethodReceiver::Class
+                && m.name.as_str() == "_rh_decode_plucked_cols"
+                && m.name_span.is_synthetic()
+        })
+}
+
 /// `[:id, :title]` -> `[:id, :title].freeze`: a literal of names frozen where it is written is one Array on CRuby,
 /// made when the method is compiled. Only a body that is nothing but a list of names, so a method that computes
 /// its answer keeps computing it.
@@ -470,33 +482,83 @@ fn freeze_schema_hash(method: &mut MethodDef) {
     method.body = Expr { node: Box::new(frozen), ..hash };
 }
 
-fn extract_simple_ivar_index_arm(body: &Expr) -> Option<Symbol> {
+#[derive(Clone, Copy)]
+enum IndexReadMode {
+    Raw = 0,
+    OptInt = 1,
+    OptStr = 2,
+    OptFloat = 3,
+    OptSym = 4,
+}
+
+fn is_bool_cast_target(ty: &Ty) -> bool {
+    match ty {
+        Ty::Bool => true,
+        Ty::Union { variants } => {
+            variants.iter().any(|v| matches!(v, Ty::Bool))
+                && variants.iter().all(|v| matches!(v, Ty::Bool | Ty::Nil))
+        }
+        _ => false,
+    }
+}
+
+fn extract_simple_ivar_index_arm(body: &Expr) -> Option<(Symbol, Option<Symbol>, IndexReadMode)> {
     let mut stmts = Vec::new();
     flatten_seq(body, &mut stmts);
     let mut slice = stmts.as_slice();
+    let mut unloaded_col: Option<Symbol> = None;
     if let Some((first, rest)) = slice.split_first()
         && let ExprNode::If { cond, then_branch, else_branch } = &*first.node
         && matches!(&*cond.node, ExprNode::Ivar { name } if name.as_str() == "__unloaded_columns")
         && matches!(&*else_branch.node, ExprNode::Lit { value: Literal::Nil })
-        && matches!(
-            &*then_branch.node,
-            ExprNode::Send { recv: None, method, args, block: None, .. }
-                if method.as_str() == "_missing_attribute" && args.len() == 1
-        )
+        && let ExprNode::Send { recv: None, method, args, block: None, .. } = &*then_branch.node
+        && method.as_str() == "_missing_attribute"
+        && args.len() == 1
+        && let ExprNode::Lit { value: Literal::Sym { value: col_sym } } = &*args[0].node
     {
+        unloaded_col = Some(col_sym.clone());
         slice = rest;
     }
     let [only] = slice else { return None };
-    if let ExprNode::Ivar { name } = &*only.node {
-        return Some(name.clone());
+    match &*only.node {
+        ExprNode::Ivar { name } => Some((name.clone(), unloaded_col, IndexReadMode::Raw)),
+        ExprNode::Cast { value, target_ty } => {
+            let ExprNode::Ivar { name } = &*value.node else { return None };
+            if is_bool_cast_target(target_ty) {
+                return None;
+            }
+            let value_is_poly = matches!(
+                value.ty.as_ref(),
+                Some(Ty::Untyped) | Some(Ty::Union { .. })
+            );
+            if !value_is_poly {
+                return Some((name.clone(), unloaded_col, IndexReadMode::Raw));
+            }
+            let target_is_nilable = matches!(
+                target_ty,
+                Ty::Union { variants } if variants.iter().any(|v| matches!(v, Ty::Nil))
+            );
+            if !target_is_nilable {
+                return None;
+            }
+            let mode = match target_ty.peel_nilable() {
+                Ty::Int => IndexReadMode::OptInt,
+                Ty::Str => IndexReadMode::OptStr,
+                Ty::Float => IndexReadMode::OptFloat,
+                Ty::Sym => IndexReadMode::OptSym,
+                _ => IndexReadMode::Raw,
+            };
+            Some((name.clone(), unloaded_col, mode))
+        }
+        _ => None,
     }
-    None
 }
 
 /// Replace linear >8-arm `case name.to_s` lookups in synthetic `Model#[]` with an
-/// O(1) memoized Hash lookup (`_rh_index_ivars`) for pure-ivar arms when no
-/// columns are unloaded (`@__unloaded_columns.nil?`), falling through to the
-/// original `case` for computed/temporal/encrypted arms and unloaded-column guards.
+/// O(1) memoized Hash lookup (`_rh_index_ivars`) for direct and nilable-cast ivar
+/// arms across both full and partial-`select` rows (still honoring
+/// `@__unloaded_columns` via `_missing_attribute`), falling through to the
+/// original `case` for computed/temporal/JSON/encrypted arms.
 fn install_index_ivar_table(lc: &mut LibraryClass) {
     if lc.is_module
         || lc.methods.iter().any(|m| m.receiver == MethodReceiver::Class && m.name.as_str() == "_rh_index_ivars")
@@ -516,14 +578,14 @@ fn install_index_ivar_table(lc: &mut LibraryClass) {
         _ => return,
     };
     let ExprNode::Case { arms, .. } = &*case_expr.node else { return };
-    let mut entries: Vec<(String, Symbol)> = Vec::new();
+    let mut entries: Vec<(String, Symbol, Option<Symbol>, IndexReadMode)> = Vec::new();
     for arm in arms {
         let key_str = match &arm.pattern {
             crate::expr::Pattern::Lit { value: Literal::Str { value } } => value.clone(),
             _ => continue,
         };
-        if let Some(ivar) = extract_simple_ivar_index_arm(&arm.body) {
-            entries.push((key_str, ivar));
+        if let Some((ivar, unloaded_col, mode)) = extract_simple_ivar_index_arm(&arm.body) {
+            entries.push((key_str, ivar, unloaded_col, mode));
         }
     }
     if entries.len() < 8 {
@@ -531,7 +593,7 @@ fn install_index_ivar_table(lc: &mut LibraryClass) {
     }
 
     let lookup_src = format!(
-        "def _k({param_name})\n  {param_name} = {param_name}.name if {param_name}.is_a?(::Symbol)\n  __rh_idx_k = {param_name}.to_s\n  if @__unloaded_columns.nil?\n    __rh_idx_iv = self.class._rh_index_ivars[__rh_idx_k]\n    return instance_variable_get(__rh_idx_iv) unless __rh_idx_iv.nil?\n  end\nend\n"
+        "def _k({param_name})\n  {param_name} = {param_name}.name if {param_name}.is_a?(::Symbol)\n  __rh_idx_k = {param_name}.to_s\n  if (__rh_idx_e = self.class._rh_index_ivars[__rh_idx_k])\n    __rh_idx_c = __rh_idx_e[1]\n    _missing_attribute(__rh_idx_c) if __rh_idx_c && @__unloaded_columns && @__unloaded_columns.include?(__rh_idx_c)\n    __rh_idx_v = instance_variable_get(__rh_idx_e[0])\n    __rh_idx_m = __rh_idx_e[2]\n    return __rh_idx_v if __rh_idx_m == 0 || __rh_idx_v.nil?\n    return __rh_idx_m == 1 ? (__rh_idx_v.instance_of?(::Integer) ? __rh_idx_v : __rh_idx_v.to_i) : (__rh_idx_m == 2 ? (__rh_idx_v.instance_of?(::String) ? __rh_idx_v : __rh_idx_v.to_s) : (__rh_idx_m == 3 ? (__rh_idx_v.instance_of?(::Float) ? __rh_idx_v : __rh_idx_v.to_f) : (__rh_idx_v.instance_of?(::Symbol) ? __rh_idx_v : __rh_idx_v.to_sym)))\n  end\nend\n"
     );
     let mut parsed = crate::runtime_src::parse_methods(&lookup_src)
         .expect("record_reads: [] ivar fast-path parses");
@@ -540,14 +602,101 @@ fn install_index_ivar_table(lc: &mut LibraryClass) {
     idx_method.body = Expr::new(orig_case.span, ExprNode::Seq { exprs: vec![fast_body, orig_case] });
 
     let mut table_src = String::from("def self._rh_index_ivars\n  @_rh_index_ivars ||= {\n");
-    for (col_str, ivar) in entries {
+    for (col_str, ivar, unloaded_col, mode) in entries {
         let quoted_col = super::expr::ruby_quoted(&col_str);
         let quoted_iv = super::expr::ruby_quoted(&format!("@{}", ivar.as_str()));
-        table_src.push_str(&format!("    {quoted_col} => :{quoted_iv},\n"));
+        let unloaded_lit = match unloaded_col {
+            Some(c) => format!(":{}", super::expr::ruby_quoted(c.as_str())),
+            None => String::from("nil"),
+        };
+        table_src.push_str(&format!(
+            "    {quoted_col} => [:{quoted_iv}, {unloaded_lit}, {}].freeze,\n",
+            mode as u8
+        ));
     }
     table_src.push_str("  }.freeze\nend\n");
     let mut cls_methods = crate::runtime_src::parse_methods(&table_src)
         .expect("record_reads: _rh_index_ivars parses");
+    for m in &mut cls_methods {
+        m.receiver = MethodReceiver::Class;
+        m.name_span = Span::synthetic();
+        m.enclosing_class = Some(lc.name.0.clone());
+    }
+    lc.methods.extend(cls_methods);
+}
+
+fn extract_decode_plucked_cols(expr: &Expr, col_param: &str, val_param: &str, out: &mut Vec<String>) -> bool {
+    match &*expr.node {
+        ExprNode::Var { name, .. } if name.as_str() == val_param => true,
+        ExprNode::If { cond, else_branch, .. } => {
+            let ExprNode::Send { recv: Some(lhs), method, args, block: None, .. } = &*cond.node else {
+                return false;
+            };
+            if method.as_str() != "==" || args.len() != 1 {
+                return false;
+            }
+            let ExprNode::Send { recv: Some(col_var), method: to_s, args: to_s_args, block: None, .. } = &*lhs.node else {
+                return false;
+            };
+            if to_s.as_str() != "to_s"
+                || !to_s_args.is_empty()
+                || !matches!(&*col_var.node, ExprNode::Var { name, .. } if name.as_str() == col_param)
+            {
+                return false;
+            }
+            let ExprNode::Lit { value: Literal::Str { value: col_name } } = &*args[0].node else {
+                return false;
+            };
+            out.push(col_name.clone());
+            extract_decode_plucked_cols(else_branch, col_param, val_param, out)
+        }
+        _ => false,
+    }
+}
+
+/// Emit `self._rh_decode_plucked_cols` for models with a pure synthetic
+/// `self.decode_plucked(column, value)` so `Relation#pluck` and `#pluck_sql`
+/// can prove in O(1) that non-JSON/non-array columns need no `decode_plucked`
+/// dispatch while still honoring any subclass or runtime override via
+/// `_rh_decode_plucked_as_written`.
+fn install_decode_plucked_metadata(lc: &mut LibraryClass) {
+    if lc.is_module
+        || lc.methods.iter().any(|m| {
+            m.receiver == MethodReceiver::Class
+                && (m.name.as_str() == "_rh_decode_plucked_cols"
+                    || (m.name.as_str() == "decode_plucked" && !m.name_span.is_synthetic()))
+        })
+    {
+        return;
+    }
+    let Some(dp) = lc.methods.iter().find(|m| {
+        m.receiver == MethodReceiver::Class
+            && m.name.as_str() == "decode_plucked"
+            && m.name_span.is_synthetic()
+    }) else {
+        return;
+    };
+    if dp.params.len() != 2 {
+        return;
+    }
+    let col_param = dp.params[0].name.as_str();
+    let val_param = dp.params[1].name.as_str();
+    let root = match &*dp.body.node {
+        ExprNode::Seq { exprs } if exprs.len() == 2 => &exprs[1],
+        _ => &dp.body,
+    };
+    let mut cols = Vec::new();
+    if !extract_decode_plucked_cols(root, col_param, val_param, &mut cols) || cols.is_empty() {
+        return;
+    }
+    let mut src = String::from("def self._rh_decode_plucked_cols\n  @_rh_decode_plucked_cols ||= {\n");
+    for col in cols {
+        let q = super::expr::ruby_quoted(&col);
+        src.push_str(&format!("    {q} => true,\n    :{q} => true,\n"));
+    }
+    src.push_str("  }.freeze\nend\n");
+    let mut cls_methods = crate::runtime_src::parse_methods(&src)
+        .expect("record_reads: _rh_decode_plucked_cols parses");
     for m in &mut cls_methods {
         m.receiver = MethodReceiver::Class;
         m.name_span = Span::synthetic();

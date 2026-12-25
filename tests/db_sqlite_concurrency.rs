@@ -340,8 +340,8 @@ check("the child took the lock once it was free", status.exitstatus == 0)
 /// Serving connections pin the measured page-cache / mmap knobs
 /// (roundhouse#17 CRuby half). Tip used to inherit SQLite defaults
 /// (`cache_size=-2000`, `mmap_size=0`); CRuby right-sizes `cache_size`
-/// to 16 MiB (`-16384`) while keeping `mmap_size=256 MiB` so multi-worker
-/// deployments avoid multiplying large page caches across workers.
+/// to 32 MiB (`-32768`) while keeping `mmap_size=256 MiB` so multi-worker
+/// deployments reduce read syscalls without multiplying huge page caches.
 #[test]
 fn open_connection_sets_cache_and_mmap() {
     run(
@@ -351,7 +351,7 @@ Db.with_connection do
   c = Db.current_dbh
   check("journal_mode=WAL", c.execute("PRAGMA journal_mode")[0][0].to_s.downcase == "wal")
   check("synchronous=NORMAL", c.execute("PRAGMA synchronous")[0][0] == 1)
-  check("cache_size=-16384", c.execute("PRAGMA cache_size")[0][0] == -16384)
+  check("cache_size=-32768", c.execute("PRAGMA cache_size")[0][0] == -32768)
   check("mmap_size=256MiB", c.execute("PRAGMA mmap_size")[0][0] == 268435456)
 end
 "#,

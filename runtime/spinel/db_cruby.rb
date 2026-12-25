@@ -105,8 +105,8 @@ module Db
   # while the post-`FROM` tail stays within `STMT_CACHE_MAX_SQL_BYTES`, and total
   # retained SQLite C statement memory (`stmt.memused`) per connection is bounded
   # by `STMT_CACHE_MAX_TOTAL_BYTES` via LRU eviction.
-  STMT_CACHE_MAX_SQL_BYTES = 2048
-  STMT_CACHE_MAX_TOTAL_SQL_BYTES = 24_576
+  STMT_CACHE_MAX_SQL_BYTES = 12_288
+  STMT_CACHE_MAX_TOTAL_SQL_BYTES = 32_768
   STMT_CACHE_MAX_TOTAL_BYTES = 8 * 1024 * 1024
   STMT_CACHE_SELECT_RE = /\A\s*SELECT\b/i.freeze
 
@@ -273,7 +273,7 @@ module Db
     # the read() copy. Harmless on :memory: (pages are already heap).
     cache_kb = ENV["ROUNDHOUSE_SQLITE_CACHE_SIZE"]
     mmap_bytes = ENV["ROUNDHOUSE_SQLITE_MMAP_SIZE"]
-    db.execute("PRAGMA cache_size=#{cache_kb && !cache_kb.empty? ? cache_kb.to_i : -16384}")
+    db.execute("PRAGMA cache_size=#{cache_kb && !cache_kb.empty? ? cache_kb.to_i : -32768}")
     db.execute("PRAGMA mmap_size=#{mmap_bytes && !mmap_bytes.empty? ? mmap_bytes.to_i : 268435456}")
     # Not SQLite's default (off): Rails' DEFAULT_PRAGMAS turn it on, as db.rb's PRAGMAS do.
     db.execute("PRAGMA foreign_keys=ON")
@@ -2127,22 +2127,25 @@ module Db
         entry.capture = nil
       else
         total_bytes = 0
-        captured = Array.new(n)
         i = 0
         exceeded = false
         while i < n
-          r = rows[i]
-          total_bytes += row_approx_bytes(r)
+          total_bytes += row_approx_bytes(rows[i])
           if total_bytes > QC_MAX_ENTRY_BYTES
             exceeded = true
             break
           end
-          captured[i] = dup_row_strings(r)
           i += 1
         end
         if exceeded
           entry.capture = nil
         else
+          captured = Array.new(n)
+          i = 0
+          while i < n
+            captured[i] = dup_row_strings(rows[i])
+            i += 1
+          end
           c[:rows] = captured
           c[:bytes] = total_bytes
           c[:eof] = true

@@ -148,10 +148,10 @@ class PerfBulkFetchTest < ActiveSupport::TestCase
     i1 = Item.create!(group: g, title: "A", body: "x" * 100, points: 1)
     i2 = Item.create!(group: g, title: "B", body: "y" * 100, points: 2)
 
-    # Short preload IN (...) lists remain cacheable while huge (>2 KiB post-FROM) lists bypass statement cache.
+    # Short preload IN (...) lists remain cacheable while huge (>12 KiB post-FROM) lists bypass statement cache.
     assert Db.stmt_cacheable_sql?("SELECT id FROM items WHERE id IN (1, 2, 3)")
     assert Db.stmt_cacheable_sql?("SELECT id FROM items WHERE id IN (?, ?, ?)")
-    refute Db.stmt_cacheable_sql?("SELECT id FROM items WHERE id IN (#{(1..600).to_a.join(', ')})")
+    refute Db.stmt_cacheable_sql?("SELECT id FROM items WHERE id IN (#{(1..3000).to_a.join(', ')})")
 
     # Wide integer rows account for per-column array slot storage
     assert_operator Db.row_approx_bytes(Array.new(120, 1)), :>=, 960
@@ -160,9 +160,9 @@ class PerfBulkFetchTest < ActiveSupport::TestCase
     assert_equal({ g.id => 2 }, Item.select("SUM(points) AS count_all").group(:group_id).group_count)
 
     Db.with_connection do
-      # Default cache_size right-sized to -16384 (16 MiB) unless overridden via env
+      # Default cache_size right-sized to -32768 (32 MiB) unless overridden via env
       unless ENV["ROUNDHOUSE_SQLITE_CACHE_SIZE"]
-        assert_equal(-16384, ActiveRecord::Base.connection.select_value("PRAGMA cache_size").to_i)
+        assert_equal(-32768, ActiveRecord::Base.connection.select_value("PRAGMA cache_size").to_i)
       end
 
       # Oversized single query (> QC_MAX_ENTRY_BYTES) does not pin huge rows in per-request QueryCache
