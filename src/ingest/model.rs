@@ -927,6 +927,27 @@ fn report_hook_statement(hook: Option<&str>, file: &str, node: &Node<'_>, model:
     ));
 }
 
+/// `include ::ActiveModel::Model` as `include ActiveModel::Model`: what reads a body asks for the module by that name, and
+/// the root says nothing more of a framework's.
+pub(super) fn unroot_framework_mixins(model: &mut Model) {
+    for item in &mut model.body {
+        let ModelBodyItem::Unknown { expr, .. } = item else { continue };
+        let ExprNode::Send { recv: None, method, args, .. } = &mut *expr.node else { continue };
+        if !matches!(method.as_str(), "include" | "extend") {
+            continue;
+        }
+        for arg in args {
+            if let ExprNode::Const { path } = &mut *arg.node
+                && let [root, framework, ..] = path.as_slice()
+                && root.as_str().is_empty()
+                && matches!(framework.as_str(), "ActiveModel" | "ActiveRecord" | "ActiveSupport" | "GlobalID")
+            {
+                path.remove(0);
+            }
+        }
+    }
+}
+
 /// Not where the statement is read: a concern's splice and the class-body macros still look for the call itself.
 pub(super) fn type_alias_methods(app: &mut crate::App) {
     fn name(e: &Expr) -> Option<Symbol> {
