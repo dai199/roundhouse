@@ -23,8 +23,23 @@ fn a_def_that_is_no_lambda_is_reported() {
         // Markup or text, as it runs.
         "<% def shown(name) = name ? content_tag(:b, name) : \"<none>\" %><%= shown(nil) %>\n",
         "<% def shown(name) = truncate(name) %><%= shown(\"a\") %>\n",
+        "<% def shown(name)\n  while name\n    return name\n  end\n  content_tag(:b, 1)\nend %><%= shown(\"<\") %>\n",
+        "<% def shown(name)\n  link = link_to(name, \"/\")\n  link\nend %><%= shown(\"a\") %>\n",
+        "<% def shown(name) = user_box(name) %><%= shown(\"a\") %>\n",
+        "<% def shown(name) = label_tag(name) %><%= shown(\"a\") %>\n",
+        "<% def shown(name) = name %><% kept = shown(\"a\") %><%= kept %>\n",
+        // A default's local is the method's.
+        "<% at = 1 %><% def one(n = (at = 2)) = n + 1 %><%= one > 2 %><%= at %>\n",
+        "<% def one(n = two) = n > 1 %><%= one %><% def two = 2 > 1 %><%= two %>\n",
+        // Names a lambda has not, or that would hide it.
+        "<% def one = 1 %><%= send(:one) %>\n",
+        "<% def one = 1 %><%= respond_to?(\"one\") %>\n",
+        "<% def one = 1 %><% def two(rh_one) = one %><%= two(nil) %>\n",
+        "<% def ok? = 1 %><% def ok_p = 2 %><%= ok? %><%= ok_p %>\n",
     ] {
-        let (_tree, errors) = app(template).emit(roundhouse::project::BuildTarget::Ruby);
+        let (_tree, errors) = app(template)
+            .write("app/helpers/names_helper.rb", "module NamesHelper\n  def user_box(name) = name\n  def label_tag(name) = name\nend\n")
+            .emit(roundhouse::project::BuildTarget::Ruby);
         assert!(errors.iter().any(|e| e.contains("nested def")), "{template}: {errors:#?}");
     }
 }

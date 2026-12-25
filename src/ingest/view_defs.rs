@@ -4,27 +4,33 @@
 //! the method does.
 //!
 //! What a lambda would answer otherwise keeps the `nested def` report:
-//! - a `def` in a block or a branch, one that takes a block or yields, and a name defined twice;
+//! - a `def` in a block or a branch, one that takes a block or yields, one whose default assigns a local, and a name
+//!   defined twice;
 //! - a call that comes before the `def`, or from the body of an earlier one: Ruby finds the method by then only at run time;
+//! - a method asked for by name (`send(:more?)`), which a lambda has none of;
 //! - a call in the body of the name of one of the template's locals, which a lambda reads and a method does not;
-//! - one that may answer markup and may answer text: a value's mark of safety does not outlive a call on Spinel, so which
-//!   of the two it is has to be known here. One that answers only markup is called inside `raw`.
+//! - one whose answer is written, or kept, without it being known for markup or for text: a value's mark of safety does not
+//!   outlive a call on Spinel. One that answers only markup is called inside `raw`.
 
 use crate::App;
 use crate::det::{HashMap, HashSet};
 use crate::dialect::{MethodDef, MethodReceiver};
-use crate::expr::{BlockStyle, Expr, ExprNode, LValue, Literal};
+use crate::expr::{BlockStyle, BoolOpKind, Expr, ExprNode, LValue, Literal};
 use crate::ident::{Symbol, VarId};
 
 pub(super) fn lower(app: &mut App) {
     if !app.views.iter().any(|view| holds_def(&view.body)) {
         return;
     }
-    let helpers: HashSet<Symbol> = app
+    // Whatever the app names itself, a helper of Rails' name included, may answer either.
+    let own: HashSet<Symbol> = app
         .library_classes
         .iter()
-        .filter(|c| c.is_module && c.name.0.as_str().ends_with("Helper"))
+        .filter(|c| c.is_module)
         .flat_map(|c| c.methods.iter().map(|m| m.name.clone()))
+        .chain(app.view_visible_controller_methods.iter().cloned())
+        .chain(app.helper_method_declarers.keys().cloned())
+        .chain(app.generated_helper_methods.values().flatten().cloned())
         .collect();
     for view in &mut app.views {
         if !holds_def(&view.body) {
@@ -34,8 +40,8 @@ pub(super) fn lower(app: &mut App) {
         assigned(&view.body, &mut locals);
         locals.extend(view.strict_locals.iter().flatten().map(|p| p.name.clone()));
         let mut lowered = view.body.clone();
-        if let Some(names) = defs_as_lambdas(&mut lowered, &locals, &helpers)
-            && calls_follow(&view.body, &names)
+        if let Some(names) = defs_as_lambdas(&mut lowered, &locals, &own)
+            && calls_stand(&view.body, &names)
         {
             rewrite_calls(&mut lowered, &names);
             view.body = lowered;
@@ -68,124 +74,131 @@ fn local(target: &LValue, out: &mut HashSet<Symbol>) {
     }
 }
 
-/// The lambda a `def` became, and whether it answers markup.
-struct Made {
-    name: Symbol,
-    markup: bool,
-}
-
+#[derive(Clone, Copy, PartialEq)]
 enum Answer {
     Markup,
     Text,
-    Either,
+    Unknown,
 }
 
-/// What a helper of Rails' answers: markup it marks safe, or text.
-fn rails_answer(helper: &str) -> Answer {
+/// The lambda a `def` became, and what it answers.
+struct Made {
+    name: Symbol,
+    answer: Answer,
+}
+
+/// What a helper of Rails' answers. Only what is certain: `truncate`, `number_to_currency` and `options_for_select` mark
+/// some of theirs, and a helper of a gem's is not known here.
+fn rails_answer(helper: &str, args: &[Expr]) -> Answer {
     match helper {
-        // Safe only as they are asked, or by what they are given.
-        "render" | "capture" | "truncate" | "excerpt" | "t" | "translate" | "content_for" | "cycle" => Answer::Either,
-        "raw" | "tag" | "button_to" | "safe_join" | "simple_format" | "sanitize" | "highlight" | "h" | "html_escape" | "link_to_unless"
-        | "link_to_unless_current" | "options_for_select" | "options_from_collection_for_select" | "grouped_options_for_select"
-        | "csrf_meta_tags" => Answer::Markup,
-        _ if crate::lower::html_safe::SAFE_BUFFER_HELPERS.contains(&helper)
-            || ["_tag", "_field", "_area", "_select", "_button", "_box"].iter().any(|end| helper.ends_with(end)) =>
-        {
-            Answer::Markup
-        }
-        _ => Answer::Text,
+        "raw" | "content_tag" | "link_to" | "link_to_if" | "link_to_unless" | "link_to_unless_current" | "mail_to" | "button_to" | "image_tag"
+        | "safe_join" | "simple_format" | "sanitize" | "time_tag" | "label_tag" | "text_field_tag" | "hidden_field_tag" | "check_box_tag"
+        | "radio_button_tag" | "select_tag" | "text_area_tag" | "submit_tag" | "button_tag" => Answer::Markup,
+        "t" | "translate" => match args.first().map(|key| &*key.node) {
+            Some(ExprNode::Lit { value: Literal::Str { value } }) if !value.ends_with("html") => Answer::Text,
+            Some(ExprNode::Lit { value: Literal::Sym { value } }) if !value.as_str().ends_with("html") => Answer::Text,
+            _ => Answer::Unknown,
+        },
+        "l" | "localize" | "pluralize" | "time_ago_in_words" | "distance_of_time_in_words" => Answer::Text,
+        _ => Answer::Unknown,
     }
 }
 
-/// Whether the method answers only markup, or none of it; `None` where neither is known. `made`: the `def`s before it.
-fn answers_markup(method: &MethodDef, made: &HashMap<Symbol, Made>, helpers: &HashSet<Symbol>) -> Option<bool> {
-    fn answers<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+/// `made`: the `def`s before it. `own`: what the app defines itself.
+fn answer_of(method: &MethodDef, made: &HashMap<Symbol, Made>, own: &HashSet<Symbol>) -> Answer {
+    fn last(e: &Expr, out: &mut Vec<Expr>) {
         match &*e.node {
-            ExprNode::Seq { exprs } => exprs.last().into_iter().for_each(|last| answers(last, out)),
+            ExprNode::Seq { exprs } => exprs.last().into_iter().for_each(|e| last(e, out)),
             ExprNode::If { then_branch, else_branch, .. } => {
-                answers(then_branch, out);
-                answers(else_branch, out);
+                last(then_branch, out);
+                last(else_branch, out);
             }
-            ExprNode::Case { arms, .. } => arms.iter().for_each(|arm| answers(&arm.body, out)),
+            ExprNode::Case { arms, .. } => arms.iter().for_each(|arm| last(&arm.body, out)),
+            // The left of an `&&` is answered only where it is nil or false.
+            ExprNode::BoolOp { op: BoolOpKind::And, right, .. } => last(right, out),
             ExprNode::BoolOp { left, right, .. } => {
-                answers(left, out);
-                answers(right, out);
+                last(left, out);
+                last(right, out);
             }
-            // Collected below, wherever it stands.
+            // Collected by `returned`, wherever it stands.
             ExprNode::Return { .. } => {}
-            _ => out.push(e),
+            _ => out.push(e.clone()),
         }
     }
-    fn returned<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    fn returned(e: &Expr, out: &mut Vec<Expr>) {
         if let ExprNode::Return { value } = &*e.node {
-            answers(value, out);
+            last(value, out);
         }
-        // `for_each_child` lends each child no longer than the call, so the ones a `return` may stand in are named.
-        match &*e.node {
-            ExprNode::Seq { exprs } => exprs.iter().for_each(|e| returned(e, out)),
-            ExprNode::If { then_branch, else_branch, .. } => {
-                returned(then_branch, out);
-                returned(else_branch, out);
-            }
-            ExprNode::Case { arms, .. } => arms.iter().for_each(|arm| returned(&arm.body, out)),
-            ExprNode::Send { block: Some(block), .. } => returned(block, out),
-            ExprNode::Lambda { body, .. } => returned(body, out),
-            _ => {}
-        }
+        e.node.for_each_child(&mut |c| returned(c, out));
     }
+    let of = |value: &Expr| match &*value.node {
+        ExprNode::Lit { .. } | ExprNode::StringInterp { .. } | ExprNode::Array { .. } | ExprNode::Hash { .. } => Answer::Text,
+        ExprNode::OpAssign { value, .. } if matches!(&*value.node, ExprNode::Lit { value: Literal::Int { .. } | Literal::Float { .. } }) => Answer::Text,
+        ExprNode::Send { recv: None, method, args, .. } => match made.get(method) {
+            Some(made) => made.answer,
+            None if own.contains(method) => Answer::Unknown,
+            None => rails_answer(method.as_str(), args),
+        },
+        ExprNode::Send { recv: Some(recv), method, args, .. } => match method.as_str() {
+            "html_safe" if args.is_empty() => Answer::Markup,
+            "==" | "!=" | "<" | "<=" | ">" | ">=" | "!" | "size" | "count" | "length" | "to_i" | "strftime" => Answer::Text,
+            // Onto a list: a text takes neither.
+            "<<" if matches!(args.first().map(|a| &*a.node), Some(ExprNode::Hash { .. } | ExprNode::Array { .. })) => Answer::Text,
+            name if name.ends_with('?') => Answer::Text,
+            _ if matches!(&*recv.node, ExprNode::Send { recv: None, method, args, .. } if method.as_str() == "tag" && args.is_empty() && !own.contains(method)) => {
+                Answer::Markup
+            }
+            _ => Answer::Unknown,
+        },
+        _ => Answer::Unknown,
+    };
     let mut values = Vec::new();
-    answers(&method.body, &mut values);
+    last(&method.body, &mut values);
     returned(&method.body, &mut values);
-    let mut markup = None;
-    for value in values {
-        let safe = match &*value.node {
-            // An empty text or nil is written alike either way.
-            ExprNode::Lit { value: Literal::Nil } => continue,
-            ExprNode::Lit { value: Literal::Str { value } } if value.is_empty() => continue,
-            ExprNode::Send { recv: None, method, .. } => match made.get(method) {
-                Some(made) => made.markup,
-                None if helpers.contains(method) => return None,
-                None => match rails_answer(method.as_str()) {
-                    Answer::Markup => true,
-                    Answer::Text => false,
-                    Answer::Either => return None,
-                },
-            },
-            ExprNode::Send { recv: Some(recv), method, args, .. } => {
-                method.as_str() == "html_safe" && args.is_empty()
-                    || matches!(&*recv.node, ExprNode::Send { recv: None, method, args, .. } if method.as_str() == "tag" && args.is_empty())
-            }
-            _ => false,
-        };
-        if *markup.get_or_insert(safe) != safe {
-            return None;
-        }
-    }
-    Some(markup.unwrap_or(false))
+    // An empty text or nil is written alike either way.
+    values.retain(|value| match &*value.node {
+        ExprNode::Lit { value: Literal::Nil } => false,
+        ExprNode::Lit { value: Literal::Str { value } } => !value.is_empty(),
+        _ => true,
+    });
+    let mut answers = values.iter().map(of);
+    let first = answers.next().unwrap_or(Answer::Text);
+    if answers.all(|answer| answer == first) { first } else { Answer::Unknown }
 }
 
 /// The template's statements with each `def` as its lambda, and what they are called; `None` where one cannot be.
-fn defs_as_lambdas(body: &mut Expr, locals: &HashSet<Symbol>, helpers: &HashSet<Symbol>) -> Option<HashMap<Symbol, Made>> {
+fn defs_as_lambdas(body: &mut Expr, locals: &HashSet<Symbol>, own: &HashSet<Symbol>) -> Option<HashMap<Symbol, Made>> {
     fn statements(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) -> bool {
         match &mut *e.node {
             ExprNode::Seq { exprs } => exprs.iter_mut().all(|e| statements(e, f)),
             _ => f(e),
         }
     }
+    // A lambda's name must reach it from the page and from inside each other lambda.
+    let mut taken = locals.clone();
+    bound_in_defs(body, &mut taken);
     let mut names: HashMap<Symbol, Made> = HashMap::default();
     let ok = statements(body, &mut |statement| {
         let Some(method) = statement.nested_def().cloned() else { return !holds_def(statement) };
         let name = lambda_name(&method.name);
-        if locals.contains(&name) || names.contains_key(&method.name) || !stands_alone(&method, locals) {
+        if !taken.insert(name.clone()) || names.contains_key(&method.name) || !stands_alone(&method, locals) {
             return false;
         }
-        let Some(markup) = answers_markup(&method, &names, helpers) else { return false };
-        names.insert(method.name.clone(), Made { name: name.clone(), markup });
+        let answer = answer_of(&method, &names, own);
+        names.insert(method.name.clone(), Made { name: name.clone(), answer });
         let span = statement.span;
         *statement = Expr::new(span, ExprNode::Assign { target: LValue::Var { id: VarId(0), name }, value: lambda(method, span) });
         true
     });
     ok.then_some(names)
+}
+
+fn bound_in_defs(e: &Expr, out: &mut HashSet<Symbol>) {
+    if let Some(method) = e.nested_def() {
+        assigned(&method.body, out);
+        out.extend(method.params.iter().map(|p| p.name.clone()));
+    }
+    e.node.for_each_child(&mut |c| bound_in_defs(c, out));
 }
 
 fn lambda_name(method: &Symbol) -> Symbol {
@@ -227,7 +240,12 @@ fn stands_alone(method: &MethodDef, locals: &HashSet<Symbol>) -> bool {
         && !method.has_anonymous_block
         && method.unsupported_formals.is_none()
         && !takes_or_reads(&method.body, locals)
-        && !method.params.iter().filter_map(|p| p.default.as_ref()).any(|d| takes_or_reads(d, locals))
+        && !method.params.iter().filter_map(|p| p.default.as_ref()).any(|d| {
+            // The lambda's own locals begin after its parameters.
+            let mut set = HashSet::default();
+            assigned(d, &mut set);
+            !set.is_empty() || takes_or_reads(d, locals)
+        })
 }
 
 fn lambda(method: MethodDef, span: crate::span::Span) -> Expr {
@@ -252,26 +270,76 @@ fn lambda(method: MethodDef, span: crate::span::Span) -> Expr {
     Expr::new(span, ExprNode::Lambda { params, rest_param, extra_params, block_param: None, block_locals, body: method.body, block_style: BlockStyle::Brace })
 }
 
-/// Whether every call of `names` comes after its `def`, a call from a `def` counted where that one stands, and takes no
-/// block.
-fn calls_follow(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
-    fn walk(e: &Expr, names: &HashMap<Symbol, Made>, defined: &mut HashSet<Symbol>) -> bool {
+/// What becomes of a value: written to the page, kept where it may be written later, or neither.
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    Written,
+    Kept,
+    Dropped,
+}
+
+/// Whether every call of `names` comes after its `def`, a call from a `def` counted where that one stands, takes no block,
+/// and is written as what it is known to be.
+fn calls_stand(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
+    fn walk(e: &Expr, names: &HashMap<Symbol, Made>, defined: &mut HashSet<Symbol>, to: Use) -> bool {
         if let Some(method) = e.nested_def() {
             defined.insert(method.name.clone());
-            return walk(&method.body, names, defined);
+            // What the body answers is `answer_of`'s to judge.
+            return method.params.iter().filter_map(|p| p.default.as_ref()).all(|d| walk(d, names, defined, Use::Kept))
+                && walk(&method.body, names, defined, Use::Dropped);
         }
-        if let ExprNode::Send { recv, method, block, .. } = &*e.node
-            && recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef))
-            && names.contains_key(method)
-            && (block.is_some() || !defined.contains(method))
-        {
-            return false;
+        match &*e.node {
+            ExprNode::Seq { exprs } => {
+                let end = exprs.len().saturating_sub(1);
+                return exprs.iter().enumerate().all(|(i, e)| walk(e, names, defined, if i == end { to } else { Use::Dropped }));
+            }
+            ExprNode::If { cond, then_branch, else_branch } => {
+                return walk(cond, names, defined, Use::Dropped) && walk(then_branch, names, defined, to) && walk(else_branch, names, defined, to);
+            }
+            ExprNode::Return { value } => return walk(value, names, defined, to),
+            ExprNode::Send { recv, method, args, block, .. } if recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)) => {
+                if let Some(made) = names.get(method) {
+                    let shown = match made.answer {
+                        Answer::Text => true,
+                        Answer::Markup => to != Use::Kept,
+                        Answer::Unknown => to == Use::Dropped,
+                    };
+                    if block.is_some() || !defined.contains(method) || !shown {
+                        return false;
+                    }
+                }
+                if matches!(method.as_str(), "send" | "public_send" | "__send__" | "method" | "respond_to?" | "try") {
+                    let named = match args.first().map(|a| &*a.node) {
+                        Some(ExprNode::Lit { value: Literal::Sym { value } }) => names.contains_key(value),
+                        Some(ExprNode::Lit { value: Literal::Str { value } }) => names.contains_key(&Symbol::from(value.as_str())),
+                        _ => true,
+                    };
+                    if named {
+                        return false;
+                    }
+                }
+            }
+            _ => {}
         }
+        let to = match &*e.node {
+            // `_buf = _buf + (…)`.
+            ExprNode::Assign { target: LValue::Var { name, .. }, value }
+                if matches!(&*value.node, ExprNode::Send { recv: Some(r), method, .. }
+                    if method.as_str() == "+" && matches!(&*r.node, ExprNode::Var { name: read, .. } if read == name)) =>
+            {
+                Use::Written
+            }
+            // A text of its own, whatever goes in it.
+            ExprNode::StringInterp { .. } if to == Use::Kept => Use::Dropped,
+            ExprNode::BoolOp { .. } => to,
+            _ if to == Use::Dropped && !matches!(&*e.node, ExprNode::StringInterp { .. }) => Use::Kept,
+            _ => to,
+        };
         let mut ok = true;
-        e.node.for_each_child(&mut |c| ok = ok && walk(c, names, defined));
+        e.node.for_each_child(&mut |c| ok = ok && walk(c, names, defined, to));
         ok
     }
-    walk(body, names, &mut HashSet::default())
+    walk(body, names, &mut HashSet::default(), Use::Dropped)
 }
 
 fn rewrite_calls(e: &mut Expr, names: &HashMap<Symbol, Made>) {
@@ -283,7 +351,7 @@ fn rewrite_calls(e: &mut Expr, names: &HashMap<Symbol, Made>) {
         *recv = Some(Expr::new(e.span, ExprNode::Var { id: VarId(0), name: made.name.clone() }));
         *method = Symbol::from("call");
         *parenthesized = true;
-        if made.markup {
+        if made.answer == Answer::Markup {
             let call = e.clone();
             *e.node = ExprNode::Send { recv: None, method: Symbol::from("raw"), args: vec![call], block: None, parenthesized: true };
         }
