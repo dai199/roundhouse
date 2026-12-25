@@ -214,7 +214,7 @@ impl Model {
         self.spanned_associations().map(|(_, assoc)| assoc)
     }
 
-    // Not `associations()` for `touch:` and `default:`: in Rails the callback of a replaced declaration still runs.
+    // Not `associations()` for `touch:` and `default:`, whose callbacks outlive a replaced declaration in Rails, nor for a check of its block.
     pub fn declared_associations(&self) -> impl Iterator<Item = &Association> {
         self.body.iter().filter_map(|item| match item {
             ModelBodyItem::Association { assoc, .. } => Some(assoc),
@@ -261,7 +261,7 @@ impl Model {
         })
     }
 
-    pub(crate) fn redeclared_after(&self, at: usize, name: &Symbol) -> bool {
+    fn redeclared_after(&self, at: usize, name: &Symbol) -> bool {
         self.body[at + 1..].iter().any(|item| matches!(item, ModelBodyItem::Association { assoc, .. } if assoc.name() == name))
     }
 

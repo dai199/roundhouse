@@ -70,17 +70,19 @@ fn a_replaced_belongs_to_still_touches_and_defaults() {
         .edit(
             "db/schema.rb",
             "  create_table \"articles\"",
-            "  create_table \"notes\", force: :cascade do |t|\n    t.integer \"article_id\"\n    t.string \"text\"\n  end\n\n  create_table \"articles\"",
+            "  create_table \"notes\", force: :cascade do |t|\n    t.integer \"article_id\"\n    t.string \"text\"\n    t.integer \"old_editor_id\"\n    t.integer \"editor_id\"\n  end\n\n  create_table \"articles\"",
         )
         .write(
             "app/models/note.rb",
             r#"class Note < ApplicationRecord
   belongs_to :article, default: -> { Article.create!(title: "first", body: "A body that is long enough") }, touch: true, optional: true
   belongs_to :article, optional: true
+  belongs_to :editor, default: -> { Article.create!(title: "editor", body: "A body that is long enough") }, class_name: "Article", foreign_key: :old_editor_id, optional: true
+  belongs_to :editor, class_name: "Article", foreign_key: :editor_id, optional: true
 end
 "#,
         )
-        .edit("app/models/article.rb", "class Article < ApplicationRecord\n", "class Article < ApplicationRecord\n  has_many :notes, dependent: :destroy\n  has_many :notes\n")
+        .edit("app/models/article.rb", "class Article < ApplicationRecord\n", "class Article < ApplicationRecord\n  has_many :notes, dependent: :destroy\n  has_many :notes\n  has_many :edits, class_name: \"Note\", foreign_key: :editor_id, dependent: :destroy\n  before_destroy :see\n  has_many :edits, class_name: \"Note\", foreign_key: :editor_id, dependent: :destroy\n\n  def self.seen\n    @seen ||= []\n  end\n\n  def see\n    Article.seen << Note.where(editor_id: id).count\n  end\n")
         .run_ruby(
             r#"note = Note.create!(text: "a")
 raise note.article.inspect unless note.article&.title == "first"
@@ -88,8 +90,13 @@ article = Article.find(note.article_id)
 article.update_columns(updated_at: Time.utc(2020, 1, 1))
 Note.find(note.id).update!(text: "b")
 raise article.updated_at.inspect unless article.reload.updated_at.year > 2020
+Note.create!(article_id: article.id, editor_id: article.id)
 article.destroy
 raise "the replaced dependent: still ran" unless Note.exists?(note.id)
+kept = Article.create!(title: "kept", body: "A body that is long enough")
+raise "the default replaced a set key" unless Note.create!(editor_id: kept.id).editor == kept
+raise "no default" unless Note.create!.editor&.title == "editor"
+raise Article.seen.inspect unless Article.seen == [0]
 puts "the callbacks stay"
 "#,
         );
