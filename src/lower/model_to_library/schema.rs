@@ -7441,7 +7441,14 @@ fn assign_unlisted_attributes(stmts: &[Expr], attrs: &Symbol) -> Expr {
         body,
         block_style: Default::default(),
     });
-    syn(ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("each_key"), args: Vec::new(), block: Some(block), parenthesized: false })
+    let each = syn(ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("each_key"), args: Vec::new(), block: Some(block), parenthesized: false });
+    // Not a permitted `<Resource>Params`: it lists its names itself, and one without a writer is reported when it is lowered.
+    let hash = syn(ExprNode::Const { path: vec![Symbol::from("Hash")] });
+    let cond = with_ty(
+        syn(ExprNode::Send { recv: Some(var_ref(attrs.clone())), method: Symbol::from("is_a?"), args: vec![hash], block: None, parenthesized: true }),
+        Ty::Bool,
+    );
+    syn(ExprNode::If { cond, then_branch: each, else_branch: nil_lit() })
 }
 
 fn synth_update_hash(

@@ -81,3 +81,22 @@ fn a_name_the_method_does_not_read_is_assigned_or_refused() {
     run.assert_passes();
     assert!(run.stdout.contains("every name is assigned or refused"), "{}", run.stdout);
 }
+
+/// Campfire's `room_class.create!(room_params)`: the permitted parameters come as the object that stands for them.
+#[test]
+fn permitted_parameters_are_taken_as_they_are() {
+    let run = app()
+        .write(
+            "app/models/maker.rb",
+            "class Maker\n  def self.make(kind, given)\n    kind.new(given).title\n  end\nend\n",
+        )
+        .run_ruby(
+            r##"given = ArticleParams.from_raw({ "article" => { "title" => "Permitted", "body" => "A body that is long enough" } })
+title = Maker.make(Article, given)
+raise title.inspect unless title == "Permitted"
+puts "permitted parameters are taken"
+"##,
+        );
+    run.assert_passes();
+    assert!(run.stdout.contains("permitted parameters are taken"), "{}", run.stdout);
+}
