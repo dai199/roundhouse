@@ -62,6 +62,17 @@ module Rails
     # overridable via `MemoryStore.new(size: bytes)` or `ENV["ROUNDHOUSE_CACHE_BYTES"]`.
     DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 
+    # Bound core reflection helpers so `Data.define(:class, :is_a?, ...)`
+    # member readers cannot shadow reflection calls on `Data` instances.
+    KERNEL_CLASS = ::Kernel.instance_method(:class)
+    KERNEL_IS_A = ::Kernel.instance_method(:is_a?)
+    KERNEL_FROZEN = ::Kernel.instance_method(:frozen?)
+    KERNEL_IVARS = ::Kernel.instance_method(:instance_variables)
+    KERNEL_SINGLETON_METHODS = ::Kernel.instance_method(:singleton_methods)
+    KERNEL_RESPOND_TO = ::Kernel.instance_method(:respond_to?)
+    DATA_DECONSTRUCT = defined?(::Data) ? ::Data.instance_method(:deconstruct) : nil
+    DATA_NEW_PARAMS = [[:rest]].freeze
+
     # Wrapper for deeply-immutable values (primitives, frozen Strings/SafeStrings/
     # Times/Dates, deeply frozen plain Arrays/Hashes/Data) returned zero-copy on read.
     class ImmutableBox
@@ -775,14 +786,27 @@ module Rails
     end
 
     def plain_data?(val)
-      return false unless defined?(::Data) && val.is_a?(::Data)
-      klass = val.class
+      return false unless DATA_DECONSTRUCT && KERNEL_IS_A.bind_call(val, ::Data)
+      return false unless KERNEL_FROZEN.bind_call(val)
+      klass = KERNEL_CLASS.bind_call(val)
       !klass.name.nil? &&
-        val.instance_variables.empty? &&
-        val.singleton_methods.empty? &&
-        !val.respond_to?(:marshal_dump, true) &&
-        !val.respond_to?(:_dump, true) &&
+        KERNEL_IVARS.bind_call(val).empty? &&
+        KERNEL_SINGLETON_METHODS.bind_call(val).empty? &&
+        !KERNEL_RESPOND_TO.bind_call(val, :marshal_dump, true) &&
+        !KERNEL_RESPOND_TO.bind_call(val, :_dump, true) &&
         klass.instance_method(:deconstruct).owner == ::Data
+    end
+
+    def plain_data_reconstructible?(klass)
+      return false unless klass.instance_method(:initialize).owner == ::Data
+      return false unless klass.respond_to?(:new)
+      m = klass.method(:new)
+      m.original_name == :new &&
+        m.source_location.nil? &&
+        m.owner == klass.singleton_class &&
+        m.parameters == DATA_NEW_PARAMS
+    rescue NameError
+      false
     end
 
     # Single-pass graph classifier and exact byte estimator:
@@ -793,18 +817,24 @@ module Rails
     def classify_plain_graph(val, depth, visiting, states, budget, bytes_acc = nil)
       if val.nil? || val.equal?(true) || val.equal?(false) ||
          val.instance_of?(Float) || val.instance_of?(Symbol)
-        bytes_acc[0] += 8 if bytes_acc
+        bytes_acc[0] += 8 if bytes_acc && depth == 0
         return 2
       end
       if val.instance_of?(Integer)
-        bytes_acc[0] += val.size if bytes_acc
+        if bytes_acc
+          sz = val.size
+          bytes_acc[0] += sz if depth == 0 || sz > 8
+        end
         return 2
       end
       if val.instance_of?(String)
         budget[0] -= 1
         return 0 if budget[0] < 0
         return 0 unless val.instance_variables.empty? && val.singleton_methods.empty?
-        bytes_acc[0] += 40 + val.bytesize if bytes_acc
+        if bytes_acc
+          bs = val.bytesize
+          bytes_acc[0] += (bs <= 23 ? 40 : 40 + bs)
+        end
         return val.frozen? ? 2 : 1
       end
       if defined?(Date) && val.instance_of?(Date)
@@ -818,7 +848,10 @@ module Rails
         budget[0] -= 1
         # Not a copy made here for a mutable one: Marshal reads a list of 40 a quarter faster, and writes it in half the time.
         return 0 if budget[0] < 0 || !val.frozen?
-        bytes_acc[0] += 40 + val.bytesize if bytes_acc
+        if bytes_acc
+          bs = val.bytesize
+          bytes_acc[0] += (bs <= 23 ? 40 : 40 + bs)
+        end
         return 2
       end
       if val.instance_of?(Time)
@@ -831,10 +864,7 @@ module Rails
       return 0 if depth >= FAST_PATH_MAX_DEPTH
       return 0 if visiting.key?(val)
       cached = states[val]
-      unless cached.nil?
-        bytes_acc[0] += 8 if bytes_acc
-        return cached
-      end
+      return cached unless cached.nil?
       budget[0] -= 1
       return 0 if budget[0] < 0
       if val.instance_of?(Array)
@@ -843,7 +873,7 @@ module Rails
         all_imm = val.frozen?
         i = 0
         n = val.length
-        bytes_acc[0] += 40 + n * 8 if bytes_acc
+        bytes_acc[0] += (n <= 3 ? 40 : 40 + n * 8) if bytes_acc
         while i < n
           st = classify_plain_graph(val[i], depth + 1, visiting, states, budget, bytes_acc)
           if st == 0
@@ -890,12 +920,12 @@ module Rails
       end
       if plain_data?(val)
         visiting[val] = true
-        fields = val.deconstruct
+        fields = DATA_DECONSTRUCT.bind_call(val)
         all_imm = true
         has_imm_subtree = false
         i = 0
         n = fields.length
-        bytes_acc[0] += 40 + n * 8 if bytes_acc
+        bytes_acc[0] += (n <= 3 ? 40 : 40 + n * 8) if bytes_acc
         while i < n
           f = fields[i]
           st = classify_plain_graph(f, depth + 1, visiting, states, budget, bytes_acc)
@@ -903,7 +933,8 @@ module Rails
             visiting.delete(val)
             return 0
           end
-          if st == 2 && (f.instance_of?(Array) || f.instance_of?(Hash) || (defined?(::Data) && f.is_a?(::Data)))
+          if st == 2 && (((f.instance_of?(Array) || f.instance_of?(Hash)) && !f.empty?) ||
+                         (DATA_DECONSTRUCT && KERNEL_IS_A.bind_call(f, ::Data)))
             has_imm_subtree = true
           end
           all_imm = false if st != 2
@@ -914,10 +945,8 @@ module Rails
           states[val] = 2
           return 2
         end
-        klass = val.class
-        if has_imm_subtree &&
-           klass.instance_method(:initialize).owner == ::Data &&
-           klass.method(:new).source_location.nil?
+        klass = KERNEL_CLASS.bind_call(val)
+        if has_imm_subtree && plain_data_reconstructible?(klass)
           states[val] = 1
           return 1
         end
@@ -966,8 +995,8 @@ module Rails
         val.each { |k, v| out[deep_copy_plain(k, memo, immutable_nodes, collect_imm)] = deep_copy_plain(v, memo, immutable_nodes, collect_imm) }
         return val.frozen? ? out.freeze : out
       end
-      if defined?(::Data) && val.is_a?(::Data)
-        fields = val.deconstruct
+      if DATA_DECONSTRUCT && KERNEL_IS_A.bind_call(val, ::Data)
+        fields = DATA_DECONSTRUCT.bind_call(val)
         n = fields.length
         copied = Array.new(n)
         i = 0
@@ -975,7 +1004,7 @@ module Rails
           copied[i] = deep_copy_plain(fields[i], memo, immutable_nodes, collect_imm)
           i += 1
         end
-        out = val.class.new(*copied)
+        out = KERNEL_CLASS.bind_call(val).new(*copied)
         memo[val] = out
         return out
       end

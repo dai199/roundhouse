@@ -430,10 +430,9 @@ module ActiveSupport
       while pos < n
         dig = str.getbyte(pos) - 48
         break if dig < 0 || dig > 9
-        if scale > 0
-          nsec += dig * scale
-          scale /= 10
-        end
+        return nil if scale == 0
+        nsec += dig * scale
+        scale /= 10
         pos += 1
       end
       return nil if pos == frac_start

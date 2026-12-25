@@ -1627,7 +1627,9 @@ module ActiveRecord
     }.freeze
 
     def self._rh_scalar_dirty_specs
-      return @_rh_scalar_dirty_specs unless @_rh_scalar_dirty_specs.nil?
+      epoch = ActiveRecord::Base._rh_prepend_epoch
+      return @_rh_scalar_dirty_specs if @_rh_scalar_dirty_epoch == epoch && !@_rh_scalar_dirty_specs.nil?
+      @_rh_scalar_dirty_epoch = epoch
       unless respond_to?(:_rh_hydrate_specs) && respond_to?(:schema_columns) &&
              respond_to?(:_rh_direct_hydration_owner) && equal?(_rh_direct_hydration_owner)
         return @_rh_scalar_dirty_specs = false
@@ -1678,7 +1680,8 @@ module ActiveRecord
     private :_rh_decode_scalar_cell
 
     def changed?
-      if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? && !respond_to?(:_rh_cow_dirty_baseline)
+      if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? &&
+         !respond_to?(:_rh_cow_dirty_baseline) && !self.class._rh_direct_hydration_blocked?
         return false
       end
       !changes_to_save.empty?
@@ -1688,7 +1691,7 @@ module ActiveRecord
       key = name.to_s
       forced = @__forced_changes
       return true if !forced.nil? && forced.include?(key)
-      cow_clean = @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && forced.nil?
+      cow_clean = @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && forced.nil? && !self.class._rh_direct_hydration_blocked?
       return false if cow_clean && !respond_to?(:_rh_cow_dirty_baseline)
       specs = self.class._rh_scalar_dirty_specs
       if specs && (entry = specs[key])
@@ -1708,7 +1711,8 @@ module ActiveRecord
     end
 
     def changes_to_save
-      if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? && !respond_to?(:_rh_cow_dirty_baseline)
+      if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? &&
+         !respond_to?(:_rh_cow_dirty_baseline) && !self.class._rh_direct_hydration_blocked?
         return {}
       end
       previous = _dirty_baseline

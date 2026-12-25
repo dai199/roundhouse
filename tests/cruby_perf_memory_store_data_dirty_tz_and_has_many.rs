@@ -36,6 +36,9 @@ const SCHEMA: &str = r#"ActiveRecord::Schema.define(version: 1) do
     t.json :blob_a
     t.json :blob_b
   end
+  create_table :override_items do |t|
+    t.integer :priority, null: false, default: 0
+  end
 end
 "#;
 
@@ -59,6 +62,8 @@ const LAZY_ITEM_MODEL: &str = r#"class LazyItem < ApplicationRecord
 end
 "#;
 
+const OVERRIDE_ITEM_MODEL: &str = "class OverrideItem < ApplicationRecord\nend\n";
+
 #[test]
 fn cruby_perf_memory_store_data_dirty_tz_param_builder_and_has_many() {
     let run = emit_and_run::empty_app()
@@ -67,14 +72,19 @@ fn cruby_perf_memory_store_data_dirty_tz_param_builder_and_has_many() {
         .write("app/models/project.rb", PROJECT_MODEL)
         .write("app/models/item.rb", ITEM_MODEL)
         .write("app/models/lazy_item.rb", LAZY_ITEM_MODEL)
+        .write("app/models/override_item.rb", OVERRIDE_ITEM_MODEL)
         .write(
-            "test/models/perf_v62_runtime_test.rb",
+            "test/models/perf_memory_store_dirty_tz_test.rb",
             r##"require "test_helper"
 
-class PerfV62RuntimeTest < ActiveSupport::TestCase
+class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
   FrozenLeaf = Data.define(:id, :tag, :at)
   MixedBundle = Data.define(:leaves, :dates, :totals)
   MutableOnly = Data.define(:label, :list)
+  ShadowReflectionData = Data.define(:class, :instance_variables, :singleton_methods, :is_a?)
+  AllocatableData = Data.define(:value)
+  AliasAllocNewData = Data.define(:leaves, :dates)
+  UndefNewData = Data.define(:leaves, :dates)
   CustomDeconstruct = Data.define(:a, :b) do
     def deconstruct
       [a]
@@ -155,6 +165,44 @@ class PerfV62RuntimeTest < ActiveSupport::TestCase
       store.write("custom_new", cn)
       assert_equal 4, dumps, "expected CustomNew to fall back to Marshal"
       assert_equal 2, store.read("custom_new").leaves.length
+
+      # 5. Data with member names shadowing Kernel reflection methods works safely without raising
+      shadow_imm = ShadowReflectionData.new(7, 8, 9, 10)
+      store.write("shadow_imm", shadow_imm)
+      assert store.read("shadow_imm").equal?(shadow_imm)
+      assert_equal 4, dumps
+
+      shadow_mixed = ShadowReflectionData.new(frozen_leaves, dates, 9, 10)
+      store.write("shadow_mixed", shadow_mixed)
+      sm_hit = store.read("shadow_mixed")
+      assert sm_hit.public_send(:class).equal?(frozen_leaves)
+      assert_equal 4, dumps
+
+      # 6. Unfrozen allocated Data (not yet initialized) stays on Marshal and keeps isolation
+      unfrozen_data = AllocatableData.allocate
+      store.write("unfrozen_alloc", [unfrozen_data])
+      assert_equal 5, dumps, "expected unfrozen Data.allocate to fall back to Marshal"
+      unfrozen_data.send(:initialize, value: "mutated")
+      assert_nil store.read("unfrozen_alloc")[0].value
+
+      # 7. Data with aliased/undefined native `new` falls back to Marshal without raising
+      AliasAllocNewData.singleton_class.alias_method(:new, :allocate)
+      aliased = AliasAllocNewData[frozen_leaves, dates]
+      store.write("alias_alloc_new", aliased)
+      assert_equal 6, dumps, "expected alias new allocate Data to fall back to Marshal"
+      assert_equal 2, store.read("alias_alloc_new").leaves.length
+
+      UndefNewData.singleton_class.undef_method(:new)
+      undefed = UndefNewData[frozen_leaves, dates]
+      store.write("undef_new", undefed)
+      assert_equal 7, dumps, "expected undef new Data to fall back to Marshal"
+      assert_equal 2, store.read("undef_new").leaves.length
+
+      # 8. Mutable Data with only an empty frozen Array stays on Marshal
+      empty_imm = MutableOnly.new(label: [].freeze, list: [1, 2])
+      store.write("empty_imm_mut", empty_imm)
+      assert_equal 8, dumps, "expected empty frozen container not to trigger CopyBox for mutable Data"
+      assert_equal [1, 2], store.read("empty_imm_mut").list
     ensure
       Marshal.define_singleton_method(:dump, orig_dump)
       Marshal.define_singleton_method(:load, orig_load)
@@ -243,6 +291,19 @@ class PerfV62RuntimeTest < ActiveSupport::TestCase
     ensure
       RoundhouseJsonColumn.define_singleton_method(:load, orig_json_load)
     end
+
+    # Runtime `attributes` override invalidates cached scalar dirty specs
+    saved_override = OverrideItem.create!(priority: 3)
+    loaded_override = OverrideItem.find(saved_override.id)
+    refute loaded_override.priority_changed?
+    refute saved_override.priority_changed? # warms _rh_scalar_dirty_specs
+    assert OverrideItem._rh_scalar_dirty_specs, "expected OverrideItem to warm scalar dirty specs"
+    override_mod = Module.new
+    override_mod.define_method(:attributes) { super().merge("priority" => 999) }
+    saved_override.class.prepend(override_mod)
+    refute OverrideItem._rh_scalar_dirty_specs, "expected runtime attributes override to invalidate scalar dirty specs"
+    assert saved_override.priority_changed?, "expected runtime attributes override to be seen by attribute_changed?"
+    assert_equal [3, 999], saved_override.changes_to_save["priority"]
   end
 
   test "ActiveSupport::TimeZone#parse canonical ASCII fast path matches Date._parse across UTC, offsets, and DST" do
@@ -281,6 +342,12 @@ class PerfV62RuntimeTest < ActiveSupport::TestCase
     assert_equal -14_400, t_fold.utc_offset
     assert_equal 1, t_fold.hour
 
+    # Fractions longer than 9 digits fall back to Date._parse to preserve exact Rational subseconds
+    t_subnano = utc.parse("2000-01-01T00:00:00.0000000001+00:00")
+    assert_equal Rational(1, 10_000_000_000), t_subnano.subsec
+    t_subnano_z = utc.parse("2000-01-01T00:00:00.0000000001Z")
+    assert_equal Rational(1, 10_000_000_000), t_subnano_z.subsec
+
     # Non-canonical strings still fall back cleanly to Date._parse
     assert_equal 2026, utc.parse("Dec 19, 2026 10:00").year
     assert_nil utc.parse("not-a-date")
@@ -315,7 +382,7 @@ class PerfV62RuntimeTest < ActiveSupport::TestCase
 end
 "##,
         )
-        .run_test("test/models/perf_v62_runtime_test.rb");
+        .run_test("test/models/perf_memory_store_dirty_tz_test.rb");
 
     run.assert_passes();
 }
