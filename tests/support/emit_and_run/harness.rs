@@ -233,7 +233,9 @@ impl Overlay {
         let setup = "# encoding: utf-8\nrequire File.expand_path(\"main\", Dir.pwd)\nMain.configure_default_adapter!\n";
         let script = to_completion(script);
         // Not with an environment of the test's own: `RUBYLIB` and its like are read as Ruby starts.
+        // Nor a script that drains its jobs itself: the app's own drain thread races it for them, and wins more often in a served one.
         if env.is_empty()
+            && !script.contains("register_drain")
             && let Some(socket) = std::env::var_os("ROUNDHOUSE_RUBY_SERVER")
             && let Some(output) = served_ruby(Path::new(&socket), &emitted, setup, &script)
         {
