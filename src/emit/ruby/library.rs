@@ -19005,6 +19005,9 @@ fn require_path_for_body_const(
     {
         return Some("app/models/object".to_string());
     }
+    if first == "Object" && path.len() > 1 {
+        return require_path_for_body_const(&path[1..], app, classes, self_name);
+    }
     // A nested class of THIS class is still a different file:
     // `Sound::Image` lives at app/models/sound/image.rb even though the
     // reference's first segment is `Sound`. Resolve the full path before

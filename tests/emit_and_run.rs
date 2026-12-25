@@ -23649,6 +23649,8 @@ mod class_eval_definer_call;
 mod defined_syntax_operand;
 #[path = "emit_and_run/class_owner_constant_alias.rs"]
 mod class_owner_constant_alias;
+#[path = "emit_and_run/file_alias_uses.rs"]
+mod file_alias_uses;
 #[path = "emit_and_run/migration_repeated_options.rs"]
 mod migration_repeated_options;
 #[path = "emit_and_run/custom_form_builder.rs"]
