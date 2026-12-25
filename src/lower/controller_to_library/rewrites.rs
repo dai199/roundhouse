@@ -1826,26 +1826,22 @@ pub(super) fn rewrite_render_to_views(
                 } else {
                     false
                 };
-                let has_non_lit_option = !to_string
-                    && source_items.iter().any(|item| match item {
-                        RenderSourceItem::OptionEntry { val, .. } => {
-                            !matches!(&*val.node, ExprNode::Lit { .. })
+                let has_non_lit_option = source_items.iter().any(|item| match item {
+                    RenderSourceItem::OptionEntry { val, .. } => {
+                        !matches!(&*val.node, ExprNode::Lit { .. })
+                    }
+                    RenderSourceItem::TrailingArg { expr } => match &*expr.node {
+                        ExprNode::KeywordSplat { value } => {
+                            !matches!(&*value.node, ExprNode::Lit { .. })
                         }
-                        RenderSourceItem::TrailingArg { expr } => match &*expr.node {
-                            ExprNode::KeywordSplat { value } => {
-                                !matches!(&*value.node, ExprNode::Lit { .. })
-                            }
-                            ExprNode::ForwardKeywordsWithPairs { entries } => entries
-                                .iter()
-                                .any(|(_, v)| !matches!(&*v.node, ExprNode::Lit { .. })),
-                            ExprNode::ForwardKeywords => false,
-                            _ => {
-                                expr.decisions & crate::expr::ERASED_KEYWORD_SPLAT != 0
-                                    && !matches!(&*expr.node, ExprNode::Lit { .. })
-                            }
-                        },
-                        RenderSourceItem::Local(_) => false,
-                    });
+                        ExprNode::ForwardKeywordsWithPairs { entries } => entries
+                            .iter()
+                            .any(|(_, v)| !matches!(&*v.node, ExprNode::Lit { .. })),
+                        ExprNode::ForwardKeywords => false,
+                        _ => !matches!(&*expr.node, ExprNode::Lit { .. }),
+                    },
+                    RenderSourceItem::Local(_) => false,
+                });
                 let has_computed_local = template_locals.iter().any(|(_, _, v, compacted)| {
                     (*compacted && !matches!(&*v.node, ExprNode::Lit { .. }))
                         || !matches!(
@@ -1866,7 +1862,7 @@ pub(super) fn rewrite_render_to_views(
                 let needs_hoist = local_order_changed
                     || has_computed_local
                     || has_non_lit_formats
-                    || (has_non_lit_option && !non_lit_source.is_empty());
+                    || has_non_lit_option;
                 if needs_hoist {
                     for item in &mut source_items {
                         match item {
@@ -1894,14 +1890,7 @@ pub(super) fn rewrite_render_to_views(
                                     ));
                                 }
                             }
-                            RenderSourceItem::OptionEntry { key, val, .. }
-                                if !to_string
-                                    || matches!(
-                                        &*key.node,
-                                        ExprNode::Lit { value: Literal::Sym { value } }
-                                            if value.as_str() == "formats"
-                                    ) =>
-                            {
+                            RenderSourceItem::OptionEntry { val, .. } => {
                                 if !matches!(&*val.node, ExprNode::Lit { .. }) {
                                     let var_name = alloc_temp("_rh_opt");
                                     let span = val.span;
@@ -1924,7 +1913,7 @@ pub(super) fn rewrite_render_to_views(
                                     );
                                 }
                             }
-                            RenderSourceItem::TrailingArg { expr } if !to_string => {
+                            RenderSourceItem::TrailingArg { expr } => {
                                 let is_erased_splat =
                                     expr.decisions & crate::expr::ERASED_KEYWORD_SPLAT != 0;
                                 let mut handled = false;
@@ -1986,14 +1975,17 @@ pub(super) fn rewrite_render_to_views(
                                     _ => {}
                                 }
                                 if !handled
-                                    && is_erased_splat
-                                    && !matches!(&*expr.node, ExprNode::Lit { .. })
+                                    && !matches!(&*expr.node, ExprNode::Lit { .. } | ExprNode::ForwardKeywords)
                                 {
                                     let var_name = alloc_temp("_rh_opt");
                                     let span = expr.span;
-                                    let mut rhs = expr.clone();
-                                    rhs.decisions &= !crate::expr::ERASED_KEYWORD_SPLAT;
-                                    let snapshot = materialize_kwarg_splat(rhs, span);
+                                    let value = if is_erased_splat {
+                                        let mut rhs = expr.clone();
+                                        rhs.decisions &= !crate::expr::ERASED_KEYWORD_SPLAT;
+                                        materialize_kwarg_splat(rhs, span)
+                                    } else {
+                                        expr.clone()
+                                    };
                                     local_eval_binds.push(Expr::new(
                                         span,
                                         ExprNode::Assign {
@@ -2001,7 +1993,7 @@ pub(super) fn rewrite_render_to_views(
                                                 id: VarId(0),
                                                 name: var_name.clone(),
                                             },
-                                            value: snapshot,
+                                            value,
                                         },
                                     ));
                                     let mut replacement = Expr::new(
@@ -2011,7 +2003,9 @@ pub(super) fn rewrite_render_to_views(
                                             name: var_name,
                                         },
                                     );
-                                    replacement.decisions |= crate::expr::ERASED_KEYWORD_SPLAT;
+                                    if is_erased_splat {
+                                        replacement.decisions |= crate::expr::ERASED_KEYWORD_SPLAT;
+                                    }
                                     *expr = replacement;
                                 }
                             }

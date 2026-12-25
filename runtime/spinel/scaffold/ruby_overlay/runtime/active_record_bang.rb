@@ -3501,13 +3501,37 @@ module ActiveRecord
     # (when `attr` is not a compile-time symbol literal lowered by `normalizes.rs`).
     def self.normalize_value_for(name, value)
       meth = :"_normalize_#{name}"
-      respond_to?(meth) ? public_send(meth, value) : value
+      return public_send(meth, value) if respond_to?(meth)
+      return value unless respond_to?(:schema_column_types)
+      case schema_column_types[name.to_sym]
+      when :integer, :bigint
+        ActiveRecord::Type::Integer.new.cast(value)
+      when :string, :text
+        ActiveRecord::Type::String.new.cast(value)
+      when :boolean
+        value.nil? ? nil : ActiveSupport.cast_boolean(value)
+      when :float
+        return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+        value.respond_to?(:to_f) ? value.to_f : value
+      when :decimal
+        return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+        defined?(BigDecimal) ? (value.is_a?(BigDecimal) ? value : BigDecimal(value.to_s)) : value.to_f
+      else
+        value
+      end
     end
   end
 
   class Connection
     def clear_cache!
-      Db.clear_query_cache! if defined?(Db) && Db.respond_to?(:clear_query_cache!)
+      if defined?(Db)
+        if Db.respond_to?(:empty_query_cache)
+          Db.empty_query_cache
+        elsif Db.respond_to?(:query_cache_enabled?) && Db.query_cache_enabled?
+          Db.query_cache_end
+          Db.query_cache_begin
+        end
+      end
       nil
     end
   end
@@ -3520,10 +3544,29 @@ module ActiveRecord
         require "sqlite3"
         cfg = config.is_a?(Hash) ? config : {}
         db_opt = cfg[:database] || cfg["database"] || ":memory:"
-        path = db_opt.to_s == ":memory:" ? ":memory:" : self.class.resolve_path(db_opt)
+        raw_db = db_opt.to_s
         @config = cfg
-        @raw_connection = ::SQLite3::Database.new(path)
+        @raw_connection = if raw_db == ":memory:"
+          ::SQLite3::Database.new(":memory:")
+        elsif raw_db.start_with?("file:")
+          query = raw_db.split("?", 2)[1].to_s
+          mode_param = query.split("&").find { |p| p.start_with?("mode=") }
+          mode = mode_param ? mode_param.split("=", 2)[1] : nil
+          flags = case mode
+                  when "ro"
+                    ::SQLite3::Constants::Open::READONLY | ::SQLite3::Constants::Open::URI
+                  when "rw"
+                    ::SQLite3::Constants::Open::READWRITE | ::SQLite3::Constants::Open::URI
+                  else
+                    ::SQLite3::Constants::Open::READWRITE | ::SQLite3::Constants::Open::CREATE | ::SQLite3::Constants::Open::URI
+                  end
+          ::SQLite3::Database.new(raw_db, flags: flags)
+        else
+          ::SQLite3::Database.new(self.class.resolve_path(db_opt))
+        end
         pragmas = cfg[:pragmas] || cfg["pragmas"]
+        explicit_fk = pragmas.is_a?(Hash) && (pragmas.key?(:foreign_keys) || pragmas.key?("foreign_keys"))
+        execute("PRAGMA foreign_keys = ON") unless explicit_fk
         if pragmas.is_a?(Hash)
           pragmas.each do |k, v|
             next if v.nil?
@@ -3550,8 +3593,34 @@ module ActiveRecord
         raise ActiveRecord::StatementInvalid, e.message
       end
 
-      def exec_query(sql)
-        execute(sql)
+      def exec_query(sql, _name = "SQL", binds = [], prepare: false)
+        bind_vals = Array(binds).map do |b|
+          if b.respond_to?(:value_for_database)
+            b.value_for_database
+          elsif b.respond_to?(:value)
+            b.value
+          else
+            b
+          end
+        end
+        stmt = @raw_connection.prepare(sql.to_s)
+        cols = []
+        raw_rows = []
+        begin
+          cols = stmt.columns.map(&:to_s)
+          result_set = bind_vals.empty? ? stmt.execute : stmt.execute(*bind_vals)
+          raw_rows = result_set.to_a
+        ensure
+          stmt.close
+        end
+        hash_rows = raw_rows.map do |r|
+          h = {}
+          cols.each_with_index { |c, idx| h[c] = r[idx] }
+          h
+        end
+        ActiveRecord::Result.new(hash_rows, -1, cols)
+      rescue ::SQLite3::Exception => e
+        raise ActiveRecord::StatementInvalid, e.message
       end
 
       def select_rows(sql)

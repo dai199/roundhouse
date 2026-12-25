@@ -289,7 +289,9 @@ module ActionView
               flags = flags + fmt[j, 1].to_s
               j = j + 1
             end
+            width = +""
             while j < n && "0123456789".include?(fmt[j, 1].to_s)
+              width = width + fmt[j, 1].to_s
               j = j + 1
             end
             if j >= n
@@ -315,10 +317,22 @@ module ActionView
               if name.nil?
                 out = out + fmt[i, j - i + 1].to_s
               else
-                formatted = name
-                formatted = formatted.upcase if flags.include?("^")
-                formatted = formatted.swapcase if flags.include?("#")
-                formatted = formatted.downcase if spec == "P"
+                formatted = if spec == "p"
+                  flags.include?("#") ? name.downcase : name.upcase
+                elsif spec == "P"
+                  (flags.include?("^") || flags.include?("#")) ? name.upcase : name.downcase
+                elsif flags.include?("^") || flags.include?("#")
+                  name.upcase
+                else
+                  name
+                end
+                if !width.empty? && !flags.include?("-")
+                  pad_len = width.to_i - formatted.length
+                  if pad_len > 0
+                    pad = flags.include?("0") ? "0" : " "
+                    formatted = (pad * pad_len) + formatted
+                  end
+                end
                 out = out + formatted.gsub("%", "%%")
               end
               i = j + 1

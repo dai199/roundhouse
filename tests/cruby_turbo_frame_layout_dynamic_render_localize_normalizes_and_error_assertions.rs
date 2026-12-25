@@ -19,6 +19,7 @@ const SCHEMA: &str = r#"
 ActiveRecord::Schema[8.1].define(version: 2026_01_04_000001) do
   create_table "accounts", force: :cascade do |t|
     t.string "email", null: false
+    t.integer "age"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
   end
@@ -36,6 +37,10 @@ const ROUTES_RB: &str = r#"
 Rails.application.routes.draw do
   resources :items, only: [:index] do
     get :forced_layout, on: :collection
+    get :fresh_page, on: :collection
+    get :public_cached, on: :collection
+    get :dynamic_opts, on: :collection
+    get :dynamic_to_string, on: :collection
   end
 end
 "#;
@@ -55,7 +60,42 @@ class ItemsController < ApplicationController
     render :index, layout: "application"
   end
 
+  def fresh_page
+    @items = ["Fresh"]
+    fresh_when(etag: "v1")
+    render :index unless performed?
+  end
+
+  def public_cached
+    @items = ["Pub"]
+    expires_in 60, public: true
+    render :index
+  end
+
+  def dynamic_opts
+    @items = ["Before"]
+    @eval_count = 0
+    render(frame_template || "index", status: update_items_for_render)
+  end
+
+  def dynamic_to_string
+    @items = ["Str"]
+    @eval_count = 0
+    body = render_to_string(frame_template || "index", status: bump_to_string_counter)
+    render plain: "count=#{@eval_count}|#{body}"
+  end
+
   private
+
+  def update_items_for_render
+    @items = ["AfterOpt"]
+    :ok
+  end
+
+  def bump_to_string_counter
+    @eval_count += 10
+    :ok
+  end
 
   def frame_template
     @eval_count += 1
@@ -147,6 +187,26 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_includes response.body, '<nav class="app-nav">Main Navigation</nav>'
     assert_includes response.body, '<section class="items-page">Forced</section>'
+
+    # Conditional GET ETag varies between full-page and Turbo-Frame responses
+    get fresh_page_items_path
+    assert_response :success
+    full_etag = response.headers["ETag"]
+    assert full_etag
+    get fresh_page_items_path, headers: { "Turbo-Frame" => "item-results", "If-None-Match" => full_etag }
+    assert_response :success
+    frame_etag = response.headers["ETag"]
+    refute_equal full_etag, frame_etag
+    get fresh_page_items_path, headers: { "Turbo-Frame" => "item-results", "If-None-Match" => frame_etag }
+    assert_response :not_modified
+
+    # Publicly cacheable layout-wrapped actions carry Vary: Turbo-Frame on both representations
+    get public_cached_items_path
+    assert_response :success
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
+    get public_cached_items_path, headers: { "Turbo-Frame" => "item-results" }
+    assert_response :success
+    assert_includes response.headers["Vary"].to_s, "Turbo-Frame"
   end
 
   test "dynamic render(frame_template) dispatches bare and controller-qualified templates once" do
@@ -160,9 +220,17 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
     assert_response :success
     refute_includes response.body, '<nav class="app-nav">'
     assert_includes response.body, '<turbo-frame id="item-page-2" data-evals="2">Page 2</turbo-frame>'
+
+    get dynamic_opts_items_path, headers: { "Turbo-Frame" => "item-results" }
+    assert_response :success
+    assert_includes response.body, ">AfterOpt</turbo-frame>"
+
+    get dynamic_to_string_items_path, headers: { "Turbo-Frame" => "item-results" }
+    assert_response :success
+    assert_includes response.body, "count=11|"
   end
 
-  test "I18n.l expands localized month, day, meridian names, case flags, and locale option" do
+  test "I18n.l expands localized month, day, meridian names, width, case flags, and locale option" do
     prev = I18n.locale
     begin
       I18n.locale = :"pt-BR"
@@ -172,20 +240,33 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
       assert_equal "%b novembro", I18n.l(date, format: "%%b %B")
       assert_equal "dom, domingo", I18n.l(date, format: "%a, %A")
       assert_equal "Nov/2026", I18n.l(date, format: :short_month, locale: :en)
-      assert_equal "15:00 tarde", I18n.l(Time.utc(2026, 11, 1, 15, 0), format: "%H:%M %p")
+      assert_equal "    November", I18n.l(date, format: "%12B", locale: :en)
+      assert_equal "0000November", I18n.l(date, format: "%012B", locale: :en)
+      assert_equal "November", I18n.l(date, format: "%-12B", locale: :en)
+      assert_equal "NOV", I18n.l(date, format: "%#b", locale: :en)
+      assert_equal "NOV", I18n.l(date, format: "%^#b", locale: :en)
+      pm_time = Time.utc(2026, 11, 1, 15, 0)
+      assert_equal "15:00 TARDE", I18n.l(pm_time, format: "%H:%M %p")
+      assert_equal "15:00 tarde", I18n.l(pm_time, format: "%H:%M %P")
+      assert_equal "15:00 PM", I18n.l(pm_time, format: "%H:%M %p", locale: :en)
+      assert_equal "15:00 pm", I18n.l(pm_time, format: "%H:%M %#p", locale: :en)
+      assert_equal "15:00 PM", I18n.l(pm_time, format: "%H:%M %#P", locale: :en)
     ensure
       I18n.locale = prev
     end
   end
 
-  test "normalizes applies to test finders and normalize_value_for, plus clear_cache! and SQLite3Adapter.new" do
-    account = Account.create!(email: "  Ada@Example.COM ")
+  test "normalizes applies to test finders, ranges, and normalize_value_for, plus clear_cache! and SQLite3Adapter.new" do
+    account = Account.create!(email: "  Ada@Example.COM ", age: 30)
     assert_equal "ada@example.com", account.email
     assert_equal account, Account.find_by(email: "  ADA@EXAMPLE.COM ")
     assert_equal 1, Account.where(email: "  ADA@EXAMPLE.COM ").count
+    assert_equal 1, Account.where(email: "A".."Z").count
     assert_equal "ada@example.com", Account.normalize_value_for(:email, "  Ada@Example.COM ")
     attr_name = [:email].first
     assert_equal "ada@example.com", Account.normalize_value_for(attr_name, "  Ada@Example.COM ")
+    age_attr = [:age].first
+    assert_equal 42, Account.normalize_value_for(age_attr, "42")
 
     assert_nil ActiveRecord::Base.connection.clear_cache!
 
@@ -198,12 +279,26 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
         )
       )
       begin
+        assert_equal 1, conn.select_value("PRAGMA foreign_keys").to_i
         assert_equal 1, conn.select_value("PRAGMA secure_delete").to_i
         conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
         conn.execute("INSERT INTO notes (body) VALUES (#{conn.quote("hello's")})")
         assert_equal [["hello's"]], conn.select_rows("SELECT body FROM notes")
+        res = conn.exec_query("SELECT ? AS n", "SQL", [7])
+        assert_equal ["n"], res.columns
+        assert_equal [[7]], res.rows
       ensure
         conn.disconnect!
+      end
+
+      ro_conn = ActiveRecord::ConnectionAdapters::SQLite3Adapter.new(database: "file:#{db_path}?mode=ro")
+      begin
+        assert_equal [["hello's"]], ro_conn.select_rows("SELECT body FROM notes")
+        assert_raises(ActiveRecord::StatementInvalid) do
+          ro_conn.execute("INSERT INTO notes (body) VALUES ('blocked')")
+        end
+      ensure
+        ro_conn.disconnect!
       end
     end
   end

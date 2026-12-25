@@ -10621,9 +10621,25 @@ fn rewrite_layout_wrap(
                     },
                     crate::ty::Ty::Str,
                 );
-                Some(typed_layout_expr(
+                let mark_vary = typed_layout_expr(
+                    span,
+                    ExprNode::Send {
+                        recv: None,
+                        method: Symbol::from("_vary_turbo_frame!"),
+                        args: Vec::new(),
+                        block: None,
+                        parenthesized: false,
+                    },
+                    crate::ty::Ty::Nil,
+                );
+                let branch = typed_layout_expr(
                     span,
                     ExprNode::If { cond, then_branch: frame_call, else_branch: call },
+                    crate::ty::Ty::Str,
+                );
+                Some(typed_layout_expr(
+                    span,
+                    ExprNode::Seq { exprs: vec![mark_vary, branch] },
                     crate::ty::Ty::Str,
                 ))
             } else {
