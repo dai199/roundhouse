@@ -18,7 +18,7 @@ ActiveRecord::Schema.verbose = false
 class ApplicationRecord < ActiveRecord::Base
   self.abstract_class = true
 end
-%w[schema account keeper mover].each { |file| load File.join(__dir__, "#{file}.rb") }
+%w[schema account keeper].each { |file| load File.join(__dir__, "#{file}.rb") }
 texts = ["from the gem", "fr\u00f6m \u6f22\u5b57", "a" * 500]
 texts.each do |text|
   back = Account.decrypt_secret_ciphertext(Ours.encrypt_text("accounts", "secret_ciphertext", text))

@@ -13,7 +13,6 @@ pub fn app() -> Overlay {
         .write("db/schema.rb", include_str!("lockbox/schema.rb"))
         .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n")
         .write("app/models/account.rb", include_str!("lockbox/account.rb"))
-        .write("app/models/mover.rb", include_str!("lockbox/mover.rb"))
         .write("app/models/keeper.rb", include_str!("lockbox/keeper.rb"))
 }
 

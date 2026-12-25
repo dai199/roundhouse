@@ -6,7 +6,7 @@
 //!
 //! # Boundary
 //!
-//! * The gem is in `Gemfile.lock` and the table has the column. Options: `encrypted_attribute:`, `key_table:`,
+//! * The gem is in `Gemfile.lock`, and the table has the ciphertext's column and none of the attribute's own name. Options: `encrypted_attribute:`, `key_table:`,
 //!   `key_attribute:` and `type: :string`, with literal values; any other is refused.
 //! * The master key is `Lockbox.master_key=`'s or `LOCKBOX_MASTER_KEY`'s, not the credentials': without either, the first
 //!   read or write raises `Missing master key`.
@@ -129,6 +129,10 @@ fn declared(model: &Model, args: &[Expr], app: &App) -> Result<Vec<Encrypted>, S
             if !table.is_some_and(|t| t.columns.iter().any(|c| c.name.as_str() == column && texts(c))) {
                 return Err(format!("`{}` has no text column `{column}`", model.table.0));
             }
+            // The gem writes the text there too, and only warns: here the plain column would take it instead of the other.
+            if table.is_some_and(|t| t.columns.iter().any(|c| c.name.as_str() == name)) {
+                return Err(format!("`{}` has a column `{name}` as well, which holds the text in the open", model.table.0));
+            }
             let key_column = key_column.clone().unwrap_or_else(|| column.clone());
             Ok(Encrypted { name, column, key_table: key_table.clone(), key_column })
         })
@@ -158,9 +162,7 @@ fn source(model: &Model, encrypted: &[Encrypted], app: &App) -> String {
 "#
         ));
     }
-    let columns = app.schema.tables.get(&model.table.0).into_iter().flat_map(|t| &t.columns);
-    // Not a column of the attribute's own name, which holds the text in the open while an app moves to the other.
-    let shown = columns.filter(|c| encrypted.iter().all(|e| e.name != c.name.as_str())).map(|c| {
+    let shown = app.schema.tables.get(&model.table.0).into_iter().flat_map(|t| &t.columns).map(|c| {
         let column = c.name.as_str();
         match encrypted.iter().find(|e| e.column == column) {
             Some(e) => format!("{}: #{{{column}.nil? ? \"nil\" : \"[FILTERED]\"}}", e.name),
@@ -168,7 +170,7 @@ fn source(model: &Model, encrypted: &[Encrypted], app: &App) -> String {
         }
     });
     let shown: Vec<String> = shown.collect();
-    let columns: Vec<String> = encrypted.iter().map(|e| format!(":{}, :{}", e.name, e.column)).collect();
+    let columns: Vec<String> = encrypted.iter().map(|e| format!(":{}", e.column)).collect();
     format!(
         "class LockboxSynth < ApplicationRecord\n{body}  def inspect\n    \"#<{} {}>\"\n  end\n  def self.{UNSERIALIZED}\n    [{}]\n  end\nend\n",
         model.name.0,
