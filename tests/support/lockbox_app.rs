@@ -18,7 +18,9 @@ pub fn app() -> Overlay {
 
 pub fn script() -> String {
     format!(
-        r##"GEM_TEXTS = {:?}.split("\n")
+        // A script does not run the app's initializers.
+        r##"Lockbox.master_key = "0f" * 32
+GEM_TEXTS = {:?}.split("\n")
 {}
 WANT = {:?}.split("\n")
 raise "#{{LINES.size}} lines, want #{{WANT.size}}" unless LINES.size == WANT.size
