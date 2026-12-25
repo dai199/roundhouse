@@ -24,6 +24,11 @@
 
   def joined(names) = safe_join(names.map { |name| tag.i(name) }, ", ")
   def echoed(name) = name
+  def number(text)
+    Integer(text)
+  rescue ArgumentError => line
+    line.message.size.positive?
+  end
   def shouted(name) = "<#{name.upcase}>"
 
   def pair(name, size = 2)
@@ -42,4 +47,4 @@
 <% end %>
 <% end %>
 </ul>
-<p><%= @later.map { |row| row[:line] }.join(",") %> <%= @count %> <%= total %> <%= line %> [<%= badge(nil) %>] <%= joined(@names.first(2)) %> <%= shouted("a") %> <%= told %></p>
+<p><%= @later.map { |row| row[:line] }.join(",") %> <%= @count %> <%= total %> <%= line %> [<%= badge(nil) %>] <%= joined(@names.first(2)) %> <%= shouted("a") %> <%= told %> <%= number("x") ? 1 : 2 %> <%= echoed(nil) ? 1 : 2 %> <%= line %></p>

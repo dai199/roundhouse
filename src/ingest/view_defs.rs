@@ -63,6 +63,7 @@ fn assigned(e: &Expr, out: &mut HashSet<Symbol>) {
             out.extend(params.iter().chain(rest_param).chain(block_param).cloned());
             out.extend(extra_params.iter().map(|p| p.name.clone()));
         }
+        ExprNode::BeginRescue { rescues, .. } => out.extend(rescues.iter().filter_map(|r| r.binding.clone())),
         _ => {}
     }
     e.node.for_each_child(&mut |c| assigned(c, out));
@@ -216,8 +217,10 @@ fn stands_alone(method: &MethodDef, locals: &HashSet<Symbol>) -> bool {
     fn takes_or_reads(e: &Expr, locals: &HashSet<Symbol>) -> bool {
         let here = match &*e.node {
             ExprNode::Yield { .. } | ExprNode::Super { .. } => true,
+            // What a pattern binds is no local that `assigned` lists.
+            ExprNode::CaseMatch { .. } | ExprNode::MatchPredicate { .. } | ExprNode::MatchRequired { .. } => true,
             ExprNode::Send { recv: None, method, args, .. } => {
-                method.as_str() == "block_given?" || method.as_str() == "__method__" || args.is_empty() && locals.contains(method)
+                matches!(method.as_str(), "block_given?" | "__method__" | "__callee__") || args.is_empty() && locals.contains(method)
             }
             _ => e.nested_def().is_some(),
         };
@@ -270,11 +273,13 @@ fn lambda(method: MethodDef, span: crate::span::Span) -> Expr {
     Expr::new(span, ExprNode::Lambda { params, rest_param, extra_params, block_param: None, block_locals, body: method.body, block_style: BlockStyle::Brace })
 }
 
-/// What becomes of a value: written to the page, kept where it may be written later, or neither.
+/// What becomes of a value: written to the page, kept where it may be written later, asked whether it is there, or none.
+/// Not asked of markup: the text `raw` answers for nil is there.
 #[derive(Clone, Copy, PartialEq)]
 enum Use {
     Written,
     Kept,
+    Tested,
     Dropped,
 }
 
@@ -294,15 +299,19 @@ fn calls_stand(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
                 return exprs.iter().enumerate().all(|(i, e)| walk(e, names, defined, if i == end { to } else { Use::Dropped }));
             }
             ExprNode::If { cond, then_branch, else_branch } => {
-                return walk(cond, names, defined, Use::Dropped) && walk(then_branch, names, defined, to) && walk(else_branch, names, defined, to);
+                return walk(cond, names, defined, Use::Tested) && walk(then_branch, names, defined, to) && walk(else_branch, names, defined, to);
+            }
+            ExprNode::BoolOp { op, left, right, .. } => {
+                let asked = if *op == BoolOpKind::And || matches!(to, Use::Dropped | Use::Tested) { Use::Tested } else { Use::Kept };
+                return walk(left, names, defined, asked) && walk(right, names, defined, to);
             }
             ExprNode::Return { value } => return walk(value, names, defined, to),
             ExprNode::Send { recv, method, args, block, .. } if recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)) => {
                 if let Some(made) = names.get(method) {
                     let shown = match made.answer {
                         Answer::Text => true,
-                        Answer::Markup => to != Use::Kept,
-                        Answer::Unknown => to == Use::Dropped,
+                        Answer::Markup => matches!(to, Use::Written | Use::Dropped),
+                        Answer::Unknown => matches!(to, Use::Tested | Use::Dropped),
                     };
                     if block.is_some() || !defined.contains(method) || !shown {
                         return false;
@@ -330,9 +339,8 @@ fn calls_stand(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
                 Use::Written
             }
             // A text of its own, whatever goes in it.
-            ExprNode::StringInterp { .. } if to == Use::Kept => Use::Dropped,
-            ExprNode::BoolOp { .. } => to,
-            _ if to == Use::Dropped && !matches!(&*e.node, ExprNode::StringInterp { .. }) => Use::Kept,
+            ExprNode::StringInterp { .. } if to != Use::Written => Use::Dropped,
+            _ if to != Use::Written => Use::Kept,
             _ => to,
         };
         let mut ok = true;
