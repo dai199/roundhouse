@@ -11,7 +11,8 @@
 //! * The master key is `Lockbox.master_key=`'s or `LOCKBOX_MASTER_KEY`'s, not the credentials': without either, the first
 //!   read or write raises `Missing master key`.
 //! * Read as the column alone: `attributes`, `[]` and `changed` have no `secret` beside `secret_ciphertext`, and a text
-//!   changed in place (`record.secret << "x"`) is not saved.
+//!   changed in place (`record.secret << "x"`) is not saved. `secret_was` is what the ciphertext column held before, also
+//!   where the app writes that column itself, which the gem takes for the text it began with.
 //! * Not generated, so a call stays reported: attachments, `Lockbox.new`, `Lockbox.migrate` and `Lockbox.rotate`.
 
 use super::{IngestError, IngestResult, is_ident, survey};
@@ -157,7 +158,9 @@ fn source(model: &Model, encrypted: &[Encrypted], app: &App) -> String {
 "#
         ));
     }
-    let shown = app.schema.tables.get(&model.table.0).into_iter().flat_map(|t| &t.columns).map(|c| {
+    let columns = app.schema.tables.get(&model.table.0).into_iter().flat_map(|t| &t.columns);
+    // Not a column of the attribute's own name, which holds the text in the open while an app moves to the other.
+    let shown = columns.filter(|c| encrypted.iter().all(|e| e.name != c.name.as_str())).map(|c| {
         let column = c.name.as_str();
         match encrypted.iter().find(|e| e.column == column) {
             Some(e) => format!("{}: #{{{column}.nil? ? \"nil\" : \"[FILTERED]\"}}", e.name),
@@ -165,7 +168,7 @@ fn source(model: &Model, encrypted: &[Encrypted], app: &App) -> String {
         }
     });
     let shown: Vec<String> = shown.collect();
-    let columns: Vec<String> = encrypted.iter().map(|e| format!(":{}", e.column)).collect();
+    let columns: Vec<String> = encrypted.iter().map(|e| format!(":{}, :{}", e.name, e.column)).collect();
     format!(
         "class LockboxSynth < ApplicationRecord\n{body}  def inspect\n    \"#<{} {}>\"\n  end\n  def self.{UNSERIALIZED}\n    [{}]\n  end\nend\n",
         model.name.0,

@@ -22,3 +22,4 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Decryption failed
 Decryption failed
 ["shared", "{\"id\":1,\"label\":\"llllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\"}", "#<Keeper id: 1, word: [FILTERED], label: \"llllllllllllllllllllllllllllllllllllllllllllllllll...\">"]
+[{"id" => 1, "name" => "m"}, "{\"id\":1,\"name\":\"m\"}", {"id" => 1, "name" => "m"}, "#<Mover id: 1, name: \"m\", pin: [FILTERED]>"]
