@@ -551,12 +551,11 @@ module ActionView
     def self.text_area_tag(name, content = nil, opts = {})
       name_s = name.to_s
       head = { name: name_s, id: sanitize_to_id(name_s) }
-      size = opts[:size] || opts["size"]
-      if size.is_a?(String)
-        # Rails' `size: "10x5"`, which a textarea has no attribute for.
+      size = (opts[:size] || opts["size"]).to_s
+      # Rails' `size: "10x5"`, which a textarea has no attribute for.
+      if size.include?("x")
         cols, rows = size.split("x")
-        opts = opts.reject { |option, _| option.to_s == "size" }
-        opts = opts.merge({ cols: cols, rows: rows }) unless rows.nil?
+        opts = opts.reject { |option, _| option.to_s == "size" }.merge({ cols: cols, rows: rows })
       end
       "<textarea#{render_attrs(head)}#{render_attrs(opts)}>\n#{html_escape(content.to_s)}</textarea>"
     end

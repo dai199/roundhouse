@@ -76,9 +76,12 @@ pub(super) fn emit_form_tag_inline(args: &[Expr], block: &Expr, ctx: &ViewCtx) -
         model: Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Nil }),
         model_name: String::new(),
         action: route_helperize(action_arg.clone(), &route_helpers, ctx),
-        // Under a String key too: `form_tag` stringifies its options.
-        method: tag_option(&opts_entries, "method")
-            .or_else(|| opts_entries.iter().rev().find(|(k, _)| str_or_sym_literal(k).as_deref() == Some("method")).map(|(_, v)| v.clone()))
+        // Not `tag_option`: `form_tag` stringifies its own options, the last of two wins, and it has no `html:`.
+        method: opts_entries
+            .iter()
+            .rev()
+            .find(|(k, _)| str_or_sym_literal(k).as_deref() == Some("method"))
+            .map(|(_, v)| v.clone())
             .filter(|m| !matches!(&*m.node, ExprNode::Lit { value: Literal::Nil }) && str_or_sym_literal(m).as_deref() != Some(""))
             .unwrap_or_else(|| lit_sym(Symbol::from("post"))),
         opts_entries,
