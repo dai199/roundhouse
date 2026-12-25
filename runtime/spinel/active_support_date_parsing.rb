@@ -35,16 +35,6 @@ module ActiveSupport
     end
   end
 
-  # ActiveModel::Type::Date#cast, for an `attribute :x, :date` writer. A value that is no date raises: Rails keeps it as it
-  # was given, which this attribute's type has no room for.
-  def self.cast_date(value)
-    return nil if value.nil?
-    return value if value.instance_of?(Date)
-    return Date.new(value.year, value.month, value.day) if value.is_a?(Date) || value.is_a?(Time)
-    raise TypeError, "can't cast #{value.class} to a date" unless value.is_a?(String)
-    parse_db_date(value)
-  end
-
   # ActiveSupport::TimeZone#strptime (`Time.zone.strptime`): the format's fields read in the app's zone.
   def self.zone_strptime(str, format)
     parts = Date._strptime(str, format)
