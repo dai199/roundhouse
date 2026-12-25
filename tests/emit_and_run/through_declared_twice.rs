@@ -62,3 +62,37 @@ puts "the last declaration is read"
     run.assert_passes();
     assert!(run.stdout.contains("the last declaration is read"), "{}", run.stdout);
 }
+
+/// Rails keeps the `touch:` and `default:` callbacks of a `belongs_to` that a later one replaces, and not its `dependent:`.
+#[test]
+fn a_replaced_belongs_to_still_touches_and_defaults() {
+    let run = emit_and_run::real_blog()
+        .edit(
+            "db/schema.rb",
+            "  create_table \"articles\"",
+            "  create_table \"notes\", force: :cascade do |t|\n    t.integer \"article_id\"\n    t.string \"text\"\n  end\n\n  create_table \"articles\"",
+        )
+        .write(
+            "app/models/note.rb",
+            r#"class Note < ApplicationRecord
+  belongs_to :article, default: -> { Article.create!(title: "first", body: "A body that is long enough") }, touch: true, optional: true
+  belongs_to :article, optional: true
+end
+"#,
+        )
+        .edit("app/models/article.rb", "class Article < ApplicationRecord\n", "class Article < ApplicationRecord\n  has_many :notes, dependent: :destroy\n  has_many :notes\n")
+        .run_ruby(
+            r#"note = Note.create!(text: "a")
+raise note.article.inspect unless note.article&.title == "first"
+article = Article.find(note.article_id)
+article.update_columns(updated_at: Time.utc(2020, 1, 1))
+Note.find(note.id).update!(text: "b")
+raise article.updated_at.inspect unless article.reload.updated_at.year > 2020
+article.destroy
+raise "the replaced dependent: still ran" unless Note.exists?(note.id)
+puts "the callbacks stay"
+"#,
+        );
+    run.assert_passes();
+    assert!(run.stdout.contains("the callbacks stay"), "{}", run.stdout);
+}

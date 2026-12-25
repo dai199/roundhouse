@@ -1587,7 +1587,7 @@ fn fold_into_or_push_at(
 /// stores as 0 and the validation then rejects, exactly as Rails
 /// rejects a default that evaluated to nil.
 fn push_belongs_to_defaults(methods: &mut Vec<MethodDef>, model: &Model) {
-    for assoc in model.associations() {
+    for assoc in model.declared_associations() {
         let crate::dialect::Association::BelongsTo {
             name, foreign_key, default: Some(default), ..
         } = assoc
@@ -1979,7 +1979,7 @@ fn str_method(model: &Model, name: &str, body: Expr) -> MethodDef {
 /// nothing pending and answers from `saved_changes`; a strict target's
 /// `save` writes the whole row every time and answers true.
 fn push_belongs_to_touches(methods: &mut Vec<MethodDef>, model: &Model) {
-    for assoc in model.associations() {
+    for assoc in model.declared_associations() {
         let crate::dialect::Association::BelongsTo { name, touch: Some(touch), .. } = assoc else {
             continue;
         };
@@ -2462,8 +2462,10 @@ pub(super) fn push_callback_methods(
     push_belongs_to_defaults(methods, model);
     push_belongs_to_touches(methods, model);
     push_belongs_to_counter_caches(methods, model, runtime_relation);
-    for item in &model.body {
+    for (at, item) in model.body.iter().enumerate() {
         match item {
+            // Not `dependent:` of a replaced declaration: Rails' callback asks the last one what to do.
+            ModelBodyItem::Association { assoc, .. } if model.redeclared_after(at, assoc.name()) => {}
             ModelBodyItem::Association { assoc, span, .. } => {
                 if let Some(stmt) = super::associations::dependent_destroy_stmt(
                     methods,

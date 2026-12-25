@@ -214,6 +214,14 @@ impl Model {
         self.spanned_associations().map(|(_, assoc)| assoc)
     }
 
+    // Not `associations()` for `touch:` and `default:`: in Rails the callback of a replaced declaration still runs.
+    pub fn declared_associations(&self) -> impl Iterator<Item = &Association> {
+        self.body.iter().filter_map(|item| match item {
+            ModelBodyItem::Association { assoc, .. } => Some(assoc),
+            _ => None,
+        })
+    }
+
     /// The association on this model, the `through:` model, that
     /// supplies the rows of `through_assoc`. This is Rails'
     /// `source_reflection_names`: the `source:` name when it is given,
@@ -253,7 +261,7 @@ impl Model {
         })
     }
 
-    fn redeclared_after(&self, at: usize, name: &Symbol) -> bool {
+    pub(crate) fn redeclared_after(&self, at: usize, name: &Symbol) -> bool {
         self.body[at + 1..].iter().any(|item| matches!(item, ModelBodyItem::Association { assoc, .. } if assoc.name() == name))
     }
 
