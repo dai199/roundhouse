@@ -4676,6 +4676,14 @@ fn target_files_inner(
         }
         None => app,
     };
+    let with_redirects;
+    let app = match crate::lower::controller_to_library::redirect_url_options::lower_for_target(app, target) {
+        Some(lowered) => {
+            with_redirects = lowered;
+            &with_redirects
+        }
+        None => app,
+    };
     if !target.supports_generated_column_insert_returning() && target != BuildTarget::Blog {
         for table in app.schema.tables.values() {
             for column in &table.columns {
@@ -12587,6 +12595,21 @@ fn report_unsupported_bundled_constants(app: &App, target: BuildTarget) {
                 target,
                 construct,
                 format!("`{}` is the Ruby-family runtime's; the {target} runtime ships none", method.as_str()),
+            );
+        }
+        if !matches!(target, "ruby" | "jruby" | "spinel" | "futamura")
+            // Nor a model's own class method of the name.
+            && let crate::expr::ExprNode::Send { method: called, .. } = &*expr.node
+            && crate::lower::needs_ruby_runtime(expr, &|id| app.models.iter().any(|m| m.name == *id && !m.body.iter().any(|item| {
+                matches!(item, crate::dialect::ModelBodyItem::Method { method, .. }
+                    if method.name == *called && method.receiver == crate::dialect::MethodReceiver::Class)
+            })))
+        {
+            emit::diagnostics::report_unsupported(
+                expr.span,
+                target,
+                "scoped find-or-create",
+                format!("a find-or-create through a scope, with a block, or with `!` is lowered for {target} only in statement position with literal or variable conditions"),
             );
         }
         // `translate_site` / `translate_runtime` are reported with their call (`report_i18n_table_sites`).

@@ -1,6 +1,6 @@
 //! Regression tests for CRuby performance hotpaths:
-//! 1. O(1) `_rh_index_ivars` covers both direct and nilable-cast (`&.to_i`/`&.to_s`)
-//!    columns on both full and partial-`select(...)` rows while preserving
+//! 1. `Model#[]` reads nullable and partial-`select(...)` columns via CRuby's
+//!    `case` dispatch (no `_rh_index_ivars` table) while preserving
 //!    `ActiveModel::MissingAttributeError` for unloaded columns.
 //! 2. `_rh_decode_plucked_cols` + `_rh_decode_plucked_as_written` skip `decode_plucked`
 //!    for plain columns in both `pluck` and `pluck_sql` on models with JSON columns,
@@ -51,16 +51,11 @@ fn cruby_perf_partial_index_pluck_decode_list_pred_and_db_cache() {
             r##"require "test_helper"
 
 class PerfPartialIndexPluckDbTest < ActiveSupport::TestCase
-  test "O(1) _rh_index_ivars covers nullable cast columns and partial-select rows with MissingAttributeError" do
+  test "Model#[] reads nullable columns and partial-select rows via case dispatch with MissingAttributeError" do
     rec = Record.create!(c1: "a", c2: "b", c3: nil, parent_id: 42, rank: 7, score: 3.5, meta: { "k" => 1 })
 
-    # Table includes both non-null direct ivars AND nullable cast columns (id, c2, parent_id, score)
-    tbl = Record._rh_index_ivars
-    assert tbl.key?("id"), "expected id in _rh_index_ivars"
-    assert tbl.key?("c1"), "expected c1 in _rh_index_ivars"
-    assert tbl.key?("c2"), "expected nullable string c2 in _rh_index_ivars"
-    assert tbl.key?("parent_id"), "expected nullable integer parent_id in _rh_index_ivars"
-    assert tbl.key?("score"), "expected nullable float score in _rh_index_ivars"
+    # Column lookup stays on CRuby opt_case_dispatch (no _rh_index_ivars Ruby Hash indirection)
+    refute Record.respond_to?(:_rh_index_ivars)
 
     full = Record.find(rec.id)
     assert_equal rec.id, full[:id]
@@ -72,7 +67,7 @@ class PerfPartialIndexPluckDbTest < ActiveSupport::TestCase
     assert_in_delta 3.5, full[:score], 0.001
     assert_equal({ "k" => 1 }, full[:meta])
 
-    # Partial select: loaded columns read via O(1) table, unloaded columns raise MissingAttributeError
+    # Partial select: loaded columns read cleanly, unloaded columns raise MissingAttributeError
     partial = Record.select(:id, :c1, :parent_id).find(rec.id)
     assert_equal rec.id, partial[:id]
     assert_equal "a", partial[:c1]
