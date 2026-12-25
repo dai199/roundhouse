@@ -179,6 +179,10 @@ mod helper_returned_tags;
 mod extension_gem_package_app;
 #[path = "support/date_ago_app.rs"]
 mod date_ago_app;
+#[path = "support/shop_labels_app.rs"]
+mod shop_labels_app;
+#[path = "spinel_toolchain/shop_labels.rs"]
+mod shop_labels;
 #[path = "spinel_toolchain/date_ago.rs"]
 mod date_ago;
 #[path = "support/find_or_create_scopes_app.rs"]
