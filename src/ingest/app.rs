@@ -4312,6 +4312,7 @@ end
     // After everything that consumes a class-body call: what is still
     // an unrecognized macro is reported, not dropped in silence.
     refuse_unread_filter_guards(&app)?;
+    super::rack_builder::lower(&mut app);
     // After every pass that adds a method to a controller or takes a `respond_to` declaration from a concern.
     let inherited_formats = super::inherited_respond_with::copy_down(&mut app);
     report_unrecognized_controller_macros(&app, &inherited_formats);

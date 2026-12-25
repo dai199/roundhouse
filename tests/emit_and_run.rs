@@ -355,6 +355,10 @@ mod params_sent_nil;
 mod inherited_respond_with_app;
 #[path = "emit_and_run/inherited_respond_with.rs"]
 mod inherited_respond_with;
+#[path = "support/rack_builder_app.rs"]
+mod rack_builder_app;
+#[path = "emit_and_run/rack_builder.rs"]
+mod rack_builder;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "emit_and_run/params_inherited_json.rs"]

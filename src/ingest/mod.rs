@@ -215,6 +215,7 @@ pub(crate) mod nested_attributes;
 pub(crate) mod column_attribute_defaults;
 pub mod test;
 mod inherited_respond_with;
+mod rack_builder;
 pub(crate) mod rake_tasks;
 pub mod util;
 pub mod view;

@@ -107,6 +107,10 @@ mod params_sent_nil;
 mod inherited_respond_with_app;
 #[path = "spinel_toolchain/inherited_respond_with.rs"]
 mod inherited_respond_with;
+#[path = "support/rack_builder_app.rs"]
+mod rack_builder_app;
+#[path = "spinel_toolchain/rack_builder.rs"]
+mod rack_builder;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "spinel_toolchain/params_inherited_json.rs"]
