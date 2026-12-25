@@ -164,11 +164,11 @@ fn rails_answers_the_boards_so() {
     let helper = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/rails_oracle.rb");
     let script = format!(
         r##"require {helper:?}
-unless RailsOracle.available?("activerecord")
-  warn "skipping the eager load oracle: #{{RailsOracle.label}} needs activerecord"
+unless RailsOracle.available?("activerecord", sqlite3: ">= 2.9")
+  warn "skipping the eager load oracle: #{{RailsOracle.label}} needs activerecord and sqlite3"
   exit 77
 end
-RailsOracle.activate("activerecord")
+RailsOracle.activate("activerecord", sqlite3: ">= 2.9")
 require "active_record"
 ActiveRecord::Base.logger = nil
 ActiveRecord::Migration.verbose = false
@@ -185,7 +185,9 @@ class Comment < ActiveRecord::Base
 end
 {BOARD}{SEED}{ANSWERS}"##
     );
-    let output = std::process::Command::new("ruby").args(["-e", &script]).output().expect("Rails oracle");
+    let Some(output) = prerequisite::output_of(std::process::Command::new("ruby").args(["-e", &script])) else {
+        return;
+    };
     if output.status.code() == Some(77) {
         prerequisite::missing(String::from_utf8_lossy(&output.stderr).trim());
         return;

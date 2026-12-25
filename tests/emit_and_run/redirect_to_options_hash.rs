@@ -311,7 +311,9 @@ ROUTES.draw do
 end
 "##
     );
-    let output = std::process::Command::new("ruby").args(["-e", &script]).output().expect("Rails oracle");
+    let Some(output) = prerequisite::output_of(std::process::Command::new("ruby").args(["-e", &script])) else {
+        return;
+    };
     if output.status.code() == Some(77) {
         prerequisite::missing(String::from_utf8_lossy(&output.stderr).trim());
         return;
