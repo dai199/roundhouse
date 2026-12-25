@@ -7,6 +7,7 @@ module ActiveSupport
   def self.date_current: (Time now) -> Date
   def self.date_at_midnight: (Date d) -> Time
   def self.date_in_utc: (Date? date) -> Time?
+  def self.time_beside_date: (untyped time) -> Time?
   def self.date_beginning_of_day: (Date date) -> Time
   def self.date_end_of_day: (Date date) -> Time
   def self.date_from_civil: (Integer days) -> Date

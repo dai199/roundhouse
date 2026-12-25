@@ -51,14 +51,16 @@ fn compare_with_date(expr: &mut Expr) {
     if !is_time_beside_date(left, right) {
         return;
     }
-    let date = if is_date_value(left) { left } else { right };
-    let ty = match &date.ty {
-        Some(Ty::Union { .. }) => Ty::Union { variants: vec![Ty::Time, Ty::Nil].into() },
-        _ => Ty::Time,
-    };
-    let given = std::mem::replace(date, Expr::new(date.span, ExprNode::Seq { exprs: Vec::new() }));
-    *date.node = active_support_call("date_in_utc", vec![given]);
-    date.ty = Some(ty);
+    for operand in [left, right] {
+        let convert = if is_date_value(operand) { "date_in_utc" } else { "time_beside_date" };
+        let ty = match &operand.ty {
+            Some(Ty::Union { .. }) => Ty::Union { variants: vec![Ty::Time, Ty::Nil].into() },
+            _ => Ty::Time,
+        };
+        let given = std::mem::replace(operand, Expr::new(operand.span, ExprNode::Seq { exprs: Vec::new() }));
+        *operand.node = active_support_call(convert, vec![given]);
+        operand.ty = Some(ty);
+    }
 }
 
 pub(crate) fn rewrite_node(expr: &mut Expr) {

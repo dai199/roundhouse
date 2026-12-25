@@ -2802,6 +2802,7 @@ impl<'a> BodyTyper<'a> {
                         | "date_advance" => return Ty::Date,
                         "date_at_midnight"
                         | "date_in_utc"
+                        | "time_beside_date"
                         | "date_beginning_of_day"
                         | "date_end_of_day" => return Ty::Time,
                         "date_today?"
