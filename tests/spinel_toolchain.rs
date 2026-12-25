@@ -103,6 +103,10 @@ mod addressable_gem;
 mod params_sent_nil_app;
 #[path = "spinel_toolchain/params_sent_nil.rs"]
 mod params_sent_nil;
+#[path = "support/inherited_respond_with_app.rs"]
+mod inherited_respond_with_app;
+#[path = "spinel_toolchain/inherited_respond_with.rs"]
+mod inherited_respond_with;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "spinel_toolchain/params_inherited_json.rs"]

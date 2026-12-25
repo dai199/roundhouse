@@ -351,6 +351,10 @@ mod boot_with_options;
 mod params_sent_nil_app;
 #[path = "emit_and_run/params_sent_nil.rs"]
 mod params_sent_nil;
+#[path = "support/inherited_respond_with_app.rs"]
+mod inherited_respond_with_app;
+#[path = "emit_and_run/inherited_respond_with.rs"]
+mod inherited_respond_with;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "emit_and_run/params_inherited_json.rs"]

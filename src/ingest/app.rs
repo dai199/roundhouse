@@ -4312,7 +4312,9 @@ end
     // After everything that consumes a class-body call: what is still
     // an unrecognized macro is reported, not dropped in silence.
     refuse_unread_filter_guards(&app)?;
-    report_unrecognized_controller_macros(&app);
+    // After every pass that adds a method to a controller or takes a `respond_to` declaration from a concern.
+    let inherited_formats = super::inherited_respond_with::copy_down(&mut app);
+    report_unrecognized_controller_macros(&app, &inherited_formats);
     // After every library class exists: the additions name constants
     // (campfire's `ContentFilters::EDITOR_FORMATTING_ATTRIBUTES`) that
     // are resolved to their literal here.
@@ -10137,31 +10139,12 @@ fn respond_to_macro_is_consumed(
         if !seen.insert(c.name.clone()) {
             break;
         }
-        if c.actions().any(|a| expr_calls_respond_with(&a.body)) {
+        if c.actions().any(|a| crate::lower::controller_to_library::respond_with::calls_respond_with(&a.body)) {
             return false;
         }
         cur = c.parent.as_ref().and_then(|p| all.iter().find(|x| &x.name == p));
     }
     true
-}
-
-/// Does `expr` contain a receiverless (or `self.`) call to
-/// `respond_with` anywhere in its tree?
-fn expr_calls_respond_with(expr: &crate::expr::Expr) -> bool {
-    use crate::expr::ExprNode;
-    if let ExprNode::Send { recv, method, .. } = &*expr.node
-        && method.as_str() == "respond_with"
-        && recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef))
-    {
-        return true;
-    }
-    let mut found = false;
-    expr.node.for_each_child(&mut |c| {
-        if !found && expr_calls_respond_with(c) {
-            found = true;
-        }
-    });
-    found
 }
 
 /// Rails' `ActionDispatch::ContentSecurityPolicy` directive names — the
@@ -10272,7 +10255,7 @@ fn refuse_unread_filter_guards(app: &App) -> super::IngestResult<()> {
 /// `check --continue` lists it and the coverage note names it. Filters
 /// were typed at ingest, concern-exported macros were expanded above,
 /// and block-form filters carry a block, so none of those reach here.
-fn report_unrecognized_controller_macros(app: &App) {
+fn report_unrecognized_controller_macros(app: &App, inherited_formats: &crate::det::HashSet<crate::ident::ClassId>) {
     use crate::ControllerBodyItem;
     use crate::expr::ExprNode;
     if !survey::is_active() {
@@ -10401,7 +10384,9 @@ fn report_unrecognized_controller_macros(app: &App) {
             // block, which carries a block and never reaches this
             // (blockless) branch at all.
             if method.as_str() == "respond_to"
-                && (respond_to_macro_is_html_only(args) || respond_to_macro_is_consumed(controller, &app.controllers))
+                && (respond_to_macro_is_html_only(args)
+                    || inherited_formats.contains(&controller.name)
+                    || respond_to_macro_is_consumed(controller, &app.controllers))
             {
                 continue;
             }
