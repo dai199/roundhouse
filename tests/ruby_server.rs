@@ -62,6 +62,14 @@ fn a_served_script_answers_as_in_a_ruby_of_its_own() {
     assert_eq!(String::from_utf8_lossy(&served("puts Article.name").expect("served").stdout), "Article\n");
     let exit = served("at_exit { puts 1 }\nexit 3").expect("served");
     assert_eq!((exit.status.code(), String::from_utf8_lossy(&exit.stdout).as_ref()), (Some(3), "1\n"));
+    // Not taken for the server's own word that it left the script alone.
+    assert_eq!(served("exit 213").expect("served").status.code(), Some(213));
+    // What `ruby -e` does with a program: a top-level `return`, a `BEGIN` before the app is there, a late child's output.
+    let returned = served("puts 1\nreturn\nputs 2").expect("served");
+    assert_eq!((returned.status.code(), String::from_utf8_lossy(&returned.stdout).as_ref()), (Some(0), "1\n"));
+    assert!(served("BEGIN { Article }\nputs 1").is_none());
+    assert_eq!(String::from_utf8_lossy(&served("# frozen_string_literal: true\ns = \"a\"\ns << \"b\"\nputs s").expect("served").stdout), "ab\n");
+    assert_eq!(String::from_utf8_lossy(&served("fork { sleep 0.3; puts 2 }\nputs 1").expect("served").stdout), "1\n2\n");
     let raised = served("def boom = raise(ArgumentError, \"no\")\nboom").expect("served");
     assert_eq!(raised.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&raised.stderr), "-e:3:in 'Object#boom': no (ArgumentError)\n\tfrom -e:4:in '<main>'\n");
