@@ -1633,6 +1633,7 @@ fn every_runtime_method_body_concretely_typed() {
     // value is of any class, as `merge_seedable_scope` beside them reads it.
     // MEASURED 1419 with `_direct_write_value` (+5, active_record/connection.rb): `update_column` writes a column named at
     // run time, so its value is of any class, as `update_columns`' beside it is.
+    // MEASURED 1419 with `_assign_unlisted_attribute` (+1, connection.rb): what `new` or `update` was given for a name is of any class.
     const CEILING: usize = 1419;
     assert!(
         total_gradual <= CEILING,

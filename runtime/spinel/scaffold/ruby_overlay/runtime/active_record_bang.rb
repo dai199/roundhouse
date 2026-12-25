@@ -2944,6 +2944,13 @@ module ActiveRecord
   end
 
   class Base
+    # Not `_assign_mass_attribute`, which knows the names the model itself declares: a parent class, a module or a gem may give a writer too.
+    def _assign_unlisted_attribute(name, value)
+      setter = "#{name}="
+      respond_to?(setter) ? public_send(setter, value) : _unknown_mass_attribute(name.to_s)
+      nil
+    end
+
     EMPTY_MODELS = [].freeze
     @cruby_subclasses = []
     @__rh_models_by_table = nil
