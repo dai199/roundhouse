@@ -930,6 +930,7 @@ module ActionController
       @explicit_format_registered = true
       @accepted_format_names = ["html"]
       @vary_on_accept = false
+      @vary_on_turbo_frame = false
       @content_type = "text/html; charset=utf-8"
       @content_type_explicit = false
       @headers = ActionController::HeaderStore.new
@@ -1032,6 +1033,7 @@ module ActionController
       @query_string = +""
       @accepts_any_format = false
       @vary_on_accept = false
+      @vary_on_turbo_frame = false
       @content_type = "text/html; charset=utf-8"
       @content_type_explicit = false
       @headers = ActionController::HeaderStore.new
@@ -1077,6 +1079,15 @@ module ActionController
     # renders too): `Vary: Accept` when the format was negotiated from
     # the Accept header and the action set no Vary of its own. A
     # redirect or a `head` does not render, so it carries none.
+    def _vary_turbo_frame!
+      @vary_on_turbo_frame = true
+      nil
+    end
+
+    def vary_on_turbo_frame?
+      @vary_on_turbo_frame
+    end
+
     def apply_vary_header
       return nil unless @vary_on_accept
       vary = @headers["Vary"]

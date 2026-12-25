@@ -8761,6 +8761,15 @@ fn element_helpers(
             tails(&m.body, &mut out);
             returns(&m.body, &mut out);
             let element = |e: &Expr| match &*strip_to_s(e).node {
+                // What a slot answers was escaped on its way in.
+                ExprNode::Send { recv: None, method, args, block: None, .. }
+                    if method.as_str() == "content_for"
+                        && (args.len() == 1 || args.len() == 2 && crate::lower::view::is_falsy_lit(&args[1]))
+                        && !defines(module, "content_for")
+                        && !index.contains_key(method) =>
+                {
+                    true
+                }
                 ExprNode::Send { recv: None, method, block, .. } => {
                     if block_breaks(block) || (block.is_some() && (defines(module, method.as_str()) || index.contains_key(method))) {
                         false
@@ -8777,7 +8786,7 @@ fn element_helpers(
                     ExprNode::Const { path } => {
                         let joined = path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::");
                         if joined == "ActionView::ViewHelpers" {
-                            !block_breaks(block) && is_strict_view_element(method.as_str())
+                            method.as_str() == "content_for_get" || !block_breaks(block) && is_strict_view_element(method.as_str())
                         } else {
                             block.is_none() && found.contains(&(joined, method.as_str().to_string()))
                         }
@@ -8924,7 +8933,7 @@ fn is_html_safe_call(e: &Expr, index: &HashMap<Symbol, ClassId>) -> bool {
     let joined =
         path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::");
     if joined.ends_with("ViewHelpers") {
-        return is_view_helper_element(method.as_str());
+        return is_view_helper_element(method.as_str()) || joined == "ActionView::ViewHelpers" && method.as_str() == "content_for_get";
     }
     // Not every app helper: one whose every return is plain text is a String Rails escapes.
     if !index.values().any(|cid| cid.0.as_str() == joined) {
@@ -9314,6 +9323,41 @@ fn view_helpers_path() -> Vec<Symbol> {
     vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")]
 }
 
+/// The text a `content_for` block answers, on each path it can take: escaped at run time where it is a String, unless a
+/// helper that answers markup made it.
+fn escape_block_text(e: &mut Expr, index: &HashMap<Symbol, ClassId>) {
+    match &mut *e.node {
+        ExprNode::Seq { exprs } => return exprs.last_mut().into_iter().for_each(|last| escape_block_text(last, index)),
+        ExprNode::If { then_branch, else_branch, .. } => {
+            escape_block_text(then_branch, index);
+            return escape_block_text(else_branch, index);
+        }
+        ExprNode::Case { arms, .. } => return arms.iter_mut().for_each(|arm| escape_block_text(&mut arm.body, index)),
+        // It has written the page itself.
+        ExprNode::Send { recv: None, method, .. } if matches!(method.as_str(), "concat" | "safe_concat") => return,
+        _ => {}
+    }
+    if is_html_safe_call(strip_to_s(e), index) || is_html_safe_text(e, index) {
+        return;
+    }
+    let span = e.span;
+    let text = std::mem::replace(e, Expr::new(span, ExprNode::Seq { exprs: vec![] }));
+    let helpers = Expr::new(span, ExprNode::Const { path: view_helpers_path() });
+    *e = Expr::new(span, ExprNode::Send { recv: Some(helpers), method: Symbol::from("block_text"), args: vec![text], block: None, parenthesized: true });
+}
+
+/// `value`, escaped unless a helper that answers markup made it.
+fn slot_text(value: &Expr, index: &HashMap<Symbol, ClassId>) -> Expr {
+    if is_html_safe_call(strip_to_s(value), index) || is_html_safe_text(value, index) {
+        return value.clone();
+    }
+    let send = |recv: Expr, name: &str, args: Vec<Expr>| {
+        Expr::new(value.span, ExprNode::Send { recv: Some(recv), method: Symbol::from(name), parenthesized: !args.is_empty(), args, block: None })
+    };
+    let text = send(value.clone(), "to_s", vec![]);
+    send(Expr::new(value.span, ExprNode::Const { path: view_helpers_path() }), "html_escape", vec![text])
+}
+
 /// `content_for(:slot)`, `content_for(:slot, value)` or `content_for(:slot)
 /// { … }` written bare in a helper module, as the view-slot call it is in
 /// Rails (`rewrite_helper_calls`). None for any other shape.
@@ -9325,7 +9369,7 @@ fn helper_content_for(
     let ExprNode::Send { recv: None, method, args, block, .. } = &*expr.node else {
         return None;
     };
-    if method.as_str() != "content_for" || index.contains_key(method) || own_methods.contains(method) {
+    if !matches!(method.as_str(), "content_for" | "provide") || index.contains_key(method) || own_methods.contains(method) {
         return None;
     }
     // A Symbol slot. Rails keys the slot by the name as given, so a String
@@ -9348,6 +9392,10 @@ fn helper_content_for(
             },
         )
     };
+    // Rails' `provide` answers nil, and never the slot.
+    if method.as_str() == "provide" && block.is_none() && (args.len() == 1 || args.len() == 2 && crate::lower::view::is_falsy_lit(&args[1])) {
+        return Some(Expr::new(span, ExprNode::Lit { value: crate::expr::Literal::Nil }));
+    }
     let value = match (args.len(), block) {
         (1, None) => return Some(call("content_for_get", vec![slot.clone()], None)),
         // No content reads the slot, as Rails' `content_for` does when
@@ -9355,8 +9403,15 @@ fn helper_content_for(
         (2, None) if crate::lower::view::is_falsy_lit(&args[1]) => {
             return Some(call("content_for_get", vec![slot.clone()], None));
         }
-        (2, None) => args[1].clone(),
-        (1, Some(block)) => call("capture", vec![], Some(block.clone())),
+        // Not as it is: the slot is written into the page unescaped.
+        (2, None) => slot_text(&args[1], index),
+        (1, Some(block)) => {
+            let mut block = block.clone();
+            if let ExprNode::Lambda { body, .. } = &mut *block.node {
+                escape_block_text(body, index);
+            }
+            call("capture", vec![], Some(block))
+        }
         _ => return None,
     };
     Some(call("content_for_set", vec![slot.clone(), value], None))
@@ -10364,7 +10419,7 @@ fn rewrite_helper_calls(
 /// — Rails skips the layout for those too), an already-wrapped Layouts
 /// call (idempotence), and a render whose layout `controller_layout`
 /// cannot pick, which ingest reported.
-pub(crate) fn apply_layout_lowering(lcs: &mut [LibraryClass], app: &App) {
+pub(crate) fn apply_layout_lowering(lcs: &mut [LibraryClass], app: &App, turbo_frame_layout: bool) {
     let layouts = crate::controller_layout::Layouts::new(&app.controllers, &app.views);
     let closures = crate::lower::view_to_library::view_ivar_closures(&app.views, &app.controllers);
     for lc in lcs.iter_mut() {
@@ -10376,16 +10431,89 @@ pub(crate) fn apply_layout_lowering(lcs: &mut [LibraryClass], app: &App) {
         // fragment loaded into a page that already has a layout — while
         // `show` and `edit` keep theirs.
         for m in &mut lc.methods {
-            let site = LayoutSite { layouts: &layouts, class: lc.name.0.as_str(), method: m.name.as_str() };
-            rewrite_layout_wrap(&mut m.body, app, &closures, &site);
+            let site = LayoutSite { layouts: &layouts, class: lc.name.0.as_str(), method: m.name.as_str(), turbo_frame_layout };
+            let mut used_frame_vary = false;
+            rewrite_layout_wrap(&mut m.body, app, &closures, &site, &mut used_frame_vary);
+            if used_frame_vary {
+                mark_conditional_get_frame_vary(&mut m.body, &site);
+            }
         }
     }
+}
+
+/// Ensure early-304 `fresh_when` / `stale?` calls inside an action whose
+/// implicit layout varies on `Turbo-Frame` still record `_vary_turbo_frame!`
+/// before returning 304 (RFC 9110 §15.4.5).
+fn mark_conditional_get_frame_vary(expr: &mut Expr, site: &LayoutSite<'_, '_>) {
+    expr.node.for_each_child_mut(&mut |c| mark_conditional_get_frame_vary(c, site));
+    let is_cget = matches!(
+        &*expr.node,
+        ExprNode::Send { recv, method, .. }
+            if (recv.is_none() || matches!(recv.as_ref().map(|r| &*r.node), Some(ExprNode::SelfRef)))
+                && matches!(method.as_str(), "fresh_when" | "stale?")
+    );
+    if !is_cget {
+        return;
+    }
+    let Ok(cases) = site.layouts.render_cases(site.class, site.method, None) else { return };
+    let implicit_cases: Vec<&crate::controller_layout::Case> = cases
+        .iter()
+        .filter(|c| c.implicit && matches!(c.layout, crate::controller_layout::Layout::Template(_)))
+        .collect();
+    if implicit_cases.is_empty() {
+        return;
+    }
+    let span = expr.span;
+    let mark_call = typed_layout_expr(
+        span,
+        ExprNode::Send {
+            recv: None,
+            method: Symbol::from("_vary_turbo_frame!"),
+            args: Vec::new(),
+            block: None,
+            parenthesized: false,
+        },
+        crate::ty::Ty::Nil,
+    );
+    let prelude = if implicit_cases.len() == cases.len() {
+        mark_call
+    } else {
+        let mut cond = layout_case_condition(implicit_cases[0], &cases, span);
+        for extra in implicit_cases.iter().skip(1) {
+            let rhs = layout_case_condition(extra, &cases, span);
+            cond = typed_layout_expr(
+                span,
+                ExprNode::BoolOp {
+                    op: crate::expr::BoolOpKind::Or,
+                    surface: crate::expr::BoolOpSurface::Symbol,
+                    left: cond,
+                    right: rhs,
+                },
+                crate::ty::Ty::Bool,
+            );
+        }
+        typed_layout_expr(
+            span,
+            ExprNode::If {
+                cond,
+                then_branch: mark_call,
+                else_branch: typed_layout_expr(span, ExprNode::Lit { value: crate::expr::Literal::Nil }, crate::ty::Ty::Nil),
+            },
+            crate::ty::Ty::Nil,
+        )
+    };
+    let orig = std::mem::replace(expr, Expr::new(span, ExprNode::Lit { value: crate::expr::Literal::Nil }));
+    let orig_ty = orig.ty.clone();
+    let mut seq = Expr::new(span, ExprNode::Seq { exprs: vec![prelude, orig] });
+    seq.ty = orig_ty;
+    *expr = seq;
 }
 
 struct LayoutSite<'s, 'a> {
     layouts: &'s crate::controller_layout::Layouts<'a>,
     class: &'s str,
     method: &'s str,
+    turbo_frame_layout: bool,
 }
 
 fn rewrite_layout_wrap(
@@ -10393,8 +10521,9 @@ fn rewrite_layout_wrap(
     app: &App,
     closures: &crate::det::HashMap<crate::lower::view_to_library::ViewKey, Vec<crate::ident::Symbol>>,
     site: &LayoutSite<'_, '_>,
+    used_frame_vary: &mut bool,
 ) {
-    expr.node.for_each_child_mut(&mut |c| rewrite_layout_wrap(c, app, closures, site));
+    expr.node.for_each_child_mut(&mut |c| rewrite_layout_wrap(c, app, closures, site, used_frame_vary));
     let span = expr.span;
     // Post-lowering action bodies carry `render` as a SelfRef-receiver
     // Send (`self.render(...)` shape); accept the bare form too.
@@ -10608,9 +10737,68 @@ fn rewrite_layout_wrap(
         return;
     };
     let inner = args[0].clone();
-    let wrap = |layout: &crate::controller_layout::Layout| match layout {
+    let explicit_layout = layout_kwarg.is_some();
+    let mut wrap = |layout: &crate::controller_layout::Layout, implicit: bool| match layout {
         crate::controller_layout::Layout::Template(name) => {
-            crate::lower::view_to_library::layout_wrap_expr_with(app, closures, name.as_str(), inner.clone())
+            let call = crate::lower::view_to_library::layout_wrap_expr_with(app, closures, name.as_str(), inner.clone())?;
+            if !explicit_layout && site.turbo_frame_layout && implicit {
+                *used_frame_vary = true;
+                // turbo-rails `Turbo::Frames::FrameRequest`: requests carrying
+                // a `Turbo-Frame` header render inside the minimal frame layout
+                // unless an explicit class/method layout or render-site `layout:`
+                // option overrides it.
+                let vh = Expr::new(
+                    span,
+                    ExprNode::Const {
+                        path: vec![Symbol::from("ActionView"), Symbol::from("ViewHelpers")],
+                    },
+                );
+                let cond = typed_layout_expr(
+                    span,
+                    ExprNode::Send {
+                        recv: Some(vh.clone()),
+                        method: Symbol::from("turbo_frame_request?"),
+                        args: Vec::new(),
+                        block: None,
+                        parenthesized: false,
+                    },
+                    crate::ty::Ty::Bool,
+                );
+                let frame_call = typed_layout_expr(
+                    span,
+                    ExprNode::Send {
+                        recv: Some(vh),
+                        method: Symbol::from("turbo_frame_layout"),
+                        args: vec![inner.clone()],
+                        block: None,
+                        parenthesized: true,
+                    },
+                    crate::ty::Ty::Str,
+                );
+                let mark_vary = typed_layout_expr(
+                    span,
+                    ExprNode::Send {
+                        recv: None,
+                        method: Symbol::from("_vary_turbo_frame!"),
+                        args: Vec::new(),
+                        block: None,
+                        parenthesized: false,
+                    },
+                    crate::ty::Ty::Nil,
+                );
+                let branch = typed_layout_expr(
+                    span,
+                    ExprNode::If { cond, then_branch: frame_call, else_branch: call },
+                    crate::ty::Ty::Str,
+                );
+                Some(typed_layout_expr(
+                    span,
+                    ExprNode::Seq { exprs: vec![mark_vary, branch] },
+                    crate::ty::Ty::Str,
+                ))
+            } else {
+                Some(call)
+            }
         }
         _ => Some(inner.clone()),
     };
@@ -10619,12 +10807,12 @@ fn rewrite_layout_wrap(
     // others where `controller_path` (and `action_name`, under an
     // `only:`/`except:`) says so.
     let Some(fallback) = (0..cases.len()).max_by_key(|&i| (cases[i].runs.len(), std::cmp::Reverse(i))) else { return };
-    let Some(mut wrapped) = wrap(&cases[fallback].layout) else { return };
+    let Some(mut wrapped) = wrap(&cases[fallback].layout, cases[fallback].implicit) else { return };
     for (i, case) in cases.iter().enumerate().rev() {
         if i == fallback {
             continue;
         }
-        let Some(then_branch) = wrap(&case.layout) else { return };
+        let Some(then_branch) = wrap(&case.layout, case.implicit) else { return };
         let cond = layout_case_condition(case, &cases, span);
         wrapped = typed_layout_expr(span, ExprNode::If { cond, then_branch, else_branch: wrapped }, crate::ty::Ty::Str);
     }

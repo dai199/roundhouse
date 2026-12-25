@@ -19,9 +19,13 @@ module ActionController
     # typed per-file, and `cache_control`/`commit_cache_control!` both
     # read the ivar `initialize` (base.rb) already constructs.
     @cache_control: ActionController::CacheControlStore
+    @headers: ActionController::HeaderStore
     def cache_control: () -> ActionController::CacheControlStore
     # The store's current state as a plain Hash — see the .rb.
     def cache_control_as_hash: () -> Hash[Symbol, untyped]
     def commit_cache_control!: () -> void
+    def append_vary_turbo_frame!: () -> nil
+    def cache_control_cacheable?: (String cc) -> bool
+    def vary_header_has_token?: (String vary, String target) -> bool
   end
 end

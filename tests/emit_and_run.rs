@@ -235,6 +235,10 @@ mod rails_cache_entries;
 mod time_zone_readers_app;
 #[path = "emit_and_run/time_zone_readers.rs"]
 mod time_zone_readers;
+#[path = "support/slot_text_app.rs"]
+mod slot_text_app;
+#[path = "emit_and_run/slot_text.rs"]
+mod slot_text;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "emit_and_run/time_current_zone.rs"]
@@ -22220,6 +22224,12 @@ mod rebuild_with_old_violations;
 
 #[path = "emit_and_run/first_or_create_held_list.rs"]
 mod first_or_create_held_list;
+
+#[path = "emit_and_run/unlisted_attributes.rs"]
+mod unlisted_attributes;
+
+#[path = "emit_and_run/through_declared_twice.rs"]
+mod through_declared_twice;
 #[path = "emit_and_run/model_delegate_to_reader.rs"]
 mod model_delegate_to_reader;
 #[path = "emit_and_run/private_calls.rs"]
