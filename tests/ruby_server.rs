@@ -18,7 +18,9 @@ impl Server {
     fn start() -> Self {
         // Not `std::env::temp_dir()`: on macOS its path leaves a Unix socket's name no room.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = PathBuf::from(format!("/tmp/rh-ruby-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        // Not the process id alone: a killed run leaves its directory, and ids come round again.
+        let now = std::time::UNIX_EPOCH.elapsed().expect("a clock").as_nanos();
+        let dir = PathBuf::from(format!("/tmp/rh-ruby-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir(&dir).expect("mkdir");
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/emit_and_run/ruby_server.rb");
         let process = Command::new("ruby").arg(script).arg(dir.join("socket")).spawn().expect("spawn ruby");
@@ -62,6 +64,8 @@ fn a_served_script_answers_as_in_a_ruby_of_its_own() {
     assert_eq!(String::from_utf8_lossy(&served("puts Article.name").expect("served").stdout), "Article\n");
     let exit = served("at_exit { puts 1 }\nexit 3").expect("served");
     assert_eq!((exit.status.code(), String::from_utf8_lossy(&exit.stdout).as_ref()), (Some(3), "1\n"));
+    let in_block = served("[1].each { raise \"no\" }").expect("served");
+    assert!(String::from_utf8_lossy(&in_block.stderr).contains("'block in <main>'"), "{}", String::from_utf8_lossy(&in_block.stderr));
     // Not taken for the server's own word that it left the script alone.
     assert_eq!(served("exit 213").expect("served").status.code(), Some(213));
     // What `ruby -e` does with a program: a top-level `return`, a `BEGIN` before the app is there, a late child's output.

@@ -347,6 +347,10 @@ def ruby_server():
             env["ROUNDHOUSE_RUBY_SERVER"] = str(path)
             yield env
         finally:
+            # Not the server alone: a script that hung would outlive it. Its children first, so that it still says what it served.
+            for pid in descendants(server.pid)[1:]:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
             server.terminate()
             server.wait(timeout=30)
 

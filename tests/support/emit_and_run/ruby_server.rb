@@ -97,7 +97,7 @@ module RoundhouseRubyServer
     def hide_server_frames(error)
       while error
         kept = error.backtrace&.reject { |line| line.start_with?(__FILE__) || line.start_with?("<internal:") && line.include?("InstructionSequence") }
-        error.set_backtrace(kept.map { |line| line.sub("'<compiled>'", "'<main>'") }) if kept
+        error.set_backtrace(kept.map { |line| line.sub("<compiled>'", "<main>'") }) if kept
         error = error.cause
       end
     end
