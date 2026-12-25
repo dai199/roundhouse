@@ -11,6 +11,8 @@ class Item < ApplicationRecord
     ranks(where(name: "a", rank: low..))
   end
   def self.since(name) = ranks(where(at: find_by(name: name)&.at..Time.utc(2025, 1, 25)))
+  def self.named(text) = where(name: text.presence..).order(:id).pluck(:name)
+  def self.neither(on) = where.not(rank: bound(on)..3).order(:id).pluck(:rank)
   def self.after_all(rows, low) = ranks(rows.where(rank: low..3))
 
   def self.asked
@@ -19,6 +21,7 @@ class Item < ApplicationRecord
     end
     create!(name: "a", rank: 4)
     [true, false].map { |on| [above(on), below(on), within(on), or_none(on), held(on)].to_s } +
+      [[named("c?"), named(""), neither(true), neither(false)].to_s] +
       [[since("b"), since("nobody")].to_s, [after_all(all, 2), after_all(all, nil), after_all(where(name: "a"), nil)].to_s]
   end
 end

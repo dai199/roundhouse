@@ -5438,6 +5438,11 @@ fn range_condition_fragment(
     let table = ctx.assocs.table_for(model);
     // Not bare: a column named like a keyword (`order`) is a syntax error unquoted, and the Hash form the runtime renders quotes it.
     let col = format!("\"{table}\".\"{key}\"");
+    if ctx.owner_objects
+        && let Some(sql) = bounds_as_they_run(model, &col, v)
+    {
+        return Some((sql, Vec::new()));
+    }
     let mut binds: Vec<Expr> = Vec::new();
     let sql = match &*v.node {
         ExprNode::Range { .. } => range_clause(&col, v, &mut binds, ctx.owner_objects)?,
@@ -5476,6 +5481,48 @@ fn range_condition_fragment(
     };
     let fragment = Expr::new(arg.span, ExprNode::Lit { value: Literal::Str { value: sql } });
     Some((fragment, binds))
+}
+
+/// The SQL where an end may be nil and is no plain read, so it cannot be bound twice: the runtime writes each comparison
+/// from its two ends (`Relation#bounds_predicate`), leaving out one that is nil. Not left to it as a Range, which Spinel
+/// builds of numbers alone. None where every end is written out by [`range_clause`].
+fn bounds_as_they_run(model: &ClassId, col: &str, value: &Expr) -> Option<Expr> {
+    use crate::expr::InterpPart;
+    let alternatives: Vec<&Expr> = match &*value.node {
+        ExprNode::Range { .. } => vec![value],
+        ExprNode::Array { elements, .. } if elements.len() > 1 => elements.iter().collect(),
+        _ => return None,
+    };
+    let asks = |e: &Option<Expr>| e.as_ref().is_some_and(|b| may_be_nil(b, true) && !matches!(&*b.node, ExprNode::Var { .. } | ExprNode::Ivar { .. }));
+    if !alternatives.iter().any(|e| matches!(&*e.node, ExprNode::Range { begin, end, .. } if asks(begin) || asks(end))) {
+        return None;
+    }
+    let span = value.span;
+    let nil = || syn(span, ExprNode::Lit { value: Literal::Nil });
+    let mut parts = vec![InterpPart::Text { value: "(".to_string() }];
+    for (i, alternative) in alternatives.into_iter().enumerate() {
+        if i > 0 {
+            parts.push(InterpPart::Text { value: " OR ".to_string() });
+        }
+        parts.push(match &*alternative.node {
+            ExprNode::Lit { value: Literal::Nil } => InterpPart::Text { value: format!("{col} IS NULL") },
+            ExprNode::Range { begin, end, exclusive } => {
+                let column = syn(span, ExprNode::Lit { value: Literal::Str { value: col.to_string() } });
+                let excluded = syn(span, ExprNode::Lit { value: Literal::Bool { value: *exclusive } });
+                let ends = [begin, end].map(|bound| bound.clone().unwrap_or_else(nil));
+                let [low, high] = ends;
+                let args = vec![column, low, high, excluded];
+                let mut sql = syn(span, ExprNode::Send { recv: Some(relation_new(span, model)), method: Symbol::from("bounds_predicate"), args, block: None, parenthesized: true });
+                sql.ty = Some(crate::ty::Ty::Str);
+                InterpPart::Expr { expr: sql }
+            }
+            _ => return None,
+        });
+    }
+    parts.push(InterpPart::Text { value: ")".to_string() });
+    let mut sql = syn(span, ExprNode::StringInterp { parts });
+    sql.ty = Some(crate::ty::Ty::Str);
+    Some(sql)
 }
 
 /// One Range's comparison SQL, appending its bound expressions to
@@ -5520,17 +5567,22 @@ fn never_nil(e: &Expr) -> bool {
     }
 }
 
-/// One end's comparison. An end that may be nil at run time is no bound
-/// there, as Rails reads `nil..b`: `(? IS NULL OR col >= ?)`, which binds
-/// it twice, so only a plain read takes it and any other declines. One of
-/// no known type may be nil too: where the runtime reads a Range, it does.
-fn bound_clause(col: &str, op: &str, bound: &Expr, binds: &mut Vec<Expr>, runtime_ranges: bool) -> Option<String> {
-    let nilable = match bound.ty.as_ref() {
+/// Whether an end may be nil as it runs. One of no known type may, where the runtime can be asked (`runtime_ranges`).
+fn may_be_nil(bound: &Expr, runtime_ranges: bool) -> bool {
+    match bound.ty.as_ref() {
         Some(crate::ty::Ty::Nil) => true,
         Some(crate::ty::Ty::Union { variants }) => variants.iter().any(|v| matches!(v, crate::ty::Ty::Nil)),
         None | Some(crate::ty::Ty::Untyped | crate::ty::Ty::Var { .. }) => runtime_ranges && !never_nil(bound),
         _ => false,
-    };
+    }
+}
+
+/// One end's comparison. An end that may be nil at run time is no bound
+/// there, as Rails reads `nil..b`: `(? IS NULL OR col >= ?)`, which binds
+/// it twice, so only a plain read takes it and any other declines
+/// ([`bounds_as_they_run`] has written it already, where the runtime can).
+fn bound_clause(col: &str, op: &str, bound: &Expr, binds: &mut Vec<Expr>, runtime_ranges: bool) -> Option<String> {
+    let nilable = may_be_nil(bound, runtime_ranges);
     if !nilable {
         binds.push(bound.clone());
         return Some(format!("{col} {op} ?"));
