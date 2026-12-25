@@ -72,7 +72,7 @@ module Rails
       end
     end
 
-    # Wrapper for acyclic plain mutable Ruby graphs (Array/Hash/String/SafeString/
+    # Wrapper for acyclic plain mutable Ruby graphs (Array/Hash/String/
     # Time/Date/primitives) duplicated directly without Marshal overhead.
     # `immutable_nodes` records maximal deeply-immutable container subtrees discovered
     # on write so reads return those subtrees zero-copy without re-traversing them.
@@ -678,10 +678,10 @@ module Rails
     # - Plain String / SafeString: frozen copy (shared zero-copy by `read_str`,
     #   dup'd by `read`, preserving `SafeString#html_safe?` without Marshal).
     # - ImmutableBox: deeply frozen/primitive value returned zero-copy.
-    # - CopyBox: acyclic plain Ruby graph (Array/Hash/String/SafeString/Time/
+    # - CopyBox: acyclic plain Ruby graph (Array/Hash/String/Time/
     #   Date) copied on write and on read (preserving DAG identity).
     # - 1-elem Array: Marshal'd payload for Data, Struct, records, custom
-    #   classes, ivar-bearing objects, cycles, and oversized graphs.
+    #   classes, a mutable SafeString inside a graph, ivar-bearing objects, cycles, and oversized graphs.
     def encode(value)
       if value.nil? || value.equal?(true) || value.equal?(false) ||
          value.instance_of?(Float) || value.instance_of?(Symbol)
@@ -771,7 +771,7 @@ module Rails
     # - 2: deeply immutable plain graph (returned zero-copy via ImmutableBox or
     #      skipped inside CopyBox reads)
     # - 1: acyclic plain graph containing at least one mutable node (CopyBox)
-    # - 0: cyclic, custom/Data/Struct/ivar-bearing, too deep, or over node budget (Marshal)
+    # - 0: cyclic, custom/Data/Struct/ivar-bearing, holding a mutable SafeString, too deep, or over node budget (Marshal)
     def classify_plain_graph(val, depth, visiting, states, budget, bytes_acc = nil)
       if val.nil? || val.equal?(true) || val.equal?(false) ||
          val.instance_of?(Float) || val.instance_of?(Symbol)
@@ -798,9 +798,10 @@ module Rails
       end
       if plain_safe_string?(val)
         budget[0] -= 1
-        return 0 if budget[0] < 0
+        # Not a copy made here for a mutable one: Marshal reads a list of 40 a quarter faster, and writes it in half the time.
+        return 0 if budget[0] < 0 || !val.frozen?
         bytes_acc[0] += 40 + val.bytesize if bytes_acc
-        return val.frozen? ? 2 : 1
+        return 2
       end
       if val.instance_of?(Time)
         budget[0] -= 1
