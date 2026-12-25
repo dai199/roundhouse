@@ -116,6 +116,10 @@ mod grouped_calculation_types;
 mod grouped_collection_select_app;
 #[path = "emit_and_run/grouped_collection_select.rs"]
 mod grouped_collection_select;
+#[path = "support/view_defs_app.rs"]
+mod view_defs_app;
+#[path = "emit_and_run/view_defs.rs"]
+mod view_defs;
 #[path = "support/prepended_form_app.rs"]
 mod prepended_form_app;
 #[path = "emit_and_run/prepended_form.rs"]
@@ -23753,6 +23757,10 @@ mod compiled_rooted_constants;
 mod serializable_resource_as_json;
 #[path = "emit_and_run/belongs_to_target.rs"]
 mod belongs_to_target;
+#[path = "support/shop_labels_app.rs"]
+mod shop_labels_app;
+#[path = "emit_and_run/shop_labels.rs"]
+mod shop_labels;
 #[path = "emit_and_run/has_one_writer.rs"]
 mod has_one_writer;
 #[path = "emit_and_run/seed_helpers.rs"]
