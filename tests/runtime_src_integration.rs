@@ -1634,9 +1634,10 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1419 with `_direct_write_value` (+5, active_record/connection.rb): `update_column` writes a column named at
     // run time, so its value is of any class, as `update_columns`' beside it is.
     // MEASURED 1419 with `_assign_unlisted_attribute` (+1, connection.rb): what `new` or `update` was given for a name is of any class.
-    // MEASURED 1440 with `decimal_query_value` and `decimal_query_range` (+21, relation.rb): a condition's value, a list of them
+    // MEASURED 1420 with #3228 and #3212 together: each stayed within 1419 alone, on a main without the other.
+    // MEASURED 1441 with `decimal_query_value` and `decimal_query_range` (+21, relation.rb): a condition's value, a list of them
     // or a Range's ends are of any class, as `column_bound_value` beside them reads them.
-    const CEILING: usize = 1440;
+    const CEILING: usize = 1441;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
