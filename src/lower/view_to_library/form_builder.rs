@@ -165,7 +165,7 @@ pub(super) fn emit_form_builder_inline(
             .unwrap_or_else(|| vec![accumulator_append_call(lit_str(String::new()), ctx)]),
         FormBuilderMethod::Button => {
             // Rails' `value ||= submit_default_value`.
-            let text = positional.first().map_or_else(|| default_submit_text(binding, ctx), |text| (*text).clone());
+            let text = button_text(&positional).cloned().unwrap_or_else(|| default_submit_text(binding, ctx));
             emit_button(Some(&text), opts.as_slice(), ctx)
         }
         // `fields_for` without a block renders nothing: its entire
@@ -2094,7 +2094,7 @@ pub(super) fn emit_button_tag(args: &[Expr], ctx: &ViewCtx) -> Vec<Expr> {
     let (positional, opts) = split_args(args, false);
     // Rails' `content_tag :button, content || "Button"`.
     let text = lit_str("Button".to_string());
-    emit_button(Some(positional.first().copied().unwrap_or(&text)), opts.as_slice(), ctx)
+    emit_button(Some(button_text(&positional).unwrap_or(&text)), opts.as_slice(), ctx)
 }
 
 /// `<%= button_tag(opts) do %> … <% end %>` — the BLOCK spelling of the
@@ -3471,6 +3471,10 @@ fn calls_hidden_id(body: &Expr, param: &str) -> bool {
     }
     walk(body, param, &mut found);
     found
+}
+
+fn button_text<'a>(positional: &[&'a Expr]) -> Option<&'a Expr> {
+    positional.first().copied().filter(|text| !matches!(&*text.node, ExprNode::Lit { value: Literal::Nil }))
 }
 
 fn emit_button(

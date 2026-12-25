@@ -44,12 +44,13 @@ fn rewrite(e: &mut Expr, own: &[Symbol]) {
 }
 
 fn convert(entries: &mut Vec<(Expr, Expr)>) {
-    let named = |entry: &(Expr, Expr), name: &str| matches!(&*entry.0.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == name);
     let literal = |e: &Expr| match &*e.node {
         ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
         ExprNode::Lit { value: Literal::Str { value } } => Some(value.clone()),
         _ => None,
     };
+    // Under a String key too, as Rails stringifies them.
+    let named = |entry: &(Expr, Expr), name: &str| literal(&entry.0).is_some_and(|key| key == name);
     let str_lit = |like: &Expr, text: &str| {
         let mut e = Expr::new(like.span, ExprNode::Lit { value: Literal::Str { value: text.to_string() } });
         e.ty = Some(Ty::Str);
@@ -83,6 +84,7 @@ fn convert(entries: &mut Vec<(Expr, Expr)>) {
     if !literal(&value).is_some_and(|verb| verb.eq_ignore_ascii_case("get")) {
         match entries.iter_mut().find(|entry| named(entry, "rel")) {
             None => entries.push((key(&name, "rel"), str_lit(&value, "nofollow"))),
+            Some((_, rel)) if matches!(&*rel.node, ExprNode::Lit { value: Literal::Nil }) => *rel = str_lit(rel, "nofollow"),
             Some((_, rel)) => match literal(rel) {
                 Some(text) if text.contains("nofollow") => {}
                 Some(text) => *rel = str_lit(rel, format!("{text} nofollow").trim_start()),

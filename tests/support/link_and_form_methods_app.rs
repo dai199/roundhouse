@@ -13,6 +13,7 @@ end
 
 const VIEW: &str = r##"[1]<%= link_to "x", "/a", method: :delete %>
 [2]<%= link_to "x", "/a", method: "post", rel: "me", class: "c" %>
+[16]<%= link_to "x", "/a", "method" => "delete", rel: nil %><%= form_tag("/x", "method" => "put") do %>in<% end %><%= button_tag nil %>
 [3]<%= link_to "x", "/a", method: :get %>
 [4]<%= link_to "x", "/a", remote: true, data: { a: 1 } %>
 [5]<%= link_to "/a", method: :put do %><b>x</b><% end %>
@@ -31,6 +32,7 @@ const VIEW: &str = r##"[1]<%= link_to "x", "/a", method: :delete %>
 pub const SCRIPT: &str = r##"page = Views::Articles.show(Article.new(title: "t", body: "b")).gsub(/<input type="hidden" name="authenticity_token"[^>]*>/, "").gsub(" autocomplete=\"off\"", "")
 want = {
   "1" => ["data-method=\"delete\"", "rel=\"nofollow\""], "2" => ["data-method=\"post\"", "rel=\"me nofollow\"", "class=\"c\""],
+  "16" => ["data-method=\"delete\"", "rel=\"nofollow\"", "name=\"_method\" value=\"put\"", ">Button</button>"],
   "3" => ["data-method=\"get\""], "4" => ["data-remote=\"true\"", "data-a=\"1\""], "5" => ["data-method=\"put\"", "><b>x</b></a>"],
   "6" => ["data-method=\"delete\"", "rel=\"nofollow\""], "7" => ["data-method=\"delete\"", "href=\"/articles/t\"", "class=\"r\""],
   "8" => ["class=\"c\"", " method=\"post\"", "name=\"_method\" value=\"delete\"", "in</form>"], "9" => [" method=\"get\"", ">in</form>"],

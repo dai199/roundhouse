@@ -683,7 +683,7 @@ fn tag_option_in_html(entries: &[(Expr, Expr)], name: &str) -> Option<Expr> {
 
 /// A `<form>` option as Rails takes it: `html:`'s entry over the top-level one (`options.slice(...).merge!(html)`).
 fn tag_option(entries: &[(Expr, Expr)], name: &str) -> Option<Expr> {
-    let key_is = |k: &Expr, want: &str| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == want);
+    let key_is = |k: &Expr, want: &str| str_or_sym_literal(k).is_some_and(|key| key == want);
     tag_option_in_html(entries, name)
         .or_else(|| entries.iter().rev().find(|(k, _)| key_is(k, name)).map(|(_, v)| v.clone()))
 }
