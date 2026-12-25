@@ -106,6 +106,7 @@ mod controller_aliases;
 pub(crate) mod helper_method_scope;
 mod controller_delegates;
 mod active_model_super;
+mod prepended_module;
 mod queue_adapter_reader;
 mod included_blocks;
 mod library_concern_items;

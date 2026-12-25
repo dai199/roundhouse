@@ -247,6 +247,10 @@ mod grouped_collection_select;
 mod view_defs_app;
 #[path = "spinel_toolchain/view_defs.rs"]
 mod view_defs;
+#[path = "support/prepended_form_app.rs"]
+mod prepended_form_app;
+#[path = "spinel_toolchain/prepended_form.rs"]
+mod prepended_form;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "spinel_toolchain/form_choice_fields.rs"]
