@@ -361,14 +361,16 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
     assert_nil ActiveRecord::Base.connection.clear_cache!
 
     Dir.mktmpdir do |dir|
-      db_path = File.join(dir, "standalone.sqlite3")
+      db_path = File.join(dir, "nested", "sub", "standalone.sqlite3")
       conn = ActiveRecord::ConnectionAdapters::SQLite3Adapter.new(
         ActiveRecord::Base.connection_db_config.configuration_hash.merge(
           database: db_path,
+          timeout: 500,
           pragmas: { journal_mode: "wal", secure_delete: true }
         )
       )
       begin
+        assert File.directory?(File.dirname(db_path))
         assert_equal 1, conn.select_value("PRAGMA foreign_keys").to_i
         assert_equal 1, conn.select_value("PRAGMA secure_delete").to_i
         conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
@@ -382,13 +384,53 @@ class ParityBatchITest < ActionDispatch::IntegrationTest
         pragma_res = conn.exec_query("PRAGMA foreign_keys = ON")
         assert_equal 0, pragma_res.affected_rows
         assert_equal [["updated"]], conn.select_rows("SELECT body FROM notes")
+
+        # Configured timeout waits for a brief competing write lock instead of failing immediately.
+        conn.execute("BEGIN IMMEDIATE")
+        waiter_err = nil
+        ready = Queue.new
+        waiter_thread = Thread.new do
+          waiter = ActiveRecord::ConnectionAdapters::SQLite3Adapter.new(
+            database: db_path,
+            timeout: 1000
+          )
+          begin
+            ready << true
+            waiter.execute("INSERT INTO notes (body) VALUES ('after-wait')")
+          rescue StandardError => e
+            waiter_err = e
+          ensure
+            waiter.disconnect!
+          end
+        end
+        begin
+          ready.pop
+          sleep 0.05
+        ensure
+          conn.execute("COMMIT")
+          waiter_thread.join
+        end
+        raise waiter_err if waiter_err
+        assert_equal [["updated"], ["after-wait"]], conn.select_rows("SELECT body FROM notes ORDER BY id")
+
+        # Explicit pragma overrides the configured timeout.
+        pragma_conn = ActiveRecord::ConnectionAdapters::SQLite3Adapter.new(
+          database: db_path,
+          timeout: 5000,
+          pragmas: { busy_timeout: 250 }
+        )
+        begin
+          assert_equal 250, pragma_conn.select_value("PRAGMA busy_timeout").to_i
+        ensure
+          pragma_conn.disconnect!
+        end
       ensure
         conn.disconnect!
       end
 
       ro_conn = ActiveRecord::ConnectionAdapters::SQLite3Adapter.new(database: "file:#{db_path}?mode=ro")
       begin
-        assert_equal [["updated"]], ro_conn.select_rows("SELECT body FROM notes")
+        assert_equal [["updated"], ["after-wait"]], ro_conn.select_rows("SELECT body FROM notes ORDER BY id")
         assert_raises(ActiveRecord::StatementInvalid) do
           ro_conn.execute("INSERT INTO notes (body) VALUES ('blocked')")
         end
