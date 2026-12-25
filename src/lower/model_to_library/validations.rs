@@ -46,11 +46,9 @@ pub(super) fn push_validate_method(
         super::markers::attribute_api_defaults(&model.body).into_iter().map(|(name, _)| name).collect();
     let encrypted_attrs: crate::det::HashSet<Symbol> = crate::lower::encrypts::encrypted_columns(model);
 
-    let has_persisted = model.parent.is_some()
-        || includes_active_model_model(model)
-        || model
-            .methods()
-            .any(|d| d.receiver == MethodReceiver::Instance && d.name.as_str() == "persisted?");
+    // Active Record alone takes "create" or "update" for a `valid?` with no context: `ActiveModel::Validations#valid?` has
+    // none then, whatever the class answers to `persisted?`.
+    let has_persisted = model.parent.is_some();
 
     // Unprepended validations and belongs_to checks keep declaration order.
     for item in model.validation_order() {
@@ -682,15 +680,15 @@ pub(super) fn includes_active_model_model(model: &Model) -> bool {
     includes_active_model(model, crate::dialect::ACTIVE_MODEL_CONSTRUCTOR)
 }
 
-/// `before_validation :sanitize_fields` in the model body. Only the
-/// method-name form — a block callback (`before_validation do … end`)
-/// is synthesized under the same method name, so it is included too;
-/// anything `push_callback_methods` declines to synthesize would leave
-/// this call dangling, which is why the two read the same declaration.
-fn declares_before_validation(model: &Model) -> bool {
-    model.body.iter().any(|item| {
-        matches!(item, crate::dialect::ModelBodyItem::Callback { callback, .. }
-            if callback.hook == crate::dialect::CallbackHook::BeforeValidation)
+/// Whether the model body declares `hook`, a method's name or a block: `push_callback_methods` writes either as a method
+/// named after the hook.
+fn declares_validation_hook(model: &Model, hook: crate::dialect::CallbackHook, name: &str) -> bool {
+    model.body.iter().any(|item| match item {
+        crate::dialect::ModelBodyItem::Callback { callback, .. } => callback.hook == hook,
+        crate::dialect::ModelBodyItem::Unknown { expr, .. } => {
+            super::markers::block_callback_shape(expr).is_some_and(|shape| shape.hook_name == name)
+        }
+        _ => false,
     })
 }
 
@@ -807,17 +805,14 @@ fn push_active_model_validation_surface(methods: &mut Vec<MethodDef>, model: &Mo
         // vs 890 in mod.rs), so the method does not exist yet — and
         // reordering the two to suit this read would be the tail
         // wagging the dog.
-        if declares_before_validation(model) {
-            try_stmts.push(Expr::new(
+        let run_hook = |name: &str| {
+            Expr::new(
                 span,
-                ExprNode::Send {
-                    recv: None,
-                    method: Symbol::from("before_validation"),
-                    args: Vec::new(),
-                    block: None,
-                    parenthesized: false,
-                },
-            ));
+                ExprNode::Send { recv: None, method: Symbol::from(name), args: Vec::new(), block: None, parenthesized: false },
+            )
+        };
+        if declares_validation_hook(model, crate::dialect::CallbackHook::BeforeValidation, "before_validation") {
+            try_stmts.push(run_hook("before_validation"));
         }
         let reset = |name: &str| {
             Expr::new(
@@ -855,6 +850,17 @@ fn push_active_model_validation_surface(methods: &mut Vec<MethodDef>, model: &Mo
                 },
             ),
         ]);
+        if declares_validation_hook(model, crate::dialect::CallbackHook::AfterValidation, "after_validation") {
+            // Rails answers what the validations found, not what the callback adds to `errors`.
+            let found = try_stmts.pop().expect("the answer");
+            let name = Symbol::from("__validations_passed");
+            try_stmts.push(Expr::new(
+                span,
+                ExprNode::Assign { target: crate::expr::LValue::Var { id: crate::ident::VarId(0), name: name.clone() }, value: found },
+            ));
+            try_stmts.push(run_hook("after_validation"));
+            try_stmts.push(Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name }));
+        }
         let restore_prev = Expr::new(
             span,
             ExprNode::Assign {

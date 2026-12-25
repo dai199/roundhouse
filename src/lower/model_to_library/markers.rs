@@ -1387,6 +1387,36 @@ pub(super) fn push_attribute_api_methods(
                     if method.receiver == MethodReceiver::Instance && method.name.as_str() == "attribute_names")
             })
             || ancestor_defines_attr_names(MethodReceiver::Instance);
+        // `ActiveModel::Attributes#attributes`, the values under String names. Not on a strict target: they are of many types.
+        let defines_attributes = methods.iter().any(|m| m.receiver == MethodReceiver::Instance && m.name.as_str() == "attributes")
+            || model.methods().any(|m| m.receiver == MethodReceiver::Instance && m.name.as_str() == "attributes");
+        if table.is_none() && model.parent.is_none() && runtime_relation == super::RuntimeRelation::Present && !defines_attributes {
+            let entries = attribute_api_decls(&model.body)
+                .into_iter()
+                .map(|(name, _)| {
+                    let read = ExprNode::Send { recv: Some(Expr::new(Span::synthetic(), ExprNode::SelfRef)), method: name.clone(), args: vec![], block: None, parenthesized: false };
+                    (crate::lower::typing::lit_str(name.as_str().to_string()), Expr::new(Span::synthetic(), read))
+                })
+                .collect();
+            let ty = Ty::Hash { key: std::sync::Arc::new(Ty::Str), value: std::sync::Arc::new(Ty::Untyped) };
+            methods.push(MethodDef {
+                visibility: crate::dialect::MethodVisibility::Public,
+                unsupported_formals: None,
+                has_anonymous_block: false,
+                name_span: Span::synthetic(),
+                name: Symbol::from("attributes"),
+                receiver: MethodReceiver::Instance,
+                params: Vec::new(),
+                body: Expr::new(Span::synthetic(), ExprNode::Hash { entries, kwargs: false }),
+                signature: Some(super::fn_sig(vec![], ty)),
+                effects: EffectSet::default(),
+                enclosing_class: Some(model.name.0.clone()),
+                kind: AccessorKind::Method,
+                is_async: false,
+                mutates_self: false,
+                block_param: None,
+            });
+        }
         if table.is_none() && !defines_inst_attr_names {
             methods.push(MethodDef {
                 visibility: crate::dialect::MethodVisibility::Public,

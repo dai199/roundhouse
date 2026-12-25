@@ -243,6 +243,10 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "emit_and_run/slot_text.rs"]
 mod slot_text;
+#[path = "support/active_model_validation_app.rs"]
+mod active_model_validation_app;
+#[path = "emit_and_run/active_model_validation.rs"]
+mod active_model_validation;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "emit_and_run/time_current_zone.rs"]
