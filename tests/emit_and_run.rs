@@ -116,6 +116,10 @@ mod grouped_calculation_types;
 mod grouped_collection_select_app;
 #[path = "emit_and_run/grouped_collection_select.rs"]
 mod grouped_collection_select;
+#[path = "support/view_defs_app.rs"]
+mod view_defs_app;
+#[path = "emit_and_run/view_defs.rs"]
+mod view_defs;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "emit_and_run/form_choice_fields.rs"]

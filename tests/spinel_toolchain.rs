@@ -243,6 +243,10 @@ mod core_ext_calls;
 mod grouped_collection_select_app;
 #[path = "spinel_toolchain/grouped_collection_select.rs"]
 mod grouped_collection_select;
+#[path = "support/view_defs_app.rs"]
+mod view_defs_app;
+#[path = "spinel_toolchain/view_defs.rs"]
+mod view_defs;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "spinel_toolchain/form_choice_fields.rs"]
