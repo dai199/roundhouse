@@ -13793,7 +13793,7 @@ pub(crate) fn apply_loaded_row_seeds(lcs: &mut [LibraryClass], app: &App) {
         let seeds: Vec<String> = table
             .columns
             .iter()
-            .filter(|c| c.nil_until_saved && !c.primary_key && !c.array && !model.enums.contains_key(&c.name))
+            .filter(|c| c.nil_until_saved && !c.primary_key && !c.array && c.in_database.is_none() && !model.enums.contains_key(&c.name))
             .filter_map(|c| {
                 use crate::schema::ColumnType;
                 let empty = match c.col_type {

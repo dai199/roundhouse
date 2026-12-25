@@ -136,7 +136,7 @@ impl Dialect {
     pub fn index_predicate<'a>(self, table: &Table, idx: &'a Index, source: crate::schema::generated::GeneratedExpressionDialect) -> Option<&'a str> {
         let predicate = idx.predicate.as_deref()?;
         match self {
-            Dialect::Sqlite if !idx.unique || !sqlite_reads_predicate_alike(predicate, table, source) => None,
+            Dialect::Sqlite if !idx.unique || !sqlite_reads_predicate_alike(predicate, &table.as_in_database(), source) => None,
             _ => Some(predicate),
         }
     }
@@ -288,6 +288,7 @@ pub fn create_table_sql(
     if_not_exists: bool,
     references_known: &dyn Fn(&crate::ident::Symbol) -> bool,
 ) -> Result<String, String> {
+    let table = &*table.as_in_database();
     let ine = if if_not_exists { "IF NOT EXISTS " } else { "" };
     // A virtual table is built by its MODULE, not from a column
     // list: no types, no NOT NULL, no AUTOINCREMENT key, and the
@@ -532,6 +533,7 @@ pub fn validate_schema_for_dialect(schema: &Schema, dialect: Dialect) -> Result<
         Dialect::Postgres => crate::schema::generated::GeneratedExpressionDialect::Postgres,
     };
     for table in schema.tables.values() {
+        let table = &*table.as_in_database();
         if let Some(column) = table.columns.iter().find(|c| c.primary_key && c.default_expression.is_some()) {
             return Err(format!("unsupported primary-key default on {}.{}", table.name, column.name));
         }
@@ -1726,6 +1728,7 @@ mod tests {
             legacy_default_persistence: false,
             nil_until_saved: false,
             enum_input_kept: false,
+            in_database: None,
             primary_key,
             generated: None,
             generated_text_compatible: None,

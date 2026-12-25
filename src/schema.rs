@@ -103,6 +103,9 @@ pub struct Column {
     /// An enum's column of the ruby family, whose write keeps the input's own type until it is cast.
     #[serde(skip)]
     pub enum_input_kept: bool,
+    /// The table's own type and default, for the DDL, where `lower::attribute_column_types` replaced them.
+    #[serde(skip)]
+    pub in_database: Option<Box<(ColumnType, Option<String>)>>,
     pub primary_key: bool,
     /// The SQL expression and storage mode of a generated column. The
     /// declared `col_type` remains the column's result type; generated
@@ -155,6 +158,21 @@ pub struct Column {
     /// (`carry_postgres_check`).
     #[serde(skip)]
     pub collated: bool,
+}
+
+impl Table {
+    pub fn as_in_database(&self) -> std::borrow::Cow<'_, Table> {
+        if self.columns.iter().all(|c| c.in_database.is_none()) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut table = self.clone();
+        for column in &mut table.columns {
+            if let Some(own) = column.in_database.take() {
+                (column.col_type, column.default) = *own;
+            }
+        }
+        std::borrow::Cow::Owned(table)
+    }
 }
 
 impl Column {

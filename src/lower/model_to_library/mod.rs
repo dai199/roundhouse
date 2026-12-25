@@ -4550,9 +4550,9 @@ pub fn ty_of_column_slot(col: &Column) -> Ty {
     }
 }
 
-/// Not the slot type: a column nil until assigned is never NULL in a saved row.
+/// Not the slot type: a column nil until assigned is never NULL in a saved row, unless a declared type casts it to nil.
 pub(crate) fn ty_of_column_read(col: &Column) -> Ty {
-    if col.nil_until_saved && !col.primary_key {
+    if col.nil_until_saved && !col.primary_key && col.in_database.is_none() {
         return ty_of_column(&col.col_type);
     }
     ty_of_column_slot(col)
@@ -4822,6 +4822,7 @@ mod tests {
                 legacy_default_persistence: false,
                 nil_until_saved: false,
                 enum_input_kept: false,
+                in_database: None,
                 primary_key: false,
                 generated: None,
                 generated_text_compatible: None,

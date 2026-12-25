@@ -72,7 +72,8 @@ fn push_schema_symbol_list(
 /// `def self.decode_plucked(column, value)`: a plucked stored array
 /// column's JSON text (or, when the runtime carries `RoundhouseJsonColumn`,
 /// a `t.json`/`t.jsonb` column's JSON text), decoded as hydration decodes
-/// it; every other value as read. Only a model with such a column overrides
+/// it, and one under a declared `attribute` type cast to it; every other
+/// value as read. Only a model with such a column overrides
 /// `Base`'s identity, so only its tree names `ArrayColumn` /
 /// `RoundhouseJsonColumn`.
 fn push_decode_plucked(
@@ -91,7 +92,8 @@ fn push_decode_plucked(
     } else {
         Vec::new()
     };
-    if array_cols.is_empty() && json_cols.is_empty() {
+    let declared: Vec<&Column> = table.columns.iter().filter(|c| c.in_database.is_some()).collect();
+    if array_cols.is_empty() && json_cols.is_empty() && declared.is_empty() {
         return;
     }
     let column = Symbol::from("column");
@@ -136,6 +138,13 @@ fn push_decode_plucked(
         );
         body = with_ty(
             Expr::new(Span::synthetic(), ExprNode::If { cond: col_eq(col), then_branch: load, else_branch: body }),
+            Ty::Untyped,
+        );
+    }
+    for col in declared.into_iter().rev() {
+        let cast = slot_cast(col, with_ty(var_ref(value.clone()), Ty::Untyped));
+        body = with_ty(
+            Expr::new(Span::synthetic(), ExprNode::If { cond: col_eq(col), then_branch: cast, else_branch: body }),
             Ty::Untyped,
         );
     }
@@ -3147,17 +3156,7 @@ fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model, says_loading: 
     for (i, col) in table.columns.iter().enumerate() {
         // Db.column_*(stmt, i) — read method picked from the column's
         // type, mirroring the Arel visitor's `read_method_for`.
-        let read_method = column_read_method_for(col);
-        let read_call = Expr::new(
-            Span::synthetic(),
-            ExprNode::Send {
-                recv: Some(class_const(&db)),
-                method: Symbol::from(read_method),
-                args: vec![var_ref(stmt.clone()), lit_int(i as i64)],
-                block: None,
-                parenthesized: true,
-            },
-        );
+        let read_call = column_read_call(col, var_ref(stmt.clone()), i as i64);
         // instance.<col>= = Db.column_*(stmt, i)  (storage setter — a
         // temporal column's stored text lands on `<col>_raw=`)
         stmts.push(Expr::new(
@@ -3271,6 +3270,54 @@ pub(crate) fn column_read_method_for(col: &Column) -> &'static str {
         Ty::Float => "column_float_opt",
         _ => "column_text_opt",
     }
+}
+
+pub(crate) fn column_read_call(col: &Column, stmt: Expr, index: i64) -> Expr {
+    let read = |method: &str| {
+        Expr::new(
+            Span::synthetic(),
+            ExprNode::Send {
+                recv: Some(class_const(&ClassId(Symbol::from("Db")))),
+                method: Symbol::from(method),
+                args: vec![stmt.clone(), lit_int(index)],
+                block: None,
+                parenthesized: true,
+            },
+        )
+    };
+    match col.in_database {
+        // The cell may hold anything the table's own type stores.
+        Some(_) => slot_cast(col, with_ty(read("column_value"), Ty::Untyped)),
+        None => read(column_read_method_for(col)),
+    }
+}
+
+/// Not a `Cast` under a declared `attribute` type: it reads "off" as true, and `true` as "true".
+pub(crate) fn slot_cast(col: &Column, value: Expr) -> Expr {
+    let slot_ty = super::ty_of_column_slot(col);
+    if col.in_database.is_none() {
+        return Expr::new(Span::synthetic(), ExprNode::Cast { value, target_ty: slot_ty });
+    }
+    let cast = match &col.col_type {
+        crate::schema::ColumnType::Integer => "cast_integer",
+        crate::schema::ColumnType::Float => "cast_float",
+        crate::schema::ColumnType::Decimal { .. } => "cast_decimal",
+        crate::schema::ColumnType::Boolean => "cast_boolean",
+        _ => "cast_string",
+    };
+    with_ty(
+        Expr::new(
+            Span::synthetic(),
+            ExprNode::Send {
+                recv: Some(class_const(&ClassId(Symbol::from("ActiveSupport")))),
+                method: Symbol::from(cast),
+                args: vec![value],
+                block: None,
+                parenthesized: true,
+            },
+        ),
+        slot_ty,
+    )
 }
 
 /// `<col>_previously_changed?` — the ActiveModel::Dirty spelling that
@@ -4091,11 +4138,7 @@ fn synth_initialize(
                     value: with_ty(raw_default, slot_ty.clone()),
                 }), slot_ty));
                 // Not cast here for another writer: a `numericality:` check reads what its writer was given.
-                let value = if app_defines_writer(model, &col.name) || matches!(col_ty, Ty::Str) {
-                    Expr::new(Span::synthetic(), ExprNode::Cast { value: given, target_ty: super::ty_of_column_slot(col) })
-                } else {
-                    given
-                };
+                let value = if app_defines_writer(model, &col.name) || matches!(col_ty, Ty::Str) { slot_cast(col, given) } else { given };
                 stmts.push(given_value_assign(col, &attrs, value));
                 continue;
             }
@@ -4148,10 +4191,7 @@ fn synth_initialize(
                 // key nil until saved: a poly `attrs[:id]` left uncast
                 // widens the key's slot (see the pinned branch below).
                 if matches!(col_ty, Ty::Str) || (col.nil_until_saved && col.primary_key) {
-                    Expr::new(
-                        Span::synthetic(),
-                        ExprNode::Cast { value: lookup, target_ty: super::ty_of_column_slot(col) },
-                    )
+                    slot_cast(col, lookup)
                 } else {
                     lookup
                 }
@@ -4200,10 +4240,7 @@ fn synth_initialize(
                 // the constructor catching up. Nullable stays nullable:
                 // the Cast to a `String | nil` slot is nil-safe.
                 if col.primary_key || matches!(col_ty, Ty::Str) {
-                    Expr::new(
-                        Span::synthetic(),
-                        ExprNode::Cast { value: cast, target_ty: super::ty_of_column_slot(col) },
-                    )
+                    slot_cast(col, cast)
                 } else {
                     cast
                 }
@@ -4219,9 +4256,7 @@ fn synth_initialize(
                 },
             ));
             if overrides_default(model, col, has_default) && json_assign_is_none {
-                let given = Expr::new(Span::synthetic(), ExprNode::Cast {
-                    value: given, target_ty: super::ty_of_column_slot(col),
-                });
+                let given = slot_cast(col, given);
                 stmts.push(given_value_assign(col, &attrs, given));
             }
         }
@@ -5533,10 +5568,12 @@ fn push_enum_condition_methods(methods: &mut Vec<MethodDef>, model: &Model, tabl
 /// as well. Nothing for a model without an enum, so the base
 /// class's defaults (no enum column) answer.
 fn push_enum_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: &Table) {
-    let castable = |c: &Column| model.enums.contains_key(&c.name) && enum_arrays(model, c).is_some();
+    // A column under a declared `attribute` type casts here too: the relation then asks no other question of any column.
+    let castable = |c: &Column| c.in_database.is_some() || (model.enums.contains_key(&c.name) && enum_arrays(model, c).is_some());
     if !table.columns.iter().any(castable) {
         return;
     }
+    push_declared_text_writer(methods, &model.name, table);
     push_schema_symbol_list(methods, &model.name, "schema_enum_columns", table, castable);
     let col_param = Symbol::from("col");
     let value = Symbol::from("value");
@@ -5546,22 +5583,26 @@ fn push_enum_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: &
     let stored_ty = Ty::Union { variants: vec![Ty::Int, Ty::Str, Ty::Nil].into() };
     let mut body = nil_lit();
     for col in table.columns.iter().rev().filter(|c| castable(c)) {
-        let Some((_, _, col_value_ty)) = enum_arrays(model, col) else { continue };
-        let (labels, values, _) = enum_array_refs(model, col, &col_value_ty);
-        let nil_label = enum_nil_label(model, col).unwrap_or_default();
-        let cast = with_ty(
-            Expr::new(
-                Span::synthetic(),
-                ExprNode::Send {
-                    recv: Some(Expr::new(Span::synthetic(), ExprNode::Const { path: vec![Symbol::from("ActiveRecord")] })),
-                    method: Symbol::from(if col_value_ty == Ty::Int { "enum_where_int" } else { "enum_where_str" }),
-                    args: vec![with_ty(var_ref(value.clone()), value_ty.clone()), labels, values, with_ty(lit_str(nil_label), Ty::Str)],
-                    block: None,
-                    parenthesized: true,
-                },
-            ),
-            Ty::Union { variants: vec![if col_value_ty == Ty::Int { Ty::Int } else { Ty::Str }, Ty::Nil].into() },
-        );
+        let cast = if col.in_database.is_some() {
+            declared_stored_value(col, with_ty(var_ref(value.clone()), value_ty.clone()))
+        } else {
+            let Some((_, _, col_value_ty)) = enum_arrays(model, col) else { continue };
+            let (labels, values, _) = enum_array_refs(model, col, &col_value_ty);
+            let nil_label = enum_nil_label(model, col).unwrap_or_default();
+            with_ty(
+                Expr::new(
+                    Span::synthetic(),
+                    ExprNode::Send {
+                        recv: Some(Expr::new(Span::synthetic(), ExprNode::Const { path: vec![Symbol::from("ActiveRecord")] })),
+                        method: Symbol::from(if col_value_ty == Ty::Int { "enum_where_int" } else { "enum_where_str" }),
+                        args: vec![with_ty(var_ref(value.clone()), value_ty.clone()), labels, values, with_ty(lit_str(nil_label), Ty::Str)],
+                        block: None,
+                        parenthesized: true,
+                    },
+                ),
+                Ty::Union { variants: vec![if col_value_ty == Ty::Int { Ty::Int } else { Ty::Str }, Ty::Nil].into() },
+            )
+        };
         let is_col = with_ty(
             Expr::new(
                 Span::synthetic(),
@@ -5607,6 +5648,45 @@ fn push_enum_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: &
         mutates_self: false,
         block_param: None,
     });
+}
+
+/// Not left to the shared `_written_sql` for a String attribute over another column: it writes `true` as 1, not "t".
+fn push_declared_text_writer(methods: &mut Vec<MethodDef>, owner: &ClassId, table: &Table) {
+    let names: Vec<String> = table
+        .columns
+        .iter()
+        .filter(|c| c.in_database.is_some() && ty_of_column(&c.col_type) == Ty::Str)
+        .map(|c| format!("{:?}", c.name.as_str()))
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let source = format!(
+        "def self._written_sql(column, value)\n  text = value\n  text = ActiveSupport.cast_string(value) if (value == true || value == false) && [{}].include?(column.to_s)\n  super(column, text)\nend\n",
+        names.join(", ")
+    );
+    let mut method = crate::runtime_src::parse_methods(&source).expect("the declared text writer parses").remove(0);
+    let column_ty = Ty::Union { variants: vec![Ty::Str, Ty::Sym].into() };
+    method.signature = Some(fn_sig(vec![(Symbol::from("column"), column_ty), (Symbol::from("value"), Ty::Untyped)], Ty::Str));
+    method.enclosing_class = Some(owner.0.clone());
+    method.name_span = Span::synthetic();
+    methods.push(method);
+}
+
+/// `value` as SQLite stores it under the column's declared type: an Integer or a String, all `_enum_where_value` answers.
+fn declared_stored_value(col: &Column, value: Expr) -> Expr {
+    let cast = slot_cast(col, value);
+    let stored = match ty_of_column(&col.col_type) {
+        Ty::Bool => with_ty(
+            Expr::new(Span::synthetic(), ExprNode::If { cond: cast.clone(), then_branch: lit_int(1), else_branch: lit_int(0) }),
+            Ty::Int,
+        ),
+        Ty::Float => with_ty(no_arg_send(cast.clone(), "to_s"), Ty::Str),
+        _ => return cast,
+    };
+    let is_nil = with_ty(no_arg_send(cast, "nil?"), Ty::Bool);
+    let ty = Ty::Union { variants: vec![stored.ty.clone().expect("typed above"), Ty::Nil].into() };
+    with_ty(Expr::new(Span::synthetic(), ExprNode::If { cond: is_nil, then_branch: nil_lit(), else_branch: stored }), ty)
 }
 
 /// The runtime relation's candidate DB values for a `where` value on a coded
@@ -6276,7 +6356,7 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model, runtime_rela
             let scale = scales.iter().find(|(name, _)| *name == c.name).map(|(_, scale)| *scale);
             let cast_arg = match scale {
                 Some(scale) => cast_to_decimal_scale(var_ref(value.clone()), scale),
-                None => Expr::new(Span::synthetic(), ExprNode::Cast { value: var_ref(value.clone()), target_ty: col_ty.clone() }),
+                None => slot_cast(c, var_ref(value.clone())),
             };
             let mut pre_stmts: Vec<Expr> = Vec::new();
             let casted_value = crate::lower::has_json::column_assign(
@@ -7692,10 +7772,7 @@ fn synth_update_hash(
         .or_else(|| enum_writer_input(model, col, lookup(&col.name), runtime_relation))
         .or_else(|| (column.is_json() || has_json_normalized).then(|| lookup(&col.name)))
         .unwrap_or_else(|| {
-            Expr::new(
-                Span::synthetic(),
-                ExprNode::Cast { value: lookup(&col.name), target_ty: slot_ty.clone() },
-            )
+            slot_cast(col, lookup(&col.name))
         });
         let raw_assign = Expr::new(
             Span::synthetic(),

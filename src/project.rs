@@ -3057,6 +3057,31 @@ fn report_attribute_casts(app: &App, target: BuildTarget) {
     }
 }
 
+/// `attribute :name, :type` over a column of another type: only the Ruby family reads the column as the declared type.
+fn report_attribute_column_types(app: &App, target: BuildTarget) {
+    // Not Blog's: it writes the app's own Rails source.
+    if matches!(target, BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel | BuildTarget::Blog) {
+        return;
+    }
+    let replaced = crate::lower::attribute_column_types::replacements(app);
+    if replaced.is_empty() {
+        return;
+    }
+    for model in &app.models {
+        for item in &model.body {
+            let crate::dialect::ModelBodyItem::Unknown { expr, .. } = item else { continue };
+            if crate::lower::attribute_column_types::carries(app, &replaced, model, expr) {
+                crate::emit::diagnostics::report_unsupported(
+                    expr.span,
+                    target.as_str(),
+                    "attribute",
+                    "it declares another type than the column's, whose type this target keeps for the reader and storage",
+                );
+            }
+        }
+    }
+}
+
 /// Not a call of a method these targets' controllers lack: it would raise when the action runs.
 fn report_render_modes(app: &App, target: BuildTarget) {
     if matches!(target, BuildTarget::Blog | BuildTarget::Roda | BuildTarget::Futamura | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel) {
@@ -4863,6 +4888,7 @@ fn target_files_inner(
     }
     report_json_store(app, target);
     report_attribute_casts(app, target);
+    report_attribute_column_types(app, target);
     report_render_modes(app, target);
     report_record_broadcast_streams(app, target);
     report_native_ruby_syntax(app, target);

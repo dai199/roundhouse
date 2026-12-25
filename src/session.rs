@@ -137,6 +137,7 @@ pub fn analyze_and_lower_for(app: &mut App, target: crate::build_target::BuildTa
         column.enum_input_kept = false;
     }
     if ruby_family {
+        crate::lower::attribute_column_types::apply(app);
         for model in &app.models {
             let Some(table) = app.schema.tables.get_mut(&model.table.0) else { continue };
             for column in table.columns.iter_mut().filter(|c| model.enums.contains_key(&c.name)) {

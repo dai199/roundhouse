@@ -763,7 +763,6 @@ fn emit_pluck(sel: &Select, table: &Table, col: &super::ir::ColRef, param: bool)
                 table.name.as_str(),
             )
         });
-    let read_method = crate::lower::model_to_library::schema::column_read_method_for(column);
     let elem_ty = crate::lower::model_to_library::ty_of_column_read(column);
     let read_id = next_read_id();
 
@@ -790,7 +789,7 @@ fn emit_pluck(sel: &Select, table: &Table, col: &super::ir::ColRef, param: bool)
     let loop_body = vec![send_to(
         var_ref(&results),
         "<<",
-        vec![db_call(&db, read_method, vec![var_ref(&stmt), lit_int(0)])],
+        vec![crate::lower::model_to_library::schema::column_read_call(column, var_ref(&stmt), 0)],
         false,
     )];
     let while_loop = Expr::new(
@@ -858,7 +857,6 @@ fn emit_group_count(
                 table.name.as_str(),
             )
         });
-    let key_read = crate::lower::model_to_library::schema::column_read_method_for(column);
     let key_ty = crate::lower::model_to_library::ty_of_column_read(column);
     let hash_ty = crate::ty::Ty::Hash {
         key: std::sync::Arc::new(key_ty),
@@ -892,7 +890,7 @@ fn emit_group_count(
         crate::lower::typing::with_ty(var_ref(&results), hash_ty.clone()),
         "[]=",
         vec![
-            db_call(&db, key_read, vec![var_ref(&stmt), lit_int(0)]),
+            crate::lower::model_to_library::schema::column_read_call(column, var_ref(&stmt), 0),
             db_call(&db, "column_int", vec![var_ref(&stmt), lit_int(1)]),
         ],
         false,
@@ -1586,6 +1584,7 @@ mod tests {
                         legacy_default_persistence: false,
                         nil_until_saved: false,
                         enum_input_kept: false,
+                        in_database: None,
                         primary_key: true,
                         generated: None,
                         generated_text_compatible: None,
@@ -1604,6 +1603,7 @@ mod tests {
                         legacy_default_persistence: false,
                         nil_until_saved: false,
                         enum_input_kept: false,
+                        in_database: None,
                         primary_key: false,
                         generated: None,
                         generated_text_compatible: None,

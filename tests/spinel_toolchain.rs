@@ -1675,3 +1675,7 @@ mod unassigned_not_null;
 mod callback_or_assign_app;
 #[path = "spinel_toolchain/callback_or_assign.rs"]
 mod callback_or_assign;
+#[path = "support/attribute_column_type_app.rs"]
+mod attribute_column_type_app;
+#[path = "spinel_toolchain/attribute_column_type.rs"]
+mod attribute_column_type;
