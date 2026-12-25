@@ -304,15 +304,14 @@ impl Tree {
     delete_hierarchy_references unless @_ct_new
     ::{hierarchy}.create!(ancestor_id: id, descendant_id: id, generations: 0)
     unless root?
-      ::{hierarchy}.where(descendant_id: {parent}).pluck(:ancestor_id, :generations).each do |above, generations|
-        ::{hierarchy}.create!(ancestor_id: above, descendant_id: id, generations: generations + 1)
-      end
+      db = ::{hierarchy}.connection
+      db.execute("INSERT INTO {hierarchy_table} (ancestor_id, descendant_id, generations) SELECT x.ancestor_id, #{{db.quote(id)}}, x.generations + 1 FROM {hierarchy_table} x WHERE x.descendant_id = #{{db.quote({parent})}}")
     end
     children.each {{ |node| node.rebuild! }}
   end
   def delete_hierarchy_references
-    below = ::{hierarchy}.where(ancestor_id: id).pluck(:descendant_id)
-    ::{hierarchy}.where(descendant_id: below + [id]).delete_all
+    db = ::{hierarchy}.connection
+    db.execute("DELETE FROM {hierarchy_table} WHERE descendant_id IN (SELECT descendant_id FROM (SELECT descendant_id FROM {hierarchy_table} WHERE ancestor_id = #{{db.quote(id)}} OR descendant_id = #{{db.quote(id)}}) x)")
   end
 "#
         );
