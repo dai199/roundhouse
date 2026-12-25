@@ -36,16 +36,8 @@ pub(crate) fn rewrite_string_to_date(expr: &mut Expr) {
     }
 }
 
-fn is_only(e: &Expr, wanted: &Ty) -> bool {
-    match e.ty.as_ref() {
-        Some(Ty::Union { variants }) => variants.iter().any(|v| v == wanted) && variants.iter().all(|v| v == wanted || matches!(v, Ty::Nil)),
-        Some(ty) => ty == wanted,
-        None => false,
-    }
-}
-
 pub(crate) fn is_time_beside_date(left: &Expr, right: &Expr) -> bool {
-    is_only(left, &Ty::Time) && is_only(right, &Ty::Date) || is_only(left, &Ty::Date) && is_only(right, &Ty::Time)
+    is_time_value(left) && is_date_value(right) || is_date_value(left) && is_time_value(right)
 }
 
 /// `time < date`: Rails compares the two as DateTimes, where a Date is midnight in UTC, whatever the zone. Ruby raises, and
@@ -59,7 +51,7 @@ fn compare_with_date(expr: &mut Expr) {
     if !is_time_beside_date(left, right) {
         return;
     }
-    let date = if is_only(left, &Ty::Date) { left } else { right };
+    let date = if is_date_value(left) { left } else { right };
     let ty = match &date.ty {
         Some(Ty::Union { .. }) => Ty::Union { variants: vec![Ty::Time, Ty::Nil].into() },
         _ => Ty::Time,
@@ -902,7 +894,7 @@ fn may_be_string(e: &Expr) -> bool {
     }
 }
 
-fn is_time_value(e: &Expr) -> bool {
+pub(crate) fn is_time_value(e: &Expr) -> bool {
     if is_time_const(e) || is_time_zone_send(e) {
         return false;
     }
@@ -919,7 +911,7 @@ fn is_time_value(e: &Expr) -> bool {
     }
 }
 
-fn is_date_value(e: &Expr) -> bool {
+pub(crate) fn is_date_value(e: &Expr) -> bool {
     if is_date_const(e) {
         return false;
     }

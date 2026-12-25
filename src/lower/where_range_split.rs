@@ -157,7 +157,7 @@ fn only(ty: Option<&Ty>, wanted: fn(&Ty) -> bool) -> bool {
 fn cast_to_date(value: &mut Expr) {
     if let ExprNode::Range { begin, end, .. } = &mut *value.node {
         begin.iter_mut().chain(end).for_each(cast_to_date);
-    } else if matches!(value.ty, Some(Ty::Time)) {
+    } else if !matches!(value.ty, Some(Ty::Union { .. })) && super::time_calendar::is_time_value(value) {
         let time = std::mem::replace(value, Expr::new(value.span, ExprNode::Seq { exprs: Vec::new() }));
         *value = Expr::new(time.span, ExprNode::Send { recv: Some(time), method: Symbol::from("to_date"), args: Vec::new(), block: None, parenthesized: false });
         value.ty = Some(Ty::Date);
@@ -168,9 +168,7 @@ fn cast_to_date(value: &mut Expr) {
 /// Ruby's do not, and raise.
 fn has_mixed_bounds(e: &Expr) -> bool {
     let ExprNode::Range { begin: Some(begin), end: Some(end), .. } = &*e.node else { return false };
-    let time = |e: &Expr| only(e.ty.as_ref(), |t| matches!(t, Ty::Time));
-    let date = |e: &Expr| only(e.ty.as_ref(), |t| matches!(t, Ty::Date));
-    time(begin) && date(end) || date(begin) && time(end)
+    super::time_calendar::is_time_beside_date(begin, end)
 }
 
 /// `where(at: time..date)` as `where(at: time..).where(at: ..date)`, the two conditions the one Range stands for.
