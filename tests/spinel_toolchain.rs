@@ -245,6 +245,10 @@ mod grouped_collection_select_app;
 mod grouped_collection_select;
 #[path = "support/prepended_form_app.rs"]
 mod prepended_form_app;
+#[path = "support/closure_tree_app.rs"]
+mod closure_tree_app;
+#[path = "spinel_toolchain/closure_tree.rs"]
+mod closure_tree;
 #[path = "spinel_toolchain/prepended_form.rs"]
 mod prepended_form;
 #[path = "support/form_choice_fields_app.rs"]
