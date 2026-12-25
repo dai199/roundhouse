@@ -105,8 +105,8 @@ module Db
   # while the post-`FROM` tail stays within `STMT_CACHE_MAX_SQL_BYTES`, and total
   # retained SQLite C statement memory (`stmt.memused`) per connection is bounded
   # by `STMT_CACHE_MAX_TOTAL_BYTES` via LRU eviction.
-  STMT_CACHE_MAX_SQL_BYTES = 2048
-  STMT_CACHE_MAX_TOTAL_SQL_BYTES = 24_576
+  STMT_CACHE_MAX_SQL_BYTES = 12_288
+  STMT_CACHE_MAX_TOTAL_SQL_BYTES = 32_768
   STMT_CACHE_MAX_TOTAL_BYTES = 8 * 1024 * 1024
   STMT_CACHE_SELECT_RE = /\A\s*SELECT\b/i.freeze
 
@@ -2127,22 +2127,25 @@ module Db
         entry.capture = nil
       else
         total_bytes = 0
-        captured = Array.new(n)
         i = 0
         exceeded = false
         while i < n
-          r = rows[i]
-          total_bytes += row_approx_bytes(r)
+          total_bytes += row_approx_bytes(rows[i])
           if total_bytes > QC_MAX_ENTRY_BYTES
             exceeded = true
             break
           end
-          captured[i] = dup_row_strings(r)
           i += 1
         end
         if exceeded
           entry.capture = nil
         else
+          captured = Array.new(n)
+          i = 0
+          while i < n
+            captured[i] = dup_row_strings(rows[i])
+            i += 1
+          end
           c[:rows] = captured
           c[:bytes] = total_bytes
           c[:eof] = true
