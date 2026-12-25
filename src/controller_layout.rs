@@ -41,9 +41,13 @@ pub enum Layout {
 }
 
 /// One layout a render takes, and the (controller, action) runs it takes it under.
+/// `implicit` is `true` only when the layout came from Rails' default layout
+/// lookup rather than a class-declared `layout`, a layout method, or a render-site
+/// `layout:` option.
 #[derive(Clone, Debug)]
 pub struct Case {
     pub layout: Layout,
+    pub implicit: bool,
     pub runs: Vec<(String, String)>,
 }
 
@@ -138,13 +142,17 @@ impl<'a> Layouts<'a> {
     /// What an action's template renders in when the render names no
     /// layout (Rails' `_default_layout`).
     pub fn for_action(&self, class: &str, action: &str) -> Layout {
+        self.layout_method(class, class, action, 0).swap_remove(0).0
+    }
+
+    fn for_action_with_provenance(&self, class: &str, action: &str) -> (Layout, bool) {
         self.layout_method(class, class, action, 0).swap_remove(0)
     }
 
     /// Every layout the action's template can render in while the
     /// templates are unknown (`without_templates`).
     pub fn possible_for_action(&self, class: &str, action: &str) -> Vec<Layout> {
-        self.layout_method(class, class, action, 0)
+        self.layout_method(class, class, action, 0).into_iter().map(|(l, _)| l).collect()
     }
 
     /// What `render …, layout: <option>` renders in (Rails'
@@ -179,8 +187,8 @@ impl<'a> Layouts<'a> {
     /// too) also runs under every action of those classes.
     pub fn render_cases(&self, class: &str, method: &str, option: Option<&Expr>) -> Result<Vec<Case>, Layout> {
         let pick = |k: &str, action: &str| match option {
-            Some(option) => self.for_option(k, action, option),
-            None => self.for_action(k, action),
+            Some(option) => (self.for_option(k, action, option), false),
+            None => self.for_action_with_provenance(k, action),
         };
         let action = self.defines(class, method).is_some_and(|public| public);
         let runners = self.runners(class, method);
@@ -192,23 +200,23 @@ impl<'a> Layouts<'a> {
                 actions.extend(self.actions(k).into_iter().filter(|a| *a != method));
             }
             for a in actions {
-                let layout = pick(k, a);
+                let (layout, implicit) = pick(k, a);
                 if matches!(layout, Layout::Unsupported { .. }) {
                     return Err(layout);
                 }
                 let run = (k.to_string(), a.to_string());
-                match cases.iter_mut().find(|c| c.layout == layout) {
+                match cases.iter_mut().find(|c| c.layout == layout && c.implicit == implicit) {
                     Some(case) => case.runs.push(run),
-                    None => cases.push(Case { layout, runs: vec![run] }),
+                    None => cases.push(Case { layout, implicit, runs: vec![run] }),
                 }
             }
         }
         if cases.is_empty() {
-            let layout = pick(class, method);
+            let (layout, implicit) = pick(class, method);
             if matches!(layout, Layout::Unsupported { .. }) {
                 return Err(layout);
             }
-            cases.push(Case { layout, runs: vec![(class.to_string(), method.to_string())] });
+            cases.push(Case { layout, implicit, runs: vec![(class.to_string(), method.to_string())] });
         }
         Ok(cases)
     }
@@ -289,9 +297,12 @@ impl<'a> Layouts<'a> {
     }
 
     /// `_layout` of class `k` on an instance of `instance`.
-    fn layout_method(&self, k: &str, instance: &str, action: &str, depth: u32) -> Vec<Layout> {
+    /// Each entry pairs the resolved `Layout` with whether it came from
+    /// implicit default lookup (`true`) rather than an explicit class/method
+    /// `layout` declaration (`false`).
+    fn layout_method(&self, k: &str, instance: &str, action: &str, depth: u32) -> Vec<(Layout, bool)> {
         if depth > 64 {
-            return vec![Layout::None];
+            return vec![(Layout::None, false)];
         }
         // The conditions are a class attribute: the instance's nearest call's.
         let applies = self.call_of(instance).is_none_or(|c| c.applies_to(action));
@@ -302,39 +313,45 @@ impl<'a> Layouts<'a> {
             return self.default_lookup(k, instance, action, depth);
         };
         match &call.value {
-            LayoutValue::Name { name } => vec![self.named(name.as_str(), call.span)],
-            LayoutValue::None => vec![Layout::None],
+            LayoutValue::Name { name } => vec![(self.named(name.as_str(), call.span), false)],
+            LayoutValue::None => vec![(Layout::None, false)],
             LayoutValue::Default => self.default_lookup(k, instance, action, depth),
-            LayoutValue::Computed => vec![unsupported(
-                call.span,
-                "`layout` given a Proc or a computed value, which picks the layout on each render".to_string(),
+            LayoutValue::Computed => vec![(
+                unsupported(
+                    call.span,
+                    "`layout` given a Proc or a computed value, which picks the layout on each render".to_string(),
+                ),
+                false,
             )],
             LayoutValue::Method { name } => match self.method_literal(instance, name.as_str()) {
-                Some(Some(Literal::Str { value })) => vec![self.named(value, call.span)],
+                Some(Some(Literal::Str { value })) => vec![(self.named(value, call.span), false)],
                 Some(Some(Literal::Nil)) => self.default_lookup(k, instance, action, depth),
-                Some(Some(Literal::Bool { value: false })) => vec![Layout::None],
-                _ => vec![unsupported(
-                    call.span,
-                    format!(
-                        "`layout :{0}` calls `{0}` on each render, and only a controller method whose body is a String literal, `nil` or `false` is read before the request",
-                        name.as_str()
+                Some(Some(Literal::Bool { value: false })) => vec![(Layout::None, false)],
+                _ => vec![(
+                    unsupported(
+                        call.span,
+                        format!(
+                            "`layout :{0}` calls `{0}` on each render, and only a controller method whose body is a String literal, `nil` or `false` is read before the request",
+                            name.as_str()
+                        ),
                     ),
+                    false,
                 )],
             },
         }
     }
 
     /// `layouts/<controller_path>` if the template exists, else the parent's `_layout`.
-    fn default_lookup(&self, k: &str, instance: &str, action: &str, depth: u32) -> Vec<Layout> {
+    fn default_lookup(&self, k: &str, instance: &str, action: &str, depth: u32) -> Vec<(Layout, bool)> {
         let implied = normalize(&controller_path(k));
         match self.exists(&implied) {
-            Some(true) => vec![Layout::Template(Symbol::from(implied))],
+            Some(true) => vec![(Layout::Template(Symbol::from(implied)), true)],
             Some(false) => self.parent_layout(k, instance, action, depth),
             None => {
-                let mut out = vec![Layout::Template(Symbol::from(implied))];
-                for l in self.parent_layout(k, instance, action, depth) {
-                    if !out.contains(&l) {
-                        out.push(l);
+                let mut out = vec![(Layout::Template(Symbol::from(implied)), true)];
+                for entry in self.parent_layout(k, instance, action, depth) {
+                    if !out.contains(&entry) {
+                        out.push(entry);
                     }
                 }
                 out
@@ -342,16 +359,16 @@ impl<'a> Layouts<'a> {
         }
     }
 
-    fn parent_layout(&self, k: &str, instance: &str, action: &str, depth: u32) -> Vec<Layout> {
+    fn parent_layout(&self, k: &str, instance: &str, action: &str, depth: u32) -> Vec<(Layout, bool)> {
         match self.classes.get(k).and_then(|c| c.parent) {
             Some(parent) if self.classes.contains_key(parent) => self.layout_method(parent, instance, action, depth + 1),
-            Some(parent) if RAILS_BASES.contains(&parent) => vec![Layout::None],
+            Some(parent) if RAILS_BASES.contains(&parent) => vec![(Layout::None, false)],
             // A parent the app does not define (a gem's controller): its
             // own lookup is not read, and the application layout stands in.
             _ => match self.exists("layouts/application") {
-                Some(true) => vec![Layout::Template(Symbol::from("layouts/application"))],
-                Some(false) => vec![Layout::None],
-                None => vec![Layout::Template(Symbol::from("layouts/application")), Layout::None],
+                Some(true) => vec![(Layout::Template(Symbol::from("layouts/application")), true)],
+                Some(false) => vec![(Layout::None, false)],
+                None => vec![(Layout::Template(Symbol::from("layouts/application")), true), (Layout::None, false)],
             },
         }
     }

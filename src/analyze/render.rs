@@ -305,6 +305,80 @@ pub(super) fn collect_action_render_views(expr: &Expr, prefix: &str, out: &mut V
     expr.node.for_each_child(&mut |c| collect_action_render_views(c, prefix, out));
 }
 
+/// True when a controller action or helper contains a dynamic positional
+/// `render(expr)` / `render_to_string(expr)` call that `controller_to_library`
+/// will expand into a `case` over this controller's own action templates.
+pub(super) fn has_dynamic_action_render(expr: &Expr) -> bool {
+    let mut found = false;
+    fn walk(expr: &Expr, found: &mut bool) {
+        if *found {
+            return;
+        }
+        if let ExprNode::Send { recv, method, args, block: None, .. } = &*expr.node
+            && recv.is_none()
+            && matches!(method.as_str(), "render" | "render_to_string")
+            && let Some(first) = args.first()
+        {
+            let mut has_explicit_target = false;
+            for arg in args {
+                if let ExprNode::Hash { entries, .. } = &*arg.node {
+                    for (k, _) in entries {
+                        let ExprNode::Lit { value: Literal::Sym { value } } = &*k.node else {
+                            continue;
+                        };
+                        if matches!(
+                            value.as_str(),
+                            "partial"
+                                | "json"
+                                | "xml"
+                                | "plain"
+                                | "html"
+                                | "inline"
+                                | "body"
+                                | "file"
+                                | "js"
+                                | "turbo_stream"
+                                | "nothing"
+                                | "action"
+                                | "template"
+                        ) {
+                            has_explicit_target = true;
+                        }
+                    }
+                }
+            }
+            let is_dynamic_arg = !has_explicit_target
+                && first.decisions & crate::expr::ERASED_KEYWORD_SPLAT == 0
+                && match &*first.node {
+                    ExprNode::Lit { .. }
+                    | ExprNode::Hash { .. }
+                    | ExprNode::KeywordSplat { .. }
+                    | ExprNode::ForwardKeywords
+                    | ExprNode::ForwardKeywordsWithPairs { .. } => false,
+                    ExprNode::Send { recv: Some(r), .. }
+                        if matches!(&*r.node, ExprNode::Const { path }
+                            if matches!(path.first().map(|s| s.as_str()), Some("Views" | "ActionView"))) =>
+                    {
+                        false
+                    }
+                    ExprNode::Send { recv: None, method, .. }
+                        if matches!(method.as_str(), "render_to_string" | "render") =>
+                    {
+                        false
+                    }
+                    _ => true,
+                };
+            if is_dynamic_arg {
+                *found = true;
+                return;
+            }
+        }
+        expr.node.for_each_child(&mut |c| walk(c, found));
+    }
+    walk(expr, &mut found);
+    found
+}
+
 /// Figure out the target partial name and the locals a `render(...)` call
 /// passes to it. Returns `None` for shapes not yet handled.
 fn interpret_render_call(

@@ -331,6 +331,7 @@ pub fn apply_normalizes_finder_lowering(app: &mut App, target: crate::build_targ
         }
     }
     super::for_each_owned_hook_body(app, &mut |owner, body| rewrite(body, &normalized, &enums, &lists, owner));
+    super::for_each_test_body(app, &mut |body| rewrite(body, &normalized, &enums, &lists, None));
 }
 
 const FINDERS: &[&str] =
@@ -427,6 +428,25 @@ fn normalize_value_for(e: &Expr, normalized: &HashMap<ClassId, Vec<Symbol>>, own
 /// NULL`). Before, the whole Array went to the normalizer, which
 /// normalized its `to_s`.
 fn normalize_condition(model: &ClassId, method: &Symbol, value: Expr) -> Expr {
+    if let ExprNode::Range { begin, end, exclusive } = &*value.node {
+        let norm_bound = |b: &Expr| {
+            if matches!(&*b.node, ExprNode::Lit { value: Literal::Nil }) || is_normalizer_call(b) {
+                b.clone()
+            } else {
+                call_named(model, method.clone(), b.clone())
+            }
+        };
+        let mut range = Expr::new(
+            value.span,
+            ExprNode::Range {
+                begin: begin.as_ref().map(norm_bound),
+                end: end.as_ref().map(norm_bound),
+                exclusive: *exclusive,
+            },
+        );
+        range.ty = value.ty.clone();
+        return range;
+    }
     if let ExprNode::Array { elements, style } = &*value.node
         && !elements.iter().any(|e| matches!(&*e.node, ExprNode::Splat { .. }))
     {
