@@ -239,6 +239,18 @@ mod framework_surface_rest;
 mod rails_cache_entries_app;
 #[path = "emit_and_run/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/habtm_app.rs"]
+mod habtm_app;
+#[path = "emit_and_run/habtm.rs"]
+mod habtm;
+#[path = "support/collection_writes_app.rs"]
+mod collection_writes_app;
+#[path = "emit_and_run/collection_writes.rs"]
+mod collection_writes;
+#[path = "support/has_one_replace_app.rs"]
+mod has_one_replace_app;
+#[path = "emit_and_run/has_one_replace.rs"]
+mod has_one_replace;
 #[path = "support/autosave_order_app.rs"]
 mod autosave_order_app;
 #[path = "emit_and_run/autosave_order.rs"]

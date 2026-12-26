@@ -1093,6 +1093,10 @@ impl Analyzer {
                             .entry((name.clone(), m.name.clone()))
                             .or_insert(Ty::Untyped);
                     }
+                    // An Array answers no `destroy(record)`: the generated method the call goes to does (`ingest::collection_writes`).
+                    if model.methods().any(|m| m.name.as_str() == format!("{}{name}", crate::ingest::collection_writes::DESTROY)) {
+                        cls.assoc_extensions.entry((name.clone(), Symbol::from("destroy"))).or_insert(ty.clone());
+                    }
                     // Flat `<name>_loaded?` — same Bool `model_to_library`
                     // synthesizes for emit. Registered here so `check`
                     // (no post-analyze lower) can type

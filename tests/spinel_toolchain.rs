@@ -349,6 +349,18 @@ mod select_pairs_required_app;
 mod rails_cache_entries_app;
 #[path = "spinel_toolchain/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/habtm_app.rs"]
+mod habtm_app;
+#[path = "spinel_toolchain/habtm.rs"]
+mod habtm;
+#[path = "support/collection_writes_app.rs"]
+mod collection_writes_app;
+#[path = "spinel_toolchain/collection_writes.rs"]
+mod collection_writes;
+#[path = "support/has_one_replace_app.rs"]
+mod has_one_replace_app;
+#[path = "spinel_toolchain/has_one_replace.rs"]
+mod has_one_replace;
 #[path = "support/autosave_order_app.rs"]
 mod autosave_order_app;
 #[path = "spinel_toolchain/autosave_order.rs"]
