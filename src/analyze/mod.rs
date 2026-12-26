@@ -93,7 +93,7 @@ pub use forwarding::dedup_keyword_refusals;
 pub use body::{stamp_expected_on_empty_return_tail, BodyTyper, ClassInfo, ConstScope, Ctx};
 pub(crate) use body::{PARAM_VALUE, is_param_value};
 use render::{
-    collect_action_render_views, collect_content_partial_literals,
+    collect_action_render_partials, collect_action_render_views, collect_content_partial_literals,
     collect_dynamic_render_ivars, content_partial_view_name,
     extract_partial_render_sites, is_layout_view_name, is_partial_view_name,
 };
@@ -4406,6 +4406,8 @@ impl Analyzer {
                     view_targets.push(conventional);
                 }
                 collect_action_render_views(&action.body, &prefix, &mut view_targets);
+                let mut rendered_partials: Vec<String> = Vec::new();
+                collect_action_render_partials(&action.body, true, &mut rendered_partials);
                 let mut has_dynamic_render = render::has_dynamic_action_render(&action.body);
                 // Helper-delegated renders: an action or helper that delegates
                 // its `render :show` to a private helper (`github_failure` →
@@ -4500,12 +4502,12 @@ impl Analyzer {
                             if !visited.insert(method.clone()) {
                                 continue;
                             }
-                            let next = own_bodies
-                                .get(&method)
-                                .copied()
+                            let own = own_bodies.get(&method).copied();
+                            let next = own
                                 .or_else(|| chained_bodies.get(&method).copied());
                             if let Some(callee_body) = next {
                                 collect_action_render_views(callee_body, &prefix, &mut helper_targets);
+                                collect_action_render_partials(callee_body, own.is_some(), &mut rendered_partials);
                                 if render::has_dynamic_action_render(callee_body) {
                                     has_dynamic_render = true;
                                 }
@@ -4550,6 +4552,16 @@ impl Analyzer {
                             .iter()
                             .filter(|v| v.as_str().starts_with(&stem))
                             .cloned(),
+                    );
+                }
+                // Not ahead of the format variants: the lowering renders the unsuffixed partial alone. A bare name is
+                // looked up in the controller's directory, then each ancestor's, as in Rails.
+                for name in rendered_partials {
+                    view_targets.extend(
+                        std::iter::once(prefix.clone())
+                            .chain(ancestors.iter().map(|(id, _)| controller_view_prefix(id)))
+                            .map(|dir| content_partial_view_name(&name, &dir))
+                            .find(|partial| existing_view_names.contains(partial)),
                     );
                 }
                 view_targets.sort();
@@ -5451,6 +5463,42 @@ impl Analyzer {
             partial_ivars_by_name.insert(partial, ivars);
         }
         let noise = |t: &Ty| t.is_unknown();
+        // Answers whether `entry` gained anything from `ivars`.
+        let hand_on = |entry: &mut HashMap<Symbol, Ty>, ivars: &HashMap<Symbol, Ty>| -> bool {
+            let mut changed = false;
+            for (k, v) in ivars {
+                // Noise pollutes a UNION and is dropped there —
+                // but dropping it when the partial has no entry
+                // at all is worse than keeping it. A `Var` ivar
+                // is not a diagnostic in the renderer (an
+                // unknown type is not an error); ABSENT is,
+                // because the read then has no binding and
+                // reports `@room has no known type` in a partial
+                // whose renderer is perfectly happy with it.
+                // campfire's `rooms/show` seeds `@room` as Var,
+                // and its `_invitation` partial — which reads
+                // the ivar rather than the local it is handed —
+                // was three errors for exactly this.
+                if noise(v) && entry.contains_key(k) {
+                    continue;
+                }
+                let merged = match entry.get(k) {
+                    Some(prev) if noise(prev) => v.clone(),
+                    Some(prev) if prev == v => prev.clone(),
+                    Some(prev) => crate::analyze::body::union_of(prev.clone(), v.clone()),
+                    None => v.clone(),
+                };
+                if entry.get(k) != Some(&merged) {
+                    entry.insert(k.clone(), merged);
+                    changed = true;
+                }
+            }
+            changed
+        };
+        // The partials an action renders itself, with no view between.
+        for (partial, ivars) in action_ivars_by_view.iter().filter(|(name, _)| is_partial_view_name(name)) {
+            hand_on(partial_ivars_by_name.entry(partial.clone()).or_default(), ivars);
+        }
         // Depth cap guards against a render cycle (`_a` renders `_b`
         // renders `_a`); 16 is far beyond any real partial nesting.
         for _ in 0..16 {
@@ -5466,33 +5514,7 @@ impl Analyzer {
                 }
                 for partial in partials {
                     let entry = partial_ivars_by_name.entry(partial.clone()).or_default();
-                    for (k, v) in &renderer_ivars {
-                        // Noise pollutes a UNION and is dropped there —
-                        // but dropping it when the partial has no entry
-                        // at all is worse than keeping it. A `Var` ivar
-                        // is not a diagnostic in the renderer (an
-                        // unknown type is not an error); ABSENT is,
-                        // because the read then has no binding and
-                        // reports `@room has no known type` in a partial
-                        // whose renderer is perfectly happy with it.
-                        // campfire's `rooms/show` seeds `@room` as Var,
-                        // and its `_invitation` partial — which reads
-                        // the ivar rather than the local it is handed —
-                        // was three errors for exactly this.
-                        if noise(v) && entry.contains_key(k) {
-                            continue;
-                        }
-                        let merged = match entry.get(k) {
-                            Some(prev) if noise(prev) => v.clone(),
-                            Some(prev) if prev == v => prev.clone(),
-                            Some(prev) => crate::analyze::body::union_of(prev.clone(), v.clone()),
-                            None => v.clone(),
-                        };
-                        if entry.get(k) != Some(&merged) {
-                            entry.insert(k.clone(), merged);
-                            changed = true;
-                        }
-                    }
+                    changed |= hand_on(entry, &renderer_ivars);
                 }
             }
             if !changed {

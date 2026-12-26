@@ -60,6 +60,21 @@ pub(super) fn partial_view_call(
     partial_view_call_with_record(partial, locals, None, module_name, partials, request, span)
 }
 
+/// The Views module a bare partial name is found in: the controller's own
+/// directory, then each ancestor's, as Rails looks it up.
+fn bare_partial_module<'a>(
+    name: &str,
+    module_name: Option<&'a str>,
+    ancestor_modules: &'a [String],
+    partials: &super::PartialMap,
+) -> Option<&'a str> {
+    let stem = name.trim_start_matches('_');
+    module_name
+        .into_iter()
+        .chain(ancestor_modules.iter().map(String::as_str))
+        .find(|module| partials.contains_key(&(module.to_string(), stem.to_string())))
+}
+
 /// `partial_view_call` with the record supplied directly, for a caller
 /// whose record is not in `locals:`.
 ///
@@ -641,7 +656,7 @@ pub(super) fn rewrite_render_to_views(
                 }
                 if let Some(pname) = partial_name {
                     let view_call =
-                        partial_view_call(&pname, &locals_entries, module_name, partials, Some((is_action.then_some(current_action.as_str()), controller_name.as_str(), overlaid)), e.span)?;
+                        partial_view_call(&pname, &locals_entries, bare_partial_module(&pname, module_name, ancestor_modules, partials), partials, Some((is_action.then_some(current_action.as_str()), controller_name.as_str(), overlaid)), e.span)?;
                     if to_string {
                         return Some(view_call);
                     }
@@ -715,7 +730,7 @@ pub(super) fn rewrite_render_to_views(
                         }
                     }
                     let view_call =
-                        partial_view_call(tname, &locals_entries, module_name, partials, Some((is_action.then_some(current_action.as_str()), controller_name.as_str(), overlaid)), e.span)?;
+                        partial_view_call(tname, &locals_entries, bare_partial_module(tname, module_name, ancestor_modules, partials), partials, Some((is_action.then_some(current_action.as_str()), controller_name.as_str(), overlaid)), e.span)?;
                     let mut new_args = vec![view_call];
                     if !rest.is_empty() {
                         new_args.push(Expr::new(e.span, ExprNode::Hash { entries: rest, kwargs: true }));
@@ -2212,6 +2227,11 @@ pub(super) fn rewrite_render_to_views(
     };
     let expr = &lower_rendered_values(expr, &lower);
     let mut out = map_expr(expr, &lower);
+    // `render json: { html: render_to_string(partial: "x") }`: `map_expr` does not enter what it replaces.
+    out = map_expr(&out, &|e| match &*e.node {
+        ExprNode::Send { recv: None, method, .. } if method.as_str() == "render_to_string" => lower(e),
+        _ => None,
+    });
     // Each round lowers the renders the last one bound, whose own locals it may bind in turn.
     loop {
         let bound = std::mem::take(&mut *hoisted.borrow_mut());
@@ -5476,13 +5496,8 @@ fn turbo_stream_render_body(
             ),
             None => {
                 let stem = partial_name.trim_start_matches('_').to_string();
-                let found = module_name
-                    .into_iter()
-                    .map(str::to_string)
-                    .chain(ancestor_modules.iter().cloned())
-                    .find(|m| partials.contains_key(&(m.clone(), stem.clone())));
-                match found {
-                    Some(m) => (m, stem),
+                match bare_partial_module(&stem, module_name, ancestor_modules, partials) {
+                    Some(m) => (m.to_string(), stem),
                     None => return Err("the partial is not a template this app defines (or is not \
                                         reachable from this controller)"),
                 }

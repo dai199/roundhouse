@@ -25199,3 +25199,7 @@ mod undecided_owner_query;
 mod untyped_return_app;
 #[path = "emit_and_run/untyped_return.rs"]
 mod untyped_return;
+#[path = "support/action_rendered_partial_app.rs"]
+mod action_rendered_partial_app;
+#[path = "emit_and_run/action_rendered_partial.rs"]
+mod action_rendered_partial;
