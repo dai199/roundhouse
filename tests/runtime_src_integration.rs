@@ -1648,7 +1648,10 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1479 with `_no_raw_params?` (connection.rb), +2: it asks a request's value whether it is a Hash.
     // MEASURED 1486 with `_read_attribute` (connection.rb) and `_attribute_value` (relation.rb), +7: an attribute named at run
     // time is of any class, before and after its cast, and so is the block's answer for one not loaded.
-    const CEILING: usize = 1486;
+    // MEASURED 1487 with `attribute_present?` (+8, connection.rb): the column is named at run time, so its value is of any class,
+    // as `read_attribute`'s above it is.
+    // Measured 1494 with the two together.
+    const CEILING: usize = 1494;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

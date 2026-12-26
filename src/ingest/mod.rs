@@ -42,6 +42,7 @@ pub(crate) mod mail_delivery_classes;
 pub(crate) mod mailer_callbacks;
 pub(crate) mod mailer_defaults;
 pub(crate) mod collection_writes;
+mod belongs_to_default;
 pub(crate) mod habtm;
 mod message_translations;
 pub(crate) mod has_many_hold;
