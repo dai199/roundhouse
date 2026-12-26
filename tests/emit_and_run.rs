@@ -239,6 +239,10 @@ mod framework_surface_rest;
 mod rails_cache_entries_app;
 #[path = "emit_and_run/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/collection_writes_app.rs"]
+mod collection_writes_app;
+#[path = "emit_and_run/collection_writes.rs"]
+mod collection_writes;
 #[path = "support/has_one_replace_app.rs"]
 mod has_one_replace_app;
 #[path = "emit_and_run/has_one_replace.rs"]
