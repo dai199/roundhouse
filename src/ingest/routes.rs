@@ -587,10 +587,26 @@ fn runtime_cable_mount(call: &ruby_prism::CallNode<'_>) -> bool {
     server && path.as_deref() == Some("/cable") && call.block().is_none()
 }
 
+/// Takes the spans off the routes of a conditional, which may not be drawn.
+fn unplace(entries: &mut [RouteSpec]) {
+    for entry in entries {
+        match entry {
+            RouteSpec::Explicit { span, .. } | RouteSpec::Root { span, .. } => *span = Span::synthetic(),
+            RouteSpec::Scope { entries, .. } | RouteSpec::Exclusive { entries } | RouteSpec::Shallow { entries, .. } | RouteSpec::Guarded { entries, .. } => {
+                unplace(entries)
+            }
+            RouteSpec::Resources { nested, .. } => unplace(nested),
+            _ => {}
+        }
+    }
+}
+
 /// Not per file: a name may be taken by a route of another one.
 fn undrawable_route_diagnostics(entries: &[RouteSpec]) -> Vec<Diagnostic> {
     // Not an engine's names: its routes are a set of their own.
-    fn without_engine_names(entries: &mut [RouteSpec]) {
+    fn without_engine_names(entries: &mut Vec<RouteSpec>) {
+        // Nor what `unplace` left: Rails draws one arm of an `if`, so a name both give is given once.
+        entries.retain(|entry| !matches!(entry, RouteSpec::Explicit { span, .. } | RouteSpec::Root { span, .. } if span.is_synthetic()));
         for entry in entries {
             match entry {
                 RouteSpec::Scope { mount: true, suppress_helpers, .. } => *suppress_helpers = true,
@@ -1457,7 +1473,10 @@ fn ingest_route_stmts<'pr>(
             let effectful = then_arm.is_some() || else_arm.is_some();
             let diagnosed = cx.diagnostics.borrow().len();
             let arms = [then_arm.filter(|_| known != Some(false)), else_arm.filter(|_| known != Some(true))].into_iter().flatten();
-            let walked = cx.with_mount_scope(cx.mount_scope_depth.get() + 1, || ingest_route_stmts(arms.flat_map(flatten_statements), file, parent, cx))?;
+            let mut walked = cx.with_mount_scope(cx.mount_scope_depth.get() + 1, || ingest_route_stmts(arms.flat_map(flatten_statements), file, parent, cx))?;
+            if known.is_none() {
+                unplace(&mut walked);
+            }
             if known.is_none() && effectful && cx.diagnostics.borrow().len() == diagnosed {
                 route_refusal(&stmt, file, cx, "conditional routes", "these declarations can change routes or mapper state depending on the guard");
             }

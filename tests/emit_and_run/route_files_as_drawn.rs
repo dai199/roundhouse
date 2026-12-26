@@ -69,6 +69,8 @@ fn a_name_that_is_not_given_twice_is_drawn() {
         "  get \"m\", to: \"pages#show\", as: :m\n  namespace(:admin) { get \"m\", to: \"/pages#show\", as: :m }",
         "  get \"n\", to: \"pages#show\", as: nil\n  get \"n2\", to: \"pages#show\", as: nil",
         "  scope(\"admin\") { get \"h/:controller_name\", to: \"pages#show\" }",
+        // One arm is drawn. The conditional is reported for itself.
+        "  if ENV[\"API_ONLY\"]\n    get \"a\", to: \"pages#show\", as: :home\n  else\n    get \"b\", to: \"pages#show\", as: :home\n  end",
     ] {
         assert_eq!(refusals(routes), Vec::<String>::new(), "{routes}");
     }
