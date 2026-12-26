@@ -35,16 +35,9 @@ pub(crate) fn without_binding(app: &App, target: &str) -> Option<App> {
 }
 
 fn defines_binding(app: &App) -> bool {
-    let named = |name: &Symbol| name.as_str() == "binding";
-    app.models.iter().any(|m| m.methods().any(|d| named(&d.name)))
-        || app.library_classes.iter().chain(&app.rails_application).any(|c| c.methods.iter().any(|d| named(&d.name)))
-        || app.controllers.iter().any(|c| {
-            c.actions().any(|a| named(&a.name))
-                || c.body.iter().any(|i| matches!(i, crate::dialect::ControllerBodyItem::ClassMethod { method, .. } if named(&method.name)))
-        })
-        || app.test_modules.iter().any(|t| {
-            t.helpers.iter().any(|d| named(&d.name)) || t.inner_classes.iter().any(|c| c.methods.iter().any(|d| named(&d.name)))
-        })
+    let mut found = false;
+    super::for_each_method_name(app, &mut |name, _| found |= name.as_str() == "binding");
+    found
 }
 
 fn is_binding(e: &Expr) -> bool {

@@ -59,3 +59,20 @@ fn a_binding_an_initializer_makes_is_an_error() {
     let (_, errors) = contract::app().write("config/initializers/names.rb", "NAMES = binding.local_variables.size\nputs binding.local_variables.size\n").emit(BuildTarget::Spinel);
     assert!(!errors.is_empty() && errors.iter().all(|e| e.contains("runs as the program loads")), "{errors:#?}");
 }
+
+/// So does one an association's extension or a test defines.
+#[test]
+fn a_binding_method_of_an_extension_or_a_test_is_left_alone() {
+    for (path, source) in [
+        ("app/models/shelf.rb", "class Shelf < ApplicationRecord\n  has_many :books do\n    def binding = \"hardcover\"\n    def line = \"in #{binding}\"\n  end\nend\n"),
+        ("test/models/shelf_test.rb", "require \"test_helper\"\n\nclass ShelfTest < ActiveSupport::TestCase\n  test \"line\" do\n    assert_equal \"hardcover\", binding\n  end\n\n  def binding = \"hardcover\"\nend\n"),
+    ] {
+        let app = contract::app()
+            .write("db/schema.rb", "ActiveRecord::Schema[8.1].define do\n  create_table \"shelves\"\n  create_table \"books\" do |t|\n    t.integer \"shelf_id\"\n  end\nend\n")
+            .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
+            .write("app/models/book.rb", "class Book < ApplicationRecord\n  belongs_to :shelf\nend\n")
+            .write("app/models/shelf.rb", "class Shelf < ApplicationRecord\n  has_many :books\nend\n")
+            .write(path, source);
+        assert!(reported(app, BuildTarget::Spinel).is_empty(), "{path}");
+    }
+}

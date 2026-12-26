@@ -925,7 +925,7 @@ const GEM_INSTANCE_METHODS: &[&str] = &[
     "associations_hash",
 ];
 
-/// The first receiverless call to a gem-supplied method the class doesn't
+/// The first call on itself to a gem-supplied method the class doesn't
 /// define itself.
 struct GemCalls<'a> {
     own: &'a HashSet<String>,
@@ -955,7 +955,7 @@ impl<'pr> ruby_prism::Visit<'pr> for GemCalls<'_> {
                 self.reads.current_user = true;
             }
         } else if self.found.is_none()
-            && node.receiver().is_none()
+            && on_self
             && GEM_INSTANCE_METHODS.contains(&name)
             && !self.own.contains(name)
         {
