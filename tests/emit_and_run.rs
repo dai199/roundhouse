@@ -275,6 +275,10 @@ mod mocha_app_answers;
 mod after_initialize_boot_contract;
 #[path = "emit_and_run/after_initialize.rs"]
 mod after_initialize;
+#[path = "support/closure_tree_app.rs"]
+mod closure_tree_app;
+#[path = "emit_and_run/closure_tree.rs"]
+mod closure_tree;
 #[path = "emit_and_run/discard.rs"]
 mod discard;
 #[path = "emit_and_run/callback_abort.rs"]

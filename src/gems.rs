@@ -903,6 +903,7 @@ const FATES: &[(&str, GemFate)] = &[
     // Not Modeled: its routes depend on the modules every model and gem registers, which only its own source draws.
     ("devise", GemFate::Unknown),
     ("bcrypt", GemFate::Modeled),      // catalog/gems: BCrypt::*; has_secure_password
+    ("closure_tree", GemFate::Modeled), // ingest/closure_tree: has_closure_tree -> the associations over <model>_hierarchies, its callbacks and readers
     ("commonmarker", GemFate::Modeled), // catalog/gems: Commonmarker, Commonmarker::Node
     ("discard", GemFate::Modeled),
     ("ed25519", GemFate::Modeled),     // catalog/gems: Ed25519; the real gem on ruby and jruby, lower/ruby_family_gems refuses every other target
