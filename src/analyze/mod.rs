@@ -557,7 +557,7 @@ impl Analyzer {
                 // relation and these resolve there — typing `Model.not`
                 // directly is harmless (not real code) and beats `untyped`.
                 for builder in [
-                    "or", "and", "rewhere", "reorder", "reselect", "regroup",
+                    "or", "and", "rewhere", "in_order_of", "reorder", "reselect", "regroup",
                     "except", "only", "unscope", "reverse_order", "left_joins",
                     "readonly", "lock", "from", "extending", "strict_loading",
                     "create_with", "annotate", "optimizer_hints",

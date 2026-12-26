@@ -12404,6 +12404,7 @@ fn is_chain_preserving_method(method: &str) -> bool {
             | "order"
             | "reorder"
             | "rewhere"
+            | "in_order_of"
             | "unscope"
             | "unscoped"
             | "limit"
