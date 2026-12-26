@@ -1,0 +1,95 @@
+Person.new(name: "Al").valid?
+Person.new.valid?
+(p = Person.new; p.valid?; p.errors.full_messages)
+(p = Person.new(name: "a"); p.valid?; p.errors.full_messages)
+(p = Person.new(name: "a" * 11); p.valid?; p.errors[:name])
+(p = Person.new(name: "Al", age: 0); p.valid?; p.errors.full_messages)
+(p = Person.new(name: "Al", age: 151); p.valid?; p.errors.full_messages)
+(p = Person.new(name: "Al", age: "x"); p.valid?; [p.age, p.errors.full_messages])
+(p = Person.new(name: "Al", age: "1.5"); p.valid?; [p.age, p.errors.full_messages])
+(p = Person.new(name: "Al", email: "x"); p.valid?; p.errors.full_messages)
+(p = Person.new(name: "Al", role: "king"); p.valid?; p.errors.full_messages)
+(p = Person.new(name: "bad"); p.valid?; [p.errors.full_messages, p.errors[:base], p.errors.to_hash])
+(p = Person.new(name: "taken"); p.valid?; [p.errors.full_messages, p.errors.details])
+(p = Person.new(name: "odd"); p.valid?; [p.errors.messages, p.errors.details])
+(p = Person.new(name: "taken"); p.valid?; [p.errors.added?(:name, :taken), p.errors.of_kind?(:name, :blank), p.errors.include?(:name), p.errors.key?(:age)])
+(p = Person.new(name: "taken"); p.valid?; [p.errors.count, p.errors.size, p.errors.empty?, p.errors.any?, p.errors.attribute_names])
+(p = Person.new(name: "taken"); p.valid?; e = p.errors.first; [e.attribute, e.type, e.message, e.full_message, e.options])
+(p = Person.new; p.valid?; p.errors.map { |e| [e.attribute, e.type] })
+(p = Person.new; p.valid?; p.errors.group_by_attribute.keys)
+(p = Person.new; p.valid?; p.errors.where(:name).map(&:type))
+(p = Person.new; p.valid?; p.errors.where(:name, :too_short).size)
+(p = Person.new; p.valid?; p.errors.as_json)
+(p = Person.new; p.valid?; p.errors.to_json)
+(p = Person.new; p.valid?; p.errors.full_messages_for(:name))
+(p = Person.new; p.errors.add(:name, "is x"); p.errors.add(:age, :blank); [p.errors.full_messages, p.valid?])
+(p = Person.new; p.errors.add(:name, :too_short, count: 5); p.errors.full_messages)
+(p = Person.new; p.errors.add(:name, :invalid); p.errors.delete(:name); p.errors.empty?)
+(p = Person.new; p.errors.add(:name, :invalid); p.errors.clear; p.errors.size)
+(p = Person.new; q = Person.new; q.errors.add(:age, :blank); p.errors.merge!(q.errors); p.errors.full_messages)
+(p = Person.new; p.errors.generate_message(:name, :blank))
+(p = Person.new; p.errors.full_message(:name, "is bad"))
+(p = Person.new(name: " Al "); p.valid?; p.name)
+Person.new(name: "Al", age: "42").age
+Person.new(admin: "0").admin
+Person.new(admin: "yes").admin
+Person.new(admin: "").admin
+Person.new(score: "2.5").score
+Person.new.score
+Person.new.role
+Person.new(born_on: "2026-01-02").born_on
+Person.new(born_on: "x").born_on
+Person.new(name: 5).name
+Person.new(name: :sym).name
+Person.new(name: true).name
+Person.new(name: "Al", age: 3).attributes
+Person.attribute_names
+Person.new(nope: 1)
+(p = Person.new; p.assign_attributes(name: "Bo", "age" => "7"); [p.name, p.age])
+(p = Person.new; p.attributes = { name: "Cy" }; p.name)
+Person.model_name.human
+Person.model_name.param_key
+Person.model_name.route_key
+Person.model_name.singular
+Person.model_name.plural
+Person.model_name.element
+Person.model_name.i18n_key
+Person.human_attribute_name(:born_on)
+Person.human_attribute_name("address.zip_code")
+Person.new.to_key
+Person.new.to_param
+Person.new.persisted?
+Person.new.to_model.class
+Person.new.to_partial_path
+Person.new(name: "Al").invalid?
+(Person.new.validate!; 1)
+(p = Person.new; begin; p.validate!; rescue ActiveModel::ValidationError => e; e.message; end)
+Person.validators.size
+Person.validators_on(:name).map(&:kind)
+Person.new.respond_to?(:name=)
+Account.new.valid?
+Account.new.valid?(:create)
+(a = Account.new; a.valid?(:create); a.errors.full_messages)
+(a = Account.new(title: "x"); a.valid?(:archive); a.errors.full_messages)
+(a = Account.new(plan: "free"); a.valid?; a.errors.full_messages)
+(a = Account.new(password: "abcd", password_confirmation: "abce"); a.valid?; a.errors.full_messages)
+(a = Account.new(password: "abc"); a.valid?; a.errors.full_messages)
+(a = Account.new(password: "a" * 9); a.valid?; a.errors.full_messages)
+(a = Account.new(password: "abcd"); a.valid?)
+(a = Account.new(terms: "0"); a.valid?; a.errors.full_messages)
+(a = Account.new(terms: "1"); a.valid?)
+(a = Account.new(terms: true); a.valid?)
+(a = Account.new(count: 3); a.valid?; a.errors.full_messages)
+(a = Account.new(count: 4); a.valid?; a.errors.full_messages)
+(a = Account.new(count: "6"); a.valid?)
+(a = Account.new(count: "x"); a.valid?; a.errors.full_messages)
+(a = Account.new(count: ""); a.valid?; a.errors.full_messages)
+(a = Account.new(limit: 3); a.valid?; a.errors.full_messages)
+(a = Account.new(limit: 4); a.valid?)
+(a = Account.new(code: "ab"); a.valid?; a.errors.full_messages)
+(a = Account.new(code: ""); a.valid?)
+(a = Account.new(plan: "free"); a.valid?; a.errors.details)
+(a = Account.new(count: 3); a.valid?; a.errors.details)
+(a = Account.new(limit: 3); a.valid?; a.errors.details)
+Account.new(title: "a").title
+Account.new("title" => "b").title
