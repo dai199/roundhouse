@@ -4985,9 +4985,11 @@ jobs:
           path: ${{ runner.temp }}/spinel-objects-added
           key: added-${{ env.SPINEL_OBJECTS_CACHE }}-${{ github.run_id }}-${{ github.run_attempt }}
 
+  # Not after a roll: its lanes ran on the candidate Spinel, and these seconds are what the pinned revision's shards are
+  # planned and stopped by. A candidate three times slower was averaged in, roll after roll, as the pin's own time.
   spinel-timings:
     needs: [plan, spinel-framework, spinel-toolchain]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (contains(fromJSON(needs.plan.outputs.jobs), 'spinel-toolchain') || contains(fromJSON(needs.plan.outputs.jobs), 'spinel-framework')) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.spinel_baseline == '' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (contains(fromJSON(needs.plan.outputs.jobs), 'spinel-toolchain') || contains(fromJSON(needs.plan.outputs.jobs), 'spinel-framework')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
