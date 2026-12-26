@@ -247,3 +247,13 @@ fn a_missing_time_tag_text_takes_the_locale_s_long_format() {
         .run_ruby(&missing_text_script("<time datetime=\"2026-11-01T09:30:15Z\">2026/11</time>"))
         .assert_passes();
 }
+
+/// A local that always holds a Time may hold the clock's, so it is left to the target's own text, which Rust compiles.
+#[test]
+fn a_clock_in_a_local_keeps_the_targets_own_text() {
+    use roundhouse::project::BuildTarget;
+    let (dir, errors) = app("  <% t = Time.now %><%= t.iso8601 %>\n").emit(BuildTarget::Rust);
+    assert!(errors.is_empty(), "{errors:?}");
+    let view = std::fs::read_to_string(dir.join("src/views/articles.rs")).expect("views/articles.rs");
+    assert!(view.contains("t.to_rfc3339()") && !view.contains("rh_iso8601_"), "{view}");
+}

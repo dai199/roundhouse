@@ -255,8 +255,7 @@ fn view_scopes(app: &App) -> Vec<HashSet<Symbol>> {
                 let stem = if view.format.as_str() == "html" { base.to_string() } else { format!("{base}_{}", view.format.as_str()) };
                 scope.extend(template_keys.get(&(module, stem)).into_iter().flatten().map(|k| Symbol::from(k.as_str())));
             }
-            if let Some(partial) = base.strip_prefix('_') {
-                scope.insert(Symbol::from(partial));
+            if base.starts_with('_') {
                 scope.insert(Symbol::from(effective_record_arg(view, &elements, &known_models, &stems)));
                 if let Some(key) = view_key_of(view, &stems) {
                     scope.extend(keys.get(&key).into_iter().flatten().map(|k| Symbol::from(k.as_str())));

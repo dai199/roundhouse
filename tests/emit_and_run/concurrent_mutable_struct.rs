@@ -46,6 +46,7 @@ fn a_mutable_struct_that_differs_from_a_struct_stays_reported() {
         "PointPair = Concurrent::MutableStruct.new(:x, :x)\n",
         "class PointPair < Concurrent::MutableStruct.new(:x, :x)\nend\n",
         "PointPair = Concurrent::MutableStruct.new(:x) do\n  def x = 99\nend\n",
+        "PointPair = Concurrent::MutableStruct.new(:x) do\n  [:x].each { |name| define_method(name) { 99 } }\nend\n",
     ] {
         let (_, errors) = contract::app()
             .write("app/models/point_pair.rb", source)

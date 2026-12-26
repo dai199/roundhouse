@@ -50,10 +50,9 @@ pub(super) fn diagnose(app: &App) -> Vec<Diagnostic> {
     let superclasses = app.library_classes.iter().filter_map(|class| {
         let parent = class.parent.as_ref()?.0.as_str();
         let name = class.name.0.as_str();
-        // Not a locked gem's, which has its own report.
-        let gems = app.gem_lock.as_ref().is_some_and(|lock| {
-            candidates(name, parent).iter().any(|n| !crate::gems::lock_gems_owning_constant(lock, n).is_empty())
-        });
+        // Not without a lockfile, where any gem may define it, nor a locked gem's, which has its own report.
+        let lock = app.gem_lock.as_ref()?;
+        let gems = candidates(name, parent).iter().any(|n| !crate::gems::lock_gems_owning_constant(lock, n).is_empty());
         if gems || known(app, name, &parent.split("::").collect::<Vec<_>>()) {
             return None;
         }
@@ -111,5 +110,6 @@ fn known(app: &App, class: &str, path: &[&str]) -> bool {
     let names = candidates(if rooted { "" } else { class }, &name);
     // Not only an exact name: a directory's namespace is a module no file writes.
     app.library_classes.iter().map(|c| c.name.0.as_str()).chain(app.models.iter().map(|m| m.name.0.as_str())).chain(app.controllers.iter().map(|c| c.name.0.as_str()))
+        .map(|c| c.strip_prefix("Object::").unwrap_or(c))
         .any(|c| names.iter().any(|n| c.strip_prefix(n.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))))
 }

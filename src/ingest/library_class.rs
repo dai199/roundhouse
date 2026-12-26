@@ -2744,9 +2744,12 @@ fn makes_a_struct(call: &ruby_prism::CallNode<'_>) -> bool {
             let mut members = crate::det::HashSet::default();
             args.arguments().iter().all(|arg| symbol_value(&arg).is_some_and(|name| members.insert(name)))
                 && call.block().and_then(|b| b.as_block_node()).and_then(|b| b.body()).is_none_or(|body| {
-                    !flatten_statements(body).iter().filter_map(struct_block_def).any(|def| {
-                        let name = constant_id_str(&def.name());
-                        def.receiver().is_none() && members.contains(name.strip_suffix('=').unwrap_or(name.as_ref()))
+                    !flatten_statements(body).iter().any(|stmt| {
+                        struct_block_literal_definer_loop(stmt)
+                            || struct_block_def(stmt).is_some_and(|def| {
+                                let name = constant_id_str(&def.name());
+                                def.receiver().is_none() && members.contains(name.strip_suffix('=').unwrap_or(name.as_ref()))
+                            })
                     })
                 })
         }),
