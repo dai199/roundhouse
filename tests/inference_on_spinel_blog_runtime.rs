@@ -887,7 +887,9 @@ fn untyped_subexpressions_baseline() {
     // the RBS-paired gate.
     // Measured 1898 with `_no_raw_params?` (active_record/connection.rb), +3: only a controller that hands on raw params calls it,
     // and the blog permits its own.
-    const CEILING: usize = 1898;
+    // Measured 1904 with `UrlGenerationError.unmatched_constraints` (action_controller/parameter_missing.rb): only generated route
+    // helpers call it, so its parameters are unseeded here; parameter_missing.rbs types them for the RBS-paired gate.
+    const CEILING: usize = 1904;
     assert!(
         existing_untyped <= CEILING && like_untyped <= LIKE_CEILING,
         "{} untyped sub-expressions on spinel-blog runtime — exceeds ledger: \
