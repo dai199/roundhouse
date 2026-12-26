@@ -863,6 +863,7 @@ pub fn ingest_app_with_vfs<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult
     // Again with the installed gems the code needs from source, until no
     // new one appears: a gem brought in can need another (typeid's uuid7).
     let mut auto: Vec<String> = Vec::new();
+    let mut extenders: Vec<String> = Vec::new();
     loop {
         let marks = (super::survey::mark(), super::prism::mark());
         let mut app = match ingest_rails_app(vfs, dir, &auto) {
@@ -893,7 +894,8 @@ pub fn ingest_app_with_vfs<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult
                 continue;
             }
         };
-        let (more, extensions) = super::auto_source_gems::candidates_with_extensions(&app, vfs, dir);
+        let super::auto_source_gems::Candidates { gems: more, extensions, extenders: found } = super::auto_source_gems::candidates_with_extensions(&app, vfs, dir);
+        extenders.extend(found);
         let more: Vec<String> = more.into_iter().filter(|g| !auto.contains(g)).collect();
         if more.is_empty() {
             if let Some(lock) = app.gem_lock.as_ref() {
@@ -907,6 +909,7 @@ pub fn ingest_app_with_vfs<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult
             }
             app.extension_gems = extensions;
             app.auto_source_gems = auto.into_iter().filter(|g| app.gem_lock.as_ref().is_some_and(|l| l.source.contains(g))).collect();
+            app.auto_source_extenders = extenders;
             super::recurring_commands::apply(&mut app, vfs, dir)?;
             add_route_guards(&mut app);
             app.excluded_constants = excluded_vfs.constants();
