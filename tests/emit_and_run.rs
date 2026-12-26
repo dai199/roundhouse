@@ -157,6 +157,8 @@ mod layout_controller_name;
 mod app_helpers;
 #[path = "support/app_helpers_app.rs"]
 mod app_helpers_app;
+#[path = "support/record_time_iso8601_app.rs"]
+mod record_time_iso8601_app;
 #[path = "emit_and_run/view_request.rs"]
 mod view_request;
 #[path = "emit_and_run/current_page.rs"]

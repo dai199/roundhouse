@@ -28,6 +28,9 @@ mod emit_and_run;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/record_time_iso8601_app.rs"]
+#[allow(dead_code)]
+mod record_time_iso8601_app;
 #[path = "support/content_tag_options.rs"]
 #[allow(dead_code)]
 mod content_tag_options;
@@ -1114,6 +1117,26 @@ fn real_blog_app_helpers_render() {
     let (emitted, errors) = app_helpers_app::app().emit(roundhouse::project::BuildTarget::Rust);
     assert!(errors.is_empty(), "{errors:?}");
     let test = emitted.join("src/tests/probes_controller_test.rs");
+    let mut source = std::fs::read_to_string(&test).expect("controller test");
+    source.push_str("\nfn assert_includes(body: String, want: &str) {\n    assert!(body.contains(want), \"missing {want} in {body}\");\n}\n");
+    std::fs::write(&test, source).expect("write probe");
+    let output = Command::new("cargo")
+        .args(["test", "content_tag_renders"])
+        .current_dir(&*emitted)
+        .output()
+        .expect("run cargo test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("content_tag_renders ... ok"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// #1671: a record time's `iso8601`, bare, in the tag builder, in `time_tag`
+/// and in a helper, is Rails' text (`record_time_iso8601_app::RENDERS`).
+#[test]
+#[ignore]
+fn real_blog_record_time_iso8601_renders() {
+    let (emitted, errors) = record_time_iso8601_app::app().emit(roundhouse::project::BuildTarget::Rust);
+    assert!(errors.is_empty(), "{errors:?}");
+    let test = emitted.join("src/tests/articles_controller_test.rs");
     let mut source = std::fs::read_to_string(&test).expect("controller test");
     source.push_str("\nfn assert_includes(body: String, want: &str) {\n    assert!(body.contains(want), \"missing {want} in {body}\");\n}\n");
     std::fs::write(&test, source).expect("write probe");

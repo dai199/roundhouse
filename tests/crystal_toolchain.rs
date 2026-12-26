@@ -32,6 +32,9 @@ mod ts_controller_ivars;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/record_time_iso8601_app.rs"]
+#[allow(dead_code)]
+mod record_time_iso8601_app;
 #[path = "support/content_tag_options.rs"]
 #[allow(dead_code)]
 mod content_tag_options;
@@ -782,6 +785,24 @@ fn real_blog_app_helpers_render() {
     shards_install(&emitted);
     let output = Command::new("crystal")
         .args(["spec", "--no-color", "spec/probes_controller_spec.cr"])
+        .current_dir(&emitted)
+        .env("CRYSTAL_CACHE_DIR", emitted.join(".crystal-cache"))
+        .output()
+        .expect("run crystal spec");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 examples, 0 failures, 0 errors"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// #1671: a record time's `iso8601`, bare, in the tag builder, in `time_tag`
+/// and in a helper, is Rails' text (`record_time_iso8601_app::RENDERS`).
+#[test]
+#[ignore]
+fn real_blog_record_time_iso8601_renders() {
+    let (emitted, errors) = record_time_iso8601_app::app().emit(roundhouse::project::BuildTarget::Crystal);
+    assert!(errors.is_empty(), "{errors:?}");
+    shards_install(&emitted);
+    let output = Command::new("crystal")
+        .args(["spec", "--no-color", "spec/articles_controller_spec.cr"])
         .current_dir(&emitted)
         .env("CRYSTAL_CACHE_DIR", emitted.join(".crystal-cache"))
         .output()

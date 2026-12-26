@@ -21,6 +21,9 @@ mod emit_and_run;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/record_time_iso8601_app.rs"]
+#[allow(dead_code)]
+mod record_time_iso8601_app;
 #[path = "support/content_tag_options.rs"]
 #[allow(dead_code)]
 mod content_tag_options;
@@ -967,6 +970,25 @@ fn real_blog_app_helpers_render() {
     std::fs::write(&test, source.replace(".include_p(", ".__contains__(")).expect("write probe");
     let output = Command::new("python3")
         .args(["-m", "unittest", "tests.test_probes_controller"])
+        .current_dir(&*emitted)
+        .output()
+        .expect("run python unittest");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && stderr.contains("Ran 1 test"), "{}\n{stderr}", String::from_utf8_lossy(&output.stdout));
+}
+
+/// #1671: a record time's `iso8601`, bare, in the tag builder, in `time_tag`
+/// and in a helper, is Rails' text (`record_time_iso8601_app::RENDERS`).
+#[test]
+#[ignore]
+fn real_blog_record_time_iso8601_renders() {
+    let (emitted, errors) = record_time_iso8601_app::app().emit(roundhouse::project::BuildTarget::Python);
+    assert!(errors.is_empty(), "{errors:?}");
+    let test = emitted.join("tests/test_articles_controller.py");
+    let source = std::fs::read_to_string(&test).expect("controller test");
+    std::fs::write(&test, source.replace(".include_p(", ".__contains__(")).expect("write probe");
+    let output = Command::new("python3")
+        .args(["-m", "unittest", "tests.test_articles_controller"])
         .current_dir(&*emitted)
         .output()
         .expect("run python unittest");

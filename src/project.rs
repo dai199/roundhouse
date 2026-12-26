@@ -1898,14 +1898,10 @@ fn report_view_request_reads(app: &App, target: BuildTarget) {
 
 /// `time_tag`'s `datetime` is the time's `iso8601`, which Rails 8.1.4
 /// writes without a fraction and with `Z` for UTC (`2026-11-01T09:30:15Z`).
-/// Measured on a datetime column through each target's own test runner,
-/// TypeScript writes `2026-11-01T09:30:15.500Z` and Python
-/// `2026-11-01T09:30:15.500000+00:00`, and Crystal's, Go's and Rust's emits
-/// of the read don't build, so off the ruby family (and on Roda, which has
-/// no ActionView) the call is refused.
+/// `lower::time_iso8601` writes a record's so on the targets it has been run
+/// on; a clock's is refused there, and every call elsewhere and on Roda, which
+/// has no ActionView.
 fn report_time_tag_calls(app: &App, target: BuildTarget) {
-    // Not Roda: it converts the views from their ERB source, with no
-    // ActionView behind them to answer `time_tag`.
     if matches!(
         target,
         BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel | BuildTarget::Futamura
@@ -1920,17 +1916,31 @@ fn report_time_tag_calls(app: &App, target: BuildTarget) {
         }
         e.node.for_each_child(&mut |c| collect(c, calls, out));
     }
-    let calls: crate::det::HashSet<crate::span::Span> = app.time_tag_calls.iter().map(|(span, _)| *span).collect();
+    // Not by the receiver: the rewritten call's `datetime` has the call's span, and is a send only where `time_iso8601` left it.
+    fn unwritten(e: &crate::expr::Expr, out: &mut crate::det::HashSet<crate::span::Span>) {
+        if let crate::expr::ExprNode::Send { recv: Some(_), method, .. } = &*e.node
+            && matches!(method.as_str(), "iso8601" | "to_rfc3339")
+        {
+            out.insert(e.span);
+        }
+        e.node.for_each_child(&mut |c| unwritten(c, out));
+    }
+    let mut calls: crate::det::HashSet<crate::span::Span> = app.time_tag_calls.iter().map(|(span, _)| *span).collect();
+    if crate::lower::time_iso8601::writes_as_rails(target) {
+        let mut left = crate::det::HashSet::default();
+        crate::lower::for_each_emit_body_ref(app, &mut |body| unwritten(body, &mut left));
+        calls.retain(|span| left.contains(span));
+    }
     let mut unreachable = crate::det::HashSet::default();
     for v in app.views.iter().filter(|v| app.unreachable_views.contains(&v.name)) {
         collect(&v.body, &calls, &mut unreachable);
     }
-    for (span, _) in &app.time_tag_calls {
+    for (span, _) in app.time_tag_calls.iter().filter(|(span, _)| calls.contains(span)) {
         let mut d = crate::diagnostic::Diagnostic::unsupported(
             *span,
             Some(crate::ident::Symbol::from(target.as_str())),
             "time_tag",
-            "its `datetime` is the time's `iso8601`, which this target writes otherwise than Rails (fraction or zone suffix)",
+            "its `datetime` is the time's `iso8601`, which this target does not write as Rails does",
         );
         if unreachable.contains(span) {
             d.severity = crate::diagnostic::Severity::Warning;
@@ -4882,6 +4892,15 @@ fn target_files_inner(
         Some(lowered) => {
             with_redirects = lowered;
             &with_redirects
+        }
+        None => app,
+    };
+    let with_iso8601;
+    let app = match crate::lower::time_iso8601::lower_for_target(app, target) {
+        Some((lowered, refused)) => {
+            refused.into_iter().for_each(emit::diagnostics::push);
+            with_iso8601 = lowered;
+            &with_iso8601
         }
         None => app,
     };

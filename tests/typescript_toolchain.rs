@@ -37,6 +37,9 @@ mod emit_and_run;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/record_time_iso8601_app.rs"]
+#[allow(dead_code)]
+mod record_time_iso8601_app;
 #[path = "support/content_tag_options.rs"]
 #[allow(dead_code)]
 mod content_tag_options;
@@ -1235,6 +1238,23 @@ fn real_blog_app_helpers_render() {
     assert_tsc_passes("real_blog_app_helpers_render", &emitted);
     let output = Command::new("./node_modules/.bin/tsx")
         .args(["--test", "test/probes_controller.test.ts"])
+        .current_dir(&*emitted)
+        .output()
+        .expect("run tsx --test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("pass 1"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// #1671: a record time's `iso8601`, bare, in the tag builder, in `time_tag`
+/// and in a helper, is Rails' text (`record_time_iso8601_app::RENDERS`).
+#[test]
+#[ignore]
+fn real_blog_record_time_iso8601_renders() {
+    let (emitted, errors) = record_time_iso8601_app::app().emit(roundhouse::project::BuildTarget::Typescript);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_tsc_passes("real_blog_record_time_iso8601_renders", &emitted);
+    let output = Command::new("./node_modules/.bin/tsx")
+        .args(["--test", "test/articles_controller.test.ts"])
         .current_dir(&*emitted)
         .output()
         .expect("run tsx --test");

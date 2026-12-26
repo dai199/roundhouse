@@ -23,6 +23,9 @@ mod emit_and_run;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/record_time_iso8601_app.rs"]
+#[allow(dead_code)]
+mod record_time_iso8601_app;
 #[path = "support/content_tag_options.rs"]
 #[allow(dead_code)]
 mod content_tag_options;
@@ -1508,4 +1511,12 @@ fn a_format_constraint_refuses_json() {
 #[ignore]
 fn real_blog_app_helpers_render() {
     assert_content_tag_test_passes(app_helpers_app::app());
+}
+
+/// #1671: a record time's `iso8601`, bare, in the tag builder, in `time_tag`
+/// and in a helper, is Rails' text (`record_time_iso8601_app::RENDERS`).
+#[test]
+#[ignore]
+fn real_blog_record_time_iso8601_renders() {
+    assert_content_tag_test_passes(record_time_iso8601_app::app());
 }
