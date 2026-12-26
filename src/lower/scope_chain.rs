@@ -4443,6 +4443,19 @@ fn pushed_records(arg: &Expr) -> Option<Expr> {
     }
 }
 
+/// The model that declares `<owner>.<assoc>`. Not `assoc_read_target` alone: a `through:` association has no key there.
+fn written_owner(owner: &Expr, assoc: &Symbol, ctx: &Ctx) -> Option<ClassId> {
+    if matches!(&*owner.node, ExprNode::SelfRef) {
+        return ctx.instance_self.clone();
+    }
+    if let Some(models) = ctx.assocs.owner_models(owner, assoc) {
+        let mut classes = models.into_iter().map(|m| ctx.assocs.declaring_class(m, assoc));
+        let class = classes.next().flatten()?;
+        return classes.all(|c| c == Some(class)).then(|| class.clone());
+    }
+    assoc_read_target(owner, assoc, ctx.assocs).and_then(|(owner, _, _)| owner)
+}
+
 /// The records `delete`, `destroy` or `<<` is given, as a list. An id stands for its record, as in Rails.
 fn written_records(arg: &Expr, target: Option<&ClassId>) -> Expr {
     use crate::ty::Ty;
@@ -4480,11 +4493,7 @@ fn merge_appends(recv: &mut Option<Expr>, args: &mut Vec<Expr>, ctx: &Ctx) {
     let Some(base) = at.filter(|_| !chained.is_empty() && args.len() == 1).cloned() else { return };
     let held = match &*self_qualified_assoc_read(base.clone(), ctx).node {
         ExprNode::Send { recv: Some(owner), method: name, args, block: None, .. } if args.is_empty() => {
-            let class = match &*owner.node {
-                ExprNode::SelfRef => ctx.instance_self.clone(),
-                _ => assoc_read_target(owner, name, ctx.assocs).and_then(|(owner, _, _)| owner),
-            };
-            class.is_some_and(|class| {
+            written_owner(owner, name, ctx).is_some_and(|class| {
                 ctx.assocs.has_many_held.contains(&(class.clone(), name.clone()))
                     || ctx.assocs.has_many_writes.contains(&(class, name.clone(), crate::ingest::collection_writes::APPEND))
             })
@@ -7213,10 +7222,7 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                 if aargs.is_empty()
                     && block.is_none()
                     && let Some(prefix) = crate::ingest::collection_writes::method_for(method.as_str(), args.len())
-                    && let Some(owner) = match &*ir.node {
-                        ExprNode::SelfRef => ctx.instance_self.clone(),
-                        _ => assoc_read_target(ir, aname, ctx.assocs).and_then(|(owner, _, _)| owner),
-                    }
+                    && let Some(owner) = written_owner(ir, aname, ctx)
                     && ctx.assocs.has_many_writes.contains(&(owner.clone(), aname.clone(), prefix))
                 {
                     let args = match args.as_slice() {
