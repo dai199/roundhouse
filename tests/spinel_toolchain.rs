@@ -719,6 +719,10 @@ mod stdlib_scan_zlib;
 mod stdlib_rexml_include_contract;
 #[path = "spinel_toolchain/stdlib_rexml_include.rs"]
 mod stdlib_rexml_include;
+#[path = "support/forwarded_untyped_param_app.rs"]
+mod forwarded_untyped_param_app;
+#[path = "spinel_toolchain/forwarded_untyped_param.rs"]
+mod forwarded_untyped_param;
 #[path = "support/gem_reopen_source.rs"]
 mod gem_reopen_source_contract;
 #[path = "spinel_toolchain/gem_reopen_source.rs"]

@@ -7461,8 +7461,7 @@ impl Analyzer {
             if site.0 == unknown { unknown_sites.push(site) } else { direct.push(site) }
         }
         let guessed = guessed_receiver_sites(&unknown_sites, app);
-        self.open_param_slots.clear();
-        let mut open = std::mem::take(&mut self.open_param_slots);
+        let mut open = OpenSlots::default();
         let mut observations = self.param_observations(&direct, params_by_method, defined, &mut open);
         // Not a row of its own: the site may be another class's method of the name, so it only widens a parameter some typed site reaches.
         // Not each position past a `*rest`: they all fill the one slot, so a typed `f("a")` reaches what a guessed `f("a", :b)` passes second.
@@ -7470,7 +7469,7 @@ impl Analyzer {
             let rest = params_by_method.get(key).and_then(|shape| shape.slots.iter().position(|(_, kind)| matches!(kind, ParamKind::Rest)));
             rest.filter(|r| i >= *r).unwrap_or(i)
         };
-        let mut guessed_open = BTreeSet::new();
+        let mut guessed_open = OpenSlots::default();
         let guessed = self.call_observations(&guessed, params_by_method, defined, &mut guessed_open);
         let extra: Vec<(ParamKey, Vec<Ty>)> = {
             let typed: BTreeSet<(&ParamKey, usize)> = observations
@@ -7479,7 +7478,9 @@ impl Analyzer {
                 .chain(prev_rows.iter().map(|(key, row)| (key, row.as_slice())))
                 .flat_map(|(key, tys)| tys.iter().enumerate().filter(|(_, t)| !t.is_unknown()).map(move |(i, _)| (key, slot(key, i))))
                 .collect();
-            open.extend(guessed_open.into_iter().filter(|(key, i)| typed.contains(&(key, slot(key, *i)))));
+            let reached = |(key, i): &(ParamKey, usize)| typed.contains(&(key, slot(key, *i)));
+            open.slots.extend(guessed_open.slots.into_iter().filter(|at| reached(at)));
+            open.forwards.extend(guessed_open.forwards.into_iter().filter(|(_, to)| reached(to)));
             // A guessed observation that repeats one already kept is
             // dropped: the fold joins them, and a join is idempotent. Most
             // are the same few calls with every slot masked, once per class.
@@ -7511,7 +7512,11 @@ impl Analyzer {
         observations.extend(extra);
         self.site_cache = cache;
         self.retyped_since_unify = Some(crate::det::HashSet::default());
-        self.open_param_slots = open;
+        if !app.pins_unresolved_params {
+            open.forwards.clear();
+        }
+        open.follow_forwards();
+        self.open_param_slots = std::mem::take(&mut open.slots);
         let mut rows = std::mem::take(&mut self.inferred_params);
         self.unify_memo.fold(scope, &mut rows, observations);
         self.inferred_params = rows;
@@ -7519,6 +7524,16 @@ impl Analyzer {
         // Fold before adding test-owned observations: a same-named test
         // helper must not feed an included production concern either.
         self.fold_concern_param_sites(app);
+        // Not followed once before the fold: a concern's own slots open only in it.
+        loop {
+            open.slots = std::mem::take(&mut self.open_param_slots);
+            let followed = open.follow_forwards();
+            self.open_param_slots = std::mem::take(&mut open.slots);
+            if !followed {
+                break;
+            }
+            self.fold_concern_param_sites(app);
+        }
     }
 
     /// Replay production+view param observations, then overlay typed
@@ -7574,7 +7589,7 @@ impl Analyzer {
     ) {
         let unknown = unknown_receiver();
         let sites: Vec<&SendSite> = sites.iter().filter(|site| site.0 != unknown).collect();
-        let observations = self.param_observations(&sites, params_by_method, defined, &mut BTreeSet::new());
+        let observations = self.param_observations(&sites, params_by_method, defined, &mut OpenSlots::default());
         fold_param_observations(&mut self.inferred_params, observations);
     }
 
@@ -7589,7 +7604,7 @@ impl Analyzer {
         sites: &[&SendSite],
         params_by_method: &ParamShapes,
         defined: &BTreeSet<ParamKey>,
-        open: &mut BTreeSet<(ParamKey, usize)>,
+        open: &mut OpenSlots,
     ) -> Vec<(ParamKey, Vec<Ty>)> {
         let calls: Vec<(&ClassId, &SendSite)> = sites.iter().map(|&site| (&site.0, site)).collect();
         self.call_observations(&calls, params_by_method, defined, open)
@@ -7602,7 +7617,7 @@ impl Analyzer {
         sites: &[(&ClassId, &SendSite)],
         params_by_method: &ParamShapes,
         defined: &BTreeSet<ParamKey>,
-        open: &mut BTreeSet<(ParamKey, usize)>,
+        open: &mut OpenSlots,
     ) -> Vec<(ParamKey, Vec<Ty>)> {
         const CHUNK: usize = 4096;
         if sites.len() <= CHUNK || crate::par::workers_for(sites.len() / CHUNK + 1) == 1 {
@@ -7610,14 +7625,15 @@ impl Analyzer {
         }
         let chunks: Vec<&[(&ClassId, &SendSite)]> = sites.chunks(CHUNK).collect();
         let parts = crate::par::map(&chunks, |chunk| {
-            let mut part_open = BTreeSet::new();
+            let mut part_open = OpenSlots::default();
             let obs = self.param_observations_of(chunk, params_by_method, defined, &mut part_open);
             (obs, part_open)
         });
         let mut observations = Vec::with_capacity(parts.iter().map(|(obs, _)| obs.len()).sum());
         for (obs, part_open) in parts {
             observations.extend(obs);
-            open.extend(part_open);
+            open.slots.extend(part_open.slots);
+            open.forwards.extend(part_open.forwards);
         }
         observations
     }
@@ -7629,7 +7645,7 @@ impl Analyzer {
         sites: &[(&ClassId, &SendSite)],
         params_by_method: &ParamShapes,
         defined: &BTreeSet<ParamKey>,
-        open: &mut BTreeSet<(ParamKey, usize)>,
+        open: &mut OpenSlots,
     ) -> Vec<(ParamKey, Vec<Ty>)> {
         let mut placed: HashMap<(&ClassId, &Symbol, SiteRecv, Option<&Symbol>), Vec<ParamKey>> = HashMap::default();
         let mut children: Option<HashMap<&ClassId, Vec<&ClassId>>> = None;
@@ -7695,7 +7711,10 @@ impl Analyzer {
                     // Not skipped without a shape: a concern's method keys to the includer, which has none, and its row folds into the module's.
                     let plain = shape.is_none_or(|s| s.slots.get(i).is_some_and(|(_, kind)| matches!(kind, ParamKind::Required | ParamKind::Optional)));
                     if plain && leaves_unknown(t) {
-                        open.insert((key.clone(), i));
+                        open.slots.insert((key.clone(), i));
+                    }
+                    if plain && let Some((_, from)) = kw_tys.forwarded.iter().find(|(at, _)| *at == i) {
+                        open.forwards.insert((from.clone(), (key.clone(), i)));
                     }
                 }
                 let arg_tys = Self::place_keyword_args(shape, arg_tys.clone(), kw_tys.clone());
@@ -8638,7 +8657,21 @@ impl Analyzer {
                         args.last().map(|a| &*a.node),
                         Some(ExprNode::ForwardKeywords | ExprNode::ForwardKeywordsWithPairs { .. })
                     );
-                    let kw_tys = SiteKeywords { group, keys, splat, anonymous_forward };
+                    let side = if class_body { MethodReceiver::Class } else { MethodReceiver::Instance };
+                    let forwarded = match (self_class, caller) {
+                        (Some(owner), Some(caller)) => args
+                            .iter()
+                            .enumerate()
+                            .take(spread)
+                            .filter(|(at, _)| matches!(arg_tys[*at], Ty::Var { var } if var == NO_EVIDENCE))
+                            .filter_map(|(at, a)| match &*a.node {
+                                ExprNode::Var { name, .. } => fwd.iter().position(|p| p == name).map(|slot| (at, ((owner.clone(), caller.clone(), side), slot))),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    let kw_tys = SiteKeywords { group, keys, splat, anonymous_forward, forwarded };
                     // `Klass.new(a, b)` hands its arguments to
                     // `initialize` — that is all `Class#new` does with
                     // them — so the site is evidence for the
@@ -12147,6 +12180,28 @@ struct SiteKeywords {
     /// The opaque final `**` can override the explicit pairs, so they are
     /// not type evidence for the receiving named parameters.
     anonymous_forward: bool,
+    /// Not open slots themselves: a caller's own untyped parameter opens the slot it is handed to only once it is open.
+    forwarded: Vec<(usize, (ParamKey, usize))>,
+}
+
+#[derive(Default)]
+struct OpenSlots {
+    slots: BTreeSet<(ParamKey, usize)>,
+    forwards: BTreeSet<((ParamKey, usize), (ParamKey, usize))>,
+}
+
+impl OpenSlots {
+    fn follow_forwards(&mut self) -> bool {
+        let before = self.slots.len();
+        loop {
+            let reached: Vec<(ParamKey, usize)> =
+                self.forwards.iter().filter(|(from, to)| self.slots.contains(from) && !self.slots.contains(to)).map(|(_, to)| to.clone()).collect();
+            if reached.is_empty() {
+                return self.slots.len() != before;
+            }
+            self.slots.extend(reached);
+        }
+    }
 }
 
 /// [`Analyzer::param_shapes`]: each key's shape, and the keys whose
@@ -14977,7 +15032,7 @@ mod guessed_receiver_site_tests {
     use super::*;
 
     fn unknown_site(name: &str, args: Vec<Ty>, recv: SiteRecv) -> SendSite {
-        (unknown_receiver(), Symbol::from(name), args, SiteKeywords { group: false, keys: Vec::new(), splat: None, anonymous_forward: false }, recv, None)
+        (unknown_receiver(), Symbol::from(name), args, SiteKeywords { group: false, keys: Vec::new(), splat: None, anonymous_forward: false, forwarded: Vec::new() }, recv, None)
     }
 
     #[test]
@@ -15218,10 +15273,10 @@ mod site_cache_tests {
     #[test]
     fn called_targets_skips_self_unknown_and_repeats() {
         let site = |class: &str, method: &str| -> SendSite {
-            (ClassId(Symbol::from(class)), Symbol::from(method), Vec::new(), SiteKeywords { group: false, keys: Vec::new(), splat: None, anonymous_forward: false }, SiteRecv::Instance, None)
+            (ClassId(Symbol::from(class)), Symbol::from(method), Vec::new(), SiteKeywords { group: false, keys: Vec::new(), splat: None, anonymous_forward: false, forwarded: Vec::new() }, SiteRecv::Instance, None)
         };
         let caller = ClassId(Symbol::from("A"));
-        let sites = vec![site("A", "own"), site("B", "go"), site("B", "go"), site("C", "go"), (unknown_receiver(), Symbol::from("x"), Vec::new(), SiteKeywords { group: false, keys: Vec::new(), splat: None, anonymous_forward: false }, SiteRecv::Instance, None)];
+        let sites = vec![site("A", "own"), site("B", "go"), site("B", "go"), site("C", "go"), (unknown_receiver(), Symbol::from("x"), Vec::new(), SiteKeywords { group: false, keys: Vec::new(), splat: None, anonymous_forward: false, forwarded: Vec::new() }, SiteRecv::Instance, None)];
         let targets = called_targets(&caller, &sites);
         assert_eq!(targets, [(ClassId(Symbol::from("B")), Symbol::from("go")), (ClassId(Symbol::from("C")), Symbol::from("go"))]);
     }
