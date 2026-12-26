@@ -77,9 +77,23 @@ const LISTED: &str = r##"class Account < ApplicationRecord
 end
 "##;
 
+const SIGNUP: &str = r##"class Signup
+  include ActiveModel::Model
+  attr_accessor :name
+  validates :name, presence: true
+
+  def self.written
+    signup = new
+    signup.valid?
+    signup.errors.to_json
+  end
+end
+"##;
+
 pub const LISTED_SCRIPT: &str = r##"got = Account.written("toolong", "no")
 by_attribute = "{\"name\":[\"is too long (maximum is 5 characters)\"],\"email\":[\"is invalid\"]}"
 raise got.inspect unless got == [by_attribute, by_attribute, "[\"Name is too long (maximum is 5 characters)\",\"Email is invalid\"]"]
+raise Signup.written unless Signup.written == "{\"name\":[\"can't be blank\"]}"
 puts "account passed"
 "##;
 
@@ -98,6 +112,7 @@ account = Account.create!(name: "Al", email: "a@b", password: "secret")
 same "a blank password", account.blank_password, false
 same "a nil password", account.forget_password, [nil, false, false]
 same "one unvalidated, one not", Keyring.held, [["Recovery can't be blank"], ["{\"mine\":true}", "{\"mine\":true}"]]
+raise Signup.written unless Signup.written == "{\"name\":[\"can't be blank\"]}"
 puts "account passed"
 "##;
 
@@ -115,4 +130,5 @@ pub fn listed_app() -> emit_and_run::Overlay {
         .write("config/routes.rb", "Rails.application.routes.draw do\nend\n")
         .write("db/schema.rb", SCHEMA)
         .write("app/models/account.rb", LISTED)
+        .write("app/models/signup.rb", SIGNUP)
 }

@@ -641,16 +641,17 @@ fn rewrite_render_json(expr: &mut Expr) {
     }
 }
 
-/// [`as_errors_json`] of a model's errors alone: an app's own `errors` answers `to_json` itself.
+/// The Hash Rails writes of a model's `errors`, or `errors.messages`, as JSON; an app's own `errors` answers `to_json`
+/// itself. Not `errors_json`, which only a class under `ActiveRecord::Base` has.
 pub(super) fn as_model_errors_json(value: &Expr) -> Option<Expr> {
     let reader = match &*value.node {
         ExprNode::Send { recv: Some(r), .. } if is_messages_read(value) => r,
         _ => value,
     };
-    if !is_model_errors_read(reader) {
+    if !is_model_errors_read(reader) || matches!(reader.ty, Some(Ty::Array { .. })) {
         return None;
     }
-    as_errors_json(value)
+    Some(details_call(value.span, reader, "errors_to_hash", messages_ty()))
 }
 
 /// `<owner>.errors_json` for an `errors` read, or `errors.messages`: what Rails writes of either as JSON.
