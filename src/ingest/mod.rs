@@ -223,6 +223,7 @@ mod tableless_inheritance;
 mod sti_validations;
 mod with_options;
 pub(crate) mod nested_attributes;
+pub(crate) mod view_columns;
 pub(crate) mod column_attribute_defaults;
 pub mod test;
 mod inherited_respond_with;

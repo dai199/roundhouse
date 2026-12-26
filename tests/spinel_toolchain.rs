@@ -189,6 +189,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/sql_views_app.rs"]
+mod sql_views_app;
+#[path = "spinel_toolchain/sql_views.rs"]
+mod sql_views;
 #[path = "support/raise_undefined_app.rs"]
 mod raise_undefined_app;
 #[path = "spinel_toolchain/raise_undefined.rs"]

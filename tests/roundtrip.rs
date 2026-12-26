@@ -68,6 +68,7 @@ fn tiny_blog_round_trips() {
             foreign_keys: vec![],
             check_constraints: Vec::new(),
             virtual_module: None,
+            view: None,
             known_keyless: false,
             primary_key_columns: Vec::new(),
         },

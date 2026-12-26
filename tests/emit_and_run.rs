@@ -24185,6 +24185,10 @@ mod eager_load_string_join_order;
 mod enumerate_columns_select;
 #[path = "emit_and_run/integer_bind_key_object.rs"]
 mod integer_bind_key_object;
+#[path = "support/sql_views_app.rs"]
+mod sql_views_app;
+#[path = "emit_and_run/sql_views.rs"]
+mod sql_views;
 #[path = "support/raise_undefined_app.rs"]
 mod raise_undefined_app;
 #[path = "emit_and_run/raise_undefined.rs"]

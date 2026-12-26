@@ -266,8 +266,13 @@ pub fn render_schema_statements(schema: &Schema) -> Vec<String> {
 pub fn render_schema_statements_for(schema: &Schema, dialect: Dialect) -> Result<Vec<String>, String> {
     validate_schema_for_dialect(schema, dialect)?;
     let mut out: Vec<String> = database_object_statements(schema, dialect);
-    for (_name, table) in &schema.tables {
+    for (_name, table) in schema.tables.iter().filter(|(_, table)| table.view.is_none()) {
         out.push(create_table_sql(table, dialect, true, &|to| schema.tables.contains_key(to))?);
+    }
+    // After every table: a view's query reads them, and an earlier view.
+    for (_name, table) in &schema.tables {
+        let Some(view) = &table.view else { continue };
+        out.push(create_view_sql(table, view, dialect).map_or_else(|| create_table_sql(table, dialect, true, &|_| false), Ok)?);
     }
     for (_name, table) in &schema.tables {
         for idx in &table.indexes {
@@ -275,6 +280,28 @@ pub fn render_schema_statements_for(schema: &Schema, dialect: Dialect) -> Result
         }
     }
     Ok(out)
+}
+
+/// A view's CREATE statement, or None where `dialect` does not read its query as the database that wrote it does. That is
+/// reported, and a table of its columns stands in, so the rest of the schema loads.
+fn create_view_sql(table: &Table, view: &crate::schema::ViewDefinition, dialect: Dialect) -> Option<String> {
+    let name = dialect.ident(table.name.as_str());
+    match dialect {
+        Dialect::Postgres if view.materialized => Some(format!("CREATE MATERIALIZED VIEW IF NOT EXISTS {name} AS {}", view.sql)),
+        Dialect::Postgres => Some(format!("CREATE OR REPLACE VIEW {name} AS {}", view.sql)),
+        Dialect::Sqlite => {
+            let sql = crate::ingest::view_columns::sqlite_definition(&view.sql).map(|sql| format!("CREATE VIEW IF NOT EXISTS {name} AS {sql}"));
+            if sql.is_none() {
+                crate::emit::diagnostics::report_unsupported(
+                    crate::span::Span::synthetic(),
+                    "sqlite",
+                    "view definition",
+                    format!("`{}` is written in SQL that SQLite reads otherwise or not at all, so a new database has an empty table in its place", table.name.as_str()),
+                );
+            }
+            sql
+        }
+    }
 }
 
 /// One table's CREATE statement. `if_not_exists` for loading a schema
@@ -1742,7 +1769,7 @@ mod tests {
     }
 
     fn table(name: &str, columns: Vec<Column>, indexes: Vec<Index>) -> Table {
-        Table { name: Symbol::from(name), columns, indexes, foreign_keys: Vec::new(), check_constraints: Vec::new(), virtual_module: None, known_keyless: false, primary_key_columns: Vec::new() }
+        Table { name: Symbol::from(name), columns, indexes, foreign_keys: Vec::new(), check_constraints: Vec::new(), virtual_module: None, view: None, known_keyless: false, primary_key_columns: Vec::new() }
     }
 
     fn schema_of(tables: Vec<Table>) -> Schema {
