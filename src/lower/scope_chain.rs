@@ -3877,7 +3877,7 @@ pub fn mentions_assoc_lookup(expr: &Expr, assocs: &AssocRegistry) -> bool {
                 || (block.is_none()
                     && matches!(
                         method.as_str(),
-                        "offset" | "limit" | "order" | "reorder" | "joins" | "left_outer_joins"
+                        "offset" | "limit" | "order" | "reorder" | "reverse_order" | "rewhere" | "joins" | "left_outer_joins"
                             | "left_joins" | "includes" | "preload" | "eager_load" | "references" | "group"
                             | "having" | "merge" | "unscope"
                             // Array's `load` is private (Kernel#load), so
@@ -3925,6 +3925,7 @@ pub fn mentions_assoc_lookup(expr: &Expr, assocs: &AssocRegistry) -> bool {
                             | "in_batches"
                             | "maximum"
                             | "minimum"
+                            | "average"
                             // Array answers neither: acts_as_follower's `follows.find_or_create_by(…)`
                             | "find_or_create_by"
                             | "find_or_create_by!"
@@ -4686,6 +4687,7 @@ fn is_relation_terminal(name: &str, args: &[Expr], block: Option<&Expr>) -> bool
                 | "in_batches"
                 | "maximum"
                 | "minimum"
+                | "average"
                 // Reads the relation and, on a miss, WRITES through it —
                 // so it is a terminal on both counts. Listing it here is
                 // what lets `assoc_scope_shape` see a class method whose
@@ -4725,6 +4727,10 @@ fn is_relation_terminal(name: &str, args: &[Expr], block: Option<&Expr>) -> bool
 /// A block form is excluded: `first { … }` is Enumerable#detect, a
 /// different method again.
 pub(crate) fn counted_terminal(method: &Symbol, args: &[Expr], block: Option<&Expr>) -> Option<Symbol> {
+    // `take(nil)` is `take`, one record.
+    if method.as_str() == "take" && matches!(args, [n] if matches!(&*n.node, ExprNode::Lit { value: Literal::Nil })) {
+        return None;
+    }
     crate::catalog::relation_terminal_rename(method.as_str(), args.len(), block.is_some())
         .map(Symbol::from)
 }

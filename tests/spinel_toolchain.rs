@@ -189,6 +189,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/raise_undefined_app.rs"]
+mod raise_undefined_app;
+#[path = "spinel_toolchain/raise_undefined.rs"]
+mod raise_undefined;
 #[path = "support/nil_range_app.rs"]
 mod nil_range_app;
 #[path = "spinel_toolchain/nil_range.rs"]
@@ -373,6 +377,14 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "spinel_toolchain/slot_text.rs"]
 mod slot_text;
+#[path = "support/enum_values_app.rs"]
+mod enum_values_app;
+#[path = "spinel_toolchain/enum_values.rs"]
+mod enum_values;
+#[path = "support/relation_queries_app.rs"]
+mod relation_queries_app;
+#[path = "spinel_toolchain/relation_queries.rs"]
+mod relation_queries;
 #[path = "support/active_model_validation_app.rs"]
 mod active_model_validation_app;
 #[path = "spinel_toolchain/active_model_validation.rs"]
@@ -1586,6 +1598,10 @@ mod as_json_keyword_call_app;
 mod render_json_options_app;
 #[path = "spinel_toolchain/render_json_options.rs"]
 mod render_json_options;
+#[path = "support/json_nullable_strings_app.rs"]
+mod json_nullable_strings_app;
+#[path = "spinel_toolchain/json_nullable_strings.rs"]
+mod json_nullable_strings;
 #[path = "support/json_render_writer_escape_app.rs"]
 mod json_render_writer_escape_app;
 #[path = "spinel_toolchain/as_json_keyword_call.rs"]

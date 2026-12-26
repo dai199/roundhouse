@@ -263,6 +263,14 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "emit_and_run/slot_text.rs"]
 mod slot_text;
+#[path = "support/enum_values_app.rs"]
+mod enum_values_app;
+#[path = "emit_and_run/enum_values.rs"]
+mod enum_values;
+#[path = "support/relation_queries_app.rs"]
+mod relation_queries_app;
+#[path = "emit_and_run/relation_queries.rs"]
+mod relation_queries;
 #[path = "support/active_model_validation_app.rs"]
 mod active_model_validation_app;
 #[path = "emit_and_run/active_model_validation.rs"]
@@ -24135,6 +24143,10 @@ mod eager_load_string_join_order;
 mod enumerate_columns_select;
 #[path = "emit_and_run/integer_bind_key_object.rs"]
 mod integer_bind_key_object;
+#[path = "support/raise_undefined_app.rs"]
+mod raise_undefined_app;
+#[path = "emit_and_run/raise_undefined.rs"]
+mod raise_undefined;
 #[path = "support/nil_range_app.rs"]
 mod nil_range_app;
 #[path = "emit_and_run/nil_range.rs"]
@@ -24888,6 +24900,10 @@ mod as_json_keyword_call_app;
 mod render_json_options_app;
 #[path = "emit_and_run/render_json_options.rs"]
 mod render_json_options;
+#[path = "support/json_nullable_strings_app.rs"]
+mod json_nullable_strings_app;
+#[path = "emit_and_run/json_nullable_strings.rs"]
+mod json_nullable_strings;
 #[path = "support/json_render_writer_escape_app.rs"]
 mod json_render_writer_escape_app;
 #[path = "emit_and_run/as_json_keyword_call.rs"]
