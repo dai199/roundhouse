@@ -4044,6 +4044,7 @@ end
     super::const_class_eval::lift(&mut app, &sources, &const_resolver.for_sources(&sources), &mut concern_class_method_spans);
     // An object a constant holds with methods of its own, before anything reads the constant's value.
     super::singleton_object::lower(&mut app, &sources);
+    super::local_object_defs::lower(&mut app, &sources);
     // Before the concern splices: what a `ClassMethods` body's call defines is copied onto the includers with the rest.
     for (owner, span) in super::configured_superclass::expand_load_time_definers(&mut app, &sources) {
         if let Some(carrier) = concern_class_method_spans.iter_mut().find(|c| c.owner == owner) {
