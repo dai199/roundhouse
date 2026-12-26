@@ -25231,3 +25231,7 @@ mod response_values;
 mod insert_all_partial_index_app;
 #[path = "emit_and_run/insert_all_partial_index.rs"]
 mod insert_all_partial_index;
+#[path = "support/gem_binding_app.rs"]
+mod gem_binding_app;
+#[path = "emit_and_run/gem_binding.rs"]
+mod gem_binding;

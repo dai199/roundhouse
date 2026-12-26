@@ -225,6 +225,7 @@ pub mod oj;
 pub mod ruby_family_gems;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod gem_refusal;
+pub(crate) mod native_binding;
 pub mod constantize;
 pub mod rooted_constants;
 pub mod params_residue;
