@@ -634,7 +634,20 @@ impl<'a> Merge<'a> {
         // The class's own, written below the `include` or where the order isn't read. One a block gave ran before this.
         let stands = (own.is_synthetic() || own.file != at.file || own.start >= at.start) && !self.from_a_block(own);
         if !stands {
+            let (name, receiver) = (m.name.clone(), m.receiver);
             self.class_mut().methods[k] = m;
+            // An accessor over that definition, whose place its span doesn't say, goes with it unless it is below.
+            let again = |(j, o): (usize, &MethodDef)| j > k && o.name == name && o.receiver == receiver;
+            if receiver == MethodReceiver::Instance
+                && self.class().methods.iter().enumerate().any(again)
+                && !super::hook_redefinition::OwnBody::around(at).defines(&name).1
+            {
+                let mut j = 0;
+                self.class_mut().methods.retain(|o| {
+                    j += 1;
+                    !again((j - 1, o))
+                });
+            }
         }
     }
 
@@ -716,7 +729,16 @@ impl<'a> Merge<'a> {
             let mut copy = super::library_class::copy_aliased_method(&source, to.as_str());
             copy.name_span = call.span;
             self.taken.push(call.span);
+            let mut hooked = copy.clone();
+            let redefined = self.class().methods.iter().any(|m| m.name == to && m.receiver == MethodReceiver::Instance);
             self.give(copy);
+            if redefined {
+                for (span, copy) in super::hook_redefinition::OwnBody::around(self.block.at).copies_below(&mut hooked) {
+                    if let Some(stale) = self.class_mut().methods.iter_mut().find(|m| m.name == copy.name && m.name_span == span) {
+                        *stale = copy;
+                    }
+                }
+            }
         } else if callable.takes(self.app, call) {
             self.taken.push(call.span);
             // Not by `==`, which leaves the span out: a block may write one statement twice.

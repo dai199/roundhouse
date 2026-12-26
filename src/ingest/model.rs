@@ -998,7 +998,7 @@ fn model_alias_method_copy(call: &ruby_prism::CallNode<'_>, body: &[ModelBodyIte
     }
     let args: Vec<_> = call.arguments()?.arguments().iter().collect();
     let [to, from] = args.as_slice() else { return None };
-    let (to, from) = (symbol_value(to)?, symbol_value(from)?);
+    let (to, from) = (symbol_or_string_value(to)?, symbol_or_string_value(from)?);
     let source = body.iter().rev().find_map(|item| match item {
         ModelBodyItem::Method { method, .. }
             if method.name.as_str() == from && method.receiver == crate::dialect::MethodReceiver::Instance =>

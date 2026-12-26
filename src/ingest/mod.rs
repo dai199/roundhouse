@@ -110,6 +110,7 @@ mod prepended_module;
 mod queue_adapter_reader;
 mod included_blocks;
 mod library_concern_items;
+mod hook_redefinition;
 mod unreached_gem_modules;
 mod gem_load_program;
 mod option_merger;

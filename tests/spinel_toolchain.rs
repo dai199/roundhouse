@@ -1727,3 +1727,7 @@ mod human_attribute_name_locale;
 mod direct_route_order_app;
 #[path = "spinel_toolchain/direct_route_order.rs"]
 mod direct_route_order;
+#[path = "support/hook_def_over_own_app.rs"]
+mod hook_def_over_own_app;
+#[path = "spinel_toolchain/hook_def_over_own.rs"]
+mod hook_def_over_own;

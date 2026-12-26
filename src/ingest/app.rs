@@ -5528,6 +5528,7 @@ fn splice_concerns_into_models_named(
     let dependencies = concern_dependencies(app, carriers);
     let facts = super::gem_hooks::Facts::of(app);
     let mut model_blocks: Vec<(crate::ident::ClassId, crate::app::IncludedBlock)> = Vec::new();
+    let mut hook_defs: Vec<(usize, Vec<super::hook_redefinition::HookDef>)> = Vec::new();
 
     let known_modules: crate::det::HashSet<String> = app
         .library_classes
@@ -6308,8 +6309,24 @@ fn splice_concerns_into_models_named(
                 i += 1;
                 continue;
             }
+            if let Some(at) = seed_at.filter(|_| !prepended) {
+                let defs = items.iter().filter_map(|item| match item {
+                    ModelBodyItem::Method { method, .. } if method.receiver == crate::dialect::MethodReceiver::Instance && !method.name_span.is_synthetic() => {
+                        Some(super::hook_redefinition::HookDef { name: method.name.clone(), name_span: method.name_span, at })
+                    }
+                    _ => None,
+                });
+                hook_defs.push((model_idx, defs.collect()));
+            }
             model.body.splice(i + 1..i + 1, items);
             i += 1;
+        }
+    }
+    hook_defs.retain(|(_, defs)| !defs.is_empty());
+    for (model_idx, model) in app.models.iter_mut().enumerate() {
+        let defs: Vec<_> = hook_defs.extract_if(.., |(at, _)| *at == model_idx).flat_map(|(_, defs)| defs).collect();
+        if !defs.is_empty() {
+            super::hook_redefinition::settle_model(model, &defs, &app.library_classes, &app.schema);
         }
     }
     for (model, block) in model_blocks {
@@ -7973,11 +7990,12 @@ impl Ancestry<'_> {
     }
 }
 
-/// `alias_method :to, :from` of two literal symbols: `(to, from)`.
+/// `alias_method :to, :from` of two literal names: `(to, from)`.
 fn alias_symbols(call: &crate::expr::Expr) -> Option<(Symbol, Symbol)> {
     let crate::expr::ExprNode::Send { method, args, .. } = &*call.node else { return None };
     let name = |arg: Option<&crate::expr::Expr>| match arg.map(|arg| &*arg.node) {
         Some(crate::expr::ExprNode::Lit { value: crate::expr::Literal::Sym { value } }) => Some(value.clone()),
+        Some(crate::expr::ExprNode::Lit { value: crate::expr::Literal::Str { value } }) => Some(Symbol::from(value.as_str())),
         _ => None,
     };
     (method.as_str() == "alias_method" && args.len() == 2).then(|| Some((name(args.first())?, name(args.get(1))?))).flatten()
@@ -7993,7 +8011,7 @@ fn item_expr(item: &crate::dialect::ControllerBodyItem) -> Option<&crate::expr::
 
 /// The methods an `attr_reader`, `attr_writer` or `attr_accessor` of literal symbols defines: `a` for a reader,
 /// `a=` for a writer.
-fn attr_names(call: &crate::expr::Expr) -> Vec<Symbol> {
+pub(super) fn attr_names(call: &crate::expr::Expr) -> Vec<Symbol> {
     let crate::expr::ExprNode::Send { recv: None, method, args, .. } = &*call.node else { return Vec::new() };
     let (reader, writer) = match method.as_str() {
         "attr_reader" => (true, false),
@@ -8378,7 +8396,7 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             }
         }
 
-        let own_defs: crate::det::HashSet<crate::ident::Symbol> = controller
+        let mut own_defs: crate::det::HashSet<crate::ident::Symbol> = controller
             .body
             .iter()
             .filter_map(|item| match item {
@@ -8653,7 +8671,11 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
         let mut superseded: crate::det::HashMap<usize, usize> = crate::det::HashMap::default();
         // The includer's `attr_reader`/`attr_writer`/`attr_accessor` statements that define such a method, by body
         // index: that reader or writer is left out (an accessor keeps the other).
-        let mut replaced_readers: crate::det::HashMap<usize, Vec<Symbol>> = crate::det::HashMap::default();
+        let mut replaced_readers: crate::det::HashMap<usize, Vec<(Symbol, usize)>> = crate::det::HashMap::default();
+        // Its `delegate`s that define a name a hook's def replaces, by body index.
+        let mut replaced_forwarders: Vec<(usize, Symbol)> = Vec::new();
+        // (body index, module, name): where an alias of the name takes the def that module's hook made.
+        let mut hook_def_aliases: Vec<(usize, crate::ident::ClassId, Symbol)> = Vec::new();
         for (ran, module) in hooks.iter().enumerate() {
             for call in module_delegates.get(module).into_iter().flatten().filter(|call| alias_runs_here(module, call)) {
                 let Some((to, from)) = alias_symbols(call) else {
@@ -8737,14 +8759,52 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                         // So does the reader (`label`) or the writer (`value=`) an `attr_*` defines.
                         if item_expr(item).is_some_and(|expr| attr_names(expr).contains(&to)) {
                             let names = replaced_readers.entry(index).or_default();
-                            if !names.contains(&to) {
-                                names.push(to.clone());
+                            if !names.iter().any(|(name, _)| *name == to) {
+                                names.push((to.clone(), at));
                             }
                         }
                     }
                 }
                 let into = if routable && routed.is_some_and(|names| names.contains(&to)) { &mut actions } else { &mut methods };
                 into.push(ControllerBodyItem::Action { action: source, leading_comments: Vec::new(), leading_blank_line: false });
+            }
+        }
+        // A hook's def replaces what the includer defines above the `include`, as its alias does (#1828).
+        for module in &hooks {
+            let Some(at) = include_at(module) else { continue };
+            for name in hook_methods.get(module).into_iter().flatten().map(|def| &def.name) {
+                let defines = |item: &ControllerBodyItem| match item {
+                    ControllerBodyItem::Action { action, .. } => action.name == *name,
+                    ControllerBodyItem::Unknown { expr, .. } => alias_symbols(expr).is_some_and(|(to, _)| to == *name) || call_defines(expr, name),
+                    _ => false,
+                };
+                if hook_copies.contains(name) || !controller.body[..at].iter().any(defines) {
+                    continue;
+                }
+                if let Some(below) = controller.body[at..].iter().position(defines) {
+                    // The includer's later one stands; an alias between the two took the hook's.
+                    hook_def_aliases.extend((at..at + below).map(|index| (index, (*module).clone(), name.clone())));
+                    continue;
+                }
+                defined.remove(name);
+                own_defs.remove(name);
+                for (index, item) in controller.body[..at].iter().enumerate().filter(|(_, item)| defines(item)) {
+                    match item {
+                        ControllerBodyItem::Unknown { expr, .. } if attr_names(expr).contains(name) => {
+                            let names = replaced_readers.entry(index).or_default();
+                            if !names.iter().any(|(n, _)| n == name) {
+                                names.push((name.clone(), at));
+                            }
+                        }
+                        ControllerBodyItem::Unknown { expr, .. } if super::delegate::declarations::declares_forwarder(expr, name.as_str()) => {
+                            replaced_forwarders.push((index, name.clone()));
+                        }
+                        _ => {
+                            let replaced_at = superseded.entry(index).or_insert(at);
+                            *replaced_at = (*replaced_at).min(at);
+                        }
+                    }
+                }
             }
         }
         /// `method` as an `Action` of the includer, with `body` (its body, qualified where it came from).
@@ -8875,7 +8935,7 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                                 below.retain(|(n, _)| n != name);
                                 below.push((name.clone(), None));
                                 if read.contains(name) {
-                                    replaced_readers.entry(index).or_default().push(name.clone());
+                                    replaced_readers.entry(index).or_default().push((name.clone(), from));
                                 } else if alias_symbols(expr).is_some() {
                                     superseded.entry(index).or_insert(from);
                                 } else {
@@ -9029,7 +9089,7 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                 ));
             }
         }
-        if filters.is_empty() && methods.is_empty() && actions.is_empty() {
+        if filters.is_empty() && methods.is_empty() && actions.is_empty() && hook_def_aliases.is_empty() {
             continue;
         }
         // Rails runs a concern's `included` block when its `include`
@@ -9065,7 +9125,14 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                 ControllerBodyItem::Unknown { expr, leading_comments, leading_blank_line } => {
                     let Some((to, written_from)) = alias_symbols(expr) else { continue };
                     let from = rebound.get(&written_from).map(|(from, _)| from.clone()).unwrap_or(written_from.clone());
-                    let captured = replaced_defs.get(&written_from).or_else(|| replaced_defs.get(&from)).cloned();
+                    let hooked = hook_def_aliases.iter().rfind(|(at, _, name)| *at == index && *name == written_from).and_then(|(_, module, name)| {
+                        let def = hook_methods.get(module)?.iter().rfind(|def| def.name == *name && !calls_super(&def.body) && !rest_then_required(def))?;
+                        let mut copy = (**def).clone();
+                        super::hook_redefinition::qualify(&mut copy, &app.library_classes, module);
+                        let body = copy.body.clone();
+                        Some((spliced_action(&copy, body), index))
+                    });
+                    let captured = hooked.or_else(|| replaced_defs.get(&written_from).or_else(|| replaced_defs.get(&from)).cloned());
                     if let Some(&replaced_at) = superseded.get(&index) {
                         replaced_defs.remove(&to);
                         if let Some((def, _)) = captured {
@@ -9099,6 +9166,8 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                             args.get_mut(1).map(|arg| &mut *arg.node)
                         {
                             *value = from;
+                        } else if let Some(arg) = args.get_mut(1) {
+                            *arg.node = crate::expr::ExprNode::Lit { value: crate::expr::Literal::Str { value: from.as_str().into() } };
                         }
                     }
                 }
@@ -9137,8 +9206,20 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             if superseded.contains_key(&index) || moved.contains(&index) {
                 continue;
             }
+            let mut item = item;
+            if let ControllerBodyItem::Unknown { expr, .. } = &mut item
+                && replaced_forwarders.iter().any(|(at, _)| *at == index)
+            {
+                let mut call = vec![expr.clone()];
+                for (_, name) in replaced_forwarders.iter().filter(|(at, _)| *at == index) {
+                    super::delegate::declarations::drop_forwarder(&mut call, name);
+                }
+                let Some(kept) = call.pop() else { continue };
+                *expr = kept;
+            }
             if let Some(names) = replaced_readers.get(&index) {
-                body.extend(without_readers(item, names));
+                let names: Vec<Symbol> = names.iter().map(|(name, _)| name.clone()).collect();
+                body.extend(without_readers(item, &names));
                 continue;
             }
             body.push(item);
@@ -9877,7 +9958,7 @@ fn dedup_repeated_filters(app: &mut App) {
 /// alone to resolve where it always did. Already-qualified paths are
 /// left alone too: a single segment is the only form whose meaning
 /// changes when the `def` moves.
-fn qualify_lexical_consts(
+pub(super) fn qualify_lexical_consts(
     expr: &mut crate::expr::Expr,
     owner: &crate::ident::ClassId,
     consts: &crate::det::HashSet<crate::ident::Symbol>,
