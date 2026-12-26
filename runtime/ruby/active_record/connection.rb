@@ -2671,6 +2671,16 @@ module ActiveRecord
       records
     end
 
+    # The rows a SQL statement answers, as records. An Array is the statement and the values of its `?` or `:name`.
+    def self.find_by_sql(sql)
+      text = sql.is_a?(Array) ? ActiveRecord::Relation.new(self, false).substitute_binds(sql[0].to_s, sql.drop(1)) : sql.to_s
+      records = []
+      adapter = ActiveRecord.adapter
+      adapter.each_row(text) { |row| records << instantiate(row) }
+      records.each { |record| yield record } if block_given?
+      records
+    end
+
     # base.rb's hook as a relation calls it: `_query` is that relation,
     # which an eager load among the specs asks for its rows.
     def self.preload_associations(_records, _specs, _query = nil)

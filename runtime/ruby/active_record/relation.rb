@@ -1056,6 +1056,13 @@ module ActiveRecord
       filter ? ordered.where({ name.to_sym => values }) : ordered
     end
 
+    # Rails hands it to the model: the relation's own conditions are not in the statement.
+    def find_by_sql(sql)
+      records = @model.find_by_sql(sql)
+      records.each { |record| yield record } if block_given?
+      records
+    end
+
     # Rails' `unscope(:where)`: every WHERE condition goes, whatever
     # built it (a hash, raw SQL, a merge), and the create attributes
     # those conditions seeded. A `none` stays.

@@ -279,6 +279,10 @@ mod attribute_present;
 mod has_one_replace_app;
 #[path = "emit_and_run/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/find_by_sql_app.rs"]
+mod find_by_sql_app;
+#[path = "emit_and_run/find_by_sql.rs"]
+mod find_by_sql;
 #[path = "support/belongs_to_default_app.rs"]
 mod belongs_to_default_app;
 #[path = "emit_and_run/belongs_to_default.rs"]

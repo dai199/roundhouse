@@ -389,6 +389,10 @@ mod attribute_present;
 mod has_one_replace_app;
 #[path = "spinel_toolchain/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/find_by_sql_app.rs"]
+mod find_by_sql_app;
+#[path = "spinel_toolchain/find_by_sql.rs"]
+mod find_by_sql;
 #[path = "support/belongs_to_default_app.rs"]
 mod belongs_to_default_app;
 #[path = "spinel_toolchain/belongs_to_default.rs"]

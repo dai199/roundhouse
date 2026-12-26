@@ -454,6 +454,7 @@ module ActiveRecord
     def average: (String | Symbol expr) -> Float?
     def reverse_order: () -> Relation
     def rewhere: (Hash[Symbol, untyped] conditions) -> Relation
+    def find_by_sql: (String | Array[untyped] sql) ?{ (Base) -> void } -> Array[Base]
     def in_order_of: (Symbol | String column, Array[untyped] values, ?filter: bool) -> Relation
     def reverse_order!: () -> Relation
     def take_n: (Integer n) -> Array[untyped]

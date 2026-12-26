@@ -339,6 +339,7 @@ module ActiveRecord
     def self.first: () -> Base?
     def self.take: () -> Base?
     def self._hydrate_all: (String sql) -> Array[Base]
+    def self.find_by_sql: (String | Array[untyped] sql) ?{ (Base) -> void } -> Array[Base]
     def self.preload_associations: (Array[untyped] _records, Array[untyped] _specs, ?Relation? _query) -> void
     def self._adapter_all: () -> Array[Base]
     def self._adapter_find_by_id: (Integer id) -> Base?
