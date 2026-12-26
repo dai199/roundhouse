@@ -1150,11 +1150,13 @@ pub fn top_level_constants_app() -> emit_and_run::Overlay {
     with_gem()
         .write("config/initializers/shelf_box.rb", source)
         .write("app/models/article_box.rb", ARTICLE_BOX)
+        // Not read by the script alone: the Spinel tree drops a gem method only a script calls.
+        .write("app/models/box_sources.rb", "class BoxSources\n  def self.read = Shelf::Box.sources\nend\n")
 }
 
 /// Ruby 4.0.9's answers for [`top_level_constants_app`]. The class does not
 /// answer for the top level's names.
-pub const TOP_LEVEL_CONSTANTS_ASSERTIONS: &str = r##"got = [ArticleBox.describe, Shelf::Box.sources, TokenSource]
+pub const TOP_LEVEL_CONSTANTS_ASSERTIONS: &str = r##"got = [ArticleBox.describe, BoxSources.read, TokenSource]
 raise "constants #{got.inspect}" unless got == ["box / shelf box / token", ["shadow", "top", 6], "top"]
 puts "constants passed"
 "##;
