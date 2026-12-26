@@ -1711,3 +1711,27 @@ mod attribute_column_type;
 mod temporal_column_default_app;
 #[path = "spinel_toolchain/temporal_column_default.rs"]
 mod temporal_column_default;
+#[path = "support/haml_attributes_app.rs"]
+mod haml_attributes_app;
+#[path = "spinel_toolchain/haml_attributes.rs"]
+mod haml_attributes;
+#[path = "support/relation_past_array_app.rs"]
+mod relation_past_array_app;
+#[path = "spinel_toolchain/relation_past_array.rs"]
+mod relation_past_array;
+#[path = "support/attachments_partial_app.rs"]
+mod attachments_partial_app;
+#[path = "spinel_toolchain/attachments_partial.rs"]
+mod attachments_partial;
+#[path = "support/none_and_where_scope_app.rs"]
+mod none_and_where_scope_app;
+#[path = "spinel_toolchain/none_and_where_scope.rs"]
+mod none_and_where_scope;
+#[path = "support/human_attribute_name_locale_app.rs"]
+mod human_attribute_name_locale_app;
+#[path = "spinel_toolchain/human_attribute_name_locale.rs"]
+mod human_attribute_name_locale;
+#[path = "support/direct_route_order_app.rs"]
+mod direct_route_order_app;
+#[path = "spinel_toolchain/direct_route_order.rs"]
+mod direct_route_order;

@@ -931,6 +931,11 @@ module ActiveRecord
       {}
     end
 
+    # A model with a decimal column answers its BigDecimal instead.
+    def self._decimal_value(_column, value)
+      value.to_f
+    end
+
     # The model a condition under another name (`where(comments: { … })`)
     # is on (Relation#column_predicate). Models with associations list
     # theirs.
@@ -2124,6 +2129,7 @@ module ActiveRecord
       h = {}
       columns = self.class.schema_columns
       time_columns = self.class.schema_time_columns
+      decimal_columns = self.class.schema_decimal_columns
       unloaded = @__unloaded_columns
       declared = self.class.schema_attribute_api_names
       only.each do |k|
@@ -2136,6 +2142,8 @@ module ActiveRecord
           ActiveSupport.json_time(value)
         elsif value.is_a?(Time)
           ActiveSupport::JSON.time_json(value)
+        elsif decimal_columns.include?(k)
+          ActiveSupport::JSON.jsonable(value)
         else
           value
         end
@@ -2549,6 +2557,10 @@ module ActiveRecord
 
     def self.take_n(n)
       all.take_n(n)
+    end
+
+    def self.sum_decimal(expr)
+      all.sum_decimal(expr)
     end
 
     def self.touch_all(name = nil)

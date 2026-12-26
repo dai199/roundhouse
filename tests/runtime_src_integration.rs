@@ -1637,9 +1637,13 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1420 with #3228 and #3212 together: each stayed within 1419 alone, on a main without the other.
     // MEASURED 1441 with `decimal_query_value` and `decimal_query_range` (+21, relation.rb): a condition's value, a list of them
     // or a Range's ends are of any class, as `column_bound_value` beside them reads them.
-    // MEASURED 1445 with `average` (relation.rb), `toggle` and `toggle!` (connection.rb), +4: a row's value, and a column named
+    // MEASURED 1444 with `haml_id` (+3, view_helpers.rb): what a template gives as an `id:` is of any class, as `haml_class` beside it.
+    // MEASURED 1444 with `sum_decimal` and `_decimal_value` (+3, relation.rb and connection.rb): what an aggregate over a decimal
+    // column answers is the model's BigDecimal, or a Float for one that has none.
+    // MEASURED 1447 with the two together.
+    // MEASURED 1451 with `average` (relation.rb), `toggle` and `toggle!` (connection.rb), +4: a row's value, and a column named
     // at run time.
-    const CEILING: usize = 1445;
+    const CEILING: usize = 1451;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

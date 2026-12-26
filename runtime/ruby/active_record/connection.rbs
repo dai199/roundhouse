@@ -151,6 +151,7 @@ module ActiveRecord
     def self.schema_column_types: () -> Hash[Symbol, Symbol]
     def self.schema_integer_query_limits: () -> Hash[Symbol, Integer]
     def self.schema_decimal_scales: () -> Hash[Symbol, Integer]
+    def self._decimal_value: (Symbol _column, untyped value) -> untyped
     def self._condition_model: (String _name) -> Base?
     def self.schema_uuid_query_columns: () -> Array[Symbol]
     def self.schema_json_coder_columns: () -> Array[Symbol]
@@ -290,6 +291,7 @@ module ActiveRecord
     def self.fourth: () -> Base?
     def self.fifth: () -> Base?
     def self.take_n: (Integer n) -> Array[Base]
+    def self.sum_decimal: (String | Symbol expr) -> untyped
     def self.touch_all: (?Symbol? name) -> Integer
     def self.unscope: (?where: Symbol | String | Array[Symbol | String]?) -> Relation
     def self.update_all: (Hash[Symbol, untyped] | String | Array[untyped] updates) -> Integer
