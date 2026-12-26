@@ -45,22 +45,6 @@ else
     )
     .unwrap();
     native_http::build(&tree);
-    let output = Command::new("python3")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/tep_unix_http.py"
-        ))
-        .arg(tree.join("build/bin/blog"))
-        .arg(&*tree)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
     // `--workers N` (#79, #1518): each worker opens the database for itself after the fork, and the file is checkpointed.
     let server = native_http::Server::start_with_env(&tree, &[("WORKERS", "2"), ("BINDING", "0.0.0.0")]);
     let mut pids = std::collections::BTreeSet::new();
@@ -78,4 +62,20 @@ else
     let wal = std::fs::metadata(tree.join("native_http.sqlite3-wal")).map_or(0, |m| m.len());
     assert!(wal < 8 << 20, "the WAL is {wal} bytes");
     server.terminate();
+
+    let output = Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/tep_unix_http.py"
+        ))
+        .arg(tree.join("build/bin/blog"))
+        .arg(&*tree)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
