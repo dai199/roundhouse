@@ -642,6 +642,23 @@ fn answers_option_value(branch: &Expr) -> bool {
     value && branch.ty.as_ref().is_some_and(super::util::is_option_ty)
 }
 
+// Not `emit_if`, whose nil branch is a statement's unless the method returns it.
+pub(super) fn emit_nil_guard(name: &crate::ident::Symbol, body: &Expr) -> Option<String> {
+    let ExprNode::If { cond, then_branch, else_branch } = &*body.node else { return None };
+    let ExprNode::Send { recv: Some(recv), method, args, .. } = &*cond.node else { return None };
+    let asks = method.as_str() == "nil?" && args.is_empty() && matches!(&*recv.node, ExprNode::Var { name: read, .. } if read == name);
+    if !asks || !matches!(&*then_branch.node, ExprNode::Lit { value: Literal::Nil }) || !body.ty.as_ref().is_some_and(super::util::is_option_ty) {
+        return None;
+    }
+    let cond_s = emit_cond(cond);
+    let value_s = with_declared_vars_scope(|| emit_expr(else_branch));
+    let value_s = wrap_as_block_if_multi(else_branch, value_s);
+    if else_branch.ty.as_ref().is_some_and(super::util::is_option_ty) {
+        return Some(format!("if {cond_s} {{ None }} else {{ {value_s} }}"));
+    }
+    Some(format!("if {cond_s} {{ None }} else {{ Some({}) }}", owned_literal(else_branch, value_s)))
+}
+
 // Not left to the return coercion, which does not reach a literal under a `Some`.
 fn owned_literal(branch: &Expr, text: String) -> String {
     match &*branch.node {

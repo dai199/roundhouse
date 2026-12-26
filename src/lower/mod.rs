@@ -109,6 +109,7 @@ pub mod dead_default;
 pub mod errors_add;
 pub mod errors_full_messages;
 pub mod errors_safe_nav;
+mod safe_nav_bind;
 mod safe_nav_false;
 pub mod human_attribute_name;
 pub mod i18n_translate;
@@ -840,7 +841,8 @@ const POST_ANALYZE_PASS_ORDER: &[(&str, &[&str])] = &[
     // rather than an undefined `EMAIL_REGEXP` identifier.
     ("stdlib_regexp_consts", &[]),
     // Not earlier: the passes above match `a&.b` as `a && a.b`.
-    ("safe_nav_false", &["stdlib_regexp_consts"]),
+    ("safe_nav_bind", &["stdlib_regexp_consts"]),
+    ("safe_nav_false", &["safe_nav_bind"]),
     // Last: the passes above read a condition as the app wrote it.
     ("condition_assign", &["safe_nav_false"]),
 ];
@@ -1318,6 +1320,8 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("respond_to");
     lower_stdlib_regexp_consts(app);
     ran!("stdlib_regexp_consts");
+    diags.extend(safe_nav_bind::apply(app, target));
+    ran!("safe_nav_bind");
     safe_nav_false::apply(app, target);
     ran!("safe_nav_false");
     condition_assign::apply(app, target);

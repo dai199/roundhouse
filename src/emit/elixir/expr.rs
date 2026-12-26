@@ -1434,6 +1434,10 @@ fn emit_send(recv: Option<&Expr>, method: &str, args: &[Expr]) -> String {
         }
     }
 
+    if let Some(r) = recv.filter(|r| matches!(method, "first" | "last") && args.is_empty() && recv_is_array(r)) {
+        return format!("List.{method}({})", emit_expr(r));
+    }
+
     // `recv.length` / `recv.size` — lists use `Kernel.length/1`, strings
     // use `String.length/1`. Driven by the analyzer's `Ty` on the
     // receiver; defaults to `String.length` when the type is unknown.

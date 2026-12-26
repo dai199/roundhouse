@@ -1966,6 +1966,10 @@ pub(super) fn js_expr(e: &Expr) -> Js {
                 .iter()
                 .map(|p| match p {
                     InterpPart::Text { value } => TplPart::Text(value.clone()),
+                    // Not the bare value: a template literal writes `null`, where Ruby's nil writes nothing.
+                    InterpPart::Expr { expr } if matches!(&expr.ty, Some(Ty::Union { variants }) if variants.contains(&Ty::Nil)) => {
+                        TplPart::Expr(Js::binary(expr.span, "??", js_expr(expr), Js::str(expr.span, "")))
+                    }
                     InterpPart::Expr { expr } => TplPart::Expr(js_expr(expr)),
                 })
                 .collect();

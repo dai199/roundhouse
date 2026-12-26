@@ -18,6 +18,9 @@ use std::process::Command;
 #[path = "support/emit_and_run.rs"]
 #[allow(dead_code)]
 mod emit_and_run;
+#[path = "support/safe_navigation_app.rs"]
+#[allow(dead_code)]
+mod safe_navigation_app;
 #[path = "support/i18n_locales_app.rs"]
 #[allow(dead_code)]
 mod i18n_locales_app;
@@ -317,4 +320,21 @@ fn controller_ivars_named_like_base_state_render() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// #938: `&.` on a receiver that is no plain read, and a write through one, answer as Rails 8.1.4 does (`safe_navigation_app`).
+#[test]
+#[ignore]
+fn real_blog_safe_navigation_runs() {
+    for app in [safe_navigation_app::app(), safe_navigation_app::writes_app()] {
+        let (emitted, errors) = app.emit(roundhouse::project::BuildTarget::CSharp);
+        assert!(errors.is_empty(), "{errors:?}");
+        let output = Command::new("dotnet")
+            .args(["test", "tests", "--nologo", "--filter", "ArticleTest"])
+            .current_dir(&*emitted)
+            .output()
+            .expect("run dotnet test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && parse_passed_count(&stdout) == Some(2), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    }
 }

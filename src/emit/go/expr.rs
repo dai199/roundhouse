@@ -1494,6 +1494,7 @@ pub(super) fn emit_send(
         match (method, args.len()) {
             ("index", 1) => return format!("RhIndex({}, {})", emit_expr(ctx, r), args_s[0]),
             ("last", 0) => return format!("RhLast({})", emit_expr(ctx, r)),
+            ("first", 0) => return format!("RhFirst({})", emit_expr(ctx, r)),
             _ => {}
         }
     }
@@ -4257,6 +4258,11 @@ pub(super) fn emit_return_body(ctx: &EmitCtx, e: &Expr) -> String {
     out
 }
 
+fn holds_nil_as_zero(ty: &Ty) -> bool {
+    matches!(ty, Ty::Union { variants } if variants.contains(&Ty::Nil)
+        && variants.iter().all(|v| matches!(v, Ty::Nil | Ty::Str | Ty::Sym | Ty::Time)))
+}
+
 /// `name := value`, recording how the value holds its nil.
 fn bind_let(ctx: &EmitCtx, name: &str, value: &Expr) -> String {
     let name_s = super::library::sanitize(name);
@@ -4272,6 +4278,16 @@ fn bind_let(ctx: &EmitCtx, name: &str, value: &Expr) -> String {
         },
         _ => false,
     };
+    if !column && name.starts_with(crate::expr::SAFE_NAV_TEMP) && value.ty.as_ref().is_some_and(holds_nil_as_zero) {
+        let mut d = crate::diagnostic::Diagnostic::unsupported(
+            value.span,
+            Some(crate::ident::Symbol::from("go2")),
+            "`&.` on a String or Time that may be nil",
+            "Go holds that nil as an empty value, so an empty String is skipped too, where Ruby calls through it",
+        );
+        d.severity = crate::diagnostic::Severity::Warning;
+        crate::emit::diagnostics::push(d);
+    }
     ctx.declared.borrow_mut().insert(name_s.clone());
     let repr = match value.ty.as_ref() {
         _ if column => OptionalRepr::Pointer,
@@ -4717,12 +4733,27 @@ fn emit_return_at(ctx: &EmitCtx, e: &Expr, out: &mut String, depth: usize) {
                 out.push('\n');
             } else {
                 let v = emit_expr(ctx, e);
-                let v = coerce_return_value(ctx, v);
+                let v = nullable_column_value(ctx, e, &v).unwrap_or_else(|| coerce_return_value(ctx, v));
                 indent(out, depth);
                 out.push_str(&format!("return {v}\n"));
             }
         }
     }
+}
+
+// Not the pointer the field holds: a String or interface{} result takes the value, and a nil pointer in an interface{} is not nil.
+fn nullable_column_value(ctx: &EmitCtx, e: &Expr, v: &str) -> Option<String> {
+    let column = nullable_read_go_ty(e)?;
+    let result = ctx.return_ty.as_ref()?;
+    let helper = match (column.as_str(), super::ty::go_ty_stub(Some(result)).as_str()) {
+        ("*string", "string") => "DerefString",
+        ("*string", "interface{}") => "AnyString",
+        ("*int64", "interface{}") => "AnyInt64",
+        ("*float64", "interface{}") => "AnyFloat64",
+        ("*bool", "interface{}") => "AnyBool",
+        _ => return None,
+    };
+    Some(format!("{helper}({v})"))
 }
 
 #[cfg(test)]
