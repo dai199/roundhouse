@@ -880,9 +880,16 @@ module ActiveRecord
     # Not `read_attribute`: a Symbol names no attribute here, and the block answers for a column the row's `select` left out.
     def _read_attribute(name)
       return nil unless name.is_a?(String)
-      return read_attribute(name) if has_attribute?(name.to_sym)
+      key = name.to_sym
+      if has_attribute?(key)
+        value = read_attribute(name)
+        return value unless value.is_a?(String) && self.class.schema_columns.include?(key)
+        # The slot holds a temporal column's stored text.
+        cast = ActiveRecord::Relation.new(self.class).cast_schema_value(value, key)
+        return self.class.schema_time_columns.include?(key) ? ActiveSupport.present_db(cast) : cast
+      end
       unloaded = @__unloaded_columns
-      return nil if unloaded.nil? || !unloaded.include?(name.to_sym)
+      return nil if unloaded.nil? || !unloaded.include?(key)
       block_given? ? yield(name) : nil
     end
 

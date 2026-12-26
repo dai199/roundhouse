@@ -61,6 +61,7 @@ class Runner
       told { [row._read_attribute("n"), row._read_attribute("name"), row._read_attribute("zz"), row._read_attribute(:n)] },
       told { row._read_attribute("zz") { |name| "no #{name}" } },
       told { part = Item.select(:id, :name).first; [part._read_attribute("n") { |name| "no #{name}" }, part._read_attribute("n"), part._read_attribute("name") { "unused" }] },
+      told { row.update!(at: Time.utc(2025, 1, 2, 3, 4, 5), day: Date.new(2025, 1, 2), flag: true); got = Item.find(row.id); at = got._read_attribute("at"); [at.year, at.hour, got._read_attribute("day") == Date.new(2025, 1, 2), got._read_attribute("flag"), got._read_attribute("price")] },
       told { %w[n name none].map { |name| row._read_attribute(name) } }
     ]
   end

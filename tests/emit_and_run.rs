@@ -24185,6 +24185,8 @@ mod integer_bind_key_object;
 mod run_callbacks_app;
 #[path = "emit_and_run/run_callbacks.rs"]
 mod run_callbacks;
+#[path = "emit_and_run/own_run_callbacks.rs"]
+mod own_run_callbacks;
 #[path = "support/raise_undefined_app.rs"]
 mod raise_undefined_app;
 #[path = "emit_and_run/raise_undefined.rs"]
