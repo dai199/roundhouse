@@ -935,22 +935,9 @@ mod tests {
 
         let methods = transform_method(find_method());
         let class = LibraryClass {
-            name: ClassId(sym("Finder")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(sym("Finder")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         eprintln!("--- emitted ---\n{ex}\n---------------");
@@ -1033,22 +1020,9 @@ mod tests {
 
         // Render through the real Elixir walker.
         let class = LibraryClass {
-            name: ClassId(sym("Pat")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: out,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(sym("Pat")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         eprintln!("--- match_pattern ---\n{ex}\n---------------------");
@@ -1072,22 +1046,9 @@ mod tests {
         let body = seq(vec![binop_call(table, "length")]);
         let m = method("len", MethodReceiver::Class, &["table"], body);
         let class = LibraryClass {
-            name: ClassId(sym("L")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![m],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(sym("L")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         assert!(ex.contains("length(table)"), "list length via Kernel.length:\n{ex}");
@@ -1119,22 +1080,8 @@ mod tests {
         // Run the full functionalize pipeline (while→recursion, then
         // mutation-threading) and render.
         let class = LibraryClass {
-            name: ClassId(sym("S")),
-            is_module: false,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![m],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(sym("S")))
         };
         let class = crate::lower::functionalize::functionalize(vec![class]).pop().unwrap();
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
@@ -1179,22 +1126,8 @@ mod tests {
             syn(ExprNode::SelfRef),
         ]);
         let class = LibraryClass {
-            name: ClassId(sym("Sess")),
-            is_module: false,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![method("each", MethodReceiver::Instance, &[], body)],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(sym("Sess")))
         };
         let class = crate::lower::functionalize::functionalize(vec![class]).pop().unwrap();
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
@@ -1263,22 +1196,8 @@ mod tests {
         );
 
         let class = LibraryClass {
-            name: ClassId(sym("Session")),
-            is_module: false,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![initialize, key_q, del],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(sym("Session")))
         };
         let class = crate::lower::functionalize::functionalize(vec![class]).pop().unwrap();
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
@@ -1383,22 +1302,9 @@ mod tests {
         let out = transform_method(method("all", MethodReceiver::Class, &[], body));
         assert_eq!(out.len(), 2, "counter-less drain splits into entry + helper");
         let class = LibraryClass {
-            name: ClassId(sym("M")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: out,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(sym("M")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         assert!(ex.contains("all__loop(stmt, results)"), "entry calls drain helper:\n{ex}");

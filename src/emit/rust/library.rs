@@ -93,22 +93,8 @@ pub fn emit_module(methods: &[MethodDef]) -> Result<String, String> {
     // on a single-class wrapper. Mirrors the multi-class call sites
     // in `rust.rs::emit`.
     let mut wrap = vec![crate::dialect::LibraryClass {
-        name: crate::ident::ClassId(crate::ident::Symbol::from("__emit_module__")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: std::mem::take(&mut colored),
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..crate::dialect::LibraryClass::new(crate::ident::ClassId(crate::ident::Symbol::from("__emit_module__")))
     }];
     super::decide::decide_classes(&mut wrap);
     colored = wrap.into_iter().next().unwrap().methods;

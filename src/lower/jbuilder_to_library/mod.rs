@@ -216,22 +216,9 @@ pub fn jbuilder_signature_classes(views: &[View], app: &App) -> Vec<LibraryClass
         .map(|v| {
             let (module_id, method) = jbuilder_signature_method(v, app, &partials);
             LibraryClass {
-                name: module_id,
                 is_module: true,
-                parent: None,
-                parent_span: Default::default(),
-                includes: Vec::new(),
-                include_spans: Vec::new(),
-                include_statements: Vec::new(),
-                ran: Vec::new(),
                 methods: vec![method],
-                nullable_columns: Vec::new(),
-                unopened_name_segments: Vec::new(),
-                origin: None,
-                constants: Vec::new(),
-                conditional_definitions: Vec::new(),
-                unknown_calls: Vec::new(),
-                class_ivar_initializers: Vec::new(),
+                ..LibraryClass::new(module_id)
             }
         })
         .collect()
@@ -433,22 +420,9 @@ fn build_library_class(
     }
 
     LibraryClass {
-        name: module_id,
         is_module: true,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![method],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(module_id)
     }
 }
 

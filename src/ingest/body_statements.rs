@@ -33,7 +33,7 @@
 //! as the class loads. The rest stay dropped and reported by name.
 //!
 //! A call on a constant the body assigns (`SWATCHES.push(Swatch.new("teal"))`,
-//! `NAMES << "x"`), without a block and with arguments held to the same
+//! `NAMES << "x"`, `CACHE[key] ||= 0`), without a block and with arguments held to the same
 //! rule, is plain Ruby every Ruby-family tree runs, Spinel's too: it is
 //! marked [`crate::expr::CONSTANT_STATEMENT`] instead, and written back
 //! among the constants, in source order.
@@ -181,11 +181,13 @@ pub(super) fn mark(app: &mut App) {
 fn binds_its_locals(expr: &Expr, bound: &mut Vec<String>) -> bool {
     match &*expr.node {
         ExprNode::Var { name, .. } => name.as_str().starts_with('$') || bound.iter().any(|b| b == name.as_str()),
-        ExprNode::Lambda { params, rest_param, extra_params, block_param, body, .. } => {
+        ExprNode::Lambda { params, rest_param, extra_params, block_param, .. } => {
             let depth = bound.len();
             bound.extend(params.iter().chain(rest_param).chain(block_param).map(|p| p.as_str().to_string()));
             bound.extend(extra_params.iter().map(|p| p.name.as_str().to_string()));
-            let ok = binds_its_locals(body, bound);
+            // Its defaults as well as its body: `->(k = seed)` reads the body's local.
+            let mut ok = true;
+            expr.node.for_each_child(&mut |child| ok = ok && binds_its_locals(child, bound));
             bound.truncate(depth);
             ok
         }
@@ -372,9 +374,14 @@ impl Check<'_> {
     /// `SWATCHES.push(Swatch.new("teal"))`: a block-free call on a constant
     /// this body assigns, whose arguments make only answered calls.
     fn constant_call(&self, expr: &Expr) -> bool {
-        let ExprNode::Send { recv: Some(r), args, block: None, .. } = &*expr.node else { return false };
-        matches!(&*r.node, ExprNode::Const { .. })
-            && self.inert(r)
+        let (receiver, args): (&Expr, Vec<&Expr>) = match &*expr.node {
+            ExprNode::Send { recv: Some(r), args, block: None, .. } => (r, args.iter().collect()),
+            // `CACHE[key] ||= 0` reads and writes through the constant, as `CACHE[key] = 0` does.
+            ExprNode::OpAssign { target: LValue::Index { recv, index }, value, .. } => (recv, vec![index, value]),
+            _ => return false,
+        };
+        matches!(&*receiver.node, ExprNode::Const { .. })
+            && self.inert(receiver)
             && args.iter().all(|a| self.walk(a) && binds_its_locals(a, &mut Vec::new()))
     }
 
@@ -452,7 +459,6 @@ impl Check<'_> {
                     && DEFINES_FROM_BLOCK.contains(&method.as_str());
                 method_body || block.as_ref().is_none_or(|b| self.walk(b))
             }
-            ExprNode::Lambda { body, .. } => self.walk(body),
             _ => {
                 let mut ok = true;
                 expr.node.for_each_child(&mut |child| {

@@ -94,22 +94,9 @@ pub(super) fn lift(app: &mut App, sources: &[SourceFile], resolver: &ConstResolv
         }
         let is_module = app.library_classes.iter().find(|c| c.name == target).is_some_and(|c| c.is_module);
         let opening = LibraryClass {
-            name: target.clone(),
             is_module,
-            parent: None,
-            parent_span: Span::synthetic(),
-            includes: Vec::new(),
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(target.clone())
         };
         // Before the first opening of the class its file writes after the
         // statement, else after the class's last opening: the emit keeps a

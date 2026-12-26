@@ -302,22 +302,17 @@ pub(super) fn collect(
             return Err(IngestError::Unsupported { file: file.into(), message: if missing_delegate { "Data.define blocks combining delegate and delegate_missing_to are not modeled" } else { "app-defined delegate on a Data class is not modeled" }.into() });
         }
         let mut factory = LibraryClass {
-            name: id,
-            is_module: false,
             parent: Some(ClassId(Symbol::from("Data"))),
             parent_span: node_span(&call.receiver().unwrap(), file),
             includes,
-            include_spans, include_statements: Vec::new(), ran: Vec::new(),
+            include_spans,
             methods,
-            class_ivar_initializers: Vec::new(),
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
             origin: Some(LibraryClassOrigin::DataFactory {
                 declaration_span: node_span(&call.as_node(), file),
             }),
             constants: factory_constants,
-            conditional_definitions: Vec::new(),
             unknown_calls,
+            ..LibraryClass::new(id)
         };
         crate::class_body::record(&mut factory);
         factories.push(factory);

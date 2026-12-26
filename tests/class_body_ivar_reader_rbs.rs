@@ -100,16 +100,16 @@ fn neither_sides_writes_reach_the_other() {
     assert!(declares(&rbs, "def value: () -> Integer?"), "{rbs}");
 }
 
-/// Only a call the class body makes on this class can read the variable early: not another class's method of the name,
-/// nor the body of a lambda it keeps.
+/// Only a call that may be this class's reads the variable early: not another class's method of the name. One in a
+/// lambda, or on a constant that may hold the class, may be.
 #[test]
 fn a_class_body_value_is_set_for_a_reader_the_body_does_not_call() {
     let store = |body: &str| rbs(&format!("class Other\n  def self.value\n    0\n  end\nend\n\nclass Store\n  def self.value\n    @value\n  end\n\n{body}  @value = 1\nend\n"));
-    for body in ["  EARLY = Other.value\n", "  CALLBACK = -> { value }\n", "  CALLBACK = lambda { value }.freeze\n", "  @callback = proc { value }\n"] {
+    for body in ["  EARLY = Other.value\n", "  @other = Other.value\n", "  ALIAS = self\n  EARLY = Other::ALIAS.value\n", "  ALIAS = self\n  EARLY = ::Other::ALIAS.value\n"] {
         let rbs = store(body);
         assert!(declares(&rbs, "def self.value: () -> Integer"), "{body}{rbs}");
     }
-    for body in ["  EARLY = Store.value\n", "  EARLY = self.value\n", "  EARLY = -> { value }.call\n", "  EARLY = [1].map { value }\n"] {
+    for body in ["  EARLY = Store.value\n", "  EARLY = self.value\n", "  EARLY = -> { value }.call\n", "  EARLY = [1].map { value }\n", "  CALLBACK = -> { value }\n  EARLY = CALLBACK.call\n", "  @callback = proc { value }\n  EARLY = @callback.()\n", "  ALIAS = self\n  EARLY = ALIAS.value\n", "  ALIAS = self\n  EARLY = Store::ALIAS.value\n", "  CACHE = {}\n  CACHE[value] = 0\n", "  CACHE = {}\n  CACHE[value] ||= 0\n"] {
         let rbs = store(body);
         assert!(declares(&rbs, "def self.value: () -> Integer?"), "{body}{rbs}");
     }

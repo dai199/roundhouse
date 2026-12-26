@@ -1381,22 +1381,8 @@ mod tests {
     }
     fn render_via_elixir(methods: Vec<MethodDef>) -> String {
         let class = LibraryClass {
-            name: ClassId(sym("Ctl")),
-            is_module: false,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(sym("Ctl")))
         };
         crate::emit::elixir::emit_library_class(&class).expect("emit")
     }
@@ -1618,22 +1604,8 @@ mod tests {
         // initialize isn't threaded by the pipeline; emit_constructor calls
         // thread_constructor_body itself. Render it through a class.
         let class = LibraryClass {
-            name: ClassId(sym("Flash")),
-            is_module: false,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![init],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(sym("Flash")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         eprintln!("--- ctor ---\n{ex}\n------------");

@@ -56,22 +56,8 @@ pub(super) fn build<V: Vfs + ?Sized>(
 ) -> IngestResult<Taken> {
     let mut taken = Taken::default();
     let mut module = LibraryClass {
-        name: ClassId(Symbol::from(MODULE)),
         is_module: true,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
-        methods: Vec::new(),
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from(MODULE)))
     };
     let no_engines = crate::det::HashSet::default();
     let class_body_reads = class_body_constant_reads(vfs, dir, path_gems);
