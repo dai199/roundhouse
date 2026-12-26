@@ -1803,3 +1803,7 @@ mod untyped_return;
 mod action_rendered_partial_app;
 #[path = "spinel_toolchain/action_rendered_partial.rs"]
 mod action_rendered_partial;
+#[path = "support/attachment_find_by_id_app.rs"]
+mod attachment_find_by_id_app;
+#[path = "spinel_toolchain/attachment_find_by_id.rs"]
+mod attachment_find_by_id;

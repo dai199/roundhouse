@@ -1775,6 +1775,24 @@ module ActiveStorage
     def route_url
       url
     end
+
+    # Rails' `Attachment#purge`: the join row, then the blob and its bytes.
+    def purge
+      blob = _detach
+      blob.purge unless blob.nil?
+      nil
+    end
+
+    def purge_later
+      blob = _detach
+      blob.purge_later unless blob.nil?
+      nil
+    end
+
+    def _detach
+      ActiveRecord.adapter.delete("active_storage_attachments", @id)
+      @blob
+    end
   end
 
   # What a `has_many_attached :uploads` reader hands back. Always
@@ -1924,6 +1942,20 @@ module ActiveStorage
         i += 1
       end
       nil
+    end
+
+    # `photos.find(id)`, which `lower::attached` names apart from the block form above.
+    def _find_id(id)
+      # Not the text itself for rows a query reads: Rails casts it there ("2-front" is 2), and compares it over loaded rows.
+      wanted = @rows_loaded ? id : id.to_i.to_s
+      rows = attachments
+      i = 0
+      n = rows.length
+      while i < n
+        return rows[i] if rows[i].id.to_s == wanted
+        i += 1
+      end
+      raise ActiveRecord::RecordNotFound.new("Couldn't find ActiveStorage::Attachment with 'id'=" + id, "ActiveStorage::Attachment", "id", id)
     end
 
     def filter_map

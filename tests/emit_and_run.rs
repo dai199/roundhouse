@@ -25203,3 +25203,7 @@ mod untyped_return;
 mod action_rendered_partial_app;
 #[path = "emit_and_run/action_rendered_partial.rs"]
 mod action_rendered_partial;
+#[path = "support/attachment_find_by_id_app.rs"]
+mod attachment_find_by_id_app;
+#[path = "emit_and_run/attachment_find_by_id.rs"]
+mod attachment_find_by_id;
