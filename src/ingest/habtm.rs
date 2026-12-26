@@ -12,12 +12,15 @@
 //! ```
 //!
 //! On the ruby family, before the passes that give a has_many its writers. Where the join table is not in the schema with
-//! those two keys (`foreign_key:`, `association_foreign_key:`), the declaration stays as it was, and unsupported.
+//! those two keys, or the ones `foreign_key:` and `association_foreign_key:` name, the declaration stays as it was, and unsupported.
 
 use crate::app::App;
 use crate::dialect::{Association, Model, ModelBodyItem};
 use crate::ident::ClassId;
 use crate::naming::{camelize, demodulize, singularize, underscore};
+
+/// In the name of every join model written here, as in Rails'.
+pub(crate) const JOIN_MARK: &str = "::HABTM_";
 
 pub(crate) fn expand(app: &mut App) {
     let names: Vec<ClassId> = app.models.iter().map(|m| m.name.clone()).collect();
@@ -28,14 +31,15 @@ pub(crate) fn expand(app: &mut App) {
         while at < model.body.len() {
             let index = at;
             at += 1;
-            let ModelBodyItem::Association { assoc: Association::HasAndBelongsToMany { name, target, join_table, scope }, .. } = &model.body[index] else {
+            let ModelBodyItem::Association { assoc: Association::HasAndBelongsToMany { name, target, join_table, scope, foreign_key, association_foreign_key }, .. } = &model.body[index] else {
                 continue;
             };
             if !names.contains(target) {
                 continue;
             }
             let key = |class: &str| format!("{}_id", underscore(demodulize(class)));
-            let (left, right) = (key(&owner), key(target.0.as_str()));
+            let named = |given: &Option<crate::ident::Symbol>, class: &str| given.as_ref().map_or_else(|| key(class), |k| k.as_str().to_string());
+            let (left, right) = (named(foreign_key, &owner), named(association_foreign_key, target.0.as_str()));
             let Some(table) = app.schema.tables.get(join_table) else { continue };
             // One key for both sides (a class joined to itself) is a table Rails cannot write without the options.
             if left == right || ![&left, &right].iter().all(|k| table.columns.iter().any(|c| c.name.as_str() == k.as_str())) {
@@ -43,7 +47,7 @@ pub(crate) fn expand(app: &mut App) {
             }
             let (n, t) = (name.as_str(), target.0.as_str());
             let one = singularize(n);
-            let join = format!("{owner}::HABTM_{}", camelize(n));
+            let join = format!("{owner}{JOIN_MARK}{}", camelize(n));
             let mut sides = [crate::naming::pluralize(&owner.to_lowercase()), n.to_string()];
             sides.sort();
             let middle = sides.join("_").replace("::", "_");

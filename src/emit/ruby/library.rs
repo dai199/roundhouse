@@ -6158,7 +6158,7 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
     let mut generated: Vec<LibraryClass> = Vec::new();
     for lc in lcs.iter_mut() {
         let Some(model) = app.models.iter().find(|m| m.name == lc.name) else { continue };
-        let mut assocs: Vec<(Symbol, ClassId, Symbol, Symbol, Option<Symbol>, Option<Symbol>, crate::dialect::Dependent, bool, Span)> = Vec::new();
+        let mut assocs: Vec<(Symbol, ClassId, Symbol, Symbol, Option<Symbol>, Option<Symbol>, crate::dialect::Dependent, Span)> = Vec::new();
         for (span, assoc) in model.spanned_associations() {
             let Association::HasOne {
                 name,
@@ -6166,7 +6166,6 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                 foreign_key,
                 as_interface,
                 dependent,
-                scope,
                 through: None,
                 ..
             } = assoc
@@ -6193,7 +6192,6 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                 as_interface.clone(),
                 inverse,
                 dependent.clone(),
-                scope.is_some(),
                 span,
             ));
         }
@@ -6202,7 +6200,7 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
         }
         let owner = model.name.0.as_str();
         let mut module: Option<LibraryClass> = None;
-        for (name, target, fk, owner_key, as_interface, inverse, dependent, scoped, span) in assocs {
+        for (name, target, fk, owner_key, as_interface, inverse, dependent, span) in assocs {
             let n = name.as_str();
             let fk = fk.as_str();
             let owner_key = owner_key.as_str();
@@ -6250,19 +6248,11 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
             // Not the model class itself: as Rails' GeneratedAssociationMethods, a module the model includes first, so
             // the model's own def and its concerns override a builder and reach it through `super`.
             let _ = writeln!(src, "module {owner}::GeneratedAssociationMethods");
-            // Not the app's own reader of the name, which may build the record when there is none (`super || build_x`).
-            let read = if model.methods().any(|m| m.name == name && m.receiver == MethodReceiver::Instance) {
-                let kind = as_interface.as_ref().map(|i| format!(", {}_type: {owner:?}", i.as_str())).unwrap_or_default();
-                if scoped { "nil".to_string() } else { format!("(new_record? ? nil : ::{target_const}.find_by({fk}: self.{owner_key}{kind}))") }
-            } else {
-                format!("self.{n}")
-            };
-            // `is_a?`: an app's own reader may answer something that is no record of the association.
             let _ = write!(
                 src,
                 "  def __replace_{n}(record)\n\
-                 \x20   old = @{n}_loaded ? @{n}_cache : {read}\n\
-                 \x20   if old.is_a?(::{target_const}) && old.persisted? && !old.destroyed? && (record.new_record? || old.id != record.id)\n\
+                 \x20   old = @{n}_loaded ? @{n}_cache : self.{n}\n\
+                 \x20   if !old.nil? && old.persisted? && !old.destroyed? && (record.new_record? || old.id != record.id)\n\
                  {remove_old}\
                  \x20   end\n\
                  \x20   @{n}_cache = record\n\

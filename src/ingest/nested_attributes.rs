@@ -456,9 +456,9 @@ fn source(target: &Target) -> String {
         } else {
             format!("          {replaced} = {name} unless new_record?\n")
         };
-        // Whatever `id` the entry has, or none; a record just built is assigned to below.
+        // Whatever `id` the entry has, or none; one `build_x` left there is assigned to, and one an entry built is below.
         let find_there = if *update_only {
-            format!("    id = nil unless built.nil?\n    if built.nil? && !new_record?\n      there = {name}\n      id = there.id unless there.nil?\n    end\n")
+            format!("    id = nil unless built.nil?\n    if built.nil? && (!new_record? || {name}_loaded?)\n      there = {name}\n      if !there.nil? && there.new_record?\n{}        attrs.each {{ |key, value| there[key] = value }} unless destroy\n        return\n      end\n      id = there.id unless there.nil?\n    end\n", skip("        "))
         } else {
             String::new()
         };

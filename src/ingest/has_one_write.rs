@@ -272,7 +272,7 @@ pub(crate) fn expand(app: &mut App) {
                 (
                     format!("        @__written_{n} = true\n"),
                     format!(
-                        "\n  def __written_{n}_save\n    return unless @__written_{n}\n    record = self.{n}\n    if record.nil? || !(record.new_record? || record.{fk} != id)\n      @__written_{n} = false\n      return\n    end\n    record.{fk} = id\n{}    @__written_{n} = false if record.save\n  end\n\n  after_create :__written_{n}_save\n\n  after_update :__written_{n}_save\n",
+                        "\n  def __written_{n}_save\n    return unless @__written_{n}\n    record = @{n}_loaded ? @{n}_cache : self.{n}\n    if record.nil? || !(record.new_record? || record.{fk} != id)\n      @__written_{n} = false\n      return\n    end\n    record.{fk} = id\n{}    @__written_{n} = false if record.save\n  end\n\n  after_create :__written_{n}_save\n\n  after_update :__written_{n}_save\n",
                         set_type("          record", &format!("\"{owner}\""))
                     ),
                 )

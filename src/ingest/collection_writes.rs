@@ -158,7 +158,7 @@ fn shared(n: &Symbol) -> String {
 }
 
 /// The source of the methods of a `through:` has_many: the rows of the join go, or come.
-fn through(model: &Model, snapshot: &[Model], assoc: &Association, target: &Model) -> Option<String> {
+fn through(model: &Model, snapshot: &[Model], assoc: &Association, target: &Model, keyless_table: &dyn Fn(&Symbol) -> bool) -> Option<String> {
     let Association::HasMany { name: n, dependent, .. } = assoc else { return None };
     let PlainJoin { hop, join, owner_fk, interface, source_fk, .. } = plain_join(snapshot, model, assoc)?;
     let (owner, t, j) = (model.name.0.as_str(), target.name.0.as_str(), join.0.as_str());
@@ -169,22 +169,24 @@ fn through(model: &Model, snapshot: &[Model], assoc: &Association, target: &Mode
     };
     let rows = format!("{j}.where({owner_fk}: id{typed}, {source_fk}: ids)");
     // What each record counts of the join falls when its row goes or no longer names it; the owner's, only when the row goes.
-    let source_count = match counter(join_model, &source_fk) {
-        Some(column) => format!("      ids.each {{ |one| {t}.update_counters(one, {column}: -1) }}\n"),
-        None => String::new(),
+    let (counted, source_count) = match counter(join_model, &source_fk) {
+        // By the rows there are, not the records given: one may be linked twice, or not at all.
+        Some(column) => (
+            format!("      counted = {rows}.pluck(:{source_fk})\n"),
+            format!("      counted.each {{ |one| {t}.update_counters(one, {column}: -1) }}\n"),
+        ),
+        None => (String::new(), String::new()),
     };
     let mut counts = source_count.clone();
     if let Some(column) = counter(join_model, &owner_fk) {
         counts.push_str(&format!("      increment!(:{column}, -removed) unless removed == 0\n"));
     }
     let bulk = match dependent {
-        Dependent::Nullify => format!("      {rows}.update_all({source_fk}: nil)\n{source_count}"),
-        _ => format!("      removed = {rows}.delete_all\n{counts}"),
+        Dependent::Nullify => format!("{counted}      {rows}.update_all({source_fk}: nil)\n{source_count}"),
+        _ => format!("{counted}      removed = {rows}.delete_all\n{counts}"),
     };
     // A row with no `id` cannot be destroyed by itself, and has no callbacks of the app's to run.
-    let keyless = !join_model.attributes.fields.is_empty()
-        && !join_model.attributes.fields.contains_key(&Symbol::from("id"))
-        && join_model.primary_key.is_none();
+    let keyless = join.0.as_str().contains(super::habtm::JOIN_MARK) || (keyless_table(&join_model.table.0) && join_model.primary_key.is_none());
     let destroyed = if keyless { bulk.clone() } else { format!("      {rows}.destroy_all\n") };
     let remove = if matches!(dependent, Dependent::Destroy) { destroyed.clone() } else { bulk.clone() };
     // What `build` staged leaves with the others, or the next save would write it (`ingest::has_many_hold`).
@@ -216,6 +218,8 @@ pub(crate) fn expand(app: &mut App) {
         return;
     }
     let snapshot = app.models.clone();
+    let schema = &app.schema;
+    let keyless_table = |name: &Symbol| schema.tables.get(name).is_some_and(|t| t.known_keyless && !t.columns.iter().any(|c| c.primary_key));
     let mut signatures: Vec<(ClassId, Symbol, Ty)> = Vec::new();
     for model in &mut app.models {
         let mut inserts: Vec<(usize, Vec<ModelBodyItem>)> = Vec::new();
@@ -232,7 +236,7 @@ pub(crate) fn expand(app: &mut App) {
             // Only an app model: a gem's has no table this can name.
             let Some(target_model) = snapshot.iter().find(|m| &m.name == target) else { continue };
             let source = if hop.is_some() {
-                through(model, &snapshot, assoc, target_model)
+                through(model, &snapshot, assoc, target_model, &keyless_table)
             } else {
                 direct(model, assoc, target_model)
             };

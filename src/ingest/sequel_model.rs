@@ -319,6 +319,8 @@ fn parse_sequel_association(
                     ))
                 }),
             scope: None,
+            foreign_key: None,
+            association_foreign_key: None,
         },
         _ => unreachable!("matched above"),
     }))

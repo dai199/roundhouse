@@ -124,7 +124,8 @@ const POST: &str = r##"class Post < ApplicationRecord
     [save, Line.count]
   end
 
-  def delete_ids(ids)
+  def delete_ids
+    ids = [2]
     notes.delete(*ids)
     notes.map(&:id)
   end
@@ -251,7 +252,7 @@ same "clear, dependent destroy", fresh.clear_lines, [0, 0, 0]
 same "delete one built", fresh.drop_built, [true, 2]
 same "a built one's errors", Post.new(name: "Z").built_errors, [false, ["Lines name can't be blank"], false]
 same "delete_all, polymorphic", fresh.delete_logs, [[nil, nil]]
-same "delete by ids", fresh.delete_ids([2]), [1]
+same "delete by ids", fresh.delete_ids, [1]
 same "delete two ids", fresh.delete_note_ids, []
 fresh
 other = Post.create!(id: 2, name: "O")

@@ -389,8 +389,9 @@ pub(super) fn push_association_methods(
                                     thr_as.as_ref(),
                                     source_type,
                                     // No `id`: the rows cannot be destroyed one by one.
-                                    models.iter().find(|m| &m.name == join_class).is_some_and(|m| !m.attributes.fields.is_empty() && !m.attributes.fields.contains_key(&Symbol::from("id")) && m.primary_key.is_none()),
+                                    join_class.0.as_str().contains(crate::ingest::habtm::JOIN_MARK),
                                     runtime_relation,
+                                    scope.is_some(),
                                 ));
                                 super::markers::fold_into_or_push(
                                     methods,
@@ -2687,8 +2688,11 @@ fn synth_through_sync(
     source_type: Option<(&Symbol, &ClassId, &Symbol)>,
     keyless: bool,
     runtime_relation: super::RuntimeRelation,
+    scoped: bool,
 ) -> MethodDef {
     use crate::ident::VarId;
+    // Not the rows of what the association's scope leaves out: Rails replaces only what it reads.
+    let scoped = scoped && runtime_relation == super::RuntimeRelation::Present;
 
     let stale_ivar = Symbol::from(format!("{}_stale", name.as_str()));
     let id_ivar = || Expr::new(Span::synthetic(), ExprNode::Ivar { name: Symbol::from("id") });
@@ -2730,6 +2734,9 @@ fn synth_through_sync(
                                 lit_sym(Symbol::from(format!("{intf}_type"))),
                                 owner_type(),
                             ));
+                        }
+                        if scoped {
+                            e.push((lit_sym(src_fk.clone()), var_ref(Symbol::from("__current"))));
                         }
                         // Not every join row of the owner: its rows of another source type belong to a sibling association.
                         if let Some((type_col, class, _)) = source_type {
@@ -2852,8 +2859,13 @@ fn synth_through_sync(
 
     // Ahead of the rows it replaces, which stay when a new target cannot be saved, as Rails' `replace` leaves them.
     let save_first = (runtime_relation == super::RuntimeRelation::Present).then(|| {
+        let current = if scoped {
+            format!("  __kept = @{name}_cache\n  __current = self.{name}.map {{ |__one| __one.id }}\n  @{name}_cache = __kept\n  @{name}_loaded = false\n")
+        } else {
+            String::new()
+        };
         let src = format!(
-            "def sync\n  @{name}_stale = false\n  @{name}_loaded = false\n  @{name}_cache.each {{ |__new| __new.save! if __new.new_record? }}\n  @{name}_loaded = true\nend\n"
+            "def sync\n  @{name}_stale = false\n  @{name}_loaded = false\n{current}  @{name}_cache.each {{ |__new| __new.save! if __new.new_record? }}\n  @{name}_loaded = true\nend\n"
         );
         crate::runtime_src::parse_methods(&src).ok()?.pop().map(|m| m.body)
     }).flatten();

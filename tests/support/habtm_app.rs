@@ -26,6 +26,11 @@ const POST: &str = r##"class Post < ApplicationRecord
     [reload.tags.size, Tag.count]
   end
 
+  def drop_a_tags
+    self.a_tags = []
+    reload.tags.map(&:name)
+  end
+
   def destroy_tags
     tags.destroy_all
     [reload.tags.size, Tag.count]
@@ -103,6 +108,7 @@ same "destroy", fresh.destroy_tag(Tag.find(1)), [0, 2]
 same "destroy_all", fresh.destroy_tags, [0, 2]
 fresh.add(Tag.find(2))
 same "scoped", Post.find(1).a_tags.map(&:name), ["a"]
+same "a scoped replacement", Post.find(1).drop_a_tags, ["b"]
 puts "habtm passed"
 "##;
 

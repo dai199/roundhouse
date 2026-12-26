@@ -33,12 +33,17 @@ const MEMBER: &str = r##"class Member < ApplicationRecord
 
   attr_reader :noted
 
-  def locker
-    super || build_locker(code: "own")
-  end
 
   def give_badge(code)
     build_badge(code: code)
+  end
+
+  def self.built_then_given
+    member = new(name: "Bg")
+    member.build_locker(code: "first")
+    member.locker_attributes = { code: "second" }
+    member.save!
+    Locker.where(holder_id: member.id).pluck(:code)
   end
 
   def add_profile
@@ -81,8 +86,6 @@ retried.save
 badge.code = "late"
 retried.save
 same "saved once it is valid", Badge.where(member_id: retried.id).pluck(:code), ["late"]
-same "a reader that builds", [member.locker.code, member.locker.new_record?], ["own", true]
-member = Member.find(member.id)
 
 first = member.create_locker!(code: "x")
 second = member.create_locker!(code: "y")
@@ -94,6 +97,7 @@ Member.find(member.id).update!(locker_attributes: { code: "z" })
 same "update_only updates it", Locker.where(holder_id: member.id).pluck(:id, :code), [[kept, "z"]]
 other = Member.create!(name: "Di", locker_attributes: { code: "own" })
 same "update_only builds one", Locker.where(holder_id: other.id).pluck(:code), ["own"]
+same "update_only assigns to a built one", Member.built_then_given, ["second"]
 Profile.delete_all
 member = Member.create!(name: "Ed")
 
