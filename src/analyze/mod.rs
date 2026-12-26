@@ -97,7 +97,7 @@ use render::{
     collect_dynamic_render_ivars, content_partial_view_name,
     extract_partial_render_sites, is_layout_view_name, is_partial_view_name,
 };
-pub(crate) use body::union_of;
+pub(crate) use body::{never_falsy, union_of};
 pub(crate) use body::rebound_names;
 pub use preload::{missing_preload_report, PreloadCoverage};
 
@@ -7164,8 +7164,8 @@ impl Analyzer {
         for leaf in value_leaves(body, include_returns) {
             let ty = leaf.ty.clone().unwrap_or_else(crate::analyze::body::unknown);
             // A runtime-created class has kind Class/Module but no named identity.
-            let value = if let ExprNode::BoolOp { left, op, right, .. } = &*leaf.node {
-                body::class_object_boolop_ty(left, *op, right)?
+            let value = if let ExprNode::BoolOp { left, op, right, surface } = &*leaf.node {
+                body::class_object_boolop_ty(left, *op, *surface, right)?
             } else if matches!(&ty, Ty::Class { id, .. } if matches!(id.0.as_str(), "Class" | "Module"))
                 && !matches!(&*leaf.node, ExprNode::Const { .. })
             { ty.clone() } else { class_object_arg_ty(leaf, ty.clone()) };

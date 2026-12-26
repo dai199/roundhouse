@@ -2658,7 +2658,8 @@ fn diagnose_expr_in(expr: &Expr, out: &mut Vec<Diagnostic>, value_used: bool) {
     }
     match &*expr.node {
         ExprNode::Ivar { name } => {
-            if is_unknown_ty(expr.ty.as_ref()) {
+            // Not a generated reader's: an `attr_reader` left as written is not reported either.
+            if is_unknown_ty(expr.ty.as_ref()) && !expr.span.is_synthetic() {
                 let kind = DiagnosticKind::IvarUnresolved { name: name.clone() };
                 out.push(Diagnostic {
                     span: expr.span,

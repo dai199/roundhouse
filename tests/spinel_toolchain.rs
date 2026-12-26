@@ -1617,6 +1617,22 @@ mod jbuilder_blocks_and_values;
 mod time_tag_text_app;
 #[path = "support/truncate_html_safe_app.rs"]
 mod truncate_html_safe_app;
+#[path = "support/render_to_string_html_app.rs"]
+mod render_to_string_html_app;
+#[path = "support/own_field_error_proc_app.rs"]
+mod own_field_error_proc_app;
+#[path = "support/lone_plural_form_app.rs"]
+mod lone_plural_form_app;
+#[path = "support/app_plurals_app.rs"]
+mod app_plurals_app;
+#[path = "spinel_toolchain/render_to_string_html.rs"]
+mod render_to_string_html;
+#[path = "spinel_toolchain/own_field_error_proc.rs"]
+mod own_field_error_proc;
+#[path = "spinel_toolchain/lone_plural_form.rs"]
+mod lone_plural_form;
+#[path = "spinel_toolchain/app_plurals.rs"]
+mod app_plurals;
 #[path = "spinel_toolchain/view_text_values.rs"]
 mod view_text_values;
 #[path = "support/params_named_multiparameter_app.rs"]
@@ -1735,6 +1751,14 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "spinel_toolchain/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/association_scope_times_app.rs"]
+mod association_scope_times_app;
+#[path = "spinel_toolchain/association_scope_times.rs"]
+mod association_scope_times;
+#[path = "support/safe_navigation_on_false_app.rs"]
+mod safe_navigation_on_false_app;
+#[path = "spinel_toolchain/safe_navigation_on_false.rs"]
+mod safe_navigation_on_false;
 #[path = "support/relation_past_array_app.rs"]
 mod relation_past_array_app;
 #[path = "spinel_toolchain/relation_past_array.rs"]
@@ -1755,3 +1779,11 @@ mod human_attribute_name_locale;
 mod direct_route_order_app;
 #[path = "spinel_toolchain/direct_route_order.rs"]
 mod direct_route_order;
+#[path = "support/hook_def_over_own_app.rs"]
+mod hook_def_over_own_app;
+#[path = "spinel_toolchain/hook_def_over_own.rs"]
+mod hook_def_over_own;
+#[path = "support/undecided_owner_query_app.rs"]
+mod undecided_owner_query_app;
+#[path = "spinel_toolchain/undecided_owner_query.rs"]
+mod undecided_owner_query;
