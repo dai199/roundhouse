@@ -793,7 +793,7 @@ fn is_root_time_const(e: &Expr) -> bool {
 /// `Time.now` / `Time.utc` / `Time.now.utc`, including the rooted form.
 /// The type stamp is missing on some synthesized chains; the shape is
 /// still the stdlib clock.
-fn is_stdlib_time_clock(e: &Expr) -> bool {
+pub(crate) fn is_stdlib_time_clock(e: &Expr) -> bool {
     let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &*e.node else {
         return false;
     };

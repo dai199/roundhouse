@@ -24,6 +24,7 @@
 //! follow-on slices once their forcing fixtures are exercised.
 
 mod predicates;
+pub mod app_helpers;
 mod extra_params;
 mod walker;
 pub(crate) mod form_wrapper;
@@ -1347,6 +1348,10 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
         temp_seq: std::rc::Rc::new(std::cell::Cell::new(0)),
     };
 
+    if let Some(helper) = app.helper_views.get(&view.name) {
+        return app_helpers::helper_class(helper, module_id, &ctx);
+    }
+
     // Not left a bare call: past this lowering `flash` is the request's, and a route helper's name the route.
     let mut rewritten = rewritten;
     crate::lower::controller_to_library::util::map_expr_mut(&mut rewritten, &|e| {
@@ -1629,8 +1634,12 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
         type_method_body(&mut method);
     }
 
+    view_module(module_id, method)
+}
+
+fn view_module(name: ClassId, method: MethodDef) -> LibraryClass {
     LibraryClass {
-        name: module_id,
+        name,
         is_module: true,
         parent: None,
         parent_span: Default::default(),
@@ -8497,6 +8506,10 @@ impl HtmlSafeMarks {
                     c.shadows.extend(names);
                 }
             }
+        }
+        for (view, method) in &app.helper_views {
+            let module = view_module_id(split_view_name(view.as_str()).0);
+            classes.entry(module.0.as_str().to_string()).or_default().defines.insert((method.name.as_str().to_string(), true));
         }
         HtmlSafeMarks {
             classes,

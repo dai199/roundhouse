@@ -2719,6 +2719,28 @@ jobs:
             --inventory "$RUNNER_TEMP/unit-tests/inventory.json" \
             --report "$RUNNER_TEMP/compare-select/rust_toolchain-real_blog_i18n_locales_run.json" \
             --select rust_toolchain::real_blog_i18n_locales_run
+      - name: cargo test --test rust_toolchain real_blog_app_helpers_render
+        if: ${{ !cancelled() && matrix.target == 'rust' }}
+        env:
+          # One target for every emitted project these steps build, so the dependency graph compiles once.
+          CARGO_BUILD_TARGET_DIR: ${{ runner.temp }}/emitted-rust-target
+        run: |
+          python3 scripts/ci-unit-tests.py select \
+            --archive "$RUNNER_TEMP/unit-tests/unit-tests.tar.zst" \
+            --inventory "$RUNNER_TEMP/unit-tests/inventory.json" \
+            --report "$RUNNER_TEMP/compare-select/rust_toolchain-real_blog_app_helpers_render.json" \
+            --select rust_toolchain::real_blog_app_helpers_render
+      - name: cargo test --test rust_toolchain real_blog_record_time_iso8601_renders
+        if: ${{ !cancelled() && matrix.target == 'rust' }}
+        env:
+          # One target for every emitted project these steps build, so the dependency graph compiles once.
+          CARGO_BUILD_TARGET_DIR: ${{ runner.temp }}/emitted-rust-target
+        run: |
+          python3 scripts/ci-unit-tests.py select \
+            --archive "$RUNNER_TEMP/unit-tests/unit-tests.tar.zst" \
+            --inventory "$RUNNER_TEMP/unit-tests/inventory.json" \
+            --report "$RUNNER_TEMP/compare-select/rust_toolchain-real_blog_record_time_iso8601_renders.json" \
+            --select rust_toolchain::real_blog_record_time_iso8601_renders
       - name: cargo test --test rust_toolchain real_blog_begin_rescue_runs
         if: ${{ !cancelled() && matrix.target == 'rust' }}
         env:
@@ -3154,6 +3176,22 @@ jobs:
             --inventory "$RUNNER_TEMP/unit-tests/inventory.json" \
             --report "$RUNNER_TEMP/compare-select/go_toolchain-real_blog_i18n_locales_run.json" \
             --select go_toolchain::real_blog_i18n_locales_run
+      - name: cargo test --test go_toolchain real_blog_app_helpers_render
+        if: ${{ !cancelled() && matrix.target == 'go' }}
+        run: |
+          python3 scripts/ci-unit-tests.py select \
+            --archive "$RUNNER_TEMP/unit-tests/unit-tests.tar.zst" \
+            --inventory "$RUNNER_TEMP/unit-tests/inventory.json" \
+            --report "$RUNNER_TEMP/compare-select/go_toolchain-real_blog_app_helpers_render.json" \
+            --select go_toolchain::real_blog_app_helpers_render
+      - name: cargo test --test go_toolchain real_blog_record_time_iso8601_renders
+        if: ${{ !cancelled() && matrix.target == 'go' }}
+        run: |
+          python3 scripts/ci-unit-tests.py select \
+            --archive "$RUNNER_TEMP/unit-tests/unit-tests.tar.zst" \
+            --inventory "$RUNNER_TEMP/unit-tests/inventory.json" \
+            --report "$RUNNER_TEMP/compare-select/go_toolchain-real_blog_record_time_iso8601_renders.json" \
+            --select go_toolchain::real_blog_record_time_iso8601_renders
       - name: cargo test --test go_toolchain real_blog_flash_each_yields
         if: ${{ !cancelled() && matrix.target == 'go' }}
         run: |

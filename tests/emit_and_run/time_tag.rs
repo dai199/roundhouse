@@ -131,16 +131,38 @@ fn time_tag_renders_as_rails_does_on_spinel() {
         .assert_passes();
 }
 
-/// A record time's `iso8601` on the other targets is not Rails' text
-/// (TypeScript `…T09:30:15.500Z`, Python `…T09:30:15.500000+00:00`;
-/// Crystal's, Go's and Rust's reads don't build), so `time_tag` is
-/// refused there, naming the target.
+/// A record time's `iso8601` is Rails' text on the strict targets that have
+/// been run on it (`real_blog_record_time_iso8601_renders` in each one's
+/// toolchain suite); `time_tag` is refused on the rest, naming the target.
 #[test]
-fn time_tag_is_refused_off_the_ruby_family() {
+fn time_tag_is_refused_where_iso8601_has_not_been_run() {
+    use roundhouse::project::BuildTarget;
+    let emit = |target| app("  <%= time_tag @article.created_at, \"Posted\" %>\n").emit(target).1;
+    for target in [BuildTarget::Kotlin, BuildTarget::Swift, BuildTarget::CSharp, BuildTarget::Elixir, BuildTarget::Roda] {
+        let errors = emit(target);
+        assert!(errors.iter().any(|e| e.contains("time_tag not supported")), "{target:?}: {errors:?}");
+    }
+    for target in [BuildTarget::Typescript, BuildTarget::Crystal, BuildTarget::Go, BuildTarget::Python, BuildTarget::Rust] {
+        let errors = emit(target);
+        assert!(errors.is_empty(), "{target:?}: {errors:?}");
+    }
+}
+
+/// #1671: the ruby target renders what the strict ones do.
+#[test]
+fn a_record_times_iso8601_renders_as_rails_does() {
+    super::record_time_iso8601_app::app().run_test("test/controllers/articles_controller_test.rb").assert_passes();
+}
+
+/// Rails writes `2026-11-01T04:30:15-05:00` there, and a strict target knows no zone.
+#[test]
+fn a_record_times_iso8601_is_refused_under_another_time_zone() {
     use roundhouse::project::BuildTarget;
     for target in [BuildTarget::Typescript, BuildTarget::Crystal, BuildTarget::Go, BuildTarget::Python, BuildTarget::Rust] {
-        let (_, errors) = app("  <%= time_tag @article.created_at, \"Posted\" %>\n").emit(target);
-        assert!(errors.iter().any(|e| e.contains("time_tag not supported")), "{target:?}: {errors:?}");
+        let (_, errors) = app("  <%= @article.created_at.iso8601 %>\n")
+            .edit("config/application.rb", "  class Application < Rails::Application\n", "  class Application < Rails::Application\n    config.time_zone = \"Eastern Time (US & Canada)\"\n")
+            .emit(target);
+        assert!(errors.iter().any(|e| e.contains("iso8601 not supported") && e.contains("time_zone")), "{target:?}: {errors:?}");
     }
 }
 
@@ -224,4 +246,14 @@ fn a_missing_time_tag_text_takes_the_locale_s_long_format() {
         .write("config/locales/en.yml", "en:\n  time:\n    formats:\n      long: \"%Y/%m\"\n")
         .run_ruby(&missing_text_script("<time datetime=\"2026-11-01T09:30:15Z\">2026/11</time>"))
         .assert_passes();
+}
+
+/// A local that always holds a Time may hold the clock's, so it is left to the target's own text, which Rust compiles.
+#[test]
+fn a_clock_in_a_local_keeps_the_targets_own_text() {
+    use roundhouse::project::BuildTarget;
+    let (dir, errors) = app("  <% t = Time.now %><%= t.iso8601 %>\n").emit(BuildTarget::Rust);
+    assert!(errors.is_empty(), "{errors:?}");
+    let view = std::fs::read_to_string(dir.join("src/views/articles.rs")).expect("views/articles.rs");
+    assert!(view.contains("t.to_rfc3339()") && !view.contains("rh_iso8601_"), "{view}");
 }
