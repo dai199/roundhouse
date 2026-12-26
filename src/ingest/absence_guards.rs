@@ -246,7 +246,7 @@ fn gem_source_constants(texts: &[String]) -> (crate::det::HashSet<String>, Const
                 }
             }
             let method = super::util::constant_id_str(&node.name());
-            let other = node.block().is_some() && (method == "new" || method.ends_with("_eval") || method.ends_with("_exec"));
+            let other = node.block().is_some() && (matches!(&*method, "new" | "define_singleton_method" | "define_method") || method.ends_with("_eval") || method.ends_with("_exec"));
             self.other_self += usize::from(other);
             ruby_prism::visit_call_node(self, node);
             self.other_self -= usize::from(other);
@@ -609,14 +609,16 @@ impl Extends {
                 })
         };
         let holds = |class: &str| self.modules.get(class).is_some_and(|modules| modules.iter().any(brings));
-        holds("") || scopes.iter().any(|scope| holds(scope))
+        // A bare name is looked up in the classes around each scope as well, and every class has the terminal ones above it.
+        let around = scopes.iter().flat_map(|scope| scope.match_indices("::").map(|(at, _)| &scope[..at]).chain(std::iter::once(scope.as_str())));
+        ["", "Kernel", "BasicObject", "Module", "Class"].into_iter().chain(RAILS_BASES.iter().copied()).chain(around).any(holds)
     }
 
     fn within(&mut self, path: &ruby_prism::Node<'_>, visit: impl FnOnce(&mut Self)) {
         let name = super::util::constant_path_of(path).unwrap_or_default().join("::");
         let full = match self.nesting.last() {
-            Some(outer) => format!("{outer}::{name}"),
-            None => name,
+            Some(outer) if !super::util::is_rooted(path) => format!("{outer}::{name}"),
+            _ => name.trim_start_matches("::").to_string(),
         };
         self.nesting.push(full);
         visit(self);
@@ -653,6 +655,18 @@ impl<'pr> ruby_prism::Visit<'pr> for Extends {
     }
 }
 
+/// The classes an ancestor walk ends at: Ruby's and Rails' own, whose constants the app does not write.
+const RAILS_BASES: &[&str] = &[
+    "Object",
+    "StandardError",
+    "ActiveRecord::Base",
+    "ActionController::Base",
+    "ActionController::API",
+    "ActiveJob::Base",
+    "ActionMailer::Base",
+    "ActiveSupport::Concern",
+];
+
 /// The parent and mixins each of the app's classes was written with.
 struct Ancestry {
     names: crate::det::HashSet<String>,
@@ -684,16 +698,6 @@ impl Ancestry {
     /// `owner` and every class and module above it, or None where one of them is not the app's or a Rails base class: what
     /// that one holds is not known here.
     fn scopes(&self, owner: &str) -> Option<Vec<String>> {
-        const RAILS_BASES: &[&str] = &[
-            "Object",
-            "StandardError",
-            "ActiveRecord::Base",
-            "ActionController::Base",
-            "ActionController::API",
-            "ActiveJob::Base",
-            "ActionMailer::Base",
-            "ActiveSupport::Concern",
-        ];
         let mut scopes: Vec<String> = Vec::new();
         let mut pending = vec![owner.to_string()];
         while let Some(scope) = pending.pop() {

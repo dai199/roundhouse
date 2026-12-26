@@ -178,6 +178,28 @@ fn a_gem_s_const_set_on_self_reaches_only_the_classes_with_its_module() {
         let errors = with(head, names);
         assert!(refused(&errors), "{head}: {errors:#?}");
     }
+    // The classes around, and the ones every class has above it.
+    let taught = |other: &str| {
+        auto_source_gem::misnamed_overlay()
+            .write("vendor/bundle/ruby/3.4.0/gems/greetings-1.0/lib/greetings/named.rb", names)
+            .edit("vendor/bundle/ruby/3.4.0/gems/greetings-1.0/lib/greetings.rb", "require \"greetings/codec\"\n", "require \"greetings/codec\"\nrequire \"greetings/named\"\n")
+            .write("app/models/gate.rb", "class Gate\n  class Refused < StandardError; end\nend\n")
+            .write("app/models/outer.rb", &format!("{other}class Outer\n  class Inner\n    def tell = raise(Refused.new(\"no\"))\n  end\nend\n"))
+            .emit(BuildTarget::Spinel)
+            .1
+    };
+    assert!(!refused(&taught("")), "{:#?}", taught(""));
+    for other in [
+        "class Outer\n  extend Greetings::Named::Methods\nend\n",
+        "class Object\n  extend Greetings::Named::Methods\nend\n",
+        "module Admin\n  class ::Outer\n    extend Greetings::Named::Methods\n  end\nend\n",
+    ] {
+        let errors = taught(other);
+        assert!(refused(&errors), "{other}: {errors:#?}");
+    }
+    let installed = "module Greetings\n  module Named\n    def self.install(klass)\n      klass.define_singleton_method(:make) { |name| const_set(name, Class.new(StandardError)) }\n    end\n  end\nend\n";
+    let errors = with("", installed);
+    assert!(refused(&errors), "{errors:#?}");
     let errors = with("", &names.replace("const_set(name", "Object.const_set(name"));
     assert!(refused(&errors), "{errors:#?}");
     let errors = with("", &names.replace("names.each { |name| const_set(name, Class.new(StandardError)) }", "names.each { |name| Object.class_eval { const_set(name, 1) } }"));
