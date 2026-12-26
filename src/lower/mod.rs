@@ -228,6 +228,7 @@ pub(crate) mod gem_refusal;
 pub mod constantize;
 pub mod rooted_constants;
 pub mod params_residue;
+mod forbid_raw_params;
 pub mod params_permit;
 pub mod normalizes;
 pub mod relation_select_block;
@@ -400,7 +401,8 @@ const POST_ANALYZE_PASS_ORDER: &[(&str, &[&str])] = &[
     // Reads the analyzer's nested request-params types before any pass rewrites the controller bodies that carry them.
     ("params_residue", &["bool_fold"]),
     // After the ledger, which reads the calls this rewrites; before the controller lowering turns `params` into `@params`.
-    ("params_permit", &["params_residue"]),
+    ("forbid_raw_params", &["params_residue"]),
+    ("params_permit", &["params_residue", "forbid_raw_params"]),
     ("params_value_reads", &["params_permit"]),
     // Not with `symbolize_keys`: by then `update!(settings: …)`, which says a merge goes into a JSON column, is taken apart.
     ("deep_merge", &["forwarding_keywords", "params_value_reads"]),
@@ -990,6 +992,11 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("forwarding_keywords");
     diags.extend(params_residue::apply_params_residue_ledger(app));
     ran!("params_residue");
+    // Before `params_permit`, which writes a `permit` and the raw read it was called on alike.
+    if target.has_runtime_relation() {
+        forbid_raw_params::apply_forbid_raw_params(app);
+    }
+    ran!("forbid_raw_params");
     params_permit::apply_params_permit_lowering(app);
     ran!("params_permit");
     controller_to_library::params::lower_value_reads(

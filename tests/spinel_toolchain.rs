@@ -1592,6 +1592,10 @@ mod delegate_block;
 mod as_json_only_list_app;
 #[path = "spinel_toolchain/as_json_only_list.rs"]
 mod as_json_only_list;
+#[path = "support/forbid_raw_params_app.rs"]
+mod forbid_raw_params_app;
+#[path = "spinel_toolchain/forbid_raw_params.rs"]
+mod forbid_raw_params;
 #[path = "support/rescue_from_env_guard_app.rs"]
 mod rescue_from_env_guard_app;
 #[path = "spinel_toolchain/rescue_from_env_guard.rs"]

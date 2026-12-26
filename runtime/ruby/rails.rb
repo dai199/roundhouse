@@ -639,6 +639,10 @@ module Rails
     # The standalone shell for partial trees follows Rails 8.1. An actual
     # application.rb reopens these with Rails' legacy class defaults when
     # it has neither load_defaults nor an explicit setting.
+    def action_controller_permit_all_parameters
+      false
+    end
+
     def action_controller_escape_json_responses
       false
     end

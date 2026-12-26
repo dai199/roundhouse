@@ -103,6 +103,7 @@ module Rails
     def propshaft_asset_path: (String source) -> String
     def forgery_protection_verification_strategy: () -> String
     def public_file_server_headers: () -> Hash[String, String]
+    def action_controller_permit_all_parameters: () -> bool
     def action_controller_escape_json_responses: () -> bool
     def action_mailer_delivery_method: () -> Symbol
     def action_mailer_smtp_settings: () -> Hash[Symbol, untyped]

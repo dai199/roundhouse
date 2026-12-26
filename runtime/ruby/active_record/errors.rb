@@ -15,6 +15,9 @@ module ActiveModel
     end
   end
 
+  class ForbiddenAttributesError < StandardError
+  end
+
   # Rails (activemodel 8.1.4, attribute_methods.rb) raises this from a
   # generated attribute reader for a column the record's `select` did not
   # load: "missing attribute 'title' for Post". The raise builds the
