@@ -4044,6 +4044,11 @@ end
     // Not after the names resolve: an `extend` made here names its module as a written one does.
     super::singleton_mixins::settle(&mut app);
     super::written_names::resolve(&mut app, &sources, &const_resolver.for_sources(&sources));
+    // Not before the names resolve: `Processor` and `Imaging::Processor` may be one superclass.
+    for found in super::superclass_conflicts::settle(vfs, dir, &path_gems, &mut app, &sources) {
+        super::error_site::note(&found.error, found.start, found.end);
+        record_library_ingest_failure(&mut app, &found.path, &found.error);
+    }
     // After the names resolve and before the concern splices copy a module's methods onto its includers: a
     // library body's `Const.class_eval { def … }` defines on `Const` (#2519).
     super::const_class_eval::lift(&mut app, &sources, &const_resolver.for_sources(&sources), &mut concern_class_method_spans);
@@ -14804,7 +14809,7 @@ fn boot_required_files<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> Vec<PathBuf> {
 
 /// Extract a literal app-relative path from a top-level
 /// `require Rails.root.join("a", "b.rb")(.to_s)` call.
-fn literal_rails_root_require(call: &ruby_prism::CallNode<'_>) -> Option<String> {
+pub(super) fn literal_rails_root_require(call: &ruby_prism::CallNode<'_>) -> Option<String> {
     if call.receiver().is_some()
         || call.block().is_some()
         || super::util::constant_id_str(&call.name()) != "require"

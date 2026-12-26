@@ -25091,6 +25091,8 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "emit_and_run/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "emit_and_run/superclass_conflicts.rs"]
+mod superclass_conflicts;
 #[path = "support/association_scope_times_app.rs"]
 mod association_scope_times_app;
 #[path = "emit_and_run/association_scope_times.rs"]
