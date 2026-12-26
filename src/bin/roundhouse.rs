@@ -849,7 +849,13 @@ fn transpile(
     // The app's own binary files — images, fonts, binary test fixtures.
     // They never became `EmittedFile`s (that type's content is a
     // `String`), so before this they were dropped without a word.
-    let assets = project::write_binary_assets(&app.binary_assets, &files, out)?;
+    let mut assets = 0;
+    if target == BuildTarget::Futamura {
+        assets += project::write_futamura_rest(input, &files, out)?;
+        // Those are the app's own; only what ingest made is left to write.
+        app.binary_assets.retain(|(path, _)| !input.join(path).exists());
+    }
+    assets += project::write_binary_assets(&app.binary_assets, &files, out)?;
     if matches!(target, BuildTarget::Futamura | BuildTarget::Ruby | BuildTarget::Jruby) {
         project::copy_exec_bits(input, &files, out)?;
     }

@@ -5982,8 +5982,19 @@ fn blog_files(fixture: &Path) -> Result<Vec<(String, String)>, String> {
 /// runs the residue) and the `.keep` files that hold Rails' empty
 /// directories open. What it leaves out is run-time state, named by
 /// the paths a generated Rails app's `.gitignore` excludes. Binary
-/// files travel separately, as `App::binary_assets`.
+/// files and symlinks travel separately ([`write_futamura_rest`]).
 fn futamura_files(app_root: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut files: Vec<(String, String)> = futamura_paths(app_root)?
+        .into_iter()
+        // Not a symlink's text: `write_futamura_rest` makes the link again.
+        .filter(|(_, path)| !path.is_symlink())
+        .filter_map(|(rel, path)| fs::read_to_string(&path).ok().map(|content| (rel, content)))
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+fn futamura_paths(app_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     const UNWALKED: [&str; 2] = [".git", "node_modules"];
     const STATE: [&str; 5] = ["log/", "tmp/", "storage/", "app/assets/builds/", "public/assets/"];
     let generated_state = |rel: &str| {
@@ -6012,13 +6023,57 @@ fn futamura_files(app_root: &Path) -> Result<Vec<(String, String)>, String> {
     }
     let mut paths = Vec::new();
     walk(app_root, app_root, &mut paths)?;
-    let mut files: Vec<(String, String)> = paths
-        .into_iter()
-        .filter(|(rel, _)| !generated_state(rel))
-        .filter_map(|(rel, path)| fs::read_to_string(&path).ok().map(|content| (rel, content)))
-        .collect();
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(files)
+    paths.retain(|(rel, _)| !generated_state(rel));
+    paths.sort();
+    Ok(paths)
+}
+
+/// What [`futamura_files`] cannot hold as text: the bytes of each file
+/// that is not UTF-8, with its mode, and each symlink as a symlink.
+/// Returns how many it wrote.
+pub fn write_futamura_rest(app_root: &Path, emitted: &[(String, String)], dest: &Path) -> Result<usize, String> {
+    // Not state either, though only its bytes tell it from the source: a database file, and installed gems' builds.
+    let state = |rel: &str| {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        rel.starts_with("vendor/bundle/") || name == ".DS_Store" || name.contains(".sqlite3") || name == "dump.rdb"
+    };
+    let written: crate::det::HashSet<&str> = emitted.iter().map(|(rel, _)| rel.as_str()).collect();
+    let mut count = 0;
+    for (rel, path) in futamura_paths(app_root)? {
+        if state(&rel) || written.contains(rel.as_str()) {
+            continue;
+        }
+        let to = dest.join(&rel);
+        let failed = |e: std::io::Error| format!("write {}: {e}", to.display());
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(failed)?;
+        }
+        if path.is_symlink() {
+            let target = fs::read_link(&path).map_err(failed)?;
+            if fs::read_link(&to).ok().as_ref() == Some(&target) {
+                count += 1;
+                continue;
+            }
+            if to.is_symlink() || to.is_file() {
+                fs::remove_file(&to).map_err(failed)?;
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &to).map_err(failed)?;
+            #[cfg(not(unix))]
+            if path.is_file() {
+                fs::copy(&path, &to).map_err(failed)?;
+            }
+        } else {
+            // Not through a link an earlier emit left there: it would write the link's target.
+            if to.is_symlink() {
+                fs::remove_file(&to).map_err(failed)?;
+            }
+            write_if_changed(&to, &fs::read(&path).map_err(failed)?)?;
+            fs::set_permissions(&to, fs::metadata(&path).map_err(failed)?.permissions()).map_err(failed)?;
+        }
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// "ruby" archive: emitted CRuby-runnable tree. Starts from the

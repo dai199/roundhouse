@@ -38,6 +38,12 @@ fn app_tree(root: &Path) {
     write(root, "app/models/application_record.rb", b"class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n");
     write(root, "app/models/widget.rb", b"class Widget < ApplicationRecord\n  def method_missing(name, *args) = name\nend\n");
     write(root, "app/assets/images/logo.png", PNG);
+    write(root, "app/javascript/images/logo.png", PNG);
+    write(root, "spec/fixtures/requests/koi8.txt", b"\xf0\xf2\xe9\n");
+    write(root, "db/development.sqlite3", b"SQLite format 3\0\xff");
+    write(root, "public/oops.html", b"<p>oops</p>\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("oops.html", root.join("public/500.html")).unwrap();
     write(root, "bin/rails", b"#!/usr/bin/env ruby\n");
     write(root, "log/.keep", b"");
     write(root, "log/test.log", b"noise\n");
@@ -78,6 +84,9 @@ fn identity_carries_source_and_drops_run_time_state() {
         "config/routes.rb",
         "app/models/widget.rb",
         "app/assets/images/logo.png",
+        "app/javascript/images/logo.png",
+        "spec/fixtures/requests/koi8.txt",
+        "public/oops.html",
         "bin/rails",
         "log/.keep",
         "tmp/.keep",
@@ -85,9 +94,11 @@ fn identity_carries_source_and_drops_run_time_state() {
     ] {
         assert_eq!(fs::read(out.join(rel)).ok(), fs::read(src.join(rel)).ok(), "{rel}");
     }
-    for rel in ["log/test.log", "tmp/cache/x", "storage/test.sqlite3", "config/master.key"] {
+    for rel in ["log/test.log", "tmp/cache/x", "storage/test.sqlite3", "db/development.sqlite3", "config/master.key"] {
         assert!(!out.join(rel).exists(), "{rel} is run-time state, not source");
     }
+    #[cfg(unix)]
+    assert_eq!(fs::read_link(out.join("public/500.html")).unwrap(), Path::new("oops.html"), "a symlink stays one");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
