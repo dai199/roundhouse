@@ -43,22 +43,9 @@ pub(super) fn hoist(seeds: &mut Expr) -> Option<LibraryClass> {
     }
     name_owner(seeds, &names);
     Some(LibraryClass {
-        name: ClassId(Symbol::from(SEEDS_MODULE)),
         is_module: true,
-        parent: None,
-        parent_span: crate::span::Span::synthetic(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
         methods,
-        class_ivar_initializers: Vec::new(),
-        nullable_columns: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        ran: Vec::new(),
-        unopened_name_segments: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from(SEEDS_MODULE)))
     })
 }
 

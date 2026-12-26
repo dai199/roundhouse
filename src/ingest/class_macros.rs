@@ -4206,22 +4206,8 @@ fn made_class(owner: &ClassId, name: &Symbol, base: &[Symbol], body: bool, call:
     let id = ClassId(Symbol::from(format!("{}::{}", owner.0.as_str(), name.as_str())));
     let parent = Some(ClassId(Symbol::from(base.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::"))));
     let mut class = LibraryClass {
-        name: id.clone(),
-        is_module: false,
         parent,
-        parent_span: Span::synthetic(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
-        methods: Vec::new(),
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(id.clone())
     };
     if !body {
         return Ok(class);

@@ -1963,26 +1963,12 @@ mod includers_of_modules_tests {
     use super::App;
     use crate::dialect::LibraryClass;
     use crate::ident::{ClassId, Symbol};
-    use crate::span::Span;
 
     fn opening(name: &str, is_module: bool, includes: &[&str]) -> LibraryClass {
         LibraryClass {
-            name: ClassId(Symbol::from(name)),
             is_module,
-            parent: None,
-            parent_span: Span::synthetic(),
             includes: includes.iter().map(|n| ClassId(Symbol::from(*n))).collect(),
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
-            methods: Vec::new(),
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(Symbol::from(name)))
         }
     }
 

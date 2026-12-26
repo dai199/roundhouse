@@ -308,22 +308,9 @@ fn carry_receiver_mixins(body: Node<'_>, hook: &str, scope: &[String], file: &st
                     continue;
                 };
                 app.library_classes.push(crate::dialect::LibraryClass {
-                    name: name.clone(),
                     is_module,
-                    parent: None,
                     parent_span: span,
-                    includes: Vec::new(),
-                    include_spans: Vec::new(),
-                    include_statements: Vec::new(),
-                    ran: Vec::new(),
-                    methods: Vec::new(),
-                    nullable_columns: Vec::new(),
-                    unopened_name_segments: Vec::new(),
-                    origin: None,
-                    constants: Vec::new(),
-                    conditional_definitions: Vec::new(),
-                    unknown_calls: Vec::new(),
-                    class_ivar_initializers: Vec::new(),
+                    ..crate::dialect::LibraryClass::new(name.clone())
                 });
                 app.library_classes.len() - 1
             }

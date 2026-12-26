@@ -289,22 +289,9 @@ mod tests {
         };
         let out = transform_method(m);
         let class = LibraryClass {
-            name: ClassId(s("Acc")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![out],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(s("Acc")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         eprintln!("--- accumulation ---\n{ex}\n--------------------");
@@ -347,22 +334,9 @@ mod tests {
             mutates_self: false,
         };
         let class = LibraryClass {
-            name: ClassId(s("Acc")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![transform_method(m)],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(s("Acc")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         assert!(ex.contains("acc = acc ++ [v]"), "`<<` → append rebind:\n{ex}");
@@ -409,22 +383,9 @@ mod tests {
             mutates_self: false,
         };
         let class = LibraryClass {
-            name: ClassId(s("Views::Articles")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![transform_method(m)],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(s("Views::Articles")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         eprintln!("--- string builder ---\n{ex}\n----------------------");
@@ -468,22 +429,9 @@ mod tests {
             mutates_self: false,
         };
         let class = LibraryClass {
-            name: ClassId(s("A")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![transform_method(m)],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(s("A")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         assert!(ex.contains("r = %{r | notice: v}"), "attr setter → struct update:\n{ex}");
@@ -532,22 +480,9 @@ mod tests {
             mutates_self: false,
         };
         let class = LibraryClass {
-            name: ClassId(s("B")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![transform_method(m)],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(s("B")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         eprintln!("--- block reduce ---\n{ex}\n--------------------");
@@ -587,22 +522,9 @@ mod tests {
             mutates_self: false,
         };
         let class = LibraryClass {
-            name: ClassId(s("F")),
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![transform_method(m)],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(s("F")))
         };
         let ex = crate::emit::elixir::emit_library_class(&class).expect("emit");
         assert!(

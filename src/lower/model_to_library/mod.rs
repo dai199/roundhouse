@@ -1415,25 +1415,18 @@ fn model_class(model: &Model, mut methods: Vec<MethodDef>, table: Option<&Table>
     let mut unknown_calls = replayed_class_body(model);
     unknown_calls.extend(unmatched_visibility);
     LibraryClass {
-        name: model.name.clone(),
-        is_module: false,
         parent: model.parent.clone(),
-        parent_span: Default::default(),
         // Mixins and constants must survive in every model projection.
         includes: crate::analyze::model_includes(model),
         // A model's own includes stay `ModelBodyItem::Unknown` with a
         // real span (`analyze/mod.rs`'s model loop uses it directly,
-        // not this projection), so this envelope needs none.
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
+        // not this projection), so `include_spans` stays empty here.
         ran: crate::class_body::of_model(model),
         methods,
         // Not the reader's name: a nullable datetime is held in its `<col>_raw` text, and the reader answers a Time
         nullable_columns: table.map_or_else(Vec::new, |t| {
             t.columns.iter().filter(|c| c.holds_nil()).map(schema::col_storage_name).collect()
         }),
-        unopened_name_segments: Vec::new(),
-        origin: None,
         constants: {
             let mut constants = collect_model_constants(model);
             if let Some(table) = table {
@@ -1441,9 +1434,9 @@ fn model_class(model: &Model, mut methods: Vec<MethodDef>, table: Option<&Table>
             }
             constants
         },
-        conditional_definitions: Vec::new(),
         unknown_calls,
         class_ivar_initializers: collect_class_attr_initializers(model),
+        ..LibraryClass::new(model.name.clone())
     }
 }
 

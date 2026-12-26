@@ -1088,22 +1088,8 @@ mod tests {
             block_param: Some(Param::positional(blk)),
         };
         let mut class = LibraryClass {
-            name: ClassId(Symbol::from("Holder")),
-            is_module: false,
-            parent: None,
-            parent_span: Default::default(),
-            includes: vec![],
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: vec![callee, forwarder],
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(Symbol::from("Holder")))
         };
         block_refine::propagate_one(&mut class);
         let fwd = class

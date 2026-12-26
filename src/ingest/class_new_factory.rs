@@ -71,20 +71,16 @@ pub(super) fn constant_classes(
         out.push((
             name,
             LibraryClass {
-                name: id,
-                is_module: false,
                 parent: Some(ClassId(Symbol::from(parent))),
                 parent_span: node_span(&parent_node, file),
                 includes,
                 include_spans, include_statements, ran,
                 methods,
-                nullable_columns: Vec::new(),
-                unopened_name_segments: Vec::new(),
-                origin: None,
                 constants,
                 conditional_definitions,
                 unknown_calls,
                 class_ivar_initializers: class_initializers,
+                ..LibraryClass::new(id)
             },
         ));
     }
@@ -918,22 +914,10 @@ pub(super) fn expand_class_method_factories(
                     attr_values,
                 });
             new_classes.push(LibraryClass {
-                name: site.sub_id.clone(),
-                is_module: false,
                 parent: Some(spec.base.clone()),
                 parent_span: site.span,
-                includes: Vec::new(),
-                include_spans: Vec::new(),
-                include_statements: Vec::new(),
-                ran: Vec::new(),
                 methods,
-                nullable_columns: Vec::new(),
-                unopened_name_segments: Vec::new(),
-                origin: None,
-                constants: Vec::new(),
-                conditional_definitions: Vec::new(),
-                unknown_calls: Vec::new(),
-                class_ivar_initializers: Vec::new(),
+                ..LibraryClass::new(site.sub_id.clone())
             });
         }
     }
