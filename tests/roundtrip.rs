@@ -272,6 +272,7 @@ fn tiny_blog_round_trips() {
         helper_diagnostics: None,
         unknown_association_targets: Vec::new(),
         helper_modules: Default::default(),
+        helper_views: Default::default(),
         job_plans: Vec::new(),
         native_plans: Vec::new(),
         queue_adapter: None,

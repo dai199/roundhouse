@@ -268,3 +268,13 @@ fn a_hooks_change_to_the_message_is_written() {
     run.assert_passes();
     assert!(run.stdout.contains("hook change written"), "{}", run.stdout);
 }
+
+/// A hook's own exception leaves the job to the dead set, but one that ends the process still does.
+#[test]
+fn an_exit_in_an_exhausted_hook_still_ends_the_process() {
+    let worker = "class ArgsWorker\n  include Sidekiq::Job\n  sidekiq_retries_exhausted { |msg, _ex| msg[\"stop\"] ? exit(3) : raise(NotImplementedError, \"hook\") }\n\n  def perform(id, name, opts = {}, list = [], flag = nil)\n    nil\n  end\nend\n";
+    let script = "raise \"contained\" if JobRegistry.native_retries_exhausted(\"ArgsWorker\", {}, RuntimeError.new(\"x\"))\nbegin\n  JobRegistry.native_retries_exhausted(\"ArgsWorker\", { \"stop\" => true }, RuntimeError.new(\"x\"))\nrescue SystemExit => e\n  puts \"exit #{e.status}\"\nend\n";
+    let run = on_sidekiq(worker, CALLS).run_ruby(script);
+    run.assert_passes();
+    assert!(run.stdout.contains("exit 3"), "{}", run.stdout);
+}

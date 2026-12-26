@@ -487,10 +487,30 @@ pub(crate) fn diagnostics(app: &App) -> Vec<Diagnostic> {
         out.extend(diagnostics_for_calls(model, refused));
         out.extend(diagnostics_for_calls(model, in_a_gem).into_iter().map(|d| Diagnostic { severity: Severity::Warning, ..d }));
     }
+    out.extend(app.models.iter().filter_map(|model| own_initialize(app, model)));
     out.extend(subclasses::diagnostics(app));
     // The caller keeps the earlier, more specific error at a declaration's span.
     out.extend(hooks::diagnostics(app, None));
     out
+}
+
+/// A table-backed model's `initialize`: the one written from its columns takes its place, and nothing would say so.
+fn own_initialize(app: &App, model: &Model) -> Option<Diagnostic> {
+    if !app.schema.tables.contains_key(&model.table.0) {
+        return None;
+    }
+    let method = model.methods().find(|m| m.name.as_str() == "initialize" && m.receiver == crate::dialect::MethodReceiver::Instance)?;
+    // Not one that only hands its arguments on: the columns' own does the same.
+    if matches!(&*method.body.node, ExprNode::Super { args: None, .. }) {
+        return None;
+    }
+    // Not the name alone where there is one: a method the app wrote is found by the span of its body.
+    let span = if method.name_span.is_synthetic() { method.body.span } else { method.name_span };
+    let detail = format!(
+        "`initialize` of `{}` is not modelled: a record is built from its columns, so what this method does would be dropped from the output",
+        model.name.0.as_str()
+    );
+    Some(Diagnostic::unsupported(span, None, "initialize", detail))
 }
 
 /// One error per unclaimed statement of `model`.
