@@ -780,7 +780,7 @@ fn coerce_to_value_default(default_expr: &Expr, raw: String) -> String {
         }
     );
     if primitive {
-        format!("serde_json::Value::from({raw})")
+        super::util::boxed(&raw)
     } else {
         raw
     }

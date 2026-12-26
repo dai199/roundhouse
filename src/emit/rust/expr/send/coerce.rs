@@ -111,7 +111,7 @@ pub(crate) fn coerce_arg_for_param_ty(arg: &Expr, param_ty: &crate::ty::Ty) -> S
             && !super::super::super::ty::rust_value_shaped(param_ty)
             && matches!(arg.ty.as_ref(), Some(Ty::Int | Ty::Float))
         {
-            return format!("Some(serde_json::Value::from({}))", emit_expr(arg));
+            return format!("Some({})", super::super::util::boxed(&emit_expr(arg)));
         }
     }
     if is_option_ty(param_ty)
@@ -356,7 +356,7 @@ pub(crate) fn coerce_arg_for_param_ty(arg: &Expr, param_ty: &crate::ty::Ty) -> S
                 if needs_clone {
                     return format!("serde_json::Value::from({inner_raw}.clone())");
                 }
-                return format!("serde_json::Value::from({inner_raw})");
+                return super::super::util::boxed(&inner_raw);
             }
         }
     }
@@ -408,7 +408,7 @@ pub(crate) fn coerce_arg_for_param_ty(arg: &Expr, param_ty: &crate::ty::Ty) -> S
             if needs_clone {
                 return format!("serde_json::Value::from({raw}.clone())");
             }
-            return format!("serde_json::Value::from({raw})");
+            return super::super::util::boxed(&raw);
         }
     }
 
@@ -622,7 +622,7 @@ fn hash_literal_into_value(entries: &[(Expr, Expr)]) -> String {
     let pairs: Vec<String> = entries
         .iter()
         .map(|(k, v)| {
-            let v_s = time_into_value(v).unwrap_or_else(|| format!("serde_json::Value::from({})", emit_expr(v)));
+            let v_s = time_into_value(v).unwrap_or_else(|| super::super::util::boxed(&emit_expr(v)));
             format!("(({}).to_string(), {v_s})", emit_expr(k))
         })
         .collect();
@@ -638,7 +638,7 @@ pub(crate) fn value_container_literal(arg: &Expr, slot: &crate::ty::Ty, emit: &d
     }
     let boxed = |v: &Expr| match &*v.node {
         ExprNode::Lit { value: Literal::Nil } => "serde_json::Value::Null".to_string(),
-        _ => time_into_value(v).unwrap_or_else(|| format!("serde_json::Value::from({})", emit(v))),
+        _ => time_into_value(v).unwrap_or_else(|| super::super::util::boxed(&emit(v))),
     };
     match (&*arg.node, slot) {
         (ExprNode::Array { elements, .. }, Ty::Array { elem }) if matches!(**elem, Ty::Untyped) => {

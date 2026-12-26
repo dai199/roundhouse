@@ -68,7 +68,9 @@ pub(super) fn emit_hash(entries: &[(Expr, Expr)]) -> String {
     let all_str_keys = entries
         .iter()
         .all(|(k, _)| matches!(k.ty.as_ref(), Some(crate::ty::Ty::Str | crate::ty::Ty::Sym)));
-    let is_heterogeneous = any_str_value && any_nonstr_primitive && all_str_keys;
+    // Not left as `None`: beside a bare value it is another type, and alone it has none.
+    let any_nil = entries.iter().any(|(_, v)| matches!(&*v.node, ExprNode::Lit { value: Literal::Nil }));
+    let is_heterogeneous = (any_str_value && any_nonstr_primitive || any_nil) && all_str_keys;
     if is_heterogeneous && return_hash_kv.is_none() {
         let pairs: Vec<String> = entries
             .iter()
@@ -76,7 +78,7 @@ pub(super) fn emit_hash(entries: &[(Expr, Expr)]) -> String {
                 let k_s = emit_expr(k);
                 // A Value holds a time as its stored text.
                 let v_s = super::send::time_into_value(v)
-                    .unwrap_or_else(|| format!("serde_json::Value::from({})", emit_expr(v)));
+                    .unwrap_or_else(|| super::util::boxed(&emit_expr(v)));
                 format!("(({k_s}).to_string(), {v_s})")
             })
             .collect();
