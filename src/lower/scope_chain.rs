@@ -4422,6 +4422,40 @@ fn pushed_records(arg: &Expr) -> Option<Expr> {
     }
 }
 
+/// `owner.books << a << b` as `owner.books << [a, b].flatten`, where the owner holds the association: the first append
+/// answers the records read, an Array the second would only be added to.
+fn merge_appends(recv: &mut Option<Expr>, args: &mut Vec<Expr>, ctx: &Ctx) {
+    let mut chained = Vec::new();
+    let mut at = recv.as_ref();
+    while let Some(ExprNode::Send { recv: inner, method, args, block: None, .. }) = at.map(|r| &*r.node)
+        && method.as_str() == "<<"
+        && let [record] = &args[..]
+    {
+        chained.push(record.clone());
+        at = inner.as_ref();
+    }
+    let Some(base) = at.filter(|_| !chained.is_empty() && args.len() == 1).cloned() else { return };
+    let held = match &*self_qualified_assoc_read(base.clone(), ctx).node {
+        ExprNode::Send { recv: Some(owner), method: name, args, block: None, .. } if args.is_empty() => {
+            let class = match &*owner.node {
+                ExprNode::SelfRef => ctx.instance_self.clone(),
+                _ => assoc_read_target(owner, name, ctx.assocs).and_then(|(owner, _, _)| owner),
+            };
+            class.is_some_and(|class| ctx.assocs.has_many_held.contains(&(class, name.clone())))
+        }
+        _ => false,
+    };
+    if !held {
+        return;
+    }
+    let span = base.span;
+    chained.reverse();
+    chained.append(args);
+    let all = syn(span, ExprNode::Array { elements: chained, style: Default::default() });
+    *args = vec![syn(span, ExprNode::Send { recv: Some(all), method: Symbol::from("flatten"), args: Vec::new(), block: None, parenthesized: false })];
+    *recv = Some(base);
+}
+
 fn syn(span: crate::span::Span, node: ExprNode) -> Expr {
     Expr::new(span, node)
 }
@@ -6648,9 +6682,12 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
     })
     .is_some();
     let node = std::mem::replace(&mut *expr.node, ExprNode::Seq { exprs: vec![] });
-    let ExprNode::Send { recv, mut method, mut args, mut block, parenthesized } = node else {
+    let ExprNode::Send { mut recv, mut method, mut args, mut block, parenthesized } = node else {
         unreachable!()
     };
+    if method.as_str() == "<<" && block.is_none() {
+        merge_appends(&mut recv, &mut args, ctx);
+    }
 
     // `self.where(...)` in a scope body / model class method is the same
     // implicit-self query root as bare `where(...)` — Ruby just makes the
@@ -7127,6 +7164,21 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                     *expr = put(span, owner, Symbol::from(format!("__build_{}", aname.as_str())), vec![built], None, true);
                     return None;
                 }
+                // Not with the seeds below: they refuse a scoped association, and `<<` takes nothing of its scope.
+                if aargs.is_empty() && method.as_str() == "<<" && args.len() == 1 && block.is_none() {
+                    let owner = match &*ir.node {
+                        ExprNode::SelfRef => ctx.instance_self.clone(),
+                        _ => assoc_read_target(ir, aname, ctx.assocs).and_then(|(owner, _, _)| owner),
+                    };
+                    if owner.is_some_and(|m| ctx.assocs.has_many_held.contains(&(m, aname.clone()))) {
+                        let (callee, arg) = match pushed_records(&args[0]) {
+                            Some(records) => (format!("__push_all_{aname}"), records),
+                            None => (format!("__push_{aname}"), args[0].clone()),
+                        };
+                        *expr = put(span, Some(ir.clone()), Symbol::from(callee), vec![arg], None, true);
+                        return None;
+                    }
+                }
                 if aargs.is_empty() {
                     let is_constructor = matches!(method.as_str(), "build" | "new" | "create" | "create!");
                     // (target, fk, owner-id expression)
@@ -7180,15 +7232,12 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                         {
                             assoc_owner_seed_for(ctx, aname, ir, span, false)
                         }
-                        // The same for `<<` onto a has_many the owner holds,
-                        // and for its `update(attrs)`: each keeps the owner as
-                        // its one receiver (`Article.find(id).comments << c`,
-                        // `Kennel.find(id).dogs.update(age: 7)`).
-                        _ if (method.as_str() == "<<"
-                            || (method.as_str() == "update"
-                                && block.is_none()
-                                && matches!(args.as_slice(), [arg] if matches!(&*arg.node, ExprNode::Hash { .. }))))
-                            && args.len() == 1
+                        // The same for a held has_many's `update(attrs)`, which
+                        // keeps the owner as its one receiver
+                        // (`Kennel.find(id).dogs.update(age: 7)`).
+                        _ if method.as_str() == "update"
+                            && block.is_none()
+                            && matches!(args.as_slice(), [arg] if matches!(&*arg.node, ExprNode::Hash { .. }))
                             && assoc_read_target(ir, aname, ctx.assocs)
                                 .and_then(|(owner, _, _)| owner)
                                 .is_some_and(|m| ctx.assocs.has_many_held.contains(&(m, aname.clone()))) =>
@@ -7268,19 +7317,6 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                         let held = owner_model
                             .as_ref()
                             .is_some_and(|m| ctx.assocs.has_many_held.contains(&(m.clone(), aname.clone())));
-                        // `<<` on a model that holds the association: its
-                        // generated `__push_<name>` holds the record on a
-                        // new owner, or sets the key and saves it.
-                        // An Array is each of its records (Rails'
-                        // `concat(records.flatten)`): `__push_all_<name>`.
-                        if held && method.as_str() == "<<" && args.len() == 1 {
-                            let (callee, arg) = match pushed_records(&args[0]) {
-                                Some(records) => (format!("__push_all_{aname}"), records),
-                                None => (format!("__push_{aname}"), args[0].clone()),
-                            };
-                            *expr = put(span, Some(ir.clone()), Symbol::from(callee), vec![arg], None, true);
-                            return None;
-                        }
                         // `owner.items.update(attrs)` — Rails'
                         // `CollectionProxy#update` updates each record the
                         // association holds (`to_a`, held records included)
