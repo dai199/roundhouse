@@ -106,7 +106,7 @@ fn check_keeps_the_rbi_types() {
 fn an_app_that_defines_the_classes_is_not_refused() {
     let own = "module Redcarpet\n  module Render\n    class HTML\n    end\n  end\n\n  class Markdown\n    def initialize(renderer)\n      @renderer = renderer\n    end\n\n    def render(text)\n      text\n    end\n  end\nend\n";
     let app = app(&[("app/models/renderer.rb", RENDERER), ("app/models/redcarpet.rb", own), (RBI_PATH, RBI)]);
-    assert_eq!(refusals(&app, BuildTarget::Spinel).unwrap_or_default(), Vec::<String>::new());
+    assert_eq!(refusals(&app, BuildTarget::Spinel), None);
 }
 
 #[test]

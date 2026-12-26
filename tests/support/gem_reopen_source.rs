@@ -1187,3 +1187,12 @@ pub fn class_eval_mixed_in_constant_apps() -> Vec<emit_and_run::Overlay> {
         })
         .collect()
 }
+
+/// A reopen whose constant reads the file's own as the class loads, in a block.
+#[allow(dead_code)]
+pub fn constants_read_at_load_app() -> emit_and_run::Overlay {
+    let source = "DEPTH = 5\n\nclass Shelf::Box\n  AREA = [1].map { |n| n * DEPTH }.first\n\n  def self.local_tag\n    AREA.to_s\n  end\nend\n";
+    with_gem()
+        .write("config/initializers/shelf_box.rb", source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}

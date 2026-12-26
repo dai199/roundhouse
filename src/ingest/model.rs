@@ -7123,6 +7123,7 @@ fn unrolled_association(expr: &Expr, owner: &ClassId) -> Option<crate::dialect::
                 .unwrap_or_else(|| Symbol::from(format!("{name_str}_id"))),
             foreign_key_explicit,
             optional: optional.unwrap_or(false),
+            optional_unwritten: optional.is_none(),
             polymorphic: polymorphic.unwrap_or(false),
             polymorphic_targets: Vec::new(),
             default: None,
@@ -7443,6 +7444,7 @@ fn parse_association(
     let mut source_type: Option<String> = None;
     let mut dependent: Option<Dependent> = None;
     let mut optional: Option<bool> = None;
+    let mut required: Option<bool> = None;
     let mut join_table: Option<String> = None;
     let mut association_foreign_key: Option<String> = None;
     let mut scope: Option<crate::expr::Expr> = None;
@@ -7595,6 +7597,9 @@ fn parse_association(
                         .and_then(|l| l.body())
                         .and_then(|b| ingest_expr(&b, file).ok());
                 }
+                "required" if method == "belongs_to" && class_consts.truthiness(&value).is_some() => {
+                    required = class_consts.truthiness(&value);
+                }
                 // Options that change what Rails does and that nothing here
                 // models: reported rather than dropped silently.
                 "index_errors" | "counter_cache" | "validate" | "required" | "before_add" | "after_add"
@@ -7743,7 +7748,9 @@ fn parse_association(
                 .map(|s| Symbol::from(s.as_str()))
                 .unwrap_or_else(|| Symbol::from(format!("{name_str}_id"))),
             foreign_key_explicit,
-            optional: optional.unwrap_or(false),
+            // `required:` replaces an `optional:` beside it, whichever is written first.
+            optional: required.map(|r| !r).or(optional).unwrap_or(false),
+            optional_unwritten: required.or(optional).is_none(),
             polymorphic: polymorphic.unwrap_or(false),
             // Filled by `resolve_polymorphic_targets` once every
             // model's inverse `as:` declarations are ingested.

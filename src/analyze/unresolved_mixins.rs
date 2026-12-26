@@ -50,10 +50,12 @@ pub(super) fn diagnose(app: &App) -> Vec<Diagnostic> {
     let superclasses = app.library_classes.iter().filter_map(|class| {
         let parent = class.parent.as_ref()?.0.as_str();
         let name = class.name.0.as_str();
+        // Not the class itself: Ruby looks its superclass up before the class is open.
+        let around = name.rsplit_once("::").map_or("", |(outer, _)| outer);
         // Not without a lockfile, where any gem may define it, nor a locked gem's, which has its own report.
         let lock = app.gem_lock.as_ref()?;
-        let gems = candidates(name, parent).iter().any(|n| !crate::gems::lock_gems_owning_constant(lock, n).is_empty());
-        if gems || known(app, name, &parent.split("::").collect::<Vec<_>>()) {
+        let gems = candidates(around, parent).iter().any(|n| !crate::gems::lock_gems_owning_constant(lock, n).is_empty());
+        if gems || known(app, around, &parent.split("::").collect::<Vec<_>>()) {
             return None;
         }
         let mut d = Diagnostic::unsupported(

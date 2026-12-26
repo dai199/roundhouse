@@ -3661,7 +3661,7 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
             || app.library_classes.iter().any(|class| class.methods.iter().any(|method| method.name.as_str() == name))
             || app.controllers.iter().any(|controller| controller.actions().any(|action| action.name.as_str() == name))
     };
-    let kernel: Vec<&str> = ["Rational", "Integer", "Float", "throw", "catch", "update_attribute", "attribute_in_database", "increment!", "decrement!", "mark_for_destruction", "marked_for_destruction?", "create_or_find_by", "create_or_find_by!", "cache_page", "expire_page", "page_cache_directory", "view_context"]
+    let kernel: Vec<&str> = ["Rational", "Integer", "Float", "throw", "catch", "update_attribute", "attribute_in_database", "attribute_present?", "increment!", "decrement!", "mark_for_destruction", "marked_for_destruction?", "create_or_find_by", "create_or_find_by!", "cache_page", "expire_page", "page_cache_directory", "view_context"]
         .into_iter()
         .filter(|name| !defines(name))
         .collect();
@@ -3748,6 +3748,7 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
                 // The bare form: `touch: true` is written out where it is called (`lower::column_ops`).
                 (_, name @ ("increment!" | "decrement!")) if kernel.contains(&name) => Some("ActiveRecord::Base#increment!"),
                 (_, "attribute_in_database") if kernel.contains(&"attribute_in_database") => Some("ActiveRecord::Base#attribute_in_database"),
+                (_, "attribute_present?") if kernel.contains(&"attribute_present?") => Some("ActiveRecord::Base#attribute_present?"),
                 (_, "create_or_find_by") if kernel.contains(&"create_or_find_by") => Some("ActiveRecord::Relation#create_or_find_by"),
                 (_, "create_or_find_by!") if kernel.contains(&"create_or_find_by!") => Some("ActiveRecord::Relation#create_or_find_by!"),
                 // Not filtered by what the app defines: the model's own `_run_x_callbacks` is the generated chain, built on yield and catch.
@@ -6011,7 +6012,31 @@ fn futamura_files(app_root: &Path) -> Result<Vec<(String, String)>, String> {
     Ok(files)
 }
 
+static FUTAMURA_OUTPUT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Name the directory a Futamura emit writes, which may be inside the app: it is no source of the next copy.
+pub fn set_futamura_output(dest: &Path) {
+    *FUTAMURA_OUTPUT.lock().unwrap() = Some(dest.to_path_buf());
+}
+
+/// Remove each symlink an earlier emit left where `files` go, or above: a write would follow it out of the tree.
+pub fn drop_stale_links(files: &[(String, String)], dest: &Path) -> Result<(), String> {
+    files.iter().try_for_each(|(rel, _)| drop_links_on(dest, rel))
+}
+
+fn drop_links_on(dest: &Path, rel: &str) -> Result<(), String> {
+    let mut at = dest.to_path_buf();
+    for part in Path::new(rel).components() {
+        at.push(part);
+        if at.is_symlink() {
+            fs::remove_file(&at).map_err(|e| format!("remove {}: {e}", at.display()))?;
+        }
+    }
+    Ok(())
+}
+
 fn futamura_paths(app_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let output = FUTAMURA_OUTPUT.lock().unwrap().as_ref().and_then(|out| out.canonicalize().ok());
     const UNWALKED: [&str; 2] = [".git", "node_modules"];
     const STATE: [&str; 5] = ["log/", "tmp/", "storage/", "app/assets/builds/", "public/assets/"];
     let generated_state = |rel: &str| {
@@ -6019,7 +6044,7 @@ fn futamura_paths(app_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
             || rel.starts_with(".bundle")
             || rel == "config/master.key"
     };
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+    fn walk(root: &Path, dir: &Path, output: Option<&Path>, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
         for entry in fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
             let entry = entry.map_err(|e| format!("read entry: {e}"))?;
             let path = entry.path();
@@ -6029,8 +6054,9 @@ fn futamura_paths(app_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
                 .to_string_lossy()
                 .replace('\\', "/");
             if entry.file_type().map_err(|e| format!("stat: {e}"))?.is_dir() {
-                if !UNWALKED.contains(&rel.as_str()) {
-                    walk(root, &path, out)?;
+                let is_output = output.is_some_and(|o| o.file_name() == path.file_name() && path.canonicalize().is_ok_and(|p| p == o));
+                if !UNWALKED.contains(&rel.as_str()) && !is_output {
+                    walk(root, &path, output, out)?;
                 }
             } else {
                 out.push((rel, path));
@@ -6039,7 +6065,7 @@ fn futamura_paths(app_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
         Ok(())
     }
     let mut paths = Vec::new();
-    walk(app_root, app_root, &mut paths)?;
+    walk(app_root, app_root, output.as_deref(), &mut paths)?;
     paths.retain(|(rel, _)| !generated_state(rel));
     paths.sort();
     Ok(paths)
@@ -6061,6 +6087,9 @@ pub fn write_futamura_rest(app_root: &Path, emitted: &[(String, String)], dest: 
             continue;
         }
         let to = dest.join(&rel);
+        if let Some(parent) = Path::new(&rel).parent().and_then(Path::to_str) {
+            drop_links_on(dest, parent)?;
+        }
         let failed = |e: std::io::Error| format!("write {}: {e}", to.display());
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(failed)?;

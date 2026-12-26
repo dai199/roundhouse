@@ -253,6 +253,7 @@ no file is not.
 No tool reads an excluded file: it is not checked, emitted or tested, and
 a `require` of it finds nothing. This holds for any file under the app
 root, including views, routes and tests, but not for installed gems.
+`--target futamura` copies the app's source, so its tree keeps the files.
 
 A constant that only an excluded file defines does not exist in the
 compiled app. Its use is an error that names the file and the entry:

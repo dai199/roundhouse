@@ -2217,3 +2217,31 @@ end
         "{stderr}"
     );
 }
+
+/// The default output directory is inside the app, and a file may take a symlink's place between two emits.
+#[cfg(unix)]
+#[test]
+fn an_emit_into_the_app_copies_neither_itself_nor_through_an_old_link() {
+    let src = scratch("inside");
+    app_tree(&src);
+    let emit = || {
+        let status = Command::new(env!("CARGO_BIN_EXE_roundhouse"))
+            .args(["--target", "futamura"])
+            .arg(&src)
+            .arg("-o")
+            .arg(src.join("out/futamura"))
+            .output()
+            .expect("run roundhouse");
+        assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+    };
+    emit();
+    fs::remove_file(src.join("public/500.html")).unwrap();
+    write(&src, "public/500.html", b"<p>five hundred</p>\n");
+    emit();
+    let out = src.join("out/futamura");
+    assert!(!out.join("out").exists(), "the output is no source of the next emit");
+    assert!(!out.join("public/500.html").is_symlink());
+    assert_eq!(fs::read(out.join("public/500.html")).unwrap(), b"<p>five hundred</p>\n");
+    assert_eq!(fs::read(out.join("public/oops.html")).unwrap(), b"<p>oops</p>\n");
+    fs::remove_dir_all(&src).unwrap();
+}

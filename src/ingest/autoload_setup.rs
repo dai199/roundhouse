@@ -33,7 +33,7 @@ use crate::det::{HashMap, HashSet};
 use crate::diagnostic::Diagnostic;
 use crate::vfs::Vfs;
 
-use super::gem_shadowed_files::{AutoloadRoot, boot_loaded, defined_constants, normalized};
+use super::gem_shadowed_files::{AutoloadRoot, boot_loaded, constants_in, defined_constants, normalized};
 use super::prism_api::PrismLocation;
 use super::util::{constant_id_str, constant_path_of, string_value, symbol_value};
 
@@ -111,18 +111,23 @@ pub(super) fn read<V: Vfs + ?Sized>(vfs: &V, dir: &Path, gem_defined: impl FnOnc
     defined.extend(defined_constants(vfs, &loaded));
     let mut constants = HashMap::default();
     for (path, bytes) in &files {
-        defined.extend(defined_constants(vfs, std::slice::from_ref(path)));
         let text = String::from_utf8_lossy(bytes).into_owned();
         let file = path.display().to_string();
         let parsed = super::prism::parse_silent(bytes);
         let root = parsed.node();
         let Some(program) = root.as_program_node() else { continue };
-        let mut reader = Reader { vfs, dir, defined: &defined, locals: HashMap::default(), constants: &mut constants, renamed: false };
+        let here = path.parent().and_then(|parent| parent.strip_prefix(dir).ok()).unwrap_or(Path::new("config/initializers"));
+        let mut reader =
+            Reader { vfs, dir, here: format!("{ROOT}/{}", here.display()), defined: &mut defined, locals: HashMap::default(), constants: &mut constants, renamed: false };
         let mut effects = Vec::new();
         let mut assigned: Vec<(String, Option<Value>, Node<'_>)> = Vec::new();
         let (mut settled, mut left): (Vec<Node<'_>>, Vec<Node<'_>>) = (Vec::new(), Vec::new());
         for statement in program.statements().body().iter() {
             let start = statement.location().start_offset() as u32;
+            // Not a plain constant's: `namespace: 1` is no namespace, and one that names a module is read by its value.
+            if statement.as_constant_write_node().is_none() {
+                reader.defined.extend(constants_in(&statement));
+            }
             if let Some(name) = reader.assign(&statement) {
                 let value = reader.locals.get(&name).cloned();
                 assigned.push((name, value, statement));
@@ -198,8 +203,10 @@ fn reads_local(node: &Node<'_>, name: &str) -> bool {
 struct Reader<'a, V: Vfs + ?Sized> {
     vfs: &'a V,
     dir: &'a Path,
-    /// The constants defined by the time this file runs.
-    defined: &'a HashSet<String>,
+    /// The directory of the initializer, for `__dir__`.
+    here: String,
+    /// The constants defined by the time a statement runs.
+    defined: &'a mut HashSet<String>,
     locals: HashMap<String, Value>,
     constants: &'a mut HashMap<String, Value>,
     renamed: bool,
@@ -256,6 +263,9 @@ impl<V: Vfs + ?Sized> Reader<'_, V> {
                     Value::Hash(pairs) => pairs.into_iter().map(|(key, value)| vec![key, value]).collect(),
                     _ => return Ok(false),
                 };
+                // Not kept: a local from outside that the body writes holds another value from the first turn on.
+                let written = written_locals(&block.as_node());
+                self.locals.retain(|name, _| !written.contains(name));
                 let outer = self.locals.clone();
                 let read = self.each(&params, turns, &body, out);
                 self.locals = outer;
@@ -278,7 +288,10 @@ impl<V: Vfs + ?Sized> Reader<'_, V> {
             }
             let mut other = None;
             for statement in body {
-                if self.assign(statement).is_some() {
+                if let Some(name) = self.assign(statement) {
+                    if !self.locals.contains_key(&name) {
+                        other = Some(statement);
+                    }
                     continue;
                 }
                 if self.run(statement, out)? {
@@ -513,7 +526,7 @@ impl<V: Vfs + ?Sized> Reader<'_, V> {
         let text = |value: String| Some(Value::Text(value));
         let Some(receiver) = call.receiver() else {
             return match (method, args.as_slice()) {
-                ("__dir__", []) => text(format!("{ROOT}/config/initializers")),
+                ("__dir__", []) => text(self.here.clone()),
                 ("Pathname", [path]) => self.text(path).and_then(text),
                 _ => None,
             };
@@ -583,6 +596,29 @@ fn app_relative(path: &str) -> Option<String> {
     Some(clean.to_str()?.to_string())
 }
 
+fn written_locals(node: &Node<'_>) -> HashSet<String> {
+    struct Writes(HashSet<String>);
+    impl<'pr> ruby_prism::Visit<'pr> for Writes {
+        fn visit_leaf_node_enter(&mut self, node: Node<'pr>) {
+            if let Some(target) = node.as_local_variable_target_node() {
+                self.0.insert(constant_id_str(&target.name()).to_string());
+            }
+        }
+        fn visit_branch_node_enter(&mut self, node: Node<'pr>) {
+            let written = node
+                .as_local_variable_write_node()
+                .map(|write| write.name())
+                .or_else(|| node.as_local_variable_or_write_node().map(|write| write.name()))
+                .or_else(|| node.as_local_variable_and_write_node().map(|write| write.name()))
+                .or_else(|| node.as_local_variable_operator_write_node().map(|write| write.name()));
+            self.0.extend(written.map(|name| constant_id_str(&name).to_string()));
+        }
+    }
+    let mut writes = Writes(HashSet::default());
+    ruby_prism::Visit::visit(&mut writes, node);
+    writes.0
+}
+
 /// The names of a block's plain parameters.
 fn parameters(block: &ruby_prism::BlockNode<'_>) -> Option<Vec<String>> {
     let params = block.parameters()?.as_block_parameters_node()?.parameters()?;
@@ -593,9 +629,19 @@ fn parameters(block: &ruby_prism::BlockNode<'_>) -> Option<Vec<String>> {
 }
 
 impl AutoloadSetup {
-    fn covered(patterns: &[String], dir: &Path, path: &Path) -> bool {
-        !patterns.is_empty()
-            && path.strip_prefix(dir).ok().and_then(Path::to_str).is_some_and(|path| patterns.iter().any(|pattern| super::path_glob::covers(pattern, path)))
+    /// The directory itself: one below a collapsed directory still names a namespace.
+    fn collapses(&self, dir: &Path, path: &Path) -> bool {
+        path.strip_prefix(dir).ok().and_then(Path::to_str).is_some_and(|path| self.collapsed.iter().any(|pattern| super::path_glob::names(pattern, path)))
+    }
+
+    /// Does an `ignore` cover `file`? Not one of a directory above the file's own root: Zeitwerk stops at a root.
+    fn ignores(&self, dir: &Path, roots: &[AutoloadRoot], file: &Path) -> bool {
+        let depth = |path: &Path| path.strip_prefix(dir).map_or(0, |rel| rel.components().count());
+        let root = roots.iter().filter(|root| file.starts_with(&root.dir)).map(|root| depth(&root.dir)).max().unwrap_or(1);
+        file.strip_prefix(dir)
+            .ok()
+            .and_then(Path::to_str)
+            .is_some_and(|path| self.ignored.iter().any(|pattern| super::path_glob::covers_from(pattern, path, root)))
     }
 
     /// Is `name` a pushed directory's namespace, or one around it?
@@ -628,7 +674,7 @@ impl AutoloadSetup {
         }
         let mut dirs: Vec<PathBuf> = roots.iter().map(|root| root.dir.clone()).collect();
         dirs.extend([dir.join("lib"), dir.join("extras")]);
-        let ignored = |file: &Path| Self::covered(&self.ignored, dir, file);
+        let ignored = |file: &Path| self.ignores(dir, roots, file);
         let files = dirs.iter().filter(|dir| vfs.is_dir(dir)).flat_map(|dir| super::app::read_rb_files(vfs, dir).unwrap_or_default());
         let (hidden, kept): (Vec<PathBuf>, Vec<PathBuf>) = files.partition(|file| ignored(file));
         let mut required: HashSet<PathBuf> = boot_loaded(vfs, dir);
@@ -646,6 +692,10 @@ impl AutoloadSetup {
         for (pushed, namespace) in &self.pushed {
             let Some(namespace) = namespace else { continue };
             for file in super::app::read_rb_files(vfs, &dir.join(pushed)).unwrap_or_default() {
+                // Not a file `ignore` takes and the boot requires: nothing names it by its path.
+                if self.ignores(dir, roots, &file) {
+                    continue;
+                }
                 let Some(name) = self.name_of(roots, dir, &file).filter(|name| name.starts_with(&format!("{namespace}::"))) else { continue };
                 let written = defined_constants(vfs, std::slice::from_ref(&file));
                 if !self.renamed && !written.contains(&name) {
@@ -689,7 +739,7 @@ impl AutoloadSetup {
         let mut kept = PathBuf::new();
         for part in rel.components() {
             at.push(part);
-            if at == file || !Self::covered(&self.collapsed, dir, &at) || self.renamed {
+            if at == file || !self.collapses(dir, &at) || self.renamed {
                 kept.push(part);
             }
         }

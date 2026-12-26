@@ -97,3 +97,37 @@ fn a_file_under_a_pushed_namespace_that_defines_another_constant_is_refused() {
     assert_eq!(messages.len(), 1, "{messages:#?}");
     assert!(messages[0].contains("has to define `Billing::Other`, and it defines `Other`"), "{messages:#?}");
 }
+
+/// What the initializer says here is not what a first reading of it gives.
+#[test]
+fn a_setting_whose_value_the_reader_cannot_follow_is_refused() {
+    for (statement, why) in [
+        ("path = \"lib/a\"\n[\"lib/b\"].each do |other|\n  path = other\n  Rails.autoloaders.main.ignore(path)\nend\nRails.autoloaders.main.ignore(path)\n", "is read only as a statement"),
+        ("[\"lib/tools\"].each do |path|\n  result = Registry.register(path)\n  Rails.autoloaders.main.ignore(path)\nend\n", "does something else"),
+        ("Rails.autoloaders.main.push_dir(\"app/late\", namespace: Late)\nmodule Late; end\n", "`Late` is defined by no initializer up to this one"),
+        ("Late = 1\nRails.autoloaders.main.push_dir(\"app/late\", namespace: Late)\n", "`Late` is defined by no initializer up to this one"),
+        ("Rails.autoloaders.main.ignore(\"../../lib\")\n", "takes a path inside the app"),
+    ] {
+        let messages = refused(app(statement).write("app/late/one.rb", "module Late\n  class One\n  end\nend\n"));
+        assert!(messages.iter().any(|m| m.contains(why)), "{statement}: {messages:#?}");
+    }
+}
+
+/// Zeitwerk's rules for a directory: `__dir__` is the file's own, `ignore` stops at a nested root, `collapse` names one
+/// directory, and an ignored file the boot requires is named by nothing.
+#[test]
+fn a_setting_reaches_the_directories_zeitwerk_gives_it() {
+    let nested = "module Billing; end\nRails.autoloaders.main.push_dir(\"app/billing\", namespace: Billing)\nRails.autoloaders.main.collapse(\"app/billing/actions\")\nRails.autoloaders.main.ignore(\"app/billing/custom.rb\")\nRails.autoloaders.main.ignore(\"app/pages\")\nrequire Rails.root.join(\"app/billing/custom\").to_s\n";
+    emit_and_run::real_blog()
+        .write("config/initializers/loaders/setup.rb", "Rails.autoloaders.main.ignore(File.expand_path(\"../../../lib/tools\", __dir__))\n")
+        .write("config/initializers/zeitwerk.rb", nested)
+        .write("lib/tools/cop.rb", "class ToolCop < Missing::Base\nend\n")
+        .write("app/pages/draft.rb", "class Draft < Missing::Base\nend\n")
+        .write("app/pages/concerns/titled.rb", "module Titled\n  def self.word = \"titled\"\nend\n")
+        .write("app/billing/custom.rb", "class CustomRate\n  def self.word = \"custom\"\nend\n")
+        .write("app/billing/actions/refund.rb", "module Billing\n  class Refund\n    def self.word = \"refund\"\n  end\nend\n")
+        .write("app/billing/actions/tax/rate.rb", "module Billing\n  module Tax\n    class Rate\n      def self.word = \"rate\"\n    end\n  end\nend\n")
+        .write("app/models/words.rb", "class Words\n  def self.all = [Titled.word, CustomRate.word, Billing::Refund.word, Billing::Tax::Rate.word]\nend\n")
+        .run_ruby("raise Words.all.inspect unless Words.all == %w[titled custom refund rate]\n")
+        .assert_passes();
+}

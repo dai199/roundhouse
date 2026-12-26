@@ -59,6 +59,16 @@ pub(super) fn carry_included_block_types(app: &mut App) {
     if declared.is_empty() {
         return;
     }
+    // Rails runs the `included` block of a concern's own concerns first.
+    fn gather(module: &ClassId, declared: &HashMap<ClassId, Vec<Expr>>, includes: &HashMap<ClassId, Vec<ClassId>>, seen: &mut HashSet<ClassId>, out: &mut Vec<Expr>) {
+        if !seen.insert(module.clone()) {
+            return;
+        }
+        includes.get(module).into_iter().flatten().for_each(|inner| gather(inner, declared, includes, seen, out));
+        out.extend(declared.get(module).into_iter().flatten().cloned());
+    }
+    let includes: HashMap<ClassId, Vec<ClassId>> =
+        app.library_classes.iter().filter(|c| c.is_module).map(|c| (c.name.clone(), c.includes.clone())).collect();
     for controller in &mut app.controllers {
         let mut at = 0;
         while at < controller.body.len() {
@@ -69,7 +79,7 @@ pub(super) fn carry_included_block_types(app: &mut App) {
             {
                 for arg in args.iter().rev() {
                     if let ExprNode::Const { path } = &*arg.node {
-                        calls.extend(declared.get(&crate::analyze::mixin_path_id(path)).into_iter().flatten().cloned());
+                        gather(&crate::analyze::mixin_path_id(path), &declared, &includes, &mut HashSet::default(), &mut calls);
                     }
                 }
             }
@@ -183,7 +193,15 @@ fn define_readers(app: &mut App, at: usize, readers: &[(Symbol, crate::span::Spa
         if let Some(own) = own {
             let ControllerBodyItem::Action { action, .. } = &app.controllers[at].body[own] else { continue };
             // The macro is a `define_method`: a `def` that runs later replaces it, and one before it is replaced.
-            let later = if action.name_span.file == macro_span.file { action.name_span.start > macro_span.start } else { from_concern };
+            let declared_at = app.controllers[at]
+                .body
+                .iter()
+                .position(|i| matches!(i, ControllerBodyItem::Unknown { expr, .. } if expr.span == *macro_span && is_macro(expr)));
+            let later = if action.name_span.file == macro_span.file {
+                action.name_span.start > macro_span.start
+            } else {
+                from_concern && declared_at.is_none_or(|declared| own > declared)
+            };
             if later {
                 continue;
             }
@@ -229,6 +247,16 @@ fn is_pure(e: &Expr) -> bool {
         ExprNode::Lit { .. } | ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Const { .. } => true,
         ExprNode::Array { elements, .. } => elements.iter().all(is_pure),
         ExprNode::Hash { entries, .. } => entries.iter().all(|(k, v)| is_pure(k) && is_pure(v)),
+        _ => false,
+    }
+}
+
+// Not a variable, which code between its read and its use may set.
+fn is_constant(e: &Expr) -> bool {
+    match &*e.node {
+        ExprNode::Lit { .. } => true,
+        ExprNode::Array { elements, .. } => elements.iter().all(is_constant),
+        ExprNode::Hash { entries, .. } => entries.iter().all(|(k, v)| is_constant(k) && is_constant(v)),
         _ => false,
     }
 }
@@ -289,7 +317,7 @@ fn rewrite_redirects(e: &mut Expr, takes: &HashSet<Symbol>, subclass_only: &Hash
     let start = entries.iter().position(|(k, _)| moved(k)).unwrap_or(first);
     let flash_at = entries.iter().position(|(k, _)| key(k).is_some_and(|k| k.as_str() == "flash"));
     let passes = entries[start..=last].iter().any(|(k, v)| !moved(k) && !is_pure(v))
-        || flash_at.is_some_and(|f| !is_pure(&entries[f].1) && entries[f + 1..].iter().any(|(k, v)| typed(k) && !is_pure(v)));
+        || flash_at.is_some_and(|f| !is_constant(&entries[f].1) && entries[f + 1..].iter().any(|(k, v)| typed(k) && !is_pure(v)));
     if passes {
         refuse(e, format!("a flash type option of `{}` stands among options whose values run code", method.as_str()));
         return;
@@ -309,14 +337,16 @@ fn rewrite_redirects(e: &mut Expr, takes: &HashSet<Symbol>, subclass_only: &Hash
                 values.push((k, v));
             }
         } else if key(&k).is_some_and(|k| k.as_str() == "flash") {
-            given = Some(v);
+            given = Some((rest.len(), v));
         } else {
             rest.push((k, v));
         }
     }
     let flash_key = || Expr::new(span, ExprNode::Lit { value: Literal::Sym { value: Symbol::from("flash") } });
     if values.is_empty() {
-        rest.extend(given.map(|v| (flash_key(), v)));
+        if let Some((at, v)) = given {
+            rest.insert(at, (flash_key(), v));
+        }
         if rest.is_empty() {
             args.pop();
         } else {
@@ -342,7 +372,7 @@ fn rewrite_redirects(e: &mut Expr, takes: &HashSet<Symbol>, subclass_only: &Hash
     if sparse {
         flash = send(flash, "compact", vec![]);
     }
-    if let Some(given) = given {
+    if let Some((_, given)) = given {
         let given = if matches!(&*given.node, ExprNode::Hash { .. }) {
             given
         } else {

@@ -263,10 +263,18 @@ mod collection_writes;
 mod message_translations_app;
 #[path = "emit_and_run/message_translations.rs"]
 mod message_translations;
+#[path = "support/attribute_present_app.rs"]
+mod attribute_present_app;
+#[path = "emit_and_run/attribute_present.rs"]
+mod attribute_present;
 #[path = "support/has_one_replace_app.rs"]
 mod has_one_replace_app;
 #[path = "emit_and_run/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/belongs_to_default_app.rs"]
+mod belongs_to_default_app;
+#[path = "emit_and_run/belongs_to_default.rs"]
+mod belongs_to_default;
 #[path = "support/account_errors_app.rs"]
 mod account_errors_app;
 #[path = "emit_and_run/account_errors.rs"]
@@ -12553,6 +12561,14 @@ fn human_attribute_name_runs() {
             "<%= form.label :title %><%= Article.human_attribute_name(:title) %>",
         )
         .run_test("test/controllers/articles_controller_test.rb")
+        .assert_passes();
+}
+
+/// An HTML parser drops the newline after `<textarea>`, so Rails writes one of its own.
+#[test]
+fn a_tag_builders_textarea_keeps_a_leading_newline() {
+    emit_and_run::real_blog()
+        .run_ruby("got = ActionView::TagBuilder.new.textarea(\"\\nfirst\")\nraise got.inspect unless got == \"<textarea>\\n\\nfirst</textarea>\"\n")
         .assert_passes();
 }
 

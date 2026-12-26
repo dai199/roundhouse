@@ -30,11 +30,21 @@ pub(super) fn expand_braces(pattern: &str) -> Vec<String> {
 /// Does `pattern` name `path` or a directory it is under? Both relative to
 /// the same root, with `/` between names.
 pub(super) fn covers(pattern: &str, path: &str) -> bool {
+    covers_from(pattern, path, 1)
+}
+
+/// Does `pattern` name `path` itself?
+pub(super) fn names(pattern: &str, path: &str) -> bool {
+    covers_from(pattern, path, path.split('/').filter(|s| !s.is_empty()).count())
+}
+
+/// [`covers`], by a path of `shortest` names or more.
+pub(super) fn covers_from(pattern: &str, path: &str, shortest: usize) -> bool {
     let path: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let unlinked = vec![false; path.len()];
     expand_braces(pattern).iter().any(|pattern| {
         let pattern: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
-        !pattern.is_empty() && (1..=path.len()).any(|end| segments_match(&pattern, &path[..end], &unlinked[..end]))
+        !pattern.is_empty() && (shortest.max(1)..=path.len()).any(|end| segments_match(&pattern, &path[..end], &unlinked[..end]))
     })
 }
 
@@ -52,29 +62,29 @@ pub(super) fn segments_match(pattern: &[&str], path: &[&str], linked: &[bool]) -
         }
         (Some(p), Some(name)) => {
             (!hidden(name) || p.starts_with('.'))
-                && name_match(p.as_bytes(), name.as_bytes())
+                && name_match(&p.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>())
                 && segments_match(&pattern[1..], &path[1..], &linked[1..])
         }
         _ => false,
     }
 }
 
-fn name_match(pattern: &[u8], name: &[u8]) -> bool {
+fn name_match(pattern: &[char], name: &[char]) -> bool {
     match pattern.first() {
         None => name.is_empty(),
-        Some(b'*') => (0..=name.len()).any(|i| name_match(&pattern[1..], &name[i..])),
-        Some(b'?') => !name.is_empty() && name_match(&pattern[1..], &name[1..]),
-        Some(b'[') if pattern[1..].contains(&b']') => {
-            let end = 1 + pattern[1..].iter().position(|c| *c == b']').expect("guarded");
+        Some('*') => (0..=name.len()).any(|i| name_match(&pattern[1..], &name[i..])),
+        Some('?') => !name.is_empty() && name_match(&pattern[1..], &name[1..]),
+        Some('[') if pattern[1..].contains(&']') => {
+            let end = 1 + pattern[1..].iter().position(|c| *c == ']').expect("guarded");
             let (negated, set) = match &pattern[1..end] {
-                [b'!' | b'^', rest @ ..] => (true, rest),
+                ['!' | '^', rest @ ..] => (true, rest),
                 set => (false, set),
             };
             let Some(first) = name.first() else { return false };
             let mut within = false;
             let mut at = 0;
             while at < set.len() {
-                if at + 2 < set.len() && set[at + 1] == b'-' {
+                if at + 2 < set.len() && set[at + 1] == '-' {
                     within |= (set[at]..=set[at + 2]).contains(first);
                     at += 3;
                 } else {
@@ -109,6 +119,8 @@ mod tests {
             ("lib/[a-c].rb", "lib/b.rb", true),
             ("lib/[!a-c].rb", "lib/b.rb", false),
             ("./lib/a.rb", "lib/a.rb", true),
+            ("lib/?.rb", "lib/é.rb", true),
+            ("lib/[é].rb", "lib/é.rb", true),
         ] {
             assert_eq!(covers(pattern, path), covered, "{pattern} on {path}");
         }

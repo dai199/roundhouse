@@ -1010,12 +1010,12 @@ module ActionView
       if block
         inner = block.call
         body = ActionView::ViewHelpers.html_safe_value?(inner) ? inner.to_s : ActionView::ViewHelpers.html_escape(inner.to_s)
-        SafeString.new("<#{tag_name}#{attr_html}>#{body}</#{tag_name}>")
+        SafeString.new("<#{tag_name}#{attr_html}>#{ActionView::ViewHelpers.content_tag_pre(tag_name)}#{body}</#{tag_name}>")
       elsif content.nil? && VOID_ELEMENTS.include?(tag_name)
         SafeString.new("<#{tag_name}#{attr_html}>")
       else
         body = content.nil? ? "" : (ActionView::ViewHelpers.html_safe_value?(content) ? content.to_s : ActionView::ViewHelpers.html_escape(content.to_s))
-        SafeString.new("<#{tag_name}#{attr_html}>#{body}</#{tag_name}>")
+        SafeString.new("<#{tag_name}#{attr_html}>#{ActionView::ViewHelpers.content_tag_pre(tag_name)}#{body}</#{tag_name}>")
       end
     end
 
