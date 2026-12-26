@@ -2904,13 +2904,13 @@ pub fn build_assoc_registry(models: &[Model]) -> AssocRegistry {
     for m in models {
         let own = reg.table_for(&m.name);
         for a in m.associations() {
+            reg.forget(&m.name, a.name());
             for prefix in crate::ingest::collection_writes::ALL {
                 let method = format!("{prefix}{}", a.name());
                 if m.methods().any(|d| d.name.as_str() == method) {
                     reg.has_many_writes.insert((m.name.clone(), a.name().clone(), prefix));
                 }
             }
-            reg.forget(&m.name, a.name());
             reg.assoc_builds.insert((m.name.clone(), a.name().clone()), assoc_build(a, models));
             match a {
                 Association::BelongsTo {
