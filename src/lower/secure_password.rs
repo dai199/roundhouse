@@ -81,7 +81,7 @@ pub(crate) fn push_secure_password_methods(methods: &mut Vec<MethodDef>, model: 
         model,
         Symbol::from(format!("{}=", attr.as_str())),
         vec![Param::positional(plain.clone())],
-        plaintext_writer_body(&attr, &digest),
+        plaintext_writer_body(&attr, &digest, holds_nil(model, &digest)),
         Some(fn_sig(vec![(plain, Ty::Str)], Ty::Nil)),
         AccessorKind::Method,
         true,
@@ -471,7 +471,7 @@ pub fn apply_secure_password_super(app: &mut App) {
             let plain = Symbol::from("unencrypted_password");
             let digest = digest_column(model, &attr);
             // Typed here: the analyzer has already run.
-            let mut body = plaintext_writer_body(&attr, &digest);
+            let mut body = plaintext_writer_body(&attr, &digest, holds_nil(model, &digest));
             type_writer_body(&mut body, &plain);
             let method = MethodDef {
                 visibility: crate::dialect::MethodVisibility::Public,
@@ -706,6 +706,11 @@ fn authenticate_body(digest: &Symbol) -> Expr {
     })
 }
 
+/// Whether the digest's column takes NULL.
+fn holds_nil(model: &Model, digest: &Symbol) -> bool {
+    matches!(model.attributes.fields.get(digest), Some(Ty::Union { variants }) if variants.contains(&Ty::Nil))
+}
+
 /// The plaintext writer Rails' macro provides (ActiveModel::SecurePassword,
 /// 7.1):
 ///
@@ -720,10 +725,10 @@ fn authenticate_body(digest: &Symbol) -> Expr {
 /// digest a new value, so `saved_change_to_password_digest?` was true and
 /// `after_update :sign_out_all_sessions` signed every other session out.
 ///
-/// DIVERGENCE, nil: Rails also writes nil to the digest. The digest slot
-/// is a String on the strict targets (the column is `null: false` in the
-/// apps that use this), so the digest is kept; the plaintext is cleared.
-fn plaintext_writer_body(attr: &Symbol, digest: &Symbol) -> Expr {
+/// DIVERGENCE, nil: Rails also writes nil to the digest. The slot of a
+/// `null: false` column is a String, so there the digest is kept, and only
+/// the plaintext is cleared; a nullable one is cleared too.
+fn plaintext_writer_body(attr: &Symbol, digest: &Symbol, clears_digest: bool) -> Expr {
     let value_var = || {
         sp_expr(ExprNode::Var { id: VarId(0), name: Symbol::from("unencrypted_password") })
     };
@@ -769,7 +774,15 @@ fn plaintext_writer_body(attr: &Symbol, digest: &Symbol) -> Expr {
     });
     sp_expr(ExprNode::If {
         cond: pred("nil?"),
-        then_branch: clear_plain,
+        then_branch: if clears_digest {
+            let clear_digest = sp_expr(ExprNode::Assign {
+                target: LValue::Ivar { name: digest.clone() },
+                value: sp_expr(ExprNode::Lit { value: Literal::Nil }),
+            });
+            sp_expr(ExprNode::Seq { exprs: vec![clear_plain, clear_digest] })
+        } else {
+            clear_plain
+        },
         else_branch: non_nil,
     })
 }

@@ -251,6 +251,10 @@ mod collection_writes;
 mod has_one_replace_app;
 #[path = "emit_and_run/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/account_errors_app.rs"]
+mod account_errors_app;
+#[path = "emit_and_run/account_errors.rs"]
+mod account_errors;
 #[path = "support/autosave_order_app.rs"]
 mod autosave_order_app;
 #[path = "emit_and_run/autosave_order.rs"]

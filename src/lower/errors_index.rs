@@ -641,7 +641,8 @@ fn rewrite_render_json(expr: &mut Expr) {
     }
 }
 
-fn json_value(value: &mut Expr) {
+/// `<owner>.errors_json` for an `errors` read, or `errors.messages`: what Rails writes of either as JSON.
+pub(super) fn as_errors_json(value: &Expr) -> Option<Expr> {
     let reader = match &*value.node {
         // Not a folded `errors.full_messages`: that pass leaves the
         // `errors` read typed as the messages it answers, an Array, and
@@ -650,16 +651,20 @@ fn json_value(value: &mut Expr) {
         ExprNode::Send { recv: Some(r), .. } if is_messages_read(value) => Some(r),
         _ => None,
     };
-    if let Some(reader) = reader {
-        let ExprNode::Send { recv: owner, .. } = &*reader.node else { unreachable!("an errors reader") };
-        let mut json = Expr::new(
+    let ExprNode::Send { recv: owner, .. } = &*reader?.node else { unreachable!("an errors reader") };
+    let mut json = Expr::new(
             value.span,
             ExprNode::Send { recv: owner.clone(), method: Symbol::from("errors_json"), args: Vec::new(), block: None, parenthesized: false },
         );
-        json.ty = Some(Ty::Hash {
-            key: std::sync::Arc::new(Ty::Str),
-            value: std::sync::Arc::new(Ty::Array { elem: std::sync::Arc::new(Ty::Str) }),
-        });
+    json.ty = Some(Ty::Hash {
+        key: std::sync::Arc::new(Ty::Str),
+        value: std::sync::Arc::new(Ty::Array { elem: std::sync::Arc::new(Ty::Str) }),
+    });
+    Some(json)
+}
+
+fn json_value(value: &mut Expr) {
+    if let Some(json) = as_errors_json(value) {
         *value = json;
         return;
     }
