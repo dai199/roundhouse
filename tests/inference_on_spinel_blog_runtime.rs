@@ -891,7 +891,9 @@ fn untyped_subexpressions_baseline() {
     // here; connection.rbs types it for the RBS-paired gate.
     // Measured 1907 with `in_order_of` (active_record/relation.rb, connection.rb), +8: no blog code calls it, so its column and
     // values are unseeded here; the rbs files type them for the RBS-paired gate.
-    const CEILING: usize = 1907;
+    // Measured 1915 with `find_by_sql` (active_record/connection.rb, relation.rb), +8: no blog code calls it, so its statement is
+    // unseeded here; the rbs files type it for the RBS-paired gate.
+    const CEILING: usize = 1915;
     assert!(
         existing_untyped <= CEILING && like_untyped <= LIKE_CEILING,
         "{} untyped sub-expressions on spinel-blog runtime — exceeds ledger: \
