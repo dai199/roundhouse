@@ -1032,7 +1032,15 @@ module ActiveRecord
 
     # Rails' `rewhere`: these conditions in place of the ones on the same columns.
     def rewhere(conditions)
-      unscope(where: conditions.keys.map { |name| name.to_s }).where(conditions)
+      columns = []
+      conditions.each do |name, value|
+        if value.is_a?(Hash)
+          value.each_key { |column| columns << column.to_s }
+        else
+          columns << name.to_s.split(".").last.to_s
+        end
+      end
+      unscope(where: columns).where(conditions)
     end
 
     # Rails' `unscope(:where)`: every WHERE condition goes, whatever
@@ -3387,7 +3395,7 @@ module ActiveRecord
       reversed << "#{@table}.#{@model.primary_key} DESC" if @orders.empty?
       @orders.each { |term| reversed << reverse_order_term(term) }
       @orders = reversed
-      @records = nil
+      unload_records
       self
     end
 
@@ -3605,7 +3613,9 @@ module ActiveRecord
     def average(expr)
       raise NotImplementedError, "average(#{expr.inspect}) on a grouped relation" unless @groups.empty?
       return nil if @null
-      ActiveRecord.adapter.select_rows(sum_sql(expr, "AVG"))[0]["n"]&.to_f
+      # A limit or an offset can leave no row.
+      rows = ActiveRecord.adapter.select_rows(sum_sql(expr, "AVG"))
+      rows.empty? ? nil : rows[0]["n"]&.to_f
     end
 
     def sum_sql(expr, function = "SUM")
@@ -4328,14 +4338,15 @@ module ActiveRecord
         col0 = columns[0]
         cast0 = schema_group_column(col0.to_s)
         first_key = unambiguous ? plain_keys[0].to_s : "v0"
-        return rows.map { |row| cast_schema_value(@model.decode_plucked(col0, row[first_key]), cast0) }
+        return rows.map { |row| cast_schema_value(@model.decode_plucked(cast0.nil? ? col0 : cast0, row[first_key]), cast0) }
       end
       casts = columns.map { |col| schema_group_column(col.to_s) }
       rows.map do |row|
         values = []
         columns.each_with_index do |col, index|
           row_key = unambiguous ? plain_keys[index].to_s : "v#{index}"
-          values << cast_schema_value(@model.decode_plucked(col, row[row_key]), casts[index])
+          cast = casts[index]
+          values << cast_schema_value(@model.decode_plucked(cast.nil? ? col : cast, row[row_key]), cast)
         end
         values
       end

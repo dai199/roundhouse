@@ -28,6 +28,8 @@ const GADGET: &str = r##"class Gadget < ApplicationRecord
       [order(:name).reverse_order.pluck(:name), order(size: :desc, name: :asc).reverse_order.pluck(:name), Gadget.all.reverse_order.ids],
       [where(live: true, size: 1).rewhere(size: 3).pluck(:name), where(size: 1).rewhere(name: "b").pluck(:name)],
       [order(:id).take(2).map(&:name), Gadget.take(2).size, where(size: 3).take(5).map(&:name), Gadget.take(0)],
+      [limit(0).average(:size), offset(1).average(:size), Gadget.take(nil).nil?],
+      [where(gadgets: { size: 1 }).rewhere(gadgets: { size: 2 }).pluck(:name), where("gadgets.size": 1).rewhere("gadgets.size": 2).pluck(:name)],
       [Gadget.second.name, Gadget.third.name, Gadget.fourth.name, Gadget.fifth],
     ]
   end
@@ -42,19 +44,21 @@ const GADGET: &str = r##"class Gadget < ApplicationRecord
 end
 "##;
 
-const SHELF: &str = "class Shelf < ApplicationRecord\n  has_many :gadgets\n\n  def mean = gadgets.average(:size).to_f\nend\n";
+const SHELF: &str = "class Shelf < ApplicationRecord\n  has_many :gadgets\n\n  def mean = gadgets.average(:size).to_f\n\n  def reversed = gadgets.reverse_order.map(&:id)\nend\n";
 
 pub const SCRIPT: &str = r##"shelf = Shelf.create!(label: "s")
 [["a", 1, true, shelf.id], ["b", 2, true, nil], ["c", 3, false, shelf.id], ["d", 3, true, nil]].each do |name, size, live, shelf_id|
   Gadget.create!(name: name, size: size, live: live, shelf_id: shelf_id)
 end
 want = [
-  [2.25, 2.0, nil, nil], [%w[d c b a], %w[a b d c], [4, 3, 2, 1]], [["d"], []], [%w[a b], 2, %w[c d], []], ["b", "c", "d", nil],
+  [2.25, 2.0, nil, nil], [%w[d c b a], %w[a b d c], [4, 3, 2, 1]], [["d"], []], [%w[a b], 2, %w[c d], []],
+  [nil, nil, false], [["b"], ["b"]], ["b", "c", "d", nil],
 ]
 got = Gadget.queries
 want.each_with_index { |value, i| raise "#{i}: want #{value.inspect}, got #{got[i].inspect}" unless got[i] == value }
 raise "toggled #{Gadget.toggled(1)}" unless Gadget.toggled(2) == [[false, true], false, false]
 raise "mean #{shelf.mean}" unless shelf.mean == 2.0
+raise "reversed #{shelf.reversed}" unless shelf.reversed == [3, 1]
 puts "relation queries passed"
 "##;
 

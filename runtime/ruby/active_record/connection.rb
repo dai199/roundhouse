@@ -2003,7 +2003,7 @@ module ActiveRecord
 
     def toggle!(attribute)
       toggle(attribute)
-      save(validate: false)
+      update_attribute(attribute, self[attribute])
     end
 
     def decrement!(attribute, by = 1, touch: nil)

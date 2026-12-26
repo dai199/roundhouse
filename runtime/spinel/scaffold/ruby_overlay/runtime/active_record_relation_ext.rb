@@ -1020,7 +1020,7 @@ module ActiveRecord
     # A decimal column's average is a BigDecimal, as the column's values are.
     def average(expr)
       value = rh_shared_average(expr)
-      return value if value.nil? || !defined?(BigDecimal) || !@model.schema_decimal_columns.include?(expr.to_s.to_sym)
+      return value if value.nil? || !defined?(BigDecimal) || !@model.schema_decimal_columns.include?(extreme_cast_column(expr.to_s))
       BigDecimal(value, Float::DIG + 1)
     end
 

@@ -3111,6 +3111,13 @@ module ActiveRecord
   end
 
   class Base
+    # Not the value itself: Rails negates `live?`, which the app may define.
+    def toggle(attribute)
+      name = self.class._resolve_attribute_alias(attribute.to_s)
+      self[name.to_sym] = !public_send("#{name}?")
+      self
+    end
+
     # Not `_assign_mass_attribute`, which knows the names the model itself declares: a parent class, a module or a gem may give a writer too.
     def _assign_unlisted_attribute(name, value)
       setter = "#{name}="

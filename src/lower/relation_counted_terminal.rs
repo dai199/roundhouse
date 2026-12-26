@@ -24,12 +24,8 @@ fn rewrite(e: &mut Expr) {
     rewrite_count_gt_when(e, recv_is_relation);
     if let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &mut *e.node {
         if recv_is_relation(r) {
-            let Some(renamed) =
-                crate::catalog::relation_terminal_rename(method.as_str(), args.len(), false)
-            else {
-                return;
-            };
-            *method = Symbol::from(renamed);
+            let Some(renamed) = super::scope_chain::counted_terminal(method, args, None) else { return };
+            *method = renamed;
         }
     }
 }
