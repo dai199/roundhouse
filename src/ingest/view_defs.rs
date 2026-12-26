@@ -50,7 +50,7 @@ pub(super) fn lower(app: &mut App) {
     }
 }
 
-fn holds_def(e: &Expr) -> bool {
+pub(super) fn holds_def(e: &Expr) -> bool {
     let mut found = e.nested_def().is_some();
     e.node.for_each_child(&mut |c| found = found || holds_def(c));
     found
@@ -62,7 +62,7 @@ fn holds_pattern(e: &Expr) -> bool {
     found
 }
 
-fn assigned(e: &Expr, out: &mut HashSet<Symbol>) {
+pub(super) fn assigned(e: &Expr, out: &mut HashSet<Symbol>) {
     match &*e.node {
         ExprNode::Assign { target, .. } | ExprNode::OpAssign { target, .. } => local(target, out),
         ExprNode::MultiAssign { targets, .. } => targets.iter().for_each(|t| local(t, out)),
@@ -213,7 +213,7 @@ fn bound_in_defs(e: &Expr, out: &mut HashSet<Symbol>) {
     e.node.for_each_child(&mut |c| bound_in_defs(c, out));
 }
 
-fn lambda_name(method: &Symbol) -> Symbol {
+pub(super) fn lambda_name(method: &Symbol) -> Symbol {
     let name = method.as_str();
     Symbol::from(match name.strip_suffix('?') {
         Some(asked) => format!("rh_{asked}_p"),
@@ -224,7 +224,7 @@ fn lambda_name(method: &Symbol) -> Symbol {
     })
 }
 
-fn stands_alone(method: &MethodDef, locals: &HashSet<Symbol>) -> bool {
+pub(super) fn stands_alone(method: &MethodDef, locals: &HashSet<Symbol>) -> bool {
     fn takes_or_reads(e: &Expr, locals: &HashSet<Symbol>) -> bool {
         let here = match &*e.node {
             ExprNode::Yield { .. } | ExprNode::Super { .. } => true,
@@ -264,7 +264,7 @@ fn stands_alone(method: &MethodDef, locals: &HashSet<Symbol>) -> bool {
         })
 }
 
-fn lambda(method: MethodDef, span: crate::span::Span) -> Expr {
+pub(super) fn lambda(method: MethodDef, span: crate::span::Span) -> Expr {
     let mut own = HashSet::default();
     assigned(&method.body, &mut own);
     let mut params = Vec::new();

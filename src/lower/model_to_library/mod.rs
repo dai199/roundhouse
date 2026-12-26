@@ -1181,9 +1181,22 @@ fn wrap_has_many_returns(
 
     // Inline fast-path: once a preloaded/loaded `has_many` cache slot already
     // holds a `CollectionProxy`, return it directly without re-entering
-    // `ActiveRecord::Relation._association_proxy`.
+    // `ActiveRecord::Relation._association_proxy`. Bind the cache slot once so
+    // lazy-ivar lowering emits one cache read instead of four.
     let loaded_ivar = Expr::new(Span::synthetic(), ExprNode::Ivar { name: Symbol::from(format!("{assoc_name}_loaded")) });
     let cache_ivar = Expr::new(Span::synthetic(), ExprNode::Ivar { name: Symbol::from(format!("{assoc_name}_cache")) });
+    let cache_local_name = Symbol::from("__rh_assoc_cache");
+    let cache_local = Expr::new(
+        Span::synthetic(),
+        ExprNode::Var { id: crate::ident::VarId(0), name: cache_local_name.clone() },
+    );
+    let bind_cache = Expr::new(
+        Span::synthetic(),
+        ExprNode::Assign {
+            target: crate::expr::LValue::Var { id: crate::ident::VarId(0), name: cache_local_name },
+            value: cache_ivar,
+        },
+    );
     let proxy_const = Expr::new(
         Span::synthetic(),
         ExprNode::Const {
@@ -1197,7 +1210,7 @@ fn wrap_has_many_returns(
     let is_proxy = Expr::new(
         Span::synthetic(),
         ExprNode::Send {
-            recv: Some(cache_ivar.clone()),
+            recv: Some(cache_local.clone()),
             method: Symbol::from("is_a?"),
             args: vec![proxy_const],
             block: None,
@@ -1210,7 +1223,7 @@ fn wrap_has_many_returns(
             recv: Some(Expr::new(
                 Span::synthetic(),
                 ExprNode::Send {
-                    recv: Some(cache_ivar.clone()),
+                    recv: Some(cache_local.clone()),
                     method: Symbol::from("_assoc_owner"),
                     args: vec![],
                     block: None,
@@ -1229,7 +1242,7 @@ fn wrap_has_many_returns(
             recv: Some(Expr::new(
                 Span::synthetic(),
                 ExprNode::Send {
-                    recv: Some(cache_ivar.clone()),
+                    recv: Some(cache_local.clone()),
                     method: Symbol::from("_assoc_name"),
                     args: vec![],
                     block: None,
@@ -1245,32 +1258,33 @@ fn wrap_has_many_returns(
             parenthesized: false,
         },
     );
-    let fast_guard = Expr::new(
+    let check_proxy = Expr::new(
         Span::synthetic(),
         ExprNode::If {
-            cond: loaded_ivar,
+            cond: is_proxy,
             then_branch: Expr::new(
                 Span::synthetic(),
                 ExprNode::If {
-                    cond: is_proxy,
+                    cond: owner_matches,
                     then_branch: Expr::new(
                         Span::synthetic(),
                         ExprNode::If {
-                            cond: owner_matches,
-                            then_branch: Expr::new(
-                                Span::synthetic(),
-                                ExprNode::If {
-                                    cond: name_matches,
-                                    then_branch: Expr::new(Span::synthetic(), ExprNode::Return { value: cache_ivar }),
-                                    else_branch: nil_lit(),
-                                },
-                            ),
+                            cond: name_matches,
+                            then_branch: Expr::new(Span::synthetic(), ExprNode::Return { value: cache_local }),
                             else_branch: nil_lit(),
                         },
                     ),
                     else_branch: nil_lit(),
                 },
             ),
+            else_branch: nil_lit(),
+        },
+    );
+    let fast_guard = Expr::new(
+        Span::synthetic(),
+        ExprNode::If {
+            cond: loaded_ivar,
+            then_branch: Expr::new(Span::synthetic(), ExprNode::Seq { exprs: vec![bind_cache, check_proxy] }),
             else_branch: nil_lit(),
         },
     );
