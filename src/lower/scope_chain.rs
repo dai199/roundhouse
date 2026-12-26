@@ -3885,6 +3885,7 @@ fn queries_association(method: &Symbol, args: &[Expr], block: Option<&Expr>, ass
                 "find"
                     | "sum"
                     | "sum_integer"
+                    | "sum_decimal"
                     | "find_by"
                     | "find_by!"
                     | "find_sole_by"
@@ -4624,7 +4625,7 @@ fn is_relation_terminal(name: &str, args: &[Expr], block: Option<&Expr>) -> bool
         // A column sum (`post.comments.sum(:votes)`); Array's `sum` takes
         // an initial value or a block, never a column.
         // `sum_integer` is the lowering's spelling of `sum(:col)` on an integer column.
-        "sum" | "sum_integer" => args.len() == 1 && block.is_none() && matches!(&*args[0].node, ExprNode::Lit { value: Literal::Sym { .. } | Literal::Str { .. } }),
+        "sum" | "sum_integer" | "sum_decimal" => args.len() == 1 && block.is_none() && matches!(&*args[0].node, ExprNode::Lit { value: Literal::Sym { .. } | Literal::Str { .. } }),
         _ => matches!(
             name,
             "ids" | "pluck" | "count" | "first" | "last" | "exists?" | "empty?" | "size"
