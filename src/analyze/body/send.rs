@@ -225,7 +225,7 @@ impl<'a> BodyTyper<'a> {
                     cls.attributes.fields.contains_key(&Symbol::from("id")),
                     cls.primary_key.as_ref(),
                 );
-                if cls.attributes.fields.is_empty() {
+                if cls.attributes.fields.is_empty() || cls.label_columns.contains(&name) {
                     cls.instance_methods.get(&name).cloned()
                 } else {
                     cls.attributes.fields.get(&name).cloned()

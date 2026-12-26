@@ -247,6 +247,10 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "emit_and_run/slot_text.rs"]
 mod slot_text;
+#[path = "support/enum_values_app.rs"]
+mod enum_values_app;
+#[path = "emit_and_run/enum_values.rs"]
+mod enum_values;
 #[path = "support/relation_queries_app.rs"]
 mod relation_queries_app;
 #[path = "emit_and_run/relation_queries.rs"]

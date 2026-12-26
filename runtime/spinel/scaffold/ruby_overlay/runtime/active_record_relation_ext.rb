@@ -822,7 +822,7 @@ module ActiveRecord
             gv = utf8 if utf8.valid_encoding?
           end
           gc = group_casts[0]
-          key = gc.nil? ? gv : cast_schema_value(gv, gc)
+          key = gc.nil? ? gv : cast_schema_value(@model.decode_plucked(gc, gv), gc)
         else
           key = Array.new(gcount)
           j = 0
@@ -834,7 +834,7 @@ module ActiveRecord
               gv = utf8 if utf8.valid_encoding?
             end
             gc = group_casts[j]
-            key[j] = gc.nil? ? gv : cast_schema_value(gv, gc)
+            key[j] = gc.nil? ? gv : cast_schema_value(@model.decode_plucked(gc, gv), gc)
             j += 1
           end
         end
@@ -847,7 +847,7 @@ module ActiveRecord
         when :int then vv.to_i
         when :float then vv.to_f
         when :sum_auto then vv.nil? ? 0 : (vv.is_a?(Integer) ? vv : vv.to_f)
-        when :extreme then cast_val_col.nil? ? vv : cast_schema_value(vv, cast_val_col)
+        when :extreme then cast_val_col.nil? ? vv : cast_schema_value(@model.decode_plucked(cast_val_col, vv), cast_val_col)
         else vv
         end
         r += 1

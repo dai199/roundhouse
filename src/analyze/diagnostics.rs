@@ -1228,6 +1228,10 @@ fn unanswered_grouped_calculations(app: &App) -> Vec<Diagnostic> {
         {
             return Some((name, format!("`{column}` is not a column of `{}`", model.name.0)));
         }
+        // The Ruby family's runtime answers by label.
+        if app.native_library_keywords {
+            return None;
+        }
         let label = group_args.iter().filter_map(|e| literal(e)).find(|column| model.enums.contains_key(column))?;
         Some((name, format!("Rails keys the Hash by the labels of the enum `{label}`, and the runtime by its stored values")))
     };

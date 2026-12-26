@@ -617,6 +617,11 @@ impl Analyzer {
                 } else {
                     ty.clone()
                 };
+                if crate::dialect::enum_reads_label(model, name)
+                    && app.schema.tables.get(&model.table.0).is_some_and(|t| t.columns.iter().any(|c| &c.name == name && c.nil_until_saved))
+                {
+                    cls.label_columns.insert(name.clone());
+                }
                 // What `super` in an overriding accessor calls (`column_accessors::rewrite_super`).
                 cls.instance_methods.entry(Symbol::from(format!("_read_{n}_raw"))).or_insert(reader_ty.clone());
                 cls.instance_methods.insert(name.clone(), reader_ty);
