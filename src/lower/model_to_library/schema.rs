@@ -4042,6 +4042,23 @@ fn synth_initialize(
                     parenthesized: false,
                 },
             );
+            // Not left to the guard below, which keeps the column's default over a nil `new` was given.
+            if runtime_relation == super::RuntimeRelation::Present
+                && schema_default.is_some()
+                && matches!(super::ty_of_column_slot(col), Ty::Union { .. })
+            {
+                stmts.push(Expr::new(Span::synthetic(), ExprNode::If {
+                    cond: bool_send(var_ref(attrs.clone()), "key?", lit_sym(col.name.clone())),
+                    then_branch: Expr::new(Span::synthetic(), ExprNode::Send {
+                        recv: Some(self_ref()),
+                        method: col_storage_setter(col),
+                        args: vec![nil_lit()],
+                        block: None,
+                        parenthesized: false,
+                    }),
+                    else_branch: nil_lit(),
+                }));
+            }
             stmts.push(guard_unless_nil(lookup, raw_assign));
             // `attribute :placed_at, :datetime, default: -> { Time.current }`: a
             // record not given the attribute starts at the default, formatted as
@@ -6821,9 +6838,8 @@ fn schema_default_literal(col: &Column) -> Option<Expr> {
         ColumnType::Json | ColumnType::Jsonb => serde_json::from_str::<serde_json::Value>(raw)
             .ok()
             .map(|_| lit_str(raw.clone())),
-        // Temporal / binary / reference defaults are SQL
-        // expressions as often as they are literals (`-> { "DATETIME(
-        // 'now') }`), and none of the corpus declares one that isn't.
+        ColumnType::Date | ColumnType::DateTime | ColumnType::Time => col.temporal_default().map(lit_str),
+        // Binary and reference defaults are SQL expressions as often as they are literals.
         _ => None,
     }
 }

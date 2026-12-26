@@ -149,8 +149,8 @@ impl Dialect {
     /// `INSERT` — which in Rails get the DATABASE's default. (A record
     /// gets the same value from the model layer either way.) Only the
     /// unambiguous literal kinds render: a number on a numeric column, a
-    /// boolean, a string on a string column, or serialized JSON. Anything
-    /// else — a date or binary value, a default ingest could not read — is left to
+    /// boolean, a string on a string column, a date or time, or serialized JSON. Anything
+    /// else — a binary value, a default ingest could not read — is left to
     /// the model layer, as before.
     fn column_default(self, col: &Column) -> Option<String> {
         if let Some(sql) = &col.default_expression { return Some(format!("({sql})")); }
@@ -189,6 +189,7 @@ impl Dialect {
                 serde_json::from_str::<serde_json::Value>(raw).ok()
                     .map(|_| format!("'{}'", raw.replace('\'', "''")))
             }
+            ColumnType::Date | ColumnType::DateTime | ColumnType::Time => col.temporal_default().map(|text| format!("'{text}'")),
             _ => None,
         }
     }

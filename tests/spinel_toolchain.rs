@@ -1679,3 +1679,7 @@ mod callback_or_assign;
 mod attribute_column_type_app;
 #[path = "spinel_toolchain/attribute_column_type.rs"]
 mod attribute_column_type;
+#[path = "support/temporal_column_default_app.rs"]
+mod temporal_column_default_app;
+#[path = "spinel_toolchain/temporal_column_default.rs"]
+mod temporal_column_default;

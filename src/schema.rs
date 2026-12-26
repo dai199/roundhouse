@@ -206,6 +206,29 @@ impl Column {
 
     /// The schema default a target reads. An array column's `[]` counts
     /// only where the target stores the Array.
+    /// A date or time column's literal default, as a record stores one (`format_db_date`, `format_db_time`); `None` for
+    /// a text `db/schema.rb` does not write.
+    pub fn temporal_default(&self) -> Option<String> {
+        let raw = self.stored_default()?.trim();
+        let digits = |text: &str, shape: &str| {
+            text.len() == shape.len() && text.bytes().zip(shape.bytes()).all(|(c, s)| if s == b'0' { c.is_ascii_digit() } else { c == s })
+        };
+        let (day, clock) = raw.split_once(' ').unwrap_or((raw, "00:00:00"));
+        if !digits(day, "0000-00-00") || !("01".."13").contains(&&day[5..7]) || !("01".."32").contains(&&day[8..]) {
+            return None;
+        }
+        match self.col_type {
+            ColumnType::Date => (day.len() == raw.len()).then(|| day.to_string()),
+            ColumnType::DateTime | ColumnType::Time => {
+                let (seconds, fraction) = clock.split_once('.').unwrap_or((clock, "0"));
+                let in_day = digits(seconds, "00:00:00") && &seconds[..2] < "24" && &seconds[3..5] < "60" && &seconds[6..] < "60";
+                (in_day && (1..=6).contains(&fraction.len()) && fraction.bytes().all(|c| c.is_ascii_digit()))
+                    .then(|| format!("{day} {seconds}.{fraction:0<6}"))
+            }
+            _ => None,
+        }
+    }
+
     pub fn stored_default(&self) -> Option<&str> {
         if self.array && !self.array_stored {
             return None;
