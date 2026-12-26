@@ -1539,18 +1539,22 @@ impl<'a> BodyTyper<'a> {
         &self,
         recv: Option<&crate::expr::Expr>,
         method: &Symbol,
+        self_ty: Option<&Ty>,
     ) -> Option<Ty> {
-        let ExprNode::Send { recv: Some(owner), method: assoc, block: None, .. } =
-            &*recv?.node
-        else {
+        let ExprNode::Send { recv: owner, method: assoc, block: None, .. } = &*recv?.node else {
             return None;
+        };
+        // A bare `memberships.grant_to(users)` reads the model's own.
+        let owner_ty = match owner {
+            Some(owner) => owner.ty.as_ref(),
+            None => self_ty,
         };
         // Peel a nilable owner: `Room.first.memberships.grant_to(u)`
         // has a `Room | Nil` receiver, and the extension is the same
         // one either way — the nil case is a NoMethodError in Rails
         // too, reported (if at all) about `memberships`, not about the
         // extension.
-        let id = match owner.ty.as_ref()? {
+        let id = match owner_ty? {
             Ty::Class { id, .. } => id,
             Ty::Union { variants } => variants.iter().find_map(|v| match v {
                 Ty::Class { id, .. } => Some(id),
@@ -2801,9 +2805,13 @@ impl<'a> BodyTyper<'a> {
                         | "date_change"
                         | "date_advance" => return Ty::Date,
                         // Nil for nil, as their argument is.
-                        "date_in_utc" | "time_beside_date" => {
+                        "date_in_utc" | "time_beside_date" | "date_of_time" => {
+                            let nilable = |answer: Ty| Ty::Union { variants: vec![answer, Ty::Nil].into() };
+                            if method.as_str() == "date_of_time" {
+                                return nilable(Ty::Date);
+                            }
                             return match call_args.first().and_then(|a| a.ty.as_ref()) {
-                                Some(Ty::Union { variants }) if variants.contains(&Ty::Nil) => Ty::Union { variants: vec![Ty::Time, Ty::Nil].into() },
+                                Some(Ty::Union { variants }) if variants.contains(&Ty::Nil) => nilable(Ty::Time),
                                 _ => Ty::Time,
                             };
                         }

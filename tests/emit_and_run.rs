@@ -251,6 +251,10 @@ mod collection_writes;
 mod has_one_replace_app;
 #[path = "emit_and_run/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/autosave_order_app.rs"]
+mod autosave_order_app;
+#[path = "emit_and_run/autosave_order.rs"]
+mod autosave_order;
 #[path = "support/time_zone_readers_app.rs"]
 mod time_zone_readers_app;
 #[path = "emit_and_run/time_zone_readers.rs"]
@@ -259,6 +263,10 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "emit_and_run/slot_text.rs"]
 mod slot_text;
+#[path = "support/active_model_validation_app.rs"]
+mod active_model_validation_app;
+#[path = "emit_and_run/active_model_validation.rs"]
+mod active_model_validation;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "emit_and_run/time_current_zone.rs"]
@@ -317,6 +325,10 @@ mod record_reads_per_row;
 mod sanitize_sql_cruby;
 #[path = "emit_and_run/errors_created_on_first_read.rs"]
 mod errors_created_on_first_read;
+#[path = "support/enum_dirty.rs"]
+mod enum_dirty_contract;
+#[path = "emit_and_run/enum_dirty.rs"]
+mod enum_dirty;
 #[path = "support/dirty_will_change.rs"]
 mod dirty_will_change_contract;
 #[path = "emit_and_run/dirty_will_change.rs"]
@@ -383,6 +395,18 @@ mod human_attribute_name_dynamic;
 mod params_symbol_key_nul;
 #[path = "emit_and_run/boot_with_options.rs"]
 mod boot_with_options;
+#[path = "support/params_sent_nil_app.rs"]
+mod params_sent_nil_app;
+#[path = "emit_and_run/params_sent_nil.rs"]
+mod params_sent_nil;
+#[path = "support/inherited_respond_with_app.rs"]
+mod inherited_respond_with_app;
+#[path = "emit_and_run/inherited_respond_with.rs"]
+mod inherited_respond_with;
+#[path = "support/rack_builder_app.rs"]
+mod rack_builder_app;
+#[path = "emit_and_run/rack_builder.rs"]
+mod rack_builder;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "emit_and_run/params_inherited_json.rs"]
@@ -862,6 +886,8 @@ mod action_mailer_smtp_app;
 mod after_commit_on_list;
 #[path = "support/after_commit_on_list_app.rs"]
 mod after_commit_on_list_app;
+#[path = "emit_and_run/decimal_column_values.rs"]
+mod decimal_column_values;
 #[path = "emit_and_run/decimal_scale.rs"]
 mod decimal_scale;
 #[path = "support/decimal_scale_app.rs"]
@@ -10770,7 +10796,7 @@ fn specialized_date_json_normalizes_unset_nonnullable_storage() {
         .edit("db/schema.rb", "t.date \"due_on\"", "t.date \"due_on\", null: false")
         .run_ruby(r#"
 entry = CalendarEntry.new
-raise entry.due_on_raw.inspect unless entry.due_on_raw == ""
+raise entry.due_on_raw.inspect unless entry.due_on_raw.nil?
 raise entry.due_on.inspect unless entry.due_on.nil?
 raise entry[:due_on].inspect unless entry[:due_on].nil?
 raise "unset Date alias changed" unless entry.shifted_attribute(1).nil?
@@ -23653,6 +23679,8 @@ mod class_eval_definer_call;
 mod defined_syntax_operand;
 #[path = "emit_and_run/class_owner_constant_alias.rs"]
 mod class_owner_constant_alias;
+#[path = "emit_and_run/file_alias_uses.rs"]
+mod file_alias_uses;
 #[path = "emit_and_run/migration_repeated_options.rs"]
 mod migration_repeated_options;
 #[path = "emit_and_run/custom_form_builder.rs"]
@@ -24103,6 +24131,10 @@ mod eager_load_string_join_order;
 mod enumerate_columns_select;
 #[path = "emit_and_run/integer_bind_key_object.rs"]
 mod integer_bind_key_object;
+#[path = "support/nil_range_app.rs"]
+mod nil_range_app;
+#[path = "emit_and_run/nil_range.rs"]
+mod nil_range;
 #[path = "emit_and_run/pluck_enum_labels.rs"]
 mod pluck_enum_labels;
 #[path = "emit_and_run/pluck_sql_string.rs"]
@@ -25057,3 +25089,19 @@ mod model_name_collision;
 mod frozen_directive_app;
 #[path = "emit_and_run/frozen_directive.rs"]
 mod frozen_directive;
+#[path = "support/unassigned_not_null_app.rs"]
+mod unassigned_not_null_app;
+#[path = "emit_and_run/unassigned_not_null.rs"]
+mod unassigned_not_null;
+#[path = "support/callback_or_assign_app.rs"]
+mod callback_or_assign_app;
+#[path = "emit_and_run/callback_or_assign.rs"]
+mod callback_or_assign;
+#[path = "support/attribute_column_type_app.rs"]
+mod attribute_column_type_app;
+#[path = "emit_and_run/attribute_column_type.rs"]
+mod attribute_column_type;
+#[path = "support/temporal_column_default_app.rs"]
+mod temporal_column_default_app;
+#[path = "emit_and_run/temporal_column_default.rs"]
+mod temporal_column_default;

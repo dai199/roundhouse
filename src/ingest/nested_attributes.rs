@@ -282,6 +282,10 @@ fn targets(
                     (Kind::HasOne, target, foreign_key, as_interface, replace)
                 }
                 Association::BelongsTo { target, foreign_key, polymorphic: false, primary_key: None, .. } => {
+                    // `update_only:` there assigns to a record the owner may have only in memory, which this does not follow.
+                    if options.update_only {
+                        return None;
+                    }
                     (Kind::BelongsTo, target, foreign_key, &None, Replace::No)
                 }
                 _ => return None,

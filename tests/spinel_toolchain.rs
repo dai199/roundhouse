@@ -99,6 +99,18 @@ mod module_conditional_constant_app;
 mod module_conditional_constant;
 #[path = "support/addressable_gem.rs"]
 mod addressable_gem;
+#[path = "support/params_sent_nil_app.rs"]
+mod params_sent_nil_app;
+#[path = "spinel_toolchain/params_sent_nil.rs"]
+mod params_sent_nil;
+#[path = "support/inherited_respond_with_app.rs"]
+mod inherited_respond_with_app;
+#[path = "spinel_toolchain/inherited_respond_with.rs"]
+mod inherited_respond_with;
+#[path = "support/rack_builder_app.rs"]
+mod rack_builder_app;
+#[path = "spinel_toolchain/rack_builder.rs"]
+mod rack_builder;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "spinel_toolchain/params_inherited_json.rs"]
@@ -177,6 +189,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/nil_range_app.rs"]
+mod nil_range_app;
+#[path = "spinel_toolchain/nil_range.rs"]
+mod nil_range;
 #[path = "support/lockbox_app.rs"]
 mod lockbox_app;
 #[path = "spinel_toolchain/lockbox.rs"]
@@ -341,6 +357,10 @@ mod collection_writes;
 mod has_one_replace_app;
 #[path = "spinel_toolchain/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/autosave_order_app.rs"]
+mod autosave_order_app;
+#[path = "spinel_toolchain/autosave_order.rs"]
+mod autosave_order;
 #[path = "support/time_zone_readers_app.rs"]
 mod time_zone_readers_app;
 #[path = "spinel_toolchain/time_zone_readers.rs"]
@@ -349,6 +369,10 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "spinel_toolchain/slot_text.rs"]
 mod slot_text;
+#[path = "support/active_model_validation_app.rs"]
+mod active_model_validation_app;
+#[path = "spinel_toolchain/active_model_validation.rs"]
+mod active_model_validation;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "spinel_toolchain/time_current_zone.rs"]
@@ -1671,3 +1695,19 @@ mod model_name_collision;
 mod frozen_directive_app;
 #[path = "spinel_toolchain/frozen_directive.rs"]
 mod frozen_directive;
+#[path = "support/unassigned_not_null_app.rs"]
+mod unassigned_not_null_app;
+#[path = "spinel_toolchain/unassigned_not_null.rs"]
+mod unassigned_not_null;
+#[path = "support/callback_or_assign_app.rs"]
+mod callback_or_assign_app;
+#[path = "spinel_toolchain/callback_or_assign.rs"]
+mod callback_or_assign;
+#[path = "support/attribute_column_type_app.rs"]
+mod attribute_column_type_app;
+#[path = "spinel_toolchain/attribute_column_type.rs"]
+mod attribute_column_type;
+#[path = "support/temporal_column_default_app.rs"]
+mod temporal_column_default_app;
+#[path = "spinel_toolchain/temporal_column_default.rs"]
+mod temporal_column_default;

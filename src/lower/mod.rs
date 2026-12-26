@@ -21,6 +21,7 @@ pub mod arel;
 pub mod renderable;
 pub mod route_guards;
 pub mod array_columns;
+pub(crate) mod attribute_column_types;
 pub mod associations;
 pub mod association_new;
 pub mod blank;
