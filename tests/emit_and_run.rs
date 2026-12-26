@@ -309,6 +309,10 @@ mod record_reads_per_row;
 mod sanitize_sql_cruby;
 #[path = "emit_and_run/errors_created_on_first_read.rs"]
 mod errors_created_on_first_read;
+#[path = "support/enum_dirty.rs"]
+mod enum_dirty_contract;
+#[path = "emit_and_run/enum_dirty.rs"]
+mod enum_dirty;
 #[path = "support/dirty_will_change.rs"]
 mod dirty_will_change_contract;
 #[path = "emit_and_run/dirty_will_change.rs"]
