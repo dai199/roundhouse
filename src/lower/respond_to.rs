@@ -106,13 +106,6 @@ pub(crate) struct Surface<'a> {
     pub model_parents: HashMap<ClassId, Option<ClassId>>,
 }
 
-/// A local or ivar the test module may bind to a class object rather
-/// than an instance. Analysis types `klass = Snapshot` as `Snapshot`, the
-/// same as an instance, and keeps the difference only while it walks the
-/// body, so a name bound to a constant, to `x.class` /
-/// `x.singleton_class`, to another such name, or as a block parameter
-/// (which may iterate classes) is not folded: its `respond_to?` asks the
-/// class side.
 /// `respond_to?(:inactive?) && status_previous_change == …` in a model's own method (a concern's, copied in): where neither
 /// the model nor a class below it answers the name, what the guard keeps from running is left out. Every target: the
 /// guarded call names a method the model does not have, which no emitted class defines.
@@ -127,7 +120,12 @@ fn drop_unanswered_branches(app: &mut crate::app::App, registry: &HashMap<ClassI
             if id == *owner {
                 return true;
             }
-            at = registry.get(&id).and_then(|c| c.parent.clone());
+            let Some(info) = registry.get(&id) else {
+                // Written relative to its module, so it may be a class the registry has under a longer name.
+                let tail = format!("::{}", id.0.as_str());
+                return registry.keys().any(|known| known.0.as_str().ends_with(&tail));
+            };
+            at = info.parent.clone().or_else(|| surface.model_parents.get(&id).cloned().flatten());
         }
         // Too deep to say.
         true
@@ -202,6 +200,13 @@ fn names_a_local(e: &Expr) -> bool {
     found
 }
 
+/// A local or ivar the test module may bind to a class object rather
+/// than an instance. Analysis types `klass = Snapshot` as `Snapshot`, the
+/// same as an instance, and keeps the difference only while it walks the
+/// body, so a name bound to a constant, to `x.class` /
+/// `x.singleton_class`, to another such name, or as a block parameter
+/// (which may iterate classes) is not folded: its `respond_to?` asks the
+/// class side.
 fn class_bindings(e: &Expr, out: &mut crate::det::HashSet<Symbol>) {
     use crate::expr::LValue;
     let name_of = |target: &LValue| match target {
@@ -391,7 +396,7 @@ pub(crate) fn responds(surface: &Surface, class: &ClassId, name: &Symbol) -> Opt
             let stem = Symbol::from(stem);
             walk.order.iter().flatten().any(|cid| {
                 let cls = &registry[cid];
-                cls.instance_methods.contains_key(&stem) || column_method(cls, &stem)
+                cls.instance_methods.contains_key(&stem) || cls.attributes.fields.contains_key(&stem)
             })
         })
     {
@@ -589,6 +594,10 @@ mod tests {
         assert_eq!(ask(&registry, "Snapshot", "shop_id"), Some(false));
         assert_eq!(ask(&registry, "Snapshot", "checksum=="), Some(false), "only the generated suffixes");
         assert_eq!(ask(&registry, "Snapshot", "checksum?="), Some(false));
+        for generated in ["checksum_will_change!", "restore_checksum!", "saved_change_to_checksum?"] {
+            assert_eq!(ask(&registry, "Snapshot", generated), None, "{generated}");
+        }
+        assert_eq!(ask(&registry, "Snapshot", "restore_shop!"), Some(false), "no such column");
     }
 
     #[test]

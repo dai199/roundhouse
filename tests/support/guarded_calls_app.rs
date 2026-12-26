@@ -21,6 +21,9 @@ pub fn app() -> Overlay {
         .write("app/models/note.rb", &class("Note"))
         .write("app/models/post.rb", &class("Post"))
         .write("app/models/ranked_post.rb", &class("RankedPost"))
+        // Outside app/models, so no model: the registry has no parent for the one below it.
+        .write("app/services/post_kind.rb", &class("PostKind"))
+        .write("app/models/deep_post.rb", &class("DeepPost"))
 }
 
 pub fn script() -> String {

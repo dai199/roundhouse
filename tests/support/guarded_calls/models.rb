@@ -30,3 +30,8 @@ class Note < ApplicationRecord
   belongs_to :post
   belongs_to :user
 end
+class PostKind < Post
+end
+class DeepPost < PostKind
+  def title_nothing = "deep"
+end
