@@ -3096,7 +3096,8 @@ module ActiveRecord
       held = if respond_to?("#{name}?")
         public_send("#{name}?")
       else
-        value = self[name.to_sym]
+        # Not the column where the app has a reader of its own: the query method asks the reader.
+        value = respond_to?(name) ? public_send(name) : self[name.to_sym]
         value.is_a?(Numeric) ? !value.zero? : !ActiveSupport.blank?(value)
       end
       self[name.to_sym] = !held

@@ -15,6 +15,10 @@ end
   def open?
     true
   end
+
+  def archived
+    true
+  end
 end
 "##)
         .write("app/models/probe.rb", r##"module Probe
@@ -41,6 +45,9 @@ end
     # Not the column: a method of the app's own is asked.
     counted = Task.new(title: "count", open: false)
     check("a predicate of the app's", counted.toggle(:open).open == false)
+    # Nothing names this one's query method, which asks the reader.
+    counted.toggle(:archived)
+    check("a reader of the app's", counted.read_attribute(:archived) == false)
   end
 end
 "##)
@@ -49,6 +56,7 @@ end
     t.string "title"
     t.boolean "done"
     t.boolean "open"
+    t.boolean "archived"
   end
 end
 "##)
