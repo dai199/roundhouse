@@ -25083,3 +25083,11 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "emit_and_run/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/human_attribute_name_locale_app.rs"]
+mod human_attribute_name_locale_app;
+#[path = "emit_and_run/human_attribute_name_locale.rs"]
+mod human_attribute_name_locale;
+#[path = "support/direct_route_order_app.rs"]
+mod direct_route_order_app;
+#[path = "emit_and_run/direct_route_order.rs"]
+mod direct_route_order;

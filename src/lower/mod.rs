@@ -1192,7 +1192,7 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("errors_add");
     diags.extend(errors_index::apply_errors_index_lowering_for(app, target));
     ran!("errors_index");
-    human_attribute_name::apply_human_attribute_name_lowering(app);
+    human_attribute_name::apply_human_attribute_name_lowering(app, target);
     ran!("human_attribute_name");
     i18n_translate::apply_i18n_translate_lowering(app);
     ran!("i18n_translate");

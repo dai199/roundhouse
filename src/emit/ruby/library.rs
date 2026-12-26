@@ -20137,20 +20137,32 @@ fn apply_string_keyed_attrs_lowering(lcs: &mut [LibraryClass], app: &App) {
 /// human_attribute_name` folds a literal attribute; the runtime's ActiveRecord::Base answer humanizes, which is
 /// Rails' too where the locale names no attribute, so only a model whose locale names one gets its own.
 fn apply_dynamic_human_attribute_name(lcs: &mut [LibraryClass], app: &App) {
+    let quoted = super::expr::ruby_quoted;
+    let index = crate::analyze::SourceMethodIndex::new(app);
     for model in &app.models {
-        let names = model.i18n.translated_attribute_names();
-        if names.is_empty() {
+        let locales = model.i18n.attribute_names_by_locale(&app.i18n);
+        if locales.iter().all(|(_, _, names)| names.is_empty()) {
             continue;
         }
         let Some(lc) = lcs.iter_mut().find(|lc| lc.name == model.name) else { continue };
-        if lc.methods.iter().any(|m| m.receiver == MethodReceiver::Class && m.name.as_str() == "human_attribute_name") {
+        if lc.methods.iter().any(|m| m.receiver == MethodReceiver::Class && m.name.as_str() == "human_attribute_name")
+            || index.class_method(&model.name, "human_attribute_name")
+        {
             continue;
         }
-        let arms: String = names.iter().map(|(attr, name)| format!("    when {} then {}\n", super::expr::ruby_quoted(attr), super::expr::ruby_quoted(name))).collect();
-        let default_loc = super::expr::ruby_quoted(&app.i18n.locale);
-        let src = format!(
-            "def self.human_attribute_name(attr, options = {{}})\n  if defined?(::I18n) && ::I18n.respond_to?(:runtime_lookup) && ::I18n.respond_to?(:locale) && ::I18n.locale.to_s != {default_loc}\n    return super\n  end\n  case attr.to_s\n{arms}  else ActiveSupport.humanize(attr.to_s.tr(\".\", \"_\"))\n  end\nend\n"
-        );
+        let mut src = String::from("def self.human_attribute_name(attr, options = {})\n  loc = ::I18n.locale_name(options[:locale])\n  key = attr.to_s\n");
+        for (at, (locale, env, names)) in locales.iter().enumerate() {
+            let env = env.as_ref().map_or_else(String::new, |env| format!(" && Rails.env.to_s == {}", quoted(env)));
+            src.push_str(&format!("  {} loc == {}{env}\n", if at == 0 { "if" } else { "elsif" }, quoted(locale)));
+            if !names.is_empty() {
+                src.push_str("    case key\n");
+                for (attr, name) in names {
+                    src.push_str(&format!("    when {} then return {}\n", quoted(attr), quoted(name)));
+                }
+                src.push_str("    end\n");
+            }
+        }
+        src.push_str("  end\n  fallback = options[:default]\n  return fallback.to_s unless fallback.nil?\n  ActiveSupport.humanize(key.tr(\".\", \"_\"))\nend\n");
         let Ok(mut methods) = crate::runtime_src::parse_methods(&src) else { continue };
         for m in &mut methods {
             m.receiver = MethodReceiver::Class;
