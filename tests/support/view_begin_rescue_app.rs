@@ -13,6 +13,8 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("else_ran", r####"<% begin %>ok<% rescue ArgumentError %>r<% else %>else<% end %>"####, r####"okelse"####),
     ("in_a_loop", r####"<% @words.each do |x| %><% begin %><%= Integer(x) %><% rescue ArgumentError %><% next if x == "z" %>[<%= x %>]<% end %><% end %>"####, r####"[a]1[c]"####),
     ("looped", r####"<% i = 0 %><% loop do %><% i += 1 %><% break if i > 3 %><%= i %><% end %>"####, r####"123"####),
+    ("retried", r####"<% i = 0 %><% begin %><% i += 1 %>[<%= 10 / (i - 1) %>]<% rescue ZeroDivisionError %><% retry if i < 2 %>gave up<% end %>"####, r####"[[10]"####),
+    ("beside_an_ivar", r####"<% begin %><%= Integer(@word) %><% rescue ArgumentError => e %><%= e.class %><% end %> <%= @e %>"####, r####"ArgumentError original"####),
     ("thrown", r####"<% @words.each do |x| %><% catch(:skip) do %><% throw :skip if x == "1" %><%= x %><% end %><% end %>"####, r####"ac"####),
 ];
 
@@ -28,7 +30,7 @@ pub fn app() -> emit_and_run::Overlay {
         .edit("config/routes.rb", "  root \"articles#index\"\n", &format!("  root \"articles#index\"\n{routes}"))
         .write(
             "app/controllers/shapes_controller.rb",
-            &format!("class ShapesController < ApplicationController\n  layout false\n  before_action :set\n\n{actions}  private\n\n  def set\n    @zero = 0\n    @word = \"z\"\n    @words = [\"a\", \"1\", \"c\"]\n  end\nend\n"),
+            &format!("class ShapesController < ApplicationController\n  layout false\n  before_action :set\n\n{actions}  private\n\n  def set\n    @zero = 0\n    @word = \"z\"\n    @e = \"original\"\n    @words = [\"a\", \"1\", \"c\"]\n  end\nend\n"),
         )
         .write(TEST, &format!("require \"test_helper\"\n\nclass ShapesControllerTest < ActionDispatch::IntegrationTest\n{cases}end\n"));
     PAGES.iter().fold(app, |app, (name, template, _)| app.write(&format!("app/views/shapes/{name}.html.erb"), template))

@@ -574,7 +574,9 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
         }
         // `<% next if … %>` inside an iteration's markup: control flow the block keeps, not output to append.
         // Not in an inlined block body: there it would leave whatever block or loop encloses the view's code instead.
-        ExprNode::Next { .. } | ExprNode::Break { .. } if ctx.in_kept_block => vec![stmt.clone()],
+        ExprNode::Next { .. } | ExprNode::Break { .. } | ExprNode::Redo if ctx.in_kept_block => vec![stmt.clone()],
+        // Only a `rescue` holds one, and that is kept wherever it stands.
+        ExprNode::Retry => vec![stmt.clone()],
         // `<% while cond %>…<% end %>` at the template level —
         // lobsters' users/tree.html.erb walks the invitation tree with
         // an explicit stack (`while subtree`, `ancestors << subtree`,
