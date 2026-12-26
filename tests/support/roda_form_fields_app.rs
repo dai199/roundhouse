@@ -49,6 +49,9 @@ pub const FIELDS: &[&str] = &[
     r#"form.submit"#,
     r#"form.submit "Go <", class: "b""#,
     r#"form.submit class: "b", data: { turbo: false }, id: "s""#,
+    r#"form.email_field :title, multiple: "false", disabled: "false""#,
+    r#"form.text_field :title, class: ["x", false, nil, "false"], lang: false"#,
+    r#"form.text_area :body, value: false"#,
 ];
 
 pub const RAILS: &str = include_str!("roda_form_fields_rails.txt");

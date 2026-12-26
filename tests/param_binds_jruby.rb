@@ -13,6 +13,30 @@ Db.configure("file:jruby_param_binds?mode=memory&cache=shared", pool_size: 4)
 begin
   StatementCacheTest.new.run
   puts "jruby: 21 statement cache ownership and error tests passed"
+  # A prepared BEGIN outside a lease holds its connection until the transaction ends, however it ends (#2492).
+  free = -> { Db.instance_variable_get(:@free).length }
+  Db.exec("CREATE TABLE prepared_txn_rows (n INTEGER)")
+  idle = free.call
+  run = lambda do |sql|
+    stmt = Db.prepare(sql)
+    raise "a row from: #{sql}" if Db.step?(stmt)
+    raise "a row on the second step of: #{sql}" if Db.step?(stmt)
+    Db.finalize(stmt)
+  end
+  run.call("BEGIN")
+  run.call("INSERT INTO prepared_txn_rows VALUES (1)")
+  raise "a prepared BEGIN left its connection free" if free.call != idle - 1
+  Db.with_connection { raise "a lease ran outside the transaction" unless Db.transaction_open? }
+  run.call("ROLLBACK")
+  raise "a prepared ROLLBACK kept its connection" if free.call != idle || Db.transaction_open?
+  Db.exec("BEGIN")
+  run.call("COMMIT")
+  raise "a prepared COMMIT kept the connection of a BEGIN" if free.call != idle || Db.transaction_open?
+  Db.finalize(Db.prepare("BEGIN"))
+  raise "a BEGIN that never ran kept its connection" if free.call != idle || Db.transaction_open?
+  Db.exec("DROP TABLE prepared_txn_rows")
+  puts "jruby: prepared transactions hold and release their connection"
+
   require_relative "param_binds_runtime"
   require_relative "param_binds_nil"
 

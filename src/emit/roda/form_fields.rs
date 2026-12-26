@@ -111,6 +111,13 @@ fn handoffs(e: &Expr, dir: &str, builders: &mut Vec<Builder>, out: &mut Handoffs
             }
         }
     }
+    if let ExprNode::Lambda { params, .. } = &*e.node
+        && builders.iter().any(|b| params.iter().any(|p| p.as_str() == b.name))
+    {
+        let mut inner: Vec<Builder> = builders.iter().filter(|b| !params.iter().any(|p| p.as_str() == b.name)).cloned().collect();
+        e.node.for_each_child(&mut |c| handoffs(c, dir, &mut inner, out));
+        return;
+    }
     e.node.for_each_child(&mut |c| handoffs(c, dir, builders, out));
 }
 
@@ -319,6 +326,7 @@ impl<'a> Walk<'a> {
         }
         let body = match attrs.remove("value") {
             Some(Val::Text(t)) => escape(&t),
+            Some(Val::False) => "false".to_string(),
             Some(Val::Nil) => String::new(),
             Some(Val::Markup(_)) => return Err("a computed `value:`".to_string()),
             None => self.column_read(form, name)?.body(),
@@ -373,7 +381,7 @@ impl<'a> Walk<'a> {
         }
         let with_hidden = match attrs.remove("include_hidden") {
             None => true,
-            Some(Val::Text(t)) => t != "false",
+            Some(Val::Text(_)) => true,
             Some(_) => false,
         };
         attrs.set("type", text("checkbox"));
@@ -638,6 +646,7 @@ impl<'a> Walk<'a> {
                     },
                     _ => return Err(format!("the range of `{key}:`")),
                 },
+                _ if matches!(&*value.node, ExprNode::Lit { value: Literal::Bool { value: false } }) => Val::False,
                 _ => literal_text(value).ok_or_else(|| format!("a computed `{key}:`"))?.map_or(Val::Nil, Val::Text),
             };
             attrs.set(&key, val);
@@ -687,6 +696,8 @@ impl Read<'_> {
 enum Val {
     /// Given as nil: Rails leaves the attribute out, and keeps its default out too.
     Nil,
+    /// Not the text "false", which is true to Ruby.
+    False,
     Text(String),
     /// The whole attribute as template text, its leading space included.
     Markup(String),
@@ -694,7 +705,7 @@ enum Val {
 
 impl Val {
     fn truthy(&self) -> bool {
-        !matches!(self, Val::Nil) && !matches!(self, Val::Text(t) if t == "false")
+        !matches!(self, Val::Nil | Val::False)
     }
 }
 
@@ -752,11 +763,9 @@ impl Attrs {
             match val {
                 Val::Nil => {}
                 Val::Markup(m) => out.push_str(m),
-                Val::Text(_) if BOOLEAN.contains(&key.as_str()) => {
-                    if val.truthy() {
-                        out.push_str(&format!(" {key}=\"{key}\""));
-                    }
-                }
+                Val::Text(_) if BOOLEAN.contains(&key.as_str()) => out.push_str(&format!(" {key}=\"{key}\"")),
+                Val::False if BOOLEAN.contains(&key.as_str()) => {}
+                Val::False => out.push_str(&format!(" {key}=\"false\"")),
                 Val::Text(t) => out.push_str(&format!(" {key}=\"{}\"", escape(t))),
             }
         }
@@ -891,6 +900,9 @@ fn class_tokens(form: &Form, src: &str, e: &Expr) -> Result<String, String> {
                 Ok(())
             }),
             _ => {
+                if matches!(&*e.node, ExprNode::Lit { value: Literal::Bool { value: false } }) {
+                    return Ok(());
+                }
                 if let Some(t) = literal_text(e).ok_or_else(computed)?.filter(|t| !t.trim().is_empty()) {
                     push(out, &escape(&t));
                 }

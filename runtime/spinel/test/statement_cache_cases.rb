@@ -650,7 +650,6 @@ class StatementCacheTest
   def step_without_columns(sql)
     stmt = Db.prepare(sql)
     raise "a row from: " + sql if Db.step?(stmt)
-    raise "a row on the second step of: " + sql if Db.step?(stmt)
     raise "a column from: " + sql if Db.column_count(stmt) != 0
     Db.finalize(stmt)
   end

@@ -851,13 +851,15 @@ fn emit_model_test_send(
         match (method, args.len()) {
             ("assert_not" | "refute", 1) => {
                 if let Some((module, rec)) = dual_save_call(&args[0], ctx) {
-                    return format!("{{{}, ok}} = {module}.save({rec})\nrefute ok", saved_as(&args[0], &rec));
+                    let flag = if rec == "ok" { "saved" } else { "ok" };
+                    return format!("{{{}, {flag}}} = {module}.save({rec})\nrefute {flag}", saved_as(&args[0], &rec));
                 }
                 return format!("refute {}", args_s[0]);
             }
             ("assert", 1) => {
                 if let Some((module, rec)) = dual_save_call(&args[0], ctx) {
-                    return format!("{{{}, ok}} = {module}.save({rec})\nassert ok", saved_as(&args[0], &rec));
+                    let flag = if rec == "ok" { "saved" } else { "ok" };
+                    return format!("{{{}, {flag}}} = {module}.save({rec})\nassert {flag}", saved_as(&args[0], &rec));
                 }
                 return format!("assert {}", args_s[0]);
             }

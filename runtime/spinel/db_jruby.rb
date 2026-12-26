@@ -713,6 +713,7 @@ module Db
       return replay_handle(hit, sql)
     end
     record_query(sql)
+    reserve_for_begin(sql)
     conn   = current_dbh
     cache  = conn.stmt_cache
     pstmt  = cache[sql]
@@ -775,6 +776,7 @@ module Db
       return replay_handle(hit, sql)
     end
     record_query(sql)
+    reserve_for_begin(sql)
     conn = current_dbh
     pstmt = conn.raw.prepare_statement(sql)
     st = Stmt.new(pstmt, false)
@@ -800,6 +802,13 @@ module Db
       note_prepared_txn(stmt)
     end
     stmt.executed = true
+  end
+
+  # As `exec` does, but here: the statement belongs to one connection from its
+  # prepare. `finalize` gives back one whose BEGIN never ran.
+  def self.reserve_for_begin(sql)
+    reserve_txn_connection if txn_word(sql) == "BEGIN" && !in_lease?
+    nil
   end
 
   # `in_txn` is kept by hand, unlike db_cruby.rb's `transaction_active?`, so a
@@ -1266,7 +1275,12 @@ module Db
         qcache[key] = c
       end
     end
-    release_statement(stmt)
+    begin
+      release_statement(stmt)
+    ensure
+      release_txn_pin_if_idle(stmt.conn)
+    end
+    nil
   end
 
   # Lease cleanup also covers raises before finalize and replay promotion;

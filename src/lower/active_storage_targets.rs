@@ -48,6 +48,14 @@ pub fn without_active_storage(app: &App, target: BuildTarget, ledgered: impl Fn(
     for controller in &app.controllers {
         named.extend(controller.parent.iter().map(|p| (controller.parent_span, p.0.as_str().to_string())));
     }
+    for model in &app.models {
+        let attached: Vec<Span> = model.body.iter().filter_map(|i| macro_name(i, true)).map(|(_, span)| span).collect();
+        // Not the association a `has_one_attached` brings, which is reported as that.
+        named.extend(model.body.iter().filter(|i| !i.span().is_synthetic() && !attached.contains(&i.span())).filter_map(|i| {
+            let ModelBodyItem::Association { assoc, .. } = i else { return None };
+            Some((i.span(), assoc.target()?.0.as_str().trim_start_matches("::").to_string()))
+        }));
+    }
     named.retain(|(_, name)| lacks(name));
     let embeds = crate::lower::rich_text::embeds_modeled(&app.schema);
     let model_uses = |m: &Model| under_root(m.name.0.as_str()) || m.body.iter().any(|i| macro_name(i, embeds).is_some());

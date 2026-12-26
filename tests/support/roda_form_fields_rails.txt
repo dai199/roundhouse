@@ -99,6 +99,13 @@
 <input type="submit" name="commit" value="Go &lt;" class="b" data-disable-with="Go &lt;" />
 == new 44
 <input type="submit" name="commit" value="Create Article" class="b" data-turbo="false" data-disable-with="Create Article" id="s" />
+== new 45
+<input multiple="multiple" disabled="disabled" type="email" name="article[title][]" id="article_title" />
+== new 46
+<input class="x false" lang="false" type="text" name="article[title]" id="article_title" />
+== new 47
+<textarea name="article[body]" id="article_body">
+false</textarea>
 == full 0
 <label for="article_title">Title</label>
 == full 1
@@ -199,6 +206,13 @@ long enough &lt;b&gt; &amp; &quot;q&quot; &#39;x&#39;</textarea>
 <input type="submit" name="commit" value="Go &lt;" class="b" data-disable-with="Go &lt;" />
 == full 44
 <input type="submit" name="commit" value="Update Article" class="b" data-turbo="false" data-disable-with="Update Article" id="s" />
+== full 45
+<input multiple="multiple" disabled="disabled" type="email" value="Hello World" name="article[title][]" id="article_title" />
+== full 46
+<input class="x false" lang="false" type="text" value="Hello World" name="article[title]" id="article_title" />
+== full 47
+<textarea name="article[body]" id="article_body">
+false</textarea>
 == none 0
 <label for="article_title">Title</label>
 == none 1
@@ -300,6 +314,13 @@ long enough &lt;b&gt; &amp; &quot;q&quot; &#39;x&#39;</textarea>
 <input type="submit" name="commit" value="Go &lt;" class="b" data-disable-with="Go &lt;" />
 == none 44
 <input type="submit" name="commit" value="Update Article" class="b" data-turbo="false" data-disable-with="Update Article" id="s" />
+== none 45
+<input multiple="multiple" disabled="disabled" type="email" name="article[title][]" id="article_title" />
+== none 46
+<input class="x false" lang="false" type="text" name="article[title]" id="article_title" />
+== none 47
+<textarea name="article[body]" id="article_body">
+false</textarea>
 == refused 0
 <div class="field_with_errors"><label for="article_title">Title</label></div>
 == refused 1
@@ -401,3 +422,10 @@ short</textarea></div>
 <input type="submit" name="commit" value="Go &lt;" class="b" data-disable-with="Go &lt;" />
 == refused 44
 <input type="submit" name="commit" value="Update Article" class="b" data-turbo="false" data-disable-with="Update Article" id="s" />
+== refused 45
+<div class="field_with_errors"><input multiple="multiple" disabled="disabled" type="email" value="" name="article[title][]" id="article_title" /></div>
+== refused 46
+<div class="field_with_errors"><input class="x false" lang="false" type="text" value="" name="article[title]" id="article_title" /></div>
+== refused 47
+<div class="field_with_errors"><textarea name="article[body]" id="article_body">
+false</textarea></div>

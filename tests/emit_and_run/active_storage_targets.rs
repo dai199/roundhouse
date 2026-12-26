@@ -83,6 +83,12 @@ fn an_attachment_from_a_concern_is_refused() {
 }
 
 #[test]
+fn an_association_to_the_table_is_refused() {
+    let line = "  has_many :files, class_name: \"ActiveStorage::Attachment\", as: :record\n";
+    assert_refused("has_many", || in_article(line), "ActiveStorage");
+}
+
+#[test]
 fn a_constant_is_refused() {
     let blob = "  def blobs\n    ActiveStorage::Blob.find(1)\n  end\n";
     assert_refused("ActiveStorage::Blob", || in_article(blob), "ActiveStorage");
