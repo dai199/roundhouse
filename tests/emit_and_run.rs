@@ -24135,6 +24135,10 @@ mod eager_load_string_join_order;
 mod enumerate_columns_select;
 #[path = "emit_and_run/integer_bind_key_object.rs"]
 mod integer_bind_key_object;
+#[path = "support/raise_undefined_app.rs"]
+mod raise_undefined_app;
+#[path = "emit_and_run/raise_undefined.rs"]
+mod raise_undefined;
 #[path = "support/nil_range_app.rs"]
 mod nil_range_app;
 #[path = "emit_and_run/nil_range.rs"]

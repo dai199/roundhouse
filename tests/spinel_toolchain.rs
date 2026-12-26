@@ -189,6 +189,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/raise_undefined_app.rs"]
+mod raise_undefined_app;
+#[path = "spinel_toolchain/raise_undefined.rs"]
+mod raise_undefined;
 #[path = "support/nil_range_app.rs"]
 mod nil_range_app;
 #[path = "spinel_toolchain/nil_range.rs"]
