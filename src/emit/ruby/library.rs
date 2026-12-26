@@ -6417,9 +6417,11 @@ fn belongs_to_builders(model: &crate::dialect::Model, app: &App) -> Vec<(String,
 fn names_a_builder(sources: &[crate::span::SourceFile], name: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     ["build_", "create_", "reload_", "reset_"].iter().any(|prefix| {
-        let (built, any) = (format!("{prefix}{name}"), format!("{prefix}#{{"));
+        let built = format!("{prefix}{name}");
+        // `"build_#{kind}"`, `"build_" + kind`, `"build_%s"`.
+        let made = ["#{", "\"", "'", "%s"].map(|rest| format!("{prefix}{rest}"));
         sources.iter().any(|source| {
-            source.text.contains(&any)
+            made.iter().any(|name| source.text.contains(name))
                 || source.text.match_indices(&built).any(|(at, _)| {
                     !source.text[at + built.len()..].starts_with(word) && !source.text[..at].ends_with(word)
                 })
@@ -6475,6 +6477,14 @@ pub(crate) fn apply_belongs_to_autosave(lcs: &mut [LibraryClass], app: &App) {
                 continue;
             }
             let span = else_branch.span;
+            // `@shop_code = value.code`: the key the writer takes, which `primary_key:` names.
+            let key = match &*else_branch.node {
+                ExprNode::Assign { value, .. } => match &*value.node {
+                    ExprNode::Send { recv: Some(_), method, args, .. } if args.is_empty() => method.clone(),
+                    _ => Symbol::from("id"),
+                },
+                _ => Symbol::from("id"),
+            };
             let stash = stash_target(&name, span);
             if whole || keyed_switch {
                 let assign = else_branch.clone();
@@ -6488,7 +6498,7 @@ pub(crate) fn apply_belongs_to_autosave(lcs: &mut [LibraryClass], app: &App) {
             let skips_marked = [format!("__autosave_{}_save", name.as_str()), format!("__nested_{}_save", name.as_str())]
                 .iter()
                 .any(|hook| lc.methods.iter().any(|m| m.name.as_str() == hook));
-            lc.methods.push(autosave_method(&lc.name, &name, &fk, keyed_switch || sequence, skips_marked));
+            lc.methods.push(autosave_method(&lc.name, &name, &fk, &key, keyed_switch || sequence, skips_marked));
             fold_autosave_call_into_hook(&mut lc.methods, &lc.name, &name);
             guard_default_on_reader(&mut lc.methods, &name, &fk);
             route_init_through_writer(lc, &name, &fk);
@@ -6669,6 +6679,7 @@ fn autosave_method(
     owner: &ClassId,
     name: &Symbol,
     fk: &Symbol,
+    key: &Symbol,
     rekey_through_writer: bool,
     skips_marked: bool,
 ) -> crate::dialect::MethodDef {
@@ -6705,12 +6716,19 @@ fn autosave_method(
             parenthesized: false,
         }),
     });
+    // Not the empty key alone: an unsaved target may have its key already (`Shop.new(id: 5)`, a `primary_key: :code`).
+    let unsaved = syn(ExprNode::BoolOp {
+        op: crate::expr::BoolOpKind::Or,
+        surface: crate::expr::BoolOpSurface::default(),
+        left: fk_zero,
+        right: send(cache(), "new_record?"),
+    });
     let cond = and(
         and(
             syn(ExprNode::Ivar { name: Symbol::from(format!("{}_loaded", name.as_str())) }),
-            fk_zero,
+            send(send(cache(), "nil?"), "!"),
         ),
-        send(send(cache(), "nil?"), "!"),
+        unsaved,
     );
     let cond = if skips_marked { and(cond, send(send(cache(), "marked_for_destruction?"), "!")) } else { cond };
     let body = syn(ExprNode::If {
@@ -6728,7 +6746,7 @@ fn autosave_method(
                 } else {
                     syn(ExprNode::Assign {
                         target: LValue::Ivar { name: fk.clone() },
-                        value: send(cache(), "id"),
+                        value: send(cache(), key.as_str()),
                     })
                 },
             ],
