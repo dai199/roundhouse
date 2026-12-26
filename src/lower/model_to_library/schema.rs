@@ -3209,6 +3209,22 @@ fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model, says_loading: 
     }
 }
 
+thread_local! {
+    static DECIMAL_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with a decimal column read as a decimal where `on`: only CRuby's and JRuby's `Db` has `column_decimal_opt`.
+pub(crate) fn decimal_reads<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DECIMAL_READS.with(|reads| reads.set(self.0));
+        }
+    }
+    let _restore = Restore(DECIMAL_READS.with(|reads| reads.replace(on)));
+    f()
+}
+
 /// Schema-column `Ty` → the `Db.column_*` reader that yields it.
 /// Mirrors `lower::arel::visitor::read_method_for`.
 fn column_read_method(col_ty: &Ty) -> &'static str {
@@ -3229,6 +3245,12 @@ fn column_read_method(col_ty: &Ty) -> &'static str {
 pub(crate) fn column_read_method_for(col: &Column) -> &'static str {
     if col.array_stored {
         return "column_text_opt";
+    }
+    if let crate::schema::ColumnType::Decimal { precision, scale } = col.col_type
+        && DECIMAL_READS.with(std::cell::Cell::get)
+    {
+        // Not a decimal without a scale to its name: Rails casts that column as an integer.
+        return if precision.is_some() && scale.unwrap_or(0) == 0 { "column_int_opt" } else { "column_decimal_opt" };
     }
     // A `t.binary` column keeps its bytes (`Db.column_binary`).
     if col.col_type == crate::schema::ColumnType::Binary {

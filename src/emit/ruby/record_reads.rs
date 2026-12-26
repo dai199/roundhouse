@@ -684,6 +684,7 @@ enum ReadKind {
     IntOpt,
     Float,
     FloatOpt,
+    DecimalOpt,
     Bool,
     BoolOpt,
     Text,
@@ -699,6 +700,7 @@ impl ReadKind {
             "column_int_opt" => Some(Self::IntOpt),
             "column_float" => Some(Self::Float),
             "column_float_opt" => Some(Self::FloatOpt),
+            "column_decimal_opt" => Some(Self::DecimalOpt),
             "column_bool" => Some(Self::Bool),
             "column_bool_opt" => Some(Self::BoolOpt),
             "column_text" => Some(Self::Text),
@@ -715,6 +717,7 @@ impl ReadKind {
             Self::IntOpt => ":int_opt",
             Self::Float => ":float",
             Self::FloatOpt => ":float_opt",
+            Self::DecimalOpt => ":decimal_opt",
             Self::Bool => ":bool",
             Self::BoolOpt => ":bool_opt",
             Self::Text => ":text",
@@ -730,6 +733,7 @@ impl ReadKind {
             Self::IntOpt => format!("{var}.nil? || {var}.is_a?(::Integer) ? {var} : ::Db._row_int_opt({var})"),
             Self::Float => format!("{var}.is_a?(::Float) ? {var} : ::Db._row_float({var})"),
             Self::FloatOpt => format!("{var}.nil? || {var}.is_a?(::Float) ? {var} : ::Db._row_float_opt({var})"),
+            Self::DecimalOpt => format!("::Db._row_decimal_opt({var})"),
             Self::Bool => format!("{var} == 1 ? true : ({var} == 0 ? false : ::Db._row_bool({var}))"),
             Self::BoolOpt => format!("{var}.nil? ? nil : ({var} == 1 ? true : ({var} == 0 ? false : ::Db._row_bool_opt({var})))"),
             Self::Text => format!("{var}.is_a?(::String) && {var}.encoding != ::Encoding::BINARY ? {var} : ::Db._row_text({var})"),
@@ -1111,7 +1115,7 @@ fn is_identity_cast_of_param(e: &Expr, param: &Symbol, read_kind: ReadKind) -> b
         ExprNode::Const { path } if path.len() == 1 && path[0].as_str() == "ActiveSupport"
     );
     let to_scale = method.as_str() == "cast_decimal_to_scale";
-    if !is_as || args.len() != if to_scale { 2 } else { 1 } {
+    if !is_as || args.len() != if to_scale || method.as_str() == "cast_decimal_column" { 2 } else { 1 } {
         return false;
     }
     if !matches!(&*args[0].node, ExprNode::Var { name, .. } if name == param) {
@@ -1120,6 +1124,7 @@ fn is_identity_cast_of_param(e: &Expr, param: &Symbol, read_kind: ReadKind) -> b
     match (read_kind, method.as_str()) {
         (ReadKind::Int | ReadKind::IntOpt, "cast_integer" | "cast_bigint") => true,
         (ReadKind::Float | ReadKind::FloatOpt, "cast_float" | "cast_decimal" | "cast_decimal_to_scale") => true,
+        (ReadKind::DecimalOpt | ReadKind::Int | ReadKind::IntOpt, "cast_decimal_column") => true,
         (ReadKind::Bool | ReadKind::BoolOpt, "cast_boolean") => true,
         (ReadKind::Text | ReadKind::TextOpt, "cast_string") => true,
         _ => false,

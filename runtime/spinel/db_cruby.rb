@@ -2299,6 +2299,11 @@ module Db
     v.nil? ? nil : v.to_f
   end
 
+  def self._row_decimal_opt(v)
+    return BigDecimal(v, 0) if v.instance_of?(Float)
+    v.nil? ? nil : ActiveSupport.cast_decimal_column(v, nil)
+  end
+
   def self._row_bool(v)
     v.to_i != 0
   end
@@ -2379,6 +2384,10 @@ module Db
   def self.column_float_opt(handle, i)
     v = handle.row[i]
     v.nil? ? nil : v.to_f
+  end
+
+  def self.column_decimal_opt(handle, i)
+    ActiveSupport.cast_decimal_column(handle.row[i], nil)
   end
 
   def self.column_text_opt(handle, i)
@@ -2736,6 +2745,11 @@ module Db
 
   def self.escape_float_opt(f)
     f.nil? ? "NULL" : f.to_f.to_s
+  end
+
+  # Not `to_f`: a decimal may have more digits than a Float holds.
+  def self.escape_decimal_opt(d)
+    d.nil? ? "NULL" : d.is_a?(Integer) ? d.to_s : d.to_s("F")
   end
 
   def self.escape_bool_opt(b)

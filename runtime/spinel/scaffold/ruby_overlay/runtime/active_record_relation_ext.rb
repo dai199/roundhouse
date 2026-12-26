@@ -954,10 +954,36 @@ module ActiveRecord
     alias_method :rh_shared_sum, :sum
     alias_method :rh_shared_sum_integer, :sum_integer
 
+    # The scale of the decimal column an aggregate names, `false` when it names none.
+    def _decimal_aggregate_scale(expr)
+      column = extreme_cast_column(expr.to_s)
+      return false if column.nil? || !@model.schema_decimal_columns.include?(column)
+      @model.schema_decimal_scales[column]
+    end
+    private :_decimal_aggregate_scale
+
+    alias_method :rh_shared_cast_schema_value, :cast_schema_value
+
+    def cast_schema_value(value, column)
+      unless value.nil? || column.nil? || !@model.schema_decimal_columns.include?(column)
+        return ActiveSupport.cast_decimal_column(value, @model.schema_decimal_scales[column])
+      end
+      rh_shared_cast_schema_value(value, column)
+    end
+    private :cast_schema_value
+
     def sum(*args, &block)
       return to_a.sum(*args, &block) if block
       return to_a.sum if args.empty?
       expr = args[0]
+      scale = _decimal_aggregate_scale(expr)
+      total = _float_sum(expr)
+      return total if scale == false
+      return total.transform_values { |value| ActiveSupport.cast_decimal_column(value, scale) } if total.is_a?(Hash)
+      ActiveSupport.cast_decimal_column(total, scale)
+    end
+
+    def _float_sum(expr)
       if @groups.length > 0
         return {} if @null
         return grouped_sum(expr, false)
@@ -973,6 +999,7 @@ module ActiveRecord
       end
       rh_shared_sum(expr)
     end
+    private :_float_sum
 
     def sum_integer(expr)
       if @groups.length > 0
@@ -1835,7 +1862,8 @@ module ActiveRecord
           val
         end
       when :decimal
-        defined?(BigDecimal) && !val.is_a?(BigDecimal) ? BigDecimal(val.to_s) : val
+        scales = target_model.respond_to?(:schema_decimal_scales) ? target_model.schema_decimal_scales : nil
+        ActiveSupport.cast_decimal_column(val, scales && scales[attr_sym])
       else
         val
       end

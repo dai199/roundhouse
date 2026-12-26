@@ -1346,6 +1346,10 @@ module Db
     v.to_f
   end
 
+  def self.column_decimal_opt(stmt, i)
+    ActiveSupport.cast_decimal_column(Db.cell(stmt, i), nil)
+  end
+
   def self.column_text_opt(stmt, i)
     v = Db.cell(stmt, i)
     v
@@ -1622,6 +1626,11 @@ module Db
 
   def self.escape_float_opt(f)
     f.nil? ? "NULL" : f.to_f.to_s
+  end
+
+  # Not `to_f`: a decimal may have more digits than a Float holds.
+  def self.escape_decimal_opt(d)
+    d.nil? ? "NULL" : d.is_a?(Integer) ? d.to_s : d.to_s("F")
   end
 
   def self.escape_bool_opt(b)
