@@ -20,6 +20,8 @@ const ENTRY: &str = r##"class Entry < ApplicationRecord
   before_save :stamp, if: Proc.new { |entry| entry.new_record? && entry.kind == "stamped" }
   after_save :count_up, if: [:sized?, proc { size > 1 }], unless: :short?
 
+  validates :size, absence: true, if: proc { |entry| entry.kind == "defined" && defined?(entry.kind) }
+
   def short? = kind == "short"
 
   def sized? = kind == "sized"
@@ -59,6 +61,7 @@ same "none of an unless array", Entry.errors_of("a", nil), ["Kind can't be blank
 same "one of an unless array", Entry.errors_of("free", nil), []
 same "a callback", [Entry.saved("a", "stamped"), Entry.saved("a", "other")], [["stamped", 0], ["a", 0]]
 same "a callback with an array", [Entry.saved("a", "sized", 2), Entry.saved("a", "sized", 1), Entry.saved("a", "other", 2)], [["a", 102], ["a", 1], ["a", 2]]
+same "defined? of the record", Entry.errors_of("a", "defined", 4), ["Size must be blank"]
 puts "conditions passed"
 "##;
 

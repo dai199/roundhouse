@@ -6697,6 +6697,10 @@ fn record_as_self(mut expr: Expr, record: &str) -> Option<Expr> {
             *e.node = ExprNode::SelfRef;
             return;
         }
+        // Not among a node's children, as it is not run.
+        if let ExprNode::Defined { operand } = &mut *e.node {
+            return swap(operand, record);
+        }
         e.node.for_each_child_mut(&mut |c| swap(c, record));
     }
     if crate::lower::rebinds_local(&expr, record) {
