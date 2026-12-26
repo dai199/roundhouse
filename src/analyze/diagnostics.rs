@@ -2647,7 +2647,7 @@ fn diagnose_expr_in(expr: &Expr, out: &mut Vec<Diagnostic>, value_used: bool) {
             "constant",
             expr.span,
             "ruby_name_error",
-            "a constant no gem of the app, Ruby or the app defines, read where the code rescues or tests for its absence: Ruby raises NameError there, and so does this".to_string(),
+            "a constant that no gem of the app, Ruby or the app defines where this read looks for it: Ruby raises NameError there, and so does this".to_string(),
         ));
     }
     match &*expr.node {
