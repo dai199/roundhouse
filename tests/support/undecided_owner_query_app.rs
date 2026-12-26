@@ -39,6 +39,10 @@ pub fn app() -> emit_and_run::Overlay {
     current.votes.sum(:weight)
   end
 
+  def shares(current)
+    current.votes.sum(:share)
+  end
+
   def draft(current)
     vote = current.votes.new(weight: 9)
     [vote.round_id, vote.player_id, vote.weight]
@@ -66,6 +70,7 @@ end
     t.integer "round_id"
     t.integer "player_id"
     t.integer "weight"
+    t.decimal "share", precision: 8, scale: 2
   end
 end
 "##,
@@ -78,8 +83,8 @@ Round.create!(name: "two")
 Player.create!
 player = Player.create!
 captain = Captain.create!
-Vote.create!(round_id: round.id, player_id: player.id, weight: 1)
-Vote.create!(round_id: round.id, player_id: captain.id, weight: 3)
+Vote.create!(round_id: round.id, player_id: player.id, weight: 1, share: "0.1")
+Vote.create!(round_id: round.id, player_id: captain.id, weight: 3, share: "0.2")
 Vote.create!(round_id: 2, player_id: player.id, weight: 5)
 Vote.create!(weight: 1)
 
@@ -96,6 +101,8 @@ got = [room.once(player, log), log.size]
 raise "once #{got.inspect}" unless got == [1, 1]
 got = [room.total(round), room.total(player)]
 raise "total #{got.inspect}" unless got.inspect == "[4, 6]"
+got = [room.shares(round), room.shares(player)].map { |sum| [sum.class.name, sum.to_s] }
+raise "shares #{got.inspect}" unless got == [["BigDecimal", "0.3"], ["BigDecimal", "0.1"]]
 got = [room.draft(round), room.draft(player)]
 raise "draft #{got.inspect}" unless got == [[1, nil, 9], [nil, 2, 9]]
 room.cast(round, 7)

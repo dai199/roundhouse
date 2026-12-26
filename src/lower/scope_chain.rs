@@ -5065,8 +5065,20 @@ fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> 
         crate::ty::Ty::Union { variants } => variants.iter().any(|v| *v == crate::ty::Ty::Int) && variants.iter().all(|v| matches!(v, crate::ty::Ty::Int | crate::ty::Ty::Nil)),
         ty => *ty == crate::ty::Ty::Int,
     };
-    let integer_sum = matches!(args.as_slice(), [arg] if matches!(&*arg.node, ExprNode::Lit { value: Literal::Sym { value } }
-        if ctx.assocs.finder_classes.get(&target).is_some_and(|class| class.attributes.fields.get(value).is_some_and(is_integer))));
+    let is_decimal = |ty: &crate::ty::Ty| matches!(ty.peel_nilable(), crate::ty::Ty::Class { id, .. } if id.0.as_str() == "BigDecimal");
+    // As `lower::sum_symbol` spells it where the relation's model is known.
+    let typed_sum = match args.as_slice() {
+        [arg] if method.as_str() == "sum" => match &*arg.node {
+            ExprNode::Lit { value: Literal::Sym { value } } => ctx
+                .assocs
+                .finder_classes
+                .get(&target)
+                .and_then(|class| class.attributes.fields.get(value))
+                .and_then(|ty| if is_integer(ty) { Some("sum_integer") } else { is_decimal(ty).then_some("sum_decimal") }),
+            _ => None,
+        },
+        _ => None,
+    };
     let mut answered: Vec<Option<ClassId>> = Vec::new();
     let mut arms: Vec<crate::expr::Arm> = Vec::new();
     for class in classes {
@@ -5082,9 +5094,8 @@ fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> 
             if method.as_str() == "new" {
                 *method = Symbol::from("build");
             }
-            // As `lower::sum_symbol` spells it where the relation's model is known.
-            if method.as_str() == "sum" && integer_sum {
-                *method = Symbol::from("sum_integer");
+            if let Some(name) = typed_sum {
+                *method = Symbol::from(name);
             }
         }
         let model = rewrite_send_to_one(&mut body, ctx, locals);
