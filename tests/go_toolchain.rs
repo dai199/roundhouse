@@ -20,6 +20,12 @@ use std::process::Command;
 #[path = "support/emit_and_run.rs"]
 #[allow(dead_code)]
 mod emit_and_run;
+#[path = "support/app_helpers_app.rs"]
+#[allow(dead_code)]
+mod app_helpers_app;
+#[path = "support/record_time_iso8601_app.rs"]
+#[allow(dead_code)]
+mod record_time_iso8601_app;
 #[path = "support/content_tag_options.rs"]
 #[allow(dead_code)]
 mod content_tag_options;
@@ -1497,4 +1503,20 @@ fn a_format_constraint_refuses_json() {
     let output = Command::new("go").args(["test", "-count=1", "-v", "-run", "TestFormatConstraint", "./app/v2/"]).current_dir(&*emitted).output().expect("run go test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && stdout.contains("--- PASS: TestFormatConstraint"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// #1681: an app helper called from a template and a layout renders as Rails
+/// 8.1.4 does (`app_helpers_app::RENDERS`).
+#[test]
+#[ignore]
+fn real_blog_app_helpers_render() {
+    assert_content_tag_test_passes(app_helpers_app::app());
+}
+
+/// #1671: a record time's `iso8601`, bare, in the tag builder, in `time_tag`
+/// and in a helper, is Rails' text (`record_time_iso8601_app::RENDERS`).
+#[test]
+#[ignore]
+fn real_blog_record_time_iso8601_renders() {
+    assert_content_tag_test_passes(record_time_iso8601_app::app());
 }

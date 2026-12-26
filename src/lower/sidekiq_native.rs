@@ -2148,18 +2148,19 @@ pub fn retry_hooks_source(app: &App, plans: &[NativePlan]) -> String {
             ));
         }
     }
-    // Not Sidekiq's StandardError for the exhausted hook: its manager replaces the processor that dies of any other, this worker has none to.
-    let wrap = |arms: &str, default: &str| {
+    let wrap = |arms: &str, default: &str, rescued: &str| {
         if arms.is_empty() {
             format!("    {default}\n")
         } else {
-            format!("    case worker\n{arms}    else\n      {default}\n    end\n  rescue Exception\n    {default}\n")
+            format!("    case worker\n{arms}    else\n      {default}\n    end\n  rescue {rescued}\n    {default}\n")
         }
     };
+    // Not Sidekiq's StandardError: its manager replaces a processor that dies of any other, this worker has none to. A shutdown still ends it.
+    let exhausted_rescue = "Exception => e\n    raise e if e.is_a?(SignalException) || e.is_a?(SystemExit)";
     format!(
         "  def self.native_retry_in(worker, count, exception, msg)\n{}  end\n\n  def self.native_retries_exhausted(worker, msg, exception)\n{}  end\n\n",
-        wrap(&retry_in, "0"),
-        wrap(&exhausted, "false"),
+        wrap(&retry_in, "0", "Exception"),
+        wrap(&exhausted, "false", exhausted_rescue),
     )
 }
 

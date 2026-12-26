@@ -2734,6 +2734,29 @@ fn synth_struct_equality(owner: &ClassId, members: &[SorbetStructMember]) -> Met
     }
 }
 
+/// Is `call`'s receiver `Struct`, or concurrent-ruby's `Concurrent::MutableStruct` given nothing but member names?
+fn makes_a_struct(call: &ruby_prism::CallNode<'_>) -> bool {
+    match call.receiver().and_then(|recv| constant_path_of(&recv)) {
+        Some(path) if path == ["Struct"] => true,
+        // Not with `keyword_init:`, which it takes for a member and refuses.
+        // Nor with a member twice, or one its block defines: concurrent-ruby keeps the last reader, over the block's own.
+        Some(path) if path == ["Concurrent", "MutableStruct"] => call.arguments().is_some_and(|args| {
+            let mut members = crate::det::HashSet::default();
+            args.arguments().iter().all(|arg| symbol_value(&arg).is_some_and(|name| members.insert(name)))
+                && call.block().and_then(|b| b.as_block_node()).and_then(|b| b.body()).is_none_or(|body| {
+                    !flatten_statements(body).iter().any(|stmt| {
+                        struct_block_literal_definer_loop(stmt)
+                            || struct_block_def(stmt).is_some_and(|def| {
+                                let name = constant_id_str(&def.name());
+                                def.receiver().is_none() && members.contains(name.strip_suffix('=').unwrap_or(name.as_ref()))
+                            })
+                    })
+                })
+        }),
+        _ => false,
+    }
+}
+
 /// `Struct.new(:a, :b, :c)` in SUPERCLASS position → its member names.
 /// `None` for anything else, including the keyword-init form
 /// (`Struct.new(:a, keyword_init: true)`) and a `Struct.new(...) do …
@@ -2745,8 +2768,7 @@ fn struct_superclass_members(node: &ruby_prism::Node<'_>) -> Option<(Vec<Symbol>
     if call.name().as_slice() != b"new" || call.block().is_some() {
         return None;
     }
-    let recv = call.receiver()?;
-    if constant_path_of(&recv)? != vec!["Struct".to_string()] {
+    if !makes_a_struct(&call) {
         return None;
     }
     let args = call.arguments()?;
@@ -3171,7 +3193,7 @@ fn reaches_ivar(body: &ruby_prism::Node<'_>, names: &[Symbol]) -> bool {
 /// it is written in, which a `*KEYS` member list reads.
 fn struct_constant_spec<'pr>(value: &ruby_prism::Node<'pr>, enclosing: &[ruby_prism::Node<'_>]) -> Option<StructConstant<'pr>> {
     let call = value.as_call_node()?;
-    if call.name().as_slice() != b"new" || constant_path_of(&call.receiver()?)? != vec!["Struct".to_string()] {
+    if call.name().as_slice() != b"new" || !makes_a_struct(&call) {
         return None;
     }
     let mut written: Vec<String> = Vec::new();
