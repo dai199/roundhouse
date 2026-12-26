@@ -2106,6 +2106,7 @@ pub fn diagnose_with_coverage(app: &App) -> (Vec<Diagnostic>, PreloadCoverage) {
             }
         }
     }
+    super::attribution::explain_excluded_constants(&mut out, app);
     (out, coverage)
 }
 

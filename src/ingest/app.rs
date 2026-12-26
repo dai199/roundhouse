@@ -857,6 +857,9 @@ pub fn ingest_app_with_vfs<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult
     if super::roda_app::is_roda_app(vfs, dir) {
         return super::roda_app::ingest_roda_app_with_vfs(vfs, dir);
     }
+    let excluded_vfs = super::exclude::ExcludedVfs::new(vfs, dir, &roundhouse_config(vfs, dir)?.exclude)
+        .map_err(|message| IngestError::Parse { file: dir.join("roundhouse.yml").display().to_string(), message })?;
+    let vfs = &excluded_vfs;
     // Again with the installed gems the code needs from source, until no
     // new one appears: a gem brought in can need another (typeid's uuid7).
     let mut auto: Vec<String> = Vec::new();
@@ -906,6 +909,7 @@ pub fn ingest_app_with_vfs<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult
             app.auto_source_gems = auto.into_iter().filter(|g| app.gem_lock.as_ref().is_some_and(|l| l.source.contains(g))).collect();
             super::recurring_commands::apply(&mut app, vfs, dir)?;
             add_route_guards(&mut app);
+            app.excluded_constants = excluded_vfs.constants();
             return Ok(app);
         }
         // Not the superseded pass's parse errors and survey gaps as well: the next pass reports them again.
@@ -14477,6 +14481,8 @@ struct RoundhouseConfig {
     test_paths: Vec<PathBuf>,
     /// Extension directories (`crate::extensions`), in listing order.
     extensions: Vec<PathBuf>,
+    /// Patterns of the app's files to leave out (`exclude`).
+    exclude: Vec<String>,
     spinel: SpinelConfig,
 }
 

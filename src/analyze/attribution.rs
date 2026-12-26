@@ -48,11 +48,12 @@
 use crate::det::{HashMap, HashSet};
 
 use crate::app::App;
+use crate::ingest::prism_api::PrismLocation;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Severity};
 use crate::expr::Expr;
 use crate::ident::ClassId;
 use crate::ingest::{survey, IngestError};
-use crate::span::FileId;
+use crate::span::{FileId, Span};
 use crate::ty::Ty;
 
 mod gem_ancestry;
@@ -577,6 +578,194 @@ fn unconditional_constant_writes(text: &str) -> Vec<String> {
         walk(Some(program.statements()), "", &mut out);
     }
     out
+}
+
+/// Say why a constant is missing where a file that `roundhouse.yml`'s
+/// `exclude` leaves out defines it. The use stays an error, as the compiled
+/// program has no such constant, and a superclass or mixin, which is not
+/// always reported on its own, is one here.
+pub(crate) fn explain_excluded_constants(diags: &mut Vec<Diagnostic>, app: &App) {
+    if app.excluded_constants.is_empty() {
+        return;
+    }
+    let excluded = Excluded::new(app);
+    for d in diags.iter_mut() {
+        let DiagnosticKind::Unsupported { construct, detail, .. } = &d.kind else { continue };
+        if construct.as_str() != "constant" {
+            continue;
+        }
+        let nesting = (d.span.file.0 as usize)
+            .checked_sub(1)
+            .and_then(|at| app.sources.get(at))
+            .map(|source| nesting_at(&source.text, d.span.start as usize))
+            .unwrap_or_default();
+        if let Some(constant) = excluded.resolve(&nesting, detail) {
+            d.message.push_str(&Excluded::reason(constant));
+        }
+    }
+    for (at, source) in app.sources.iter().enumerate() {
+        if !source.path.ends_with(".rb") || !excluded.last_names.iter().any(|name| source.text.contains(name)) {
+            continue;
+        }
+        let file = FileId(at as u32 + 1);
+        let mut uses = Ancestors { nesting: Vec::new(), out: Vec::new() };
+        ruby_prism::Visit::visit(&mut uses, &ruby_prism::parse(source.text.as_bytes()).node());
+        for (nesting, name, start, end) in uses.out {
+            let Some(constant) = excluded.resolve(&nesting, &name) else { continue };
+            let reason = Excluded::reason(constant);
+            let reported = diags.iter_mut().find(|d| {
+                d.span.file == file
+                    && d.span.start <= start
+                    && end <= d.span.end.max(d.span.start + 1)
+                    && matches!(d.kind, DiagnosticKind::Unsupported { .. })
+            });
+            match reported {
+                Some(d) if d.message.contains(&reason) => {}
+                Some(d) => {
+                    d.severity = Severity::Error;
+                    d.message.push_str(&reason);
+                }
+                None => {
+                    let mut d = Diagnostic::unsupported(Span { file, start, end }, None, "constant", name);
+                    d.message.push_str(&reason);
+                    diags.push(d);
+                }
+            }
+        }
+    }
+}
+
+struct Excluded<'a> {
+    by_name: HashMap<&'a str, &'a crate::app::ExcludedConstant>,
+    last_names: Vec<&'a str>,
+    /// What the files that were read define, and the namespaces around it.
+    defined: HashSet<&'a str>,
+}
+
+impl<'a> Excluded<'a> {
+    fn new(app: &'a App) -> Self {
+        let by_name: HashMap<&str, _> = app.excluded_constants.iter().map(|constant| (constant.name.as_str(), constant)).collect();
+        let mut last_names: Vec<&str> = by_name.keys().map(|name| name.rsplit("::").next().unwrap_or(name)).collect();
+        last_names.sort();
+        last_names.dedup();
+        let mut defined: HashSet<&str> = HashSet::default();
+        let names = app
+            .library_classes
+            .iter()
+            .map(|c| &c.name)
+            .chain(app.models.iter().map(|m| &m.name))
+            .chain(app.controllers.iter().map(|c| &c.name));
+        for name in names {
+            let name = name.0.as_str();
+            defined.insert(name);
+            defined.extend(name.match_indices("::").map(|(at, _)| &name[..at]));
+        }
+        Self { by_name, last_names, defined }
+    }
+
+    /// The excluded constant `written` names where Ruby looks it up: in each
+    /// enclosing namespace, then at the top level.
+    fn resolve(&self, nesting: &[String], written: &str) -> Option<&'a crate::app::ExcludedConstant> {
+        let rooted = written.starts_with("::");
+        let written = written.trim_start_matches("::");
+        let scopes = if rooted { &[] } else { nesting };
+        let names = scopes.iter().rev().map(|scope| format!("{scope}::{written}")).chain([written.to_string()]);
+        for name in names {
+            if self.defined.contains(name.as_str()) {
+                return None;
+            }
+            if let Some(constant) = self.by_name.get(name.as_str()) {
+                return Some(constant);
+            }
+        }
+        None
+    }
+
+    fn reason(constant: &crate::app::ExcludedConstant) -> String {
+        format!(" — defined in {}, which `exclude: {}` in roundhouse.yml leaves out", constant.path, constant.pattern)
+    }
+}
+
+/// `name` declared inside `outer`, the full name of the namespace around it.
+fn declared_name(outer: Option<&String>, name: &ruby_prism::Node<'_>) -> String {
+    let written = String::from_utf8_lossy(name.location().as_slice()).into_owned();
+    match (written.strip_prefix("::"), outer) {
+        (Some(rooted), _) => rooted.to_string(),
+        (None, Some(outer)) => format!("{outer}::{written}"),
+        (None, None) => written,
+    }
+}
+
+/// The full names of the classes and modules whose bodies hold `offset`, outermost first.
+fn nesting_at(text: &str, offset: usize) -> Vec<String> {
+    struct Bodies {
+        offset: usize,
+        out: Vec<String>,
+    }
+    impl Bodies {
+        fn enter(&mut self, name: &ruby_prism::Node<'_>, body: Option<ruby_prism::Node<'_>>) {
+            let Some(body) = body else { return };
+            let at = body.location();
+            if (at.start_offset()..at.end_offset()).contains(&self.offset) {
+                self.out.push(declared_name(self.out.last(), name));
+                ruby_prism::Visit::visit(self, &body);
+            }
+        }
+    }
+    impl<'pr> ruby_prism::Visit<'pr> for Bodies {
+        fn visit_class_node(&mut self, node: &ruby_prism::ClassNode<'pr>) {
+            self.enter(&node.constant_path(), node.body());
+        }
+        fn visit_module_node(&mut self, node: &ruby_prism::ModuleNode<'pr>) {
+            self.enter(&node.constant_path(), node.body());
+        }
+    }
+    let mut bodies = Bodies { offset, out: Vec::new() };
+    ruby_prism::Visit::visit(&mut bodies, &ruby_prism::parse(text.as_bytes()).node());
+    bodies.out
+}
+
+/// The constants a file names as a superclass, or to a class body's
+/// `include`, `extend` or `prepend`, each with the namespaces around it.
+struct Ancestors {
+    nesting: Vec<String>,
+    out: Vec<(Vec<String>, String, u32, u32)>,
+}
+
+impl Ancestors {
+    fn name(&mut self, node: &ruby_prism::Node<'_>) {
+        if node.as_constant_read_node().is_some() || node.as_constant_path_node().is_some() {
+            let at = node.location();
+            let written = String::from_utf8_lossy(at.as_slice()).into_owned();
+            self.out.push((self.nesting.clone(), written, at.start_offset() as u32, at.end_offset() as u32));
+        }
+    }
+
+    fn body(&mut self, name: &ruby_prism::Node<'_>, body: Option<ruby_prism::Node<'_>>) {
+        self.nesting.push(declared_name(self.nesting.last(), name));
+        for statement in body.and_then(|body| body.as_statements_node()).iter().flat_map(|body| body.body().iter()) {
+            if let Some(call) = statement.as_call_node() {
+                if call.receiver().is_none() && matches!(call.name().as_slice(), b"include" | b"extend" | b"prepend") {
+                    call.arguments().iter().flat_map(|args| args.arguments().iter()).for_each(|arg| self.name(&arg));
+                }
+            } else {
+                ruby_prism::Visit::visit(self, &statement);
+            }
+        }
+        self.nesting.pop();
+    }
+}
+
+impl<'pr> ruby_prism::Visit<'pr> for Ancestors {
+    fn visit_class_node(&mut self, node: &ruby_prism::ClassNode<'pr>) {
+        if let Some(superclass) = node.superclass() {
+            self.name(&superclass);
+        }
+        self.body(&node.constant_path(), node.body());
+    }
+    fn visit_module_node(&mut self, node: &ruby_prism::ModuleNode<'pr>) {
+        self.body(&node.constant_path(), node.body());
+    }
 }
 
 fn is_unsupported_constant(d: &Diagnostic) -> bool {

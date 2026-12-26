@@ -4,17 +4,19 @@ Most apps need no configuration. Roundhouse reads the app as it is, and
 an app without a `roundhouse.yml` gets the default behavior.
 
 Add the file at the app root, next to `Gemfile`, when you need to tell
-Roundhouse something it cannot learn from the source. The file has two
-keys:
+Roundhouse something it cannot learn from the source:
 
 ```yaml
 test_paths:
   - test/unit
+exclude:
+  - lib/rubocop/**
 extensions:
   - config/roundhouse
 ```
 
 - [`test_paths`](#test_paths) adds test folders to the default list.
+- [`exclude`](#exclude) leaves files of the app out.
 - [`extensions`](#extensions) lists directories that describe the app's
   gems and class-body DSLs.
 - [`spinel`](#spinel) passes a compiler mode the Spinel target needs
@@ -33,7 +35,7 @@ are errors too, so a typo fails loudly:
 
 ```
 $ roundhouse check .
-roundhouse-check: ingest failed: parse error in ./roundhouse.yml: unknown field `extension`, expected `test_paths` or `extensions`
+roundhouse-check: ingest failed: parse error in ./roundhouse.yml: unknown field `extension`, expected one of `test_paths`, `extensions`, `exclude`, `spinel`
 ```
 
 `check` exits 2 on these errors. `--continue` does not get past them,
@@ -227,6 +229,41 @@ that need it. Not read yet: `spy`, `instance_spy`, `class_spy` and
 `object_double`, shared examples and contexts,
 `around` hooks, `before(:all)` and `before(:suite)`, and modules from
 gems (`config.include FactoryBot::Syntax::Methods`).
+
+## `exclude`
+
+Roundhouse reads all of the app's code. `exclude` leaves out files that
+never run in production, such as custom RuboCop cops, seed units and
+development tools:
+
+```yaml
+exclude:
+  - lib/rubocop/**
+  - db/seeds/**
+  - "app/models/*_draft.rb"
+```
+
+Each entry is a pattern relative to the app root, as `Dir[]` reads it:
+`*` and `?` match within one name, `**` any number of folders, `[a-c]` one
+character and `{a,b}` either alternative. Names that start with `.` need
+the `.` written. An entry that names a folder covers everything in it. An
+absolute path, a `..` and an empty entry are errors. An entry that matches
+no file is not.
+
+No tool reads an excluded file: it is not checked, emitted or tested, and
+a `require` of it finds nothing. This holds for any file under the app
+root, including views, routes and tests, but not for installed gems.
+
+A constant that only an excluded file defines does not exist in the
+compiled app. Its use is an error that names the file and the entry:
+
+```
+app/models/report.rb:4:7: error[unsupported]: constant not supported (all targets): DevTools — defined in lib/dev/dev_tools.rb, which `exclude: lib/dev` in roundhouse.yml leaves out
+```
+
+If the app's initializers already call
+`Rails.autoloaders.main.ignore(...)`, those files need no entry: see
+[what is read](check.md#what-is-read-and-what-you-can-write-down).
 
 ## `extensions`
 

@@ -25186,6 +25186,8 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "emit_and_run/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "emit_and_run/exclude_config.rs"]
+mod exclude_config;
 #[path = "support/autoload_setup_app.rs"]
 mod autoload_setup_app;
 #[path = "emit_and_run/autoload_setup.rs"]

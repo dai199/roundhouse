@@ -46,7 +46,9 @@ constant its path names (`Billing::Invoice` in `app/billing/invoice.rb`),
 and an ignored file is left out unless something requires it. The calls
 can sit in an `each` over a list or hash written out. One whose directory
 or namespace only the boot decides (`ENV`, `Dir[…]`, an `if`) is an error
-at the call.
+at the call. Files the autoloader does load, but the compiled app should
+not hold, go under [`exclude`](roundhouse-yml.md#exclude) in
+`roundhouse.yml`.
 
 A Packwerk app (`packwerk.yml` or `packs.yml` at the root) contributes
 each selected package's `app/` and `lib/` trees.
