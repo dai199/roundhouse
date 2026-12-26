@@ -1695,6 +1695,10 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "spinel_toolchain/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/relation_past_array_app.rs"]
+mod relation_past_array_app;
+#[path = "spinel_toolchain/relation_past_array.rs"]
+mod relation_past_array;
 #[path = "support/attachments_partial_app.rs"]
 mod attachments_partial_app;
 #[path = "spinel_toolchain/attachments_partial.rs"]

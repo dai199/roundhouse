@@ -59,7 +59,7 @@ end
   end
 
   def self.f(tags)
-    tags.empty? ? Widget.none : Widget.where(tag: tags)
+    tags.empty? ? none : Widget.where(tag: tags)
   end
 end
 "##)

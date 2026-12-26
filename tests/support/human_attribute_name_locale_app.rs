@@ -23,7 +23,7 @@ pub fn overridden() -> emit_and_run::Overlay {
     )
 }
 
-pub const LOCALES: &str = r#"
+pub const LOCALES: &str = r##"
 def check(what, got, want)
   raise "#{what}: #{got.inspect}, not #{want.inspect}" unless got == want
 end
@@ -42,11 +42,11 @@ check "body under fr", Widget.human_attribute_name(body), "Body"
 check "en under fr", Widget.human_attribute_name(body, locale: :en), "Normal name"
 I18n.locale = :en
 puts "locales passed"
-"#;
+"##;
 
-pub const OVERRIDDEN: &str = r#"
+pub const OVERRIDDEN: &str = r##"
 body = [:body].first
 got = [Widget.human_attribute_name(body), Widget.human_attribute_name(:title)]
 raise got.inspect unless got == ["custom body", "custom title"]
 puts "override passed"
-"#;
+"##;
