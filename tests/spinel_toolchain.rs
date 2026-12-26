@@ -329,6 +329,10 @@ mod select_pairs_required_app;
 mod rails_cache_entries_app;
 #[path = "spinel_toolchain/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/has_one_replace_app.rs"]
+mod has_one_replace_app;
+#[path = "spinel_toolchain/has_one_replace.rs"]
+mod has_one_replace;
 #[path = "support/time_zone_readers_app.rs"]
 mod time_zone_readers_app;
 #[path = "spinel_toolchain/time_zone_readers.rs"]

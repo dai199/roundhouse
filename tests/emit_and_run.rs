@@ -239,6 +239,10 @@ mod framework_surface_rest;
 mod rails_cache_entries_app;
 #[path = "emit_and_run/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/has_one_replace_app.rs"]
+mod has_one_replace_app;
+#[path = "emit_and_run/has_one_replace.rs"]
+mod has_one_replace;
 #[path = "support/time_zone_readers_app.rs"]
 mod time_zone_readers_app;
 #[path = "emit_and_run/time_zone_readers.rs"]

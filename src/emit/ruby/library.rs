@@ -6156,13 +6156,14 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
     let mut generated: Vec<LibraryClass> = Vec::new();
     for lc in lcs.iter_mut() {
         let Some(model) = app.models.iter().find(|m| m.name == lc.name) else { continue };
-        let mut assocs: Vec<(Symbol, ClassId, Symbol, Symbol, Option<Symbol>, Option<Symbol>, Span)> = Vec::new();
+        let mut assocs: Vec<(Symbol, ClassId, Symbol, Symbol, Option<Symbol>, Option<Symbol>, crate::dialect::Dependent, Span)> = Vec::new();
         for (span, assoc) in model.spanned_associations() {
             let Association::HasOne {
                 name,
                 target,
                 foreign_key,
                 as_interface,
+                dependent,
                 through: None,
                 ..
             } = assoc
@@ -6188,6 +6189,7 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                 owner_key,
                 as_interface.clone(),
                 inverse,
+                dependent.clone(),
                 span,
             ));
         }
@@ -6196,12 +6198,36 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
         }
         let owner = model.name.0.as_str();
         let mut module: Option<LibraryClass> = None;
-        for (name, target, fk, owner_key, as_interface, inverse, span) in assocs {
+        for (name, target, fk, owner_key, as_interface, inverse, dependent, span) in assocs {
             let n = name.as_str();
             let fk = fk.as_str();
             let owner_key = owner_key.as_str();
             let target_const = target.0.as_str().trim_start_matches("::");
-            let poly_line = match as_interface {
+            let nulled = |value: &str, ty: &str| {
+                let kind = as_interface.as_ref().map(|i| format!("; old.{}_type = {ty}", i.as_str())).unwrap_or_default();
+                format!("old.{fk} = {value}{kind}")
+            };
+            // Rails' `remove_target!`, whose `else` takes `:destroy_async` and the `restrict_with_*` kinds too.
+            let remove_old = match dependent {
+                crate::dialect::Dependent::Destroy => "      old.destroy\n".to_string(),
+                crate::dialect::Dependent::Delete => "      old.delete\n".to_string(),
+                _ => format!(
+                    "      {}\n\
+                     \x20     if persisted? && !old.save\n\
+                     \x20       {}\n\
+                     \x20       raise ActiveRecord::RecordNotSaved, \"Failed to remove the existing associated {n}. The record failed to save after its foreign key was set to nil.\"\n\
+                     \x20     end\n",
+                    nulled("nil", "nil"),
+                    nulled(&format!("self.{owner_key}"), &format!("{owner:?}")),
+                ),
+            };
+            // Saved with the owner by `ingest::has_one_write`'s hook, where the model has one.
+            let held_line = if model.methods().any(|m| m.name.as_str() == format!("__written_{n}_save")) {
+                format!("    @__written_{n} = true\n")
+            } else {
+                String::new()
+            };
+            let poly_line = match &as_interface {
                 Some(intf) => format!("    merged[:{}_type] = {:?}\n", intf.as_str(), owner),
                 None => String::new(),
             };
@@ -6220,6 +6246,19 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
             // Not the model class itself: as Rails' GeneratedAssociationMethods, a module the model includes first, so
             // the model's own def and its concerns override a builder and reach it through `super`.
             let _ = writeln!(src, "module {owner}::GeneratedAssociationMethods");
+            // `is_a?`: an app's own reader may answer something that is no record of the association.
+            let _ = write!(
+                src,
+                "  def __replace_{n}(record)\n\
+                 \x20   old = @{n}_loaded ? @{n}_cache : self.{n}\n\
+                 \x20   if old.is_a?(::{target_const}) && old.persisted? && !old.destroyed? && (record.new_record? || old.id != record.id)\n\
+                 {remove_old}\
+                 \x20   end\n\
+                 \x20   @{n}_cache = record\n\
+                 \x20   @{n}_loaded = true\n\
+                 \x20   nil\n\
+                 \x20 end\n\n"
+            );
             let _ = write!(
                 src,
                 "  def build_{n}(attrs = ActiveRecord::Base::EMPTY_ATTRS, **kwargs)\n\
@@ -6230,11 +6269,12 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                  \x20   record = ::{target_const}.new(merged)\n\
                  {inverse_line}\
                  \x20   yield(record) if block_given?\n\
-                 \x20   @{n}_cache = record\n\
-                 \x20   @{n}_loaded = true\n\
+                 \x20   __replace_{n}(record)\n\
+                 {held_line}\
                  \x20   record\n\
                  \x20 end\n\n\
                  \x20 def create_{n}(attrs = ActiveRecord::Base::EMPTY_ATTRS, **kwargs)\n\
+                 \x20   raise ActiveRecord::RecordNotSaved, \"You cannot call create unless the parent is saved\" unless persisted?\n\
                  \x20   merged = attrs.nil? ? {{}} : attrs.to_h.dup\n\
                  \x20   merged.merge!(kwargs) unless kwargs.empty?\n\
                  \x20   merged[:{fk}] = self.{owner_key}\n\
@@ -6243,11 +6283,11 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                  {inverse_line}\
                  \x20   yield(record) if block_given?\n\
                  \x20   record.save\n\
-                 \x20   @{n}_cache = record\n\
-                 \x20   @{n}_loaded = true\n\
+                 \x20   __replace_{n}(record)\n\
                  \x20   record\n\
                  \x20 end\n\n\
                  \x20 def create_{n}!(attrs = ActiveRecord::Base::EMPTY_ATTRS, **kwargs)\n\
+                 \x20   raise ActiveRecord::RecordNotSaved, \"You cannot call create unless the parent is saved\" unless persisted?\n\
                  \x20   merged = attrs.nil? ? {{}} : attrs.to_h.dup\n\
                  \x20   merged.merge!(kwargs) unless kwargs.empty?\n\
                  \x20   merged[:{fk}] = self.{owner_key}\n\
@@ -6255,9 +6295,9 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                  \x20   record = ::{target_const}.new(merged)\n\
                  {inverse_line}\
                  \x20   yield(record) if block_given?\n\
-                 \x20   raise ActiveRecord::RecordInvalid, record unless record.save\n\
-                 \x20   @{n}_cache = record\n\
-                 \x20   @{n}_loaded = true\n\
+                 \x20   saved = record.save\n\
+                 \x20   __replace_{n}(record)\n\
+                 \x20   raise ActiveRecord::RecordInvalid, record unless saved\n\
                  \x20   record\n\
                  \x20 end\n\n\
                  \x20 def reload_{n}\n\
