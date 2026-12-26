@@ -1645,7 +1645,9 @@ fn every_runtime_method_body_concretely_typed() {
     // at run time.
     // MEASURED 1477 with the bulk writes on a relation and `_cast_written` (+26, connection.rb and relation.rb): a column's
     // value and what `returning:` names are of any class, as `insert_all`'s beside them are.
-    const CEILING: usize = 1477;
+    // MEASURED 1485 with `attribute_present?` (+8, connection.rb): the column is named at run time, so its value is of any class,
+    // as `read_attribute`'s above it is.
+    const CEILING: usize = 1485;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
