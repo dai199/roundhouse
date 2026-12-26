@@ -19,6 +19,7 @@ end
 
 const BLOCK: &str = r##"class Block < ApplicationRecord
   belongs_to :list, optional: true
+  alias_attribute :host, :domain
 
   enum :severity, { silence: 0, suspend: 1, noop: 2 }
 
@@ -67,6 +68,8 @@ const PROBE: &str = r##"module Probe
     Block.create!(domain: "z,y")
     commas = Block.in_order_of(:domain, ["b", "z,y"])
     same "reversed, with a comma", [commas.last.domain, commas.reverse_order.map(&:domain)], ["z,y", ["z,y", "b"]]
+    same "the last two", commas.last(2).map(&:domain), ["b", "z,y"]
+    same "by an alias", [Block.in_order_of(:host, %w[c a]).pluck(:domain), Block.where(language: "en").in_order_of("host", %w[c a]).map(&:host)], [%w[c a], %w[c a]]
     Block.find_by!(domain: "z,y").destroy
     same "none", Block.in_order_of(:id, []).to_a, []
     same "a string name", Block.in_order_of("weight", [3, 1]).count, 2
