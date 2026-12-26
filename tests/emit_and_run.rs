@@ -25267,3 +25267,11 @@ mod gem_binding;
 mod flash_types_app;
 #[path = "emit_and_run/flash_types.rs"]
 mod flash_types;
+
+#[path = "support/token_for_include_app.rs"]
+mod token_for_include_app;
+#[path = "emit_and_run/token_for_include.rs"]
+mod token_for_include;
+
+#[path = "emit_and_run/engine_initializer_position.rs"]
+mod engine_initializer_position;

@@ -1877,6 +1877,7 @@ impl Analyzer {
             for (i, included) in class.includes.iter().enumerate() {
                 let known = self.classes.contains_key(included)
                     || body::RUBY_TOP_LEVEL.contains(&included.0.as_str())
+                    || (class.is_module && in_every_record(included.0.as_str()))
                     // The generated route-helper module ingest records `include Rails.application.routes.url_helpers` as
                     || included.0.as_str() == "RouteHelpers"
                     // A source module that only nests modeled classes (an
@@ -1920,6 +1921,7 @@ impl Analyzer {
                     // it can't lower reports on its own line.
                     let known = crate::ingest::util::is_view_helper_marker_include(&segs)
                         || segs == ["ActiveModel", "Attributes"]
+                        || in_every_record(&segs.join("::"))
                         || self.classes.contains_key(&id)
                         || body::RUBY_TOP_LEVEL.contains(&name.as_str());
                     (!known).then_some(name)
@@ -15649,4 +15651,9 @@ fn sent_calls(app: &App) -> crate::det::HashSet<(Option<Symbol>, Symbol)> {
         walk(stmt, &mut out);
     }
     out
+}
+
+/// A module Rails itself includes in `ActiveRecord::Base`, so a model that includes it again gains nothing.
+fn in_every_record(module: &str) -> bool {
+    module == "ActiveRecord::TokenFor"
 }
