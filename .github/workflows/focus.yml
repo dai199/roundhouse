@@ -1,0 +1,82 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          gem install --no-document rails -v 8.1.4
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack
+      - run: cargo build --bin roundhouse
+      - run: |
+          for f in ; do echo "## $f"; x=cmp; case $f in helpers*|xss*|slots*) x=views;; esac; bash focus/sx/$x.sh $PWD/target/debug/roundhouse $f; done
+  test:
+    if: ${{ '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+      # The gems CI's unit jobs have, beside the build: without them devise, warden, solid_queue and others fail here only.
+      - run: |
+          if [ -f scripts/ci-unit-gems.sh ]; then
+            (sudo apt-get install -y -q libvips42 imagemagick > /dev/null 2>&1 || true; bash scripts/ci-unit-gems.sh) > gems.log 2>&1 & G=$!
+          else
+            (gem install --no-document rails -v 8.1.4; gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack) > gems.log 2>&1 & G=$!
+          fi
+          cargo test --no-run 
+          wait $G || { tail -20 gems.log; echo "gems incomplete"; }
+      # No target may match nothing: a wrong name or filter is a pass otherwise.
+      - run: |
+          set -o pipefail
+          cargo test --no-fail-fast  --  2>&1 | tee test.log
+          grep -E "^test result" test.log
+          ! grep -q "^running 0 tests" test.log || { echo "a target ran 0 tests"; exit 1; }
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - id: spinel
+        uses: actions/cache@v6
+        with:
+          path: spinel-src
+          key: focus-spinel-359eeb152bedcfc374f351997076f626349a1caf
+      - if: steps.spinel.outputs.cache-hit != 'true'
+        run: |
+          rm -rf spinel-src; git init -q spinel-src; git -C spinel-src fetch -q --depth 1 https://github.com/matz/spinel 359eeb152bedcfc374f351997076f626349a1caf; git -C spinel-src checkout -q FETCH_HEAD
+          make -C spinel-src deps > /dev/null; make -j4 -C spinel-src all > spinel.log 2>&1 || { tail -30 spinel.log; exit 1; }
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          (sudo apt-get install -y -q libjemalloc-dev libsqlite3-dev clang > /dev/null 2>&1 || true); gem install --no-document rails -v 8.1.4 > /dev/null
+      - run: |
+          set -o pipefail
+          export SPINEL="$PWD/spinel-src/spinel" PATH="$PWD/spinel-src/bin:$PWD/spinel-src:$PATH"
+          cargo test --no-fail-fast --test spinel_toolchain -- --ignored --test-threads 2 sti_belongs_to 2>&1 | tee test.log
+          ! grep -q "^running 0 tests" test.log || { echo "no native test matches"; exit 1; }
