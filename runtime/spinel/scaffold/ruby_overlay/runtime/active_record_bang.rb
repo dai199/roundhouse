@@ -3092,7 +3092,14 @@ module ActiveRecord
     # Not the value itself: Rails negates `live?`, which the app may define.
     def toggle(attribute)
       name = self.class._resolve_attribute_alias(attribute.to_s)
-      self[name.to_sym] = !public_send("#{name}?")
+      # Not there when no source names it: an unnamed `open?` is left out of the output, and asks what its column holds.
+      held = if respond_to?("#{name}?")
+        public_send("#{name}?")
+      else
+        value = self[name.to_sym]
+        value.is_a?(Numeric) ? !value.zero? : !ActiveSupport.blank?(value)
+      end
+      self[name.to_sym] = !held
       self
     end
 
