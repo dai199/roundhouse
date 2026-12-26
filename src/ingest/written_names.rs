@@ -72,9 +72,20 @@ pub(super) fn resolve(app: &mut App, sources: &[SourceFile], resolver: &ConstRes
     let declared: crate::det::HashSet<String> =
         app.library_classes.iter().map(|c| c.name.0.as_str().to_string()).chain(app.models.iter().map(|m| m.name.0.as_str().to_string())).collect();
     // The superclasses first, so the mixin fallback below follows each as Rubydex resolved it (`N::Base`, not `Base`).
+    let structs: crate::det::HashSet<String> = app
+        .library_classes
+        .iter()
+        .filter(|c| matches!(c.origin, Some(crate::dialect::LibraryClassOrigin::StructConstant { .. })))
+        .map(|c| c.name.0.as_str().to_string())
+        .collect();
     for class in &mut app.library_classes {
         if let Some(parent) = &mut class.parent {
             names.rewrite_parent(&class.name, parent, class.parent_span);
+            if !structs.is_empty() && !declared.contains(parent.0.as_str())
+                && let Some(sibling) = names.sibling_struct(&class.name, parent, class.parent_span, &structs)
+            {
+                *parent = sibling;
+            }
         }
     }
     for model in &mut app.models {
@@ -303,6 +314,19 @@ impl Names<'_> {
         {
             *parent = resolved;
         }
+    }
+
+    /// `Settings` in `module Shelf; class Config < Settings`, for a `Settings = Struct.new(…)` of `Shelf`: a constant to
+    /// Rubydex, which answers only a class or a module.
+    fn sibling_struct(&self, owner: &ClassId, parent: &ClassId, span: Span, structs: &crate::det::HashSet<String>) -> Option<ClassId> {
+        let (namespace, leaf) = owner.0.as_str().rsplit_once("::")?;
+        let name = format!("{namespace}::{}", parent.0.as_str());
+        if !structs.contains(&name) {
+            return None;
+        }
+        // Not `class Shelf::Config < Settings`, whose superclass Ruby looks up outside `Shelf`.
+        let before = self.source(span)?.get(..span.start as usize)?.trim_end().strip_suffix('<')?.trim_end().strip_suffix(leaf)?;
+        before.ends_with(char::is_whitespace).then(|| ClassId(Symbol::from(name)))
     }
 
     /// The span of `written` as an argument of the `include` call at
