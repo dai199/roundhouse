@@ -25011,6 +25011,10 @@ mod attribute_api_super_app;
 mod attribute_api_super;
 #[path = "support/enum_input_type_app.rs"]
 mod enum_input_type_app;
+#[path = "support/lockbox_app.rs"]
+mod lockbox_app;
+#[path = "emit_and_run/lockbox.rs"]
+mod lockbox;
 #[path = "emit_and_run/enum_input_type.rs"]
 mod enum_input_type;
 #[path = "support/model_same_file_reopen_app.rs"]
