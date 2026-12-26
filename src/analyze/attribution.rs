@@ -640,6 +640,7 @@ struct Excluded<'a> {
     last_names: Vec<&'a str>,
     /// What the files that were read define, and the namespaces around it.
     defined: HashSet<&'a str>,
+    parents: HashMap<&'a str, &'a str>,
 }
 
 impl<'a> Excluded<'a> {
@@ -660,7 +661,15 @@ impl<'a> Excluded<'a> {
             defined.insert(name);
             defined.extend(name.match_indices("::").map(|(at, _)| &name[..at]));
         }
-        Self { by_name, last_names, defined }
+        let parents = app
+            .library_classes
+            .iter()
+            .map(|c| (&c.name, &c.parent))
+            .chain(app.models.iter().map(|m| (&m.name, &m.parent)))
+            .chain(app.controllers.iter().map(|c| (&c.name, &c.parent)))
+            .filter_map(|(name, parent)| Some((name.0.as_str(), parent.as_ref()?.0.as_str().trim_start_matches("::"))))
+            .collect();
+        Self { by_name, last_names, defined, parents }
     }
 
     /// The excluded constant `written` names where Ruby looks it up: in each
@@ -669,7 +678,19 @@ impl<'a> Excluded<'a> {
         let rooted = written.starts_with("::");
         let written = written.trim_start_matches("::");
         let scopes = if rooted { &[] } else { nesting };
-        let names = scopes.iter().rev().map(|scope| format!("{scope}::{written}")).chain([written.to_string()]);
+        let mut ancestors = Vec::new();
+        let mut at = scopes.last().map(String::as_str);
+        while let Some(parent) = at.and_then(|class| self.parents.get(class)).filter(|parent| !ancestors.contains(*parent)) {
+            ancestors.push(*parent);
+            at = Some(parent);
+        }
+        let names = scopes
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .chain(ancestors)
+            .map(|scope| format!("{scope}::{written}"))
+            .chain([written.to_string()]);
         for name in names {
             if self.defined.contains(name.as_str()) {
                 return None;
@@ -757,6 +778,25 @@ impl Ancestors {
 }
 
 impl<'pr> ruby_prism::Visit<'pr> for Ancestors {
+    // Not a branch a literal turns off: Ruby never opens its classes.
+    fn visit_if_node(&mut self, node: &ruby_prism::IfNode<'pr>) {
+        if node.predicate().as_false_node().is_some() || node.predicate().as_nil_node().is_some() {
+            node.subsequent().iter().for_each(|branch| ruby_prism::Visit::visit(self, branch));
+        } else if node.predicate().as_true_node().is_some() {
+            node.statements().iter().for_each(|branch| ruby_prism::Visit::visit(self, &branch.as_node()));
+        } else {
+            ruby_prism::visit_if_node(self, node);
+        }
+    }
+    fn visit_unless_node(&mut self, node: &ruby_prism::UnlessNode<'pr>) {
+        if node.predicate().as_true_node().is_some() {
+            node.else_clause().iter().for_each(|branch| ruby_prism::Visit::visit(self, &branch.as_node()));
+        } else if node.predicate().as_false_node().is_some() {
+            node.statements().iter().for_each(|branch| ruby_prism::Visit::visit(self, &branch.as_node()));
+        } else {
+            ruby_prism::visit_unless_node(self, node);
+        }
+    }
     fn visit_class_node(&mut self, node: &ruby_prism::ClassNode<'pr>) {
         if let Some(superclass) = node.superclass() {
             self.name(&superclass);

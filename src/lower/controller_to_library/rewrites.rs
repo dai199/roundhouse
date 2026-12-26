@@ -4467,14 +4467,25 @@ pub(super) fn rewrite_redirect_to(
                 return None;
             }
             let kept: Vec<_> = entries.iter().filter(|(k, _)| known(k)).cloned().collect();
+            // Not dropped with the option: Ruby runs its value whatever Rails does with it.
+            let mut run: Vec<Expr> = entries
+                .iter()
+                .filter(|(k, v)| !known(k) && !matches!(&*v.node, ExprNode::Lit { .. } | ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Const { .. }))
+                .map(|(_, v)| v.clone())
+                .collect();
             let mut new_args = before.to_vec();
             if !kept.is_empty() {
                 new_args.push(Expr::new(last.span, ExprNode::Hash { entries: kept, kwargs: true }));
             }
-            Some(Expr::new(
+            let call = Expr::new(
                 e.span,
                 ExprNode::Send { recv: None, method: method.clone(), args: new_args, block: block.clone(), parenthesized: *parenthesized },
-            ))
+            );
+            if run.is_empty() {
+                return Some(call);
+            }
+            run.push(call);
+            Some(Expr::new(e.span, ExprNode::Seq { exprs: run }))
         }
         _ => None,
     })

@@ -12556,6 +12556,14 @@ fn human_attribute_name_runs() {
         .assert_passes();
 }
 
+/// An HTML parser drops the newline after `<textarea>`, so Rails writes one of its own.
+#[test]
+fn a_tag_builders_textarea_keeps_a_leading_newline() {
+    emit_and_run::real_blog()
+        .run_ruby("got = ActionView::TagBuilder.new.textarea(\"\\nfirst\")\nraise got.inspect unless got == \"<textarea>\\n\\nfirst</textarea>\"\n")
+        .assert_passes();
+}
+
 /// A form's own builder runs its helpers at request time, by `content_tag` and by Rails' `tag` builder (#148).
 #[test]
 fn a_custom_form_builder_runs() {

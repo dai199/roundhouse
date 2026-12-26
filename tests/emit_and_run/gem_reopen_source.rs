@@ -787,3 +787,16 @@ fn an_app_file_at_the_path_of_a_constant_only_a_lazy_gem_file_loads_is_loaded() 
         .run_ruby("got = [Shelf::Helper.label, Shelf::Box.label, Shelf::Helper.label]\nraise got.inspect unless got == [\"app helper\", \"shelf box\", \"app helper\"]\n")
         .assert_passes();
 }
+
+/// The class reads the file's constants before it has its own (#2269).
+#[test]
+fn a_reopen_reads_the_files_constants_as_it_loads() {
+    contract::listed(contract::constants_read_at_load_app())
+        .run_ruby("raise ArticleBox.describe unless ArticleBox.describe.end_with?(\"/ 5\")\n")
+        .assert_passes();
+    // Ruby reads the file's `DEPTH` here; the class would read its own, so it is refused.
+    let errors = contract::constants_read_at_load_app()
+        .write("config/initializers/shelf_box.rb", "DEPTH = 5\n\nclass Shelf::Box\n  DEPTH = DEPTH * 3\n\n  def self.local_tag\n    DEPTH.to_s\n  end\nend\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("Shelf::Box::DEPTH")), "{errors:#?}");
+}

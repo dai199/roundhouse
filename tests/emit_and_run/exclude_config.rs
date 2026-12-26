@@ -66,3 +66,16 @@ fn an_exclude_entry_outside_the_app_is_refused() {
         assert!(message.contains("exclude entries must be"), "{entry}: {message}");
     }
 }
+
+/// Neither an ancestor's constant of the name nor a class Ruby never opens is a use of the excluded one.
+#[test]
+fn a_name_that_is_not_the_excluded_constant_is_not_reported() {
+    let errors = emit_and_run::real_blog()
+        .write("roundhouse.yml", "exclude:\n  - lib/dev\n")
+        .write("lib/dev/feature.rb", "module Feature\nend\n")
+        .write("app/models/base_part.rb", "class BasePart\n  module Feature\n    def feature = \"base\"\n  end\nend\n")
+        .write("app/models/child_part.rb", "class ChildPart < BasePart\n  include Feature\nend\n")
+        .write("app/models/never.rb", "if false\n  class Never < Feature\n  end\nend\n\nclass Ever\nend\n")
+        .check_errors();
+    assert!(!errors.iter().any(|e| e.contains("leaves out")), "{errors:#?}");
+}

@@ -196,6 +196,13 @@ fn rooted(target: &Node<'_>) -> bool {
     }
 }
 
+/// The constants one statement of a file's top level defines.
+pub(super) fn constants_in(statement: &Node<'_>) -> HashSet<String> {
+    let mut defined = Defined { scope: Vec::new(), out: HashSet::default() };
+    ruby_prism::Visit::visit(&mut defined, statement);
+    defined.out
+}
+
 impl<'pr> ruby_prism::Visit<'pr> for Defined {
     fn visit_class_node(&mut self, node: &ruby_prism::ClassNode<'pr>) {
         let path = class_name_path(node).unwrap_or_default();
@@ -339,7 +346,10 @@ pub(super) fn normalized(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
+                // Not a `..` already kept: `../../lib` is two directories up.
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
                     out.push("..");
                 }
             }
