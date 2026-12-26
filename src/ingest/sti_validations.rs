@@ -284,14 +284,28 @@ fn decline_shared_names(app: &App, placed: &mut [(usize, usize, Harvested)]) {
         let typed = sti.contains_key(&class);
         h.scopes.retain(|(item, _)| {
             let Some(name) = scope_name(item) else { return false };
-            typed && module(&class) == module(&model.name)
+            // Not one the subclass, or a class under the same model, writes as a class method: that one answers there.
+            let written = app.library_classes.iter().any(|lc| {
+                sti.get(&lc.name) == Some(&model.name)
+                    && lc.methods.iter().any(|m| m.receiver == crate::dialect::MethodReceiver::Class && m.name == name)
+            });
+            typed
+                && !written
+                && module(&class) == module(&model.name)
                 && model.scopes().all(|own| own.name != name)
                 && model.methods().all(|m| m.name != name)
                 && !scopes.iter().any(|(at, other, taken)| at == i && *other != class && *taken == name)
         });
         let table = app.schema.tables.get(&model.table.0);
         let taken = |assoc: &Association| {
-            !typed || module(&h.class) != module(&model.name)
+            // Rails looks for the target inside the class that declares it first.
+            let inside = |class: &ClassId, target: &ClassId| {
+                let name = format!("{}::{}", class.0.as_str(), target.0.as_str());
+                app.models.iter().any(|m| m.name.0.as_str() == name)
+            };
+            !typed
+                || module(&h.class) != module(&model.name)
+                || matches!(assoc, Association::BelongsTo { target, .. } if inside(&class, target) || inside(&model.name, target))
                 || matches!(assoc, Association::BelongsTo { foreign_key, .. } if table.is_some_and(|t| t.columns.iter().all(|c| c.name != *foreign_key)))
                 || model.associations().any(|own| own.name() == assoc.name())
                 || model.methods().any(|m| m.name == *assoc.name())
@@ -338,7 +352,13 @@ fn own_names(stmts: &[ruby_prism::Node<'_>]) -> Vec<String> {
         } else if let Some(def) = stmt.as_def_node().filter(|d| d.receiver().is_some()) {
             names.push(constant_id_str(&def.name()).to_string());
         } else if let Some(body) = stmt.as_singleton_class_node().and_then(|c| c.body()) {
-            names.extend(flatten_statements(body).iter().filter_map(|s| s.as_def_node()).map(|d| constant_id_str(&d.name()).to_string()));
+            for inner in flatten_statements(body) {
+                if let Some(def) = inner.as_def_node() {
+                    names.push(constant_id_str(&def.name()).to_string());
+                } else if let Some(call) = inner.as_call_node().filter(|c| c.name().as_slice().starts_with(b"attr")) {
+                    names.extend(call.arguments().iter().flat_map(|a| a.arguments().iter().collect::<Vec<_>>()).filter_map(|a| super::util::symbol_value(&a)));
+                }
+            }
         }
     }
     names
@@ -350,6 +370,7 @@ fn names_any(expr: &Expr, names: &[String]) -> bool {
     let here = match &*expr.node {
         ExprNode::Const { path } => path.first().is_some_and(has),
         ExprNode::Send { recv, method, .. } => recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)) && has(method),
+        ExprNode::MethodRef { name, .. } => has(name),
         _ => false,
     };
     let mut found = here;
