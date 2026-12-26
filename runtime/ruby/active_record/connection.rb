@@ -2564,6 +2564,10 @@ module ActiveRecord
       all.order(*parts)
     end
 
+    def self.in_order_of(column, values, filter: true)
+      all.in_order_of(column, values, filter: filter)
+    end
+
     def self.pick(*cols)
       all.pick(*cols)
     end

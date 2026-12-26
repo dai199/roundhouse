@@ -1,4 +1,4 @@
-//! `in_order_of` on a model and a relation, which neither answered. The expected values are Rails 8.1.4's.
+//! `in_order_of` on a model, a relation and an association, which none answered. The expected values are Rails 8.1.4's.
 
 use super::emit_and_run;
 
@@ -8,6 +8,11 @@ const SCHEMA: &str = r##"ActiveRecord::Schema[8.1].define(version: 1) do
     t.string "language"
     t.integer "severity", default: 0, null: false
     t.integer "weight"
+    t.integer "list_id"
+  end
+
+  create_table "lists", force: :cascade do |t|
+    t.string "name"
   end
 end
 "##;
@@ -17,6 +22,24 @@ const BLOCK: &str = r##"class Block < ApplicationRecord
 
   scope :by_severity, -> { in_order_of(:severity, %w[noop silence suspend]).order(:domain) }
   scope :localized, ->(locale) { in_order_of(:language, [locale], filter: false).order(:id) }
+end
+"##;
+
+const LIST: &str = r##"class List < ApplicationRecord
+  has_many :blocks
+
+  def ordered(ids) = blocks.in_order_of(:id, ids).map(&:domain)
+
+  def held(ids)
+    held = blocks
+    held.in_order_of(:id, ids).map(&:domain)
+  end
+
+  def held_after_loading(ids)
+    held = blocks
+    held.each(&:domain)
+    held.in_order_of(:id, ids).map(&:domain)
+  end
 end
 "##;
 
@@ -39,6 +62,11 @@ same "nil", Block.in_order_of(:weight, [nil, 2, 1]).pluck(:domain), ["b", "it's"
 same "none", Block.in_order_of(:id, []).to_a, []
 same "a string name", Block.in_order_of("weight", [3, 1]).count, 2
 same "a condition after", Block.in_order_of(:id, wanted).where(domain: "a").pluck(:id), [ids[0]]
+list = List.create!(name: "l")
+Block.where(domain: %w[a b]).each { |block| block.update!(list_id: list.id) }
+same "an association", list.ordered(ids.reverse), %w[b a]
+same "one held", [list.held(ids.reverse), List.find(list.id).held(ids.reverse)], [%w[b a], %w[b a]]
+same "one held and loaded", list.held_after_loading(ids.reverse), %w[b a]
 puts "order passed"
 "##;
 
@@ -49,4 +77,5 @@ pub fn app() -> emit_and_run::Overlay {
         .write("config/routes.rb", "Rails.application.routes.draw do\nend\n")
         .write("db/schema.rb", SCHEMA)
         .write("app/models/block.rb", BLOCK)
+        .write("app/models/list.rb", LIST)
 }
