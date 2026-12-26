@@ -504,6 +504,8 @@ module ActionDispatch
 
     def self.parse_dec_octet(part)
       return -1 if part.length == 0 || part.length > 3
+      # Not read as decimal: IPAddr refuses "010", which other readers take as octal 8.
+      return -1 if part.length > 1 && part.start_with?("0")
       value = 0
       i = 0
       while i < part.length

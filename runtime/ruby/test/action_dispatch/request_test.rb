@@ -274,6 +274,15 @@ class ActionDispatchRequestTest < Minitest::Test
     }).remote_ip
   end
 
+  def test_a_dotted_quad_with_a_leading_zero_is_no_address
+    %w[01.2.3.4 010.0.0.1 127.0.0.01 ::ffff:010.0.0.1].each do |text|
+      assert_empty ActionDispatch::Request.parse_ip_octets(text), text
+      refute ActionDispatch::Request.trusted_proxy_ip?(text), text
+    end
+    assert_equal [10, 0, 0, 0], ActionDispatch::Request.parse_ip_octets("10.0.0.0")
+    assert_equal "8.8.8.8", ActionDispatch::Request.resolve_remote_ip("10.0.0.1", "8.8.8.8, 010.0.0.1, 01.2.3.4")
+  end
+
   def test_remote_ip_ignores_x_forwarded_for_from_untrusted_or_blank_peers
     assert_equal "203.0.113.5", ActionDispatch::Request.for({
       "REMOTE_ADDR" => "203.0.113.5",
