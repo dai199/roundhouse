@@ -1,0 +1,121 @@
+Time.zone.name
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.to_s
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.beginning_of_day.to_s
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.end_of_month.to_s
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.to_date
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.zone
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.strftime("%Z %z")
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.dst?
+Time.utc(2020, 7, 31, 10, 20, 30).in_time_zone.dst?
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.utc_offset
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.formatted_offset
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.iso8601
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.xmlschema(3)
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.to_json
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.httpdate
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.rfc2822
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.to_fs(:db)
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.to_fs(:long)
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.to_fs(:rfc822)
+Time.utc(2020, 1, 31, 10, 20, 30).in_time_zone.to_fs
+Time.zone.local(2020, 3, 8, 1, 59, 0).to_s
+Time.zone.local(2020, 3, 8, 2, 30, 0).to_s
+Time.zone.local(2020, 11, 1, 1, 30, 0).to_s
+(Time.zone.local(2020, 3, 7, 12) + 1.day).to_s
+(Time.zone.local(2020, 3, 7, 12) + 24.hours).to_s
+(Time.zone.local(2020, 10, 31, 12) + 1.day).to_s
+(Time.zone.local(2020, 10, 31, 12) + 1.week).to_s
+(Time.zone.local(2020, 4, 7, 12) - 1.month).to_s
+(Time.zone.local(2020, 3, 8, 12) - 1.day).to_s
+Time.zone.local(2020, 3, 8, 12).beginning_of_day.to_s
+Time.zone.local(2020, 3, 8, 12).end_of_day.to_s
+Time.zone.local(2020, 3, 8, 12).yesterday.to_s
+Time.zone.local(2020, 3, 7, 12).tomorrow.to_s
+Time.zone.local(2020, 3, 8).all_day
+Time.zone.local(2020, 3, 15).beginning_of_month.to_s
+Time.zone.local(2020, 3, 15).beginning_of_week.to_s
+Time.zone.local(2020, 3, 15).advance(days: -10).to_s
+Time.zone.local(2020, 3, 15).change(month: 1).to_s
+Time.zone.local(2020, 3, 15).next_month.to_s
+Time.zone.local(2020, 3, 15).prev_month.to_s
+Time.zone.local(2020, 3, 15).last_year.to_s
+Time.zone.local(2020, 3, 15).seconds_since_midnight
+Time.zone.local(2020, 3, 8, 12).seconds_since_midnight
+Time.zone.local(2020, 3, 15) == Time.zone.local(2020, 3, 15).utc
+Time.zone.local(2020, 3, 15) - Time.zone.local(2020, 3, 1)
+Time.zone.local(2020, 3, 15).hash == Time.zone.local(2020, 3, 15).utc.hash
+Time.zone.parse("2020-03-08 02:30").to_s
+Time.zone.parse("2020-01-31T10:20:30Z").to_s
+Time.zone.parse("2020-01-31T10:20:30+09:00").to_s
+Time.zone.parse("10:20").strftime("%H:%M")
+Time.zone.parse("")
+Time.zone.parse("Jan 31 2020").to_s
+Time.zone.iso8601("2020-01-31").to_s
+Time.zone.strptime("31/01/2020 10:20", "%d/%m/%Y %H:%M").to_s
+Time.zone.at(1580466030).to_s
+Time.zone.at(1580466030.5).to_f
+Time.zone.today.class
+Time.zone.now.class.name
+Time.zone.now.utc_offset == Time.current.utc_offset
+Time.zone.utc_offset
+Time.zone.formatted_offset
+Time.zone.to_s
+Time.zone.tzinfo.name
+Time.find_zone("Tokyo").name
+Time.find_zone("nope")
+Time.find_zone!("Asia/Tokyo").name
+ActiveSupport::TimeZone["Tokyo"].to_s
+ActiveSupport::TimeZone["Asia/Tokyo"].name
+ActiveSupport::TimeZone["Eastern Time (US & Canada)"].utc_offset
+ActiveSupport::TimeZone.all.size
+ActiveSupport::TimeZone.us_zones.map(&:name).first(3)
+"2020-01-31 10:20".in_time_zone.to_s
+"2020-01-31 10:20".in_time_zone("UTC").to_s
+"2020-01-31".to_date.in_time_zone.to_s
+"2020-01-31".to_date.beginning_of_day.to_s
+"2020-01-31".to_date.end_of_day.to_s
+"2020-01-31".to_date.all_day
+"2020-01-31".to_date.middle_of_day.to_s
+Date.new(2020, 1, 31).to_time.utc_offset
+Date.new(2020, 1, 31).at_midnight.to_s
+Time.use_zone("Tokyo") { Time.zone.local(2020, 1, 31, 9).utc.to_s }
+Time.use_zone("Tokyo") { Time.utc(2020, 1, 31, 20).in_time_zone.to_date }
+1.day.ago.class.name
+1.day.ago.utc_offset == Time.current.utc_offset
+2.days.from_now.to_date == Time.zone.today + 2
+Time.current.to_date == Date.current
+Date.current.class
+Date.tomorrow == Date.current + 1
+Date.yesterday == Date.current - 1
+Time.zone.tomorrow == Date.current + 1
+Time.zone.local(2020, 1, 31, 10).utc.to_s
+Time.zone.local(2020, 1, 31, 10).localtime("+09:00").to_s
+Time.zone.local(2020, 1, 31, 10).to_time.to_i
+Time.zone.local(2020, 1, 31, 10).to_a
+Time.zone.local(2020, 1, 31, 10).wday
+Time.zone.local(2020, 1, 31, 10).to_i
+Time.zone.local(2020, 1, 31, 10).inspect
+Time.zone.local(2020, 1, 31, 10, 20, 30.123456).inspect
+Time.utc(2020, 7, 31, 10, 20, 30).in_time_zone.strftime("%H:%M %Z")
+Time.zone.local(2035, 7, 1).zone
+Time.zone.local(2045, 1, 1).zone
+Time.zone.local(2045, 7, 1).dst?
+Time.zone.local(1950, 7, 1).zone
+Time.now.zone
+Time.now.dst?
+Time.utc(2020, 1, 1).zone
+Time.zone.now.strftime("%Z") == Time.current.zone
+Time.zone.today.to_s == Date.current.to_s
+Time.zone.today.strftime("%a").size
+(Time.zone.today - 3.days).class
+Time.zone.yesterday.class
+Time.zone.today.beginning_of_month.class
+(Time.zone.today..Time.zone.tomorrow).to_a.size
+2.days.ago.to_date == Date.current - 2
+2.days.from_now.zone == Time.current.zone
+1.month.from_now.hour == Time.current.hour
+3.hours.ago.utc_offset == Time.current.utc_offset
+Time.use_zone("Tokyo") { Time.zone.name }
+Time.use_zone("Tokyo") { 1.day.ago.utc_offset }
+Time.zone.at(0).to_date
+Time.zone.at(1580466030).beginning_of_day.to_s
