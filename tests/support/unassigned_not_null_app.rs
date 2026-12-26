@@ -130,7 +130,7 @@ check("with a shelf", Book.create!(title: "b", shelf_id: shelf.id).shelf_id, she
 
 checked = Checked.new
 check("invalid", checked.valid?, false)
-check("messages", checked.errors.full_messages, ["Name can't be blank", "Name is too short (minimum is 2 characters)", "Count is not a number", "Rank can't be blank"])
+check("messages", checked.errors.to_a, ["Name can't be blank", "Name is too short (minimum is 2 characters)", "Count is not a number", "Rank can't be blank"])
 Checked.create!(name: "ab", count: 0, rank: 0)
 puts "unassigned not null passed"
 "##;
