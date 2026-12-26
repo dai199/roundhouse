@@ -329,6 +329,14 @@ fn calls_stand(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
                 return walk(left, names, defined, asked) && walk(right, names, defined, to);
             }
             ExprNode::Return { value } => return walk(value, names, defined, to),
+            // Its operand is no child of it, being only asked about.
+            ExprNode::Defined { operand } if calls_any(operand, names) => return false,
+            // `defined?(more)`, a name alone, is a call given the name as a local.
+            ExprNode::Send { recv: None, method, args, .. }
+                if method.as_str() == "defined?" && args.iter().any(|a| matches!(&*a.node, ExprNode::Var { name, .. } if names.contains_key(name))) =>
+            {
+                return false;
+            }
             ExprNode::Send { recv, method, args, block, .. } if recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)) => {
                 if let Some(made) = names.get(method) {
                     let shown = match made.answer {
@@ -360,8 +368,6 @@ fn calls_stand(body: &Expr, names: &HashMap<Symbol, Made>) -> bool {
                     return args.iter().all(|written| walk(written, names, defined, Use::Written));
                 }
             }
-            // Its operand is no child of it, being only asked about.
-            ExprNode::Defined { operand } if calls_any(operand, names) => return false,
             // `&method(:more?)`.
             ExprNode::MethodRef { name, .. } if names.contains_key(name) => return false,
             // `(…).to_s`, as ERB writes a value.
