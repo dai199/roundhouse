@@ -712,7 +712,7 @@ pub(crate) fn is_relation_refiner(method: &str) -> bool {
 /// are the same shape as `find_by` and need the same treatment (#558).
 fn requires_relation_receiver(method: &str) -> bool {
     is_relation_refiner(method)
-        || matches!(method, "find_by" | "find_by!" | "sole" | "find_sole_by" | "exists?" | "take_n")
+        || matches!(method, "find_by" | "find_by!" | "sole" | "find_sole_by" | "exists?" | "take_n" | "pick")
         // Not a lifted SELECT: Array answers none of the bulk writes, so the hydrated rows would raise NoMethodError.
         || matches!(method, "delete_all" | "update_all" | "destroy_all" | "touch_all")
         || builds_from_conditions(method)
