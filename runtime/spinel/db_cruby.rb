@@ -2299,9 +2299,12 @@ module Db
     v.nil? ? nil : v.to_f
   end
 
-  def self._row_decimal_opt(v)
-    return BigDecimal(v, 0) if v.instance_of?(Float)
-    v.nil? ? nil : ActiveSupport.cast_decimal_column(v, nil)
+  def self._row_decimal_opt(v, scale = nil)
+    if v.instance_of?(Float)
+      number = BigDecimal(v, 0)
+      return scale.nil? ? number : number.round(scale)
+    end
+    v.nil? ? nil : ActiveSupport.cast_decimal_column(v, scale)
   end
 
   def self._row_bool(v)
@@ -2386,8 +2389,8 @@ module Db
     v.nil? ? nil : v.to_f
   end
 
-  def self.column_decimal_opt(handle, i)
-    ActiveSupport.cast_decimal_column(handle.row[i], nil)
+  def self.column_decimal_opt(handle, i, scale = nil)
+    _row_decimal_opt(handle.row[i], scale)
   end
 
   def self.column_text_opt(handle, i)

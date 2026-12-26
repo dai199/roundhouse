@@ -1066,6 +1066,10 @@ module ActiveRecord
     RH_VALID_SETTER_RE = /\A[A-Za-z_][A-Za-z0-9_]*=\z/.freeze
     RH_SEL_COMPILE_MUTEX = Mutex.new
 
+    def self._rh_slot_scale(ivar)
+      schema_decimal_scales[ivar.name.delete_prefix("@").to_sym]
+    end
+
     def self._rh_compile_selected_hydrator(col_ops, alias_ops, unloaded, declared_ops, missing_pk_ivar)
       RH_SEL_COMPILE_MUTEX.synchronize do
         count = @_rh_sel_compiled_count || 0
@@ -1126,7 +1130,7 @@ module ActiveRecord
           when :float_opt
             lines << "  __v = raw[#{idx}]; #{target} = (__v.nil? || __v.instance_of?(::Float)) ? __v : ::Db._row_float_opt(__v)\n"
           when :decimal_opt
-            lines << "  #{target} = ::Db._row_decimal_opt(raw[#{idx}])\n"
+            lines << "  #{target} = ::Db._row_decimal_opt(raw[#{idx}], #{_rh_slot_scale(op[2]).inspect})\n"
           when :binary
             lines << "  #{target} = ::Db._row_binary(raw[#{idx}])#{cow_dirty ? '; __coerced = true' : ''}\n"
           when :binary_opt
@@ -1238,7 +1242,7 @@ module ActiveRecord
         when :float_opt
           v.nil? || v.is_a?(::Float) ? v : ::Db._row_float_opt(v)
         when :decimal_opt
-          ::Db._row_decimal_opt(v)
+          ::Db._row_decimal_opt(v, _rh_slot_scale(op[2]))
         when :binary
           coerced = true
           ::Db._row_binary(v)

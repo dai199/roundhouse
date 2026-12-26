@@ -16,7 +16,8 @@ type Scales = HashMap<Symbol, Option<i64>>;
 pub(super) fn apply(lcs: &mut [LibraryClass], app: &App) {
     for model in &app.models {
         let Some(table) = app.schema.tables.get(&model.table.0) else { continue };
-        let scales: Scales = table
+        let declared = crate::lower::model_to_library::markers::attribute_api_decls(&model.body);
+        let mut scales: Scales = table
             .columns
             .iter()
             .filter(|c| !c.array && !c.primary_key && !model.enums.contains_key(&c.name))
@@ -28,6 +29,12 @@ pub(super) fn apply(lcs: &mut [LibraryClass], app: &App) {
             .collect();
         if scales.is_empty() {
             continue;
+        }
+        // Not the column's scale where the model names the type itself (`attribute :price, :decimal`): that type has none.
+        for (name, scale) in &mut scales {
+            if declared.iter().any(|(attr, ty)| attr == name && ty.as_ref().is_some_and(|ty| ty.as_str() == "decimal")) {
+                *scale = None;
+            }
         }
         let Some(lc) = lcs.iter_mut().find(|lc| lc.name == model.name) else { continue };
         for method in &mut lc.methods {
@@ -86,12 +93,15 @@ fn cast_value(e: &mut Expr, scale: Option<i64>) {
             "cast_float" | "cast_decimal" | "cast_decimal_to_scale" => args[0].clone(),
             _ => return,
         },
-        ExprNode::Send { recv: Some(r), method, .. } if is_const(r, "Db") => {
-            if matches!(method.as_str(), "column_float" | "column_float_opt") {
-                *method = Symbol::from(if scale == Some(0) { "column_int_opt" } else { "column_decimal_opt" });
+        ExprNode::Send { recv: Some(r), method, args, .. } if is_const(r, "Db") => {
+            if method.as_str() == "column_decimal_opt" {
+                args.truncate(2);
+                args.extend(scale.map(|value| Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Int { value } })));
             }
             return;
         }
+        // The column's default, which a constructor stores past the writer when the model has a writer of its own.
+        ExprNode::Lit { value: Literal::Float { .. } } => e.clone(),
         node => {
             node.for_each_child_mut(&mut |c| cast_value(c, scale));
             return;

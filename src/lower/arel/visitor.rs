@@ -764,6 +764,7 @@ fn emit_pluck(sel: &Select, table: &Table, col: &super::ir::ColRef, param: bool)
             )
         });
     let read_method = crate::lower::model_to_library::schema::column_read_method_for(column);
+    let read_scale = crate::lower::model_to_library::schema::decimal_read_scale(column);
     let elem_ty = crate::lower::model_to_library::ty_of_column_slot(column);
     let read_id = next_read_id();
 
@@ -790,7 +791,7 @@ fn emit_pluck(sel: &Select, table: &Table, col: &super::ir::ColRef, param: bool)
     let loop_body = vec![send_to(
         var_ref(&results),
         "<<",
-        vec![db_call(&db, read_method, vec![var_ref(&stmt), lit_int(0)])],
+        vec![db_call(&db, read_method, [var_ref(&stmt), lit_int(0)].into_iter().chain(read_scale).collect())],
         false,
     )];
     let while_loop = Expr::new(
@@ -859,6 +860,7 @@ fn emit_group_count(
             )
         });
     let key_read = crate::lower::model_to_library::schema::column_read_method_for(column);
+    let key_scale = crate::lower::model_to_library::schema::decimal_read_scale(column);
     let key_ty = crate::lower::model_to_library::ty_of_column_slot(column);
     let hash_ty = crate::ty::Ty::Hash {
         key: std::sync::Arc::new(key_ty),
@@ -892,7 +894,7 @@ fn emit_group_count(
         crate::lower::typing::with_ty(var_ref(&results), hash_ty.clone()),
         "[]=",
         vec![
-            db_call(&db, key_read, vec![var_ref(&stmt), lit_int(0)]),
+            db_call(&db, key_read, [var_ref(&stmt), lit_int(0)].into_iter().chain(key_scale).collect()),
             db_call(&db, "column_int", vec![var_ref(&stmt), lit_int(1)]),
         ],
         false,

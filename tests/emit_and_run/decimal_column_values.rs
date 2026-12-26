@@ -112,3 +112,43 @@ puts "the digits stay"
     run.assert_passes();
     assert!(run.stdout.contains("the digits stay"), "{}", run.stdout);
 }
+
+/// Each line is what Rails 8.1.4.1 prints for the same class and rows.
+#[test]
+fn a_decimal_keeps_its_digits_and_scale_past_the_writer() {
+    let run = emit_and_run::real_blog()
+        .edit(
+            "db/schema.rb",
+            "  create_table \"articles\"",
+            "  create_table \"bills\", force: :cascade do |t|\n    t.decimal \"price\", precision: 20, scale: 2\n    t.decimal \"fee\", precision: 8, scale: 2, default: \"1.25\"\n    t.decimal \"own\", precision: 8, scale: 2\n    t.string \"name\"\n  end\n\n  create_table \"articles\"",
+        )
+        .write(
+            "app/models/bill.rb",
+            r#"class Bill < ApplicationRecord
+  attribute :own, :decimal
+
+  def fee=(value)
+    super(value)
+  end
+
+  def self.rows
+    Bill.create!(price: "123456789012.34", name: "a")
+    Bill.create!(price: 1, name: "a")
+    first = Bill.order(:id).first
+    out = [ Bill.sum(:price).to_s, Bill.group(:name).sum(:price).inspect, Bill.where(name: "z").sum(:price).inspect ]
+    out << [ Bill.new.fee, first.fee, Bill.new(own: "1.239").own ].inspect
+    Bill.connection.execute("UPDATE bills SET fee = 1.239 WHERE id = #{first.id}")
+    out << [ Bill.find(first.id).fee, Bill.where(id: first.id).pluck(:fee), Bill.select(:id, :fee).find(first.id).fee ].inspect
+    out << Bill.group(:fee).count.keys.sort.inspect
+    out
+  end
+end
+"#,
+        )
+        .run_ruby("puts Bill.rows");
+    run.assert_passes();
+    assert_eq!(
+        run.stdout,
+        "123456789013.34\n{\"a\" => 0.12345678901334e12}\n0.0\n[0.125e1, 0.125e1, 0.1239e1]\n[0.124e1, [0.124e1], 0.124e1]\n[0.124e1, 0.125e1]\n"
+    );
+}

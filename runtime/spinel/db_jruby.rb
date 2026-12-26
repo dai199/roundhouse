@@ -1173,8 +1173,8 @@ module Db
     v.nil? ? nil : v.to_f
   end
 
-  def self.column_decimal_opt(stmt, i)
-    ActiveSupport.cast_decimal_column(stmt.replay ? stmt.row[i] : stmt.rs.get_object(i + 1), nil)
+  def self.column_decimal_opt(stmt, i, scale = nil)
+    ActiveSupport.cast_decimal_column(stmt.replay ? stmt.row[i] : stmt.rs.get_object(i + 1), scale)
   end
 
   def self.column_text_opt(stmt, i)

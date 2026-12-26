@@ -977,11 +977,25 @@ module ActiveRecord
       return to_a.sum if args.empty?
       expr = args[0]
       scale = _decimal_aggregate_scale(expr)
-      total = _float_sum(expr)
-      return total if scale == false
-      return total.transform_values { |value| ActiveSupport.cast_decimal_column(value, scale) } if total.is_a?(Hash)
-      ActiveSupport.cast_decimal_column(total, scale)
+      return _float_sum(expr) if scale == false
+      return _float_sum(expr).transform_values { |value| ActiveSupport.cast_decimal_column(value, scale) } if @groups.length > 0
+      ActiveSupport.cast_decimal_column(@null ? 0 : _raw_sum(expr) || 0, scale)
     end
+
+    # Not `_float_sum`: SQLite adds whole decimals as an Integer, whose last digits a Float drops.
+    def _raw_sum(expr)
+      unless defined?(SqliteAdapter) && ActiveRecord.adapter == SqliteAdapter && defined?(Db) && Db.respond_to?(:prepare)
+        row = ActiveRecord.adapter.select_rows(sum_sql(expr))[0]
+        return row && row["n"]
+      end
+      stmt = Db.prepare(sum_sql(expr))
+      begin
+        Db.step?(stmt) ? Db.column_decimal_opt(stmt, 0) : nil
+      ensure
+        Db.finalize(stmt)
+      end
+    end
+    private :_raw_sum
 
     def _float_sum(expr)
       if @groups.length > 0
@@ -1090,6 +1104,7 @@ module ActiveRecord
 
     def group_sum(expr)
       return {} if @null
+      return sum(expr) unless _decimal_aggregate_scale(expr) == false
       unless defined?(SqliteAdapter) && ActiveRecord.adapter == SqliteAdapter && defined?(Db) && Db.respond_to?(:_fetch_rows_with_meta)
         return rh_shared_group_sum(expr)
       end
@@ -3566,5 +3581,12 @@ module ActiveRecord
     def self.create_with(value)
       all.create_with(value)
     end
+  end
+end
+
+# A PostgreSQL numeric read by no column of a model (`select("price * 2 AS dbl")`) is a BigDecimal in Rails too.
+if defined?(Db) && Db.respond_to?(:numeric_value)
+  def Db.numeric_value(v)
+    ActiveSupport.cast_decimal_column(v, nil)
   end
 end

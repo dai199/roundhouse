@@ -3126,7 +3126,7 @@ fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model, says_loading: 
             ExprNode::Send {
                 recv: Some(class_const(&db)),
                 method: Symbol::from(read_method),
-                args: vec![var_ref(stmt.clone()), lit_int(i as i64)],
+                args: [var_ref(stmt.clone()), lit_int(i as i64)].into_iter().chain(decimal_read_scale(col)).collect(),
                 block: None,
                 parenthesized: true,
             },
@@ -3206,6 +3206,15 @@ fn synth_from_stmt(owner: &ClassId, table: &Table, model: &Model, says_loading: 
         is_async: false,
         mutates_self: false,
         block_param: None,
+    }
+}
+
+/// The scale a `column_decimal_opt` read is given: a row the writer did not store may have more digits, which Rails rounds.
+pub(crate) fn decimal_read_scale(col: &Column) -> Option<Expr> {
+    match col.col_type {
+        crate::schema::ColumnType::Decimal { precision: Some(_), scale: Some(scale) }
+            if scale > 0 && column_read_method_for(col) == "column_decimal_opt" => Some(lit_int(i64::from(scale))),
+        _ => None,
     }
 }
 

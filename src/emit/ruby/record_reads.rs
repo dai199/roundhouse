@@ -684,7 +684,7 @@ enum ReadKind {
     IntOpt,
     Float,
     FloatOpt,
-    DecimalOpt,
+    DecimalOpt(Option<i64>),
     Bool,
     BoolOpt,
     Text,
@@ -700,7 +700,7 @@ impl ReadKind {
             "column_int_opt" => Some(Self::IntOpt),
             "column_float" => Some(Self::Float),
             "column_float_opt" => Some(Self::FloatOpt),
-            "column_decimal_opt" => Some(Self::DecimalOpt),
+            "column_decimal_opt" => Some(Self::DecimalOpt(None)),
             "column_bool" => Some(Self::Bool),
             "column_bool_opt" => Some(Self::BoolOpt),
             "column_text" => Some(Self::Text),
@@ -717,7 +717,7 @@ impl ReadKind {
             Self::IntOpt => ":int_opt",
             Self::Float => ":float",
             Self::FloatOpt => ":float_opt",
-            Self::DecimalOpt => ":decimal_opt",
+            Self::DecimalOpt(_) => ":decimal_opt",
             Self::Bool => ":bool",
             Self::BoolOpt => ":bool_opt",
             Self::Text => ":text",
@@ -733,7 +733,8 @@ impl ReadKind {
             Self::IntOpt => format!("{var}.nil? || {var}.is_a?(::Integer) ? {var} : ::Db._row_int_opt({var})"),
             Self::Float => format!("{var}.is_a?(::Float) ? {var} : ::Db._row_float({var})"),
             Self::FloatOpt => format!("{var}.nil? || {var}.is_a?(::Float) ? {var} : ::Db._row_float_opt({var})"),
-            Self::DecimalOpt => format!("::Db._row_decimal_opt({var})"),
+            Self::DecimalOpt(None) => format!("::Db._row_decimal_opt({var})"),
+            Self::DecimalOpt(Some(scale)) => format!("::Db._row_decimal_opt({var}, {scale})"),
             Self::Bool => format!("{var} == 1 ? true : ({var} == 0 ? false : ::Db._row_bool({var}))"),
             Self::BoolOpt => format!("{var}.nil? ? nil : ({var} == 1 ? true : ({var} == 0 ? false : ::Db._row_bool_opt({var})))"),
             Self::Text => format!("{var}.is_a?(::String) && {var}.encoding != ::Encoding::BINARY ? {var} : ::Db._row_text({var})"),
@@ -1124,7 +1125,7 @@ fn is_identity_cast_of_param(e: &Expr, param: &Symbol, read_kind: ReadKind) -> b
     match (read_kind, method.as_str()) {
         (ReadKind::Int | ReadKind::IntOpt, "cast_integer" | "cast_bigint") => true,
         (ReadKind::Float | ReadKind::FloatOpt, "cast_float" | "cast_decimal" | "cast_decimal_to_scale") => true,
-        (ReadKind::DecimalOpt | ReadKind::Int | ReadKind::IntOpt, "cast_decimal_column") => true,
+        (ReadKind::DecimalOpt(_) | ReadKind::Int | ReadKind::IntOpt, "cast_decimal_column") => true,
         (ReadKind::Bool | ReadKind::BoolOpt, "cast_boolean") => true,
         (ReadKind::Text | ReadKind::TextOpt, "cast_string") => true,
         _ => false,
@@ -1767,7 +1768,7 @@ fn build_direct_hydration_plan(
             break;
         };
         if !matches!(&*db_recv.node, ExprNode::Const { path } if path.len() == 1 && path[0].as_str() == "Db")
-            || db_args.len() != 2
+            || !matches!(db_args.len(), 2 | 3)
         {
             break;
         }
@@ -1780,7 +1781,10 @@ fn build_direct_hydration_plan(
         if *col_idx != columns.len() as i64 {
             return None;
         }
-        let read_kind = ReadKind::from_db_method(db_method.as_str())?;
+        let mut read_kind = ReadKind::from_db_method(db_method.as_str())?;
+        if let Some(ExprNode::Lit { value: Literal::Int { value } }) = db_args.get(2).map(|scale| &*scale.node) {
+            read_kind = ReadKind::DecimalOpt(Some(*value));
+        }
         let write = classify_hydration_setter(lc, setter, read_kind)?;
         if matches!(write, ColumnWrite::DirectIvar(_)) {
             bypassed_writers.push(setter.clone());
