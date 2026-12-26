@@ -99,6 +99,18 @@ mod module_conditional_constant_app;
 mod module_conditional_constant;
 #[path = "support/addressable_gem.rs"]
 mod addressable_gem;
+#[path = "support/params_sent_nil_app.rs"]
+mod params_sent_nil_app;
+#[path = "spinel_toolchain/params_sent_nil.rs"]
+mod params_sent_nil;
+#[path = "support/inherited_respond_with_app.rs"]
+mod inherited_respond_with_app;
+#[path = "spinel_toolchain/inherited_respond_with.rs"]
+mod inherited_respond_with;
+#[path = "support/rack_builder_app.rs"]
+mod rack_builder_app;
+#[path = "spinel_toolchain/rack_builder.rs"]
+mod rack_builder;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "spinel_toolchain/params_inherited_json.rs"]
@@ -1659,3 +1671,19 @@ mod model_name_collision;
 mod frozen_directive_app;
 #[path = "spinel_toolchain/frozen_directive.rs"]
 mod frozen_directive;
+#[path = "support/unassigned_not_null_app.rs"]
+mod unassigned_not_null_app;
+#[path = "spinel_toolchain/unassigned_not_null.rs"]
+mod unassigned_not_null;
+#[path = "support/callback_or_assign_app.rs"]
+mod callback_or_assign_app;
+#[path = "spinel_toolchain/callback_or_assign.rs"]
+mod callback_or_assign;
+#[path = "support/attribute_column_type_app.rs"]
+mod attribute_column_type_app;
+#[path = "spinel_toolchain/attribute_column_type.rs"]
+mod attribute_column_type;
+#[path = "support/temporal_column_default_app.rs"]
+mod temporal_column_default_app;
+#[path = "spinel_toolchain/temporal_column_default.rs"]
+mod temporal_column_default;

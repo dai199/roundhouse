@@ -371,6 +371,18 @@ mod human_attribute_name_dynamic;
 mod params_symbol_key_nul;
 #[path = "emit_and_run/boot_with_options.rs"]
 mod boot_with_options;
+#[path = "support/params_sent_nil_app.rs"]
+mod params_sent_nil_app;
+#[path = "emit_and_run/params_sent_nil.rs"]
+mod params_sent_nil;
+#[path = "support/inherited_respond_with_app.rs"]
+mod inherited_respond_with_app;
+#[path = "emit_and_run/inherited_respond_with.rs"]
+mod inherited_respond_with;
+#[path = "support/rack_builder_app.rs"]
+mod rack_builder_app;
+#[path = "emit_and_run/rack_builder.rs"]
+mod rack_builder;
 #[path = "support/params_inherited_json_app.rs"]
 mod params_inherited_json_app;
 #[path = "emit_and_run/params_inherited_json.rs"]
@@ -10758,7 +10770,7 @@ fn specialized_date_json_normalizes_unset_nonnullable_storage() {
         .edit("db/schema.rb", "t.date \"due_on\"", "t.date \"due_on\", null: false")
         .run_ruby(r#"
 entry = CalendarEntry.new
-raise entry.due_on_raw.inspect unless entry.due_on_raw == ""
+raise entry.due_on_raw.inspect unless entry.due_on_raw.nil?
 raise entry.due_on.inspect unless entry.due_on.nil?
 raise entry[:due_on].inspect unless entry[:due_on].nil?
 raise "unset Date alias changed" unless entry.shifted_attribute(1).nil?
@@ -23641,6 +23653,8 @@ mod class_eval_definer_call;
 mod defined_syntax_operand;
 #[path = "emit_and_run/class_owner_constant_alias.rs"]
 mod class_owner_constant_alias;
+#[path = "emit_and_run/file_alias_uses.rs"]
+mod file_alias_uses;
 #[path = "emit_and_run/migration_repeated_options.rs"]
 mod migration_repeated_options;
 #[path = "emit_and_run/custom_form_builder.rs"]
@@ -25045,3 +25059,19 @@ mod model_name_collision;
 mod frozen_directive_app;
 #[path = "emit_and_run/frozen_directive.rs"]
 mod frozen_directive;
+#[path = "support/unassigned_not_null_app.rs"]
+mod unassigned_not_null_app;
+#[path = "emit_and_run/unassigned_not_null.rs"]
+mod unassigned_not_null;
+#[path = "support/callback_or_assign_app.rs"]
+mod callback_or_assign_app;
+#[path = "emit_and_run/callback_or_assign.rs"]
+mod callback_or_assign;
+#[path = "support/attribute_column_type_app.rs"]
+mod attribute_column_type_app;
+#[path = "emit_and_run/attribute_column_type.rs"]
+mod attribute_column_type;
+#[path = "support/temporal_column_default_app.rs"]
+mod temporal_column_default_app;
+#[path = "emit_and_run/temporal_column_default.rs"]
+mod temporal_column_default;

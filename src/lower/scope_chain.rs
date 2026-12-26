@@ -78,7 +78,7 @@ pub fn build_unique_keys(app: &crate::App) -> UniqueKeys {
         let insert_all_refusal = refusal.filter(|_| !crate::analyze::source_class_method(app, &m.name, "insert_all"));
         let insert_all_bang_refusal = refusal.filter(|_| !crate::analyze::source_class_method(app, &m.name, "insert_all!"));
         let not_null = |name: &Symbol| {
-            table.columns.iter().any(|c| &c.name == name && !c.nullable)
+            table.columns.iter().any(|c| &c.name == name && c.refuses_null())
         };
         let mut keys: Vec<UniqueKey> = table
             .indexes
