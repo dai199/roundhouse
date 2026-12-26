@@ -739,7 +739,7 @@ fn sorted_pairs(body: &str, nested: bool) -> Option<String> {
             return None;
         }
         // Not dasherized at the top level, where Haml writes the name as given.
-        let name = normalize_hash_key(key).map(|n| if nested { n.replace('_', "-") } else { n })?;
+        let name = normalize_hash_key(key).map(|n| n.trim_matches(['"', '\'']).to_string()).map(|n| if nested { n.replace('_', "-") } else { n })?;
         let value = group[value_at..].trim();
         // Haml leaves a Hash with a bare `a:` in it to run time, in its source order.
         if value.is_empty() {
