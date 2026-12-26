@@ -1021,6 +1021,25 @@ fn push_active_model_validation_surface(methods: &mut Vec<MethodDef>, model: &Mo
             block_param: None,
         });
     }
+    if !defines("errors_json") {
+        methods.push(MethodDef {
+            visibility: crate::dialect::MethodVisibility::Public,
+            unsupported_formals: None,
+            has_anonymous_block: false,
+            name_span: crate::span::Span::synthetic(),
+            name: Symbol::from("errors_json"),
+            receiver: MethodReceiver::Instance,
+            params: Vec::new(),
+            body: errors_json_body(span, errors_readers),
+            signature: Some(fn_sig(vec![], errors_json_ty())),
+            effects: EffectSet::default(),
+            enclosing_class: Some(model.name.0.clone()),
+            kind: AccessorKind::Method,
+            is_async: false,
+            mutates_self: false,
+            block_param: None,
+        });
+    }
     for (name, message) in [("error_messages_for", "message"), ("error_full_messages_for", "full_message")] {
         if defines(name) {
             continue;
@@ -1064,6 +1083,73 @@ fn errors_reader(span: Span, errors_readers: ErrorsReaders, name: &str, ty: Ty) 
     );
     read.ty = Some(ty);
     read
+}
+
+pub(super) fn errors_json_ty() -> Ty {
+    Ty::Hash { key: std::sync::Arc::new(Ty::Str), value: std::sync::Arc::new(Ty::Array { elem: std::sync::Arc::new(Ty::Str) }) }
+}
+
+/// `out = {}; error_details.each { |e| out[e.attribute] = error_messages_for(e.attribute) }; out`, which
+/// `ActiveRecord::Base#errors_json` is in the shared runtime.
+fn errors_json_body(span: Span, errors_readers: ErrorsReaders) -> Expr {
+    let typed = |node: ExprNode, ty: Ty| {
+        let mut e = Expr::new(span, node);
+        e.ty = Some(ty);
+        e
+    };
+    let call = |recv: Option<Expr>, method: &str, args: Vec<Expr>, ty: Ty| {
+        typed(ExprNode::Send { recv, method: Symbol::from(method), args, block: None, parenthesized: true }, ty)
+    };
+    let str_array = Ty::Array { elem: std::sync::Arc::new(Ty::Str) };
+    let out = || typed(ExprNode::Var { id: crate::ident::VarId(0), name: Symbol::from("out") }, errors_json_ty());
+    let attribute = || {
+        let error = typed(
+            ExprNode::Var { id: crate::ident::VarId(0), name: Symbol::from("e") },
+            Ty::Class { id: ClassId(Symbol::from("ActiveRecord::ErrorDetail")), args: vec![].into() },
+        );
+        typed(ExprNode::Send { recv: Some(error), method: Symbol::from("attribute"), args: vec![], block: None, parenthesized: false }, Ty::Str)
+    };
+    let messages = call(Some(Expr::new(span, ExprNode::SelfRef)), "error_messages_for", vec![attribute()], str_array.clone());
+    let store = typed(
+        ExprNode::Assign { target: crate::expr::LValue::Index { recv: out(), index: attribute() }, value: messages },
+        str_array,
+    );
+    let block = Expr::new(
+        span,
+        ExprNode::Lambda {
+            extra_params: Vec::new(),
+            rest_param: None,
+            params: vec![Symbol::from("e")],
+            block_param: None,
+            block_locals: Vec::new(),
+            body: store,
+            block_style: crate::expr::BlockStyle::Brace,
+        },
+    );
+    let details_read = match errors_readers {
+        ErrorsReaders::FieldRead => ExprNode::Ivar { name: Symbol::from("error_details") },
+        ErrorsReaders::CreatedOnFirstRead => {
+            ExprNode::Send { recv: None, method: Symbol::from("error_details"), args: vec![], block: None, parenthesized: false }
+        }
+    };
+    let each = typed(
+        ExprNode::Send {
+            recv: Some(typed(details_read, crate::lower::errors_add::error_details_ty())),
+            method: Symbol::from("each"),
+            args: vec![],
+            block: Some(block),
+            parenthesized: false,
+        },
+        crate::lower::errors_add::error_details_ty(),
+    );
+    let init = Expr::new(
+        span,
+        ExprNode::Assign {
+            target: crate::expr::LValue::Var { id: crate::ident::VarId(0), name: Symbol::from("out") },
+            value: typed(ExprNode::Hash { entries: vec![], kwargs: false }, errors_json_ty()),
+        },
+    );
+    typed(ExprNode::Seq { exprs: vec![init, each, out()] }, errors_json_ty())
 }
 
 /// `out = []; error_details.each { |e| out << e.<message> if e.attribute == attribute }; out`,
