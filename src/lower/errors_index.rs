@@ -641,8 +641,20 @@ fn rewrite_render_json(expr: &mut Expr) {
     }
 }
 
+/// [`as_errors_json`] of a model's errors alone: an app's own `errors` answers `to_json` itself.
+pub(super) fn as_model_errors_json(value: &Expr) -> Option<Expr> {
+    let reader = match &*value.node {
+        ExprNode::Send { recv: Some(r), .. } if is_messages_read(value) => r,
+        _ => value,
+    };
+    if !is_model_errors_read(reader) {
+        return None;
+    }
+    as_errors_json(value)
+}
+
 /// `<owner>.errors_json` for an `errors` read, or `errors.messages`: what Rails writes of either as JSON.
-pub(super) fn as_errors_json(value: &Expr) -> Option<Expr> {
+fn as_errors_json(value: &Expr) -> Option<Expr> {
     let reader = match &*value.node {
         // Not a folded `errors.full_messages`: that pass leaves the
         // `errors` read typed as the messages it answers, an Array, and

@@ -49,7 +49,7 @@ pub(super) fn push_validate_method(
     let has_persisted = !super::markers::is_active_model_only(model);
 
     // Unprepended validations and belongs_to checks keep declaration order.
-    let mut password_checked = false;
+    let mut passwords_checked: Vec<Symbol> = Vec::new();
     for item in model.validation_order() {
         let span = item.span();
         match item {
@@ -354,12 +354,14 @@ pub(super) fn push_validate_method(
                     stmts.push(check);
                 }
             }
-            // Among the others where it stands, as Rails lists its errors. Every attribute's at the first, which names them all.
-            crate::dialect::ModelBodyItem::Unknown { expr, .. }
-                if !password_checked && declares_secure_password(expr) =>
-            {
-                password_checked = true;
-                stmts.extend(secure_password_checks(model));
+            // Among the others where it stands, as Rails lists its errors.
+            crate::dialect::ModelBodyItem::Unknown { expr, .. } => {
+                if let Some(attr) = validated_password(expr)
+                    && !passwords_checked.contains(&attr)
+                {
+                    stmts.extend(secure_password_checks(model, &attr));
+                    passwords_checked.push(attr);
+                }
             }
             _ => {}
         }
@@ -426,75 +428,57 @@ pub(super) fn push_validate_method(
 ///     if @password_confirmation given and != @password (allow_blank)
 ///
 /// The plaintext ivars are the ones `lower::secure_password` writes.
-fn secure_password_checks(model: &Model) -> Vec<Expr> {
-    if !secure_password_validates(model) {
-        return Vec::new();
-    }
+fn secure_password_checks(model: &Model, attr: &Symbol) -> Vec<Expr> {
     let mut out = Vec::new();
-    for attr in crate::lower::secure_password::secure_password_attrs(&model.body) {
-        let human = model.human_attribute_name(attr.as_str());
-        let msgs = Messages(Some(model), None, None);
-        let plain = ivar(&attr);
-        let digest = ivar(&crate::lower::secure_password::digest_column(model, &attr));
-        let confirmation = ivar(&Symbol::from(format!("{}_confirmation", attr.as_str())));
-        let blank = |e: Expr| bool_op(BoolOpKind::Or, send(e.clone(), "nil?", vec![]), send(e, "empty?", vec![]));
-        let not = |e: Expr| Expr::new(
-            Span::synthetic(),
-            ExprNode::Send { recv: Some(e), method: Symbol::from("!"), args: vec![], block: None, parenthesized: false },
-        );
-        let present = |e: Expr| not(blank(e));
-        out.push(if_with_nil_else(blank(digest), errors_push(attr.as_str(), msgs.error(attr.as_str(), "blank", &Default::default()))));
-        out.push(if_with_nil_else(
-            bool_op(
-                BoolOpKind::And,
-                present(plain.clone()),
-                send(send(plain.clone(), "bytesize", vec![]), ">", vec![Expr::new(
-                    Span::synthetic(),
-                    ExprNode::Lit { value: Literal::Int { value: 72 } },
-                )]),
-            ),
-            errors_push(attr.as_str(), msgs.error(attr.as_str(), "password_too_long", &Default::default())),
-        ));
-        out.push(if_with_nil_else(
-            bool_op(
-                BoolOpKind::And,
-                bool_op(BoolOpKind::And, present(plain.clone()), not(send(confirmation.clone(), "nil?", vec![]))),
-                send(confirmation, "!=", vec![plain]),
-            ),
-            errors_push(&format!("{}_confirmation", attr.as_str()), msgs.error(
-                &format!("{}_confirmation", attr.as_str()),
-                "confirmation",
-                &ErrorOpts { attribute: Some(human.clone()), ..Default::default() },
-            )),
-        ));
-    }
+    let human = model.human_attribute_name(attr.as_str());
+    let msgs = Messages(Some(model), None, None);
+    let plain = ivar(attr);
+    let digest = ivar(&crate::lower::secure_password::digest_column(model, attr));
+    let confirmation = ivar(&Symbol::from(format!("{}_confirmation", attr.as_str())));
+    let blank = |e: Expr| bool_op(BoolOpKind::Or, send(e.clone(), "nil?", vec![]), send(e, "empty?", vec![]));
+    let not = |e: Expr| Expr::new(
+        Span::synthetic(),
+        ExprNode::Send { recv: Some(e), method: Symbol::from("!"), args: vec![], block: None, parenthesized: false },
+    );
+    let present = |e: Expr| not(blank(e));
+    out.push(if_with_nil_else(blank(digest), errors_push(attr.as_str(), msgs.error(attr.as_str(), "blank", &Default::default()))));
+    out.push(if_with_nil_else(
+        bool_op(
+            BoolOpKind::And,
+            present(plain.clone()),
+            send(send(plain.clone(), "bytesize", vec![]), ">", vec![Expr::new(
+                Span::synthetic(),
+                ExprNode::Lit { value: Literal::Int { value: 72 } },
+            )]),
+        ),
+        errors_push(attr.as_str(), msgs.error(attr.as_str(), "password_too_long", &Default::default())),
+    ));
+    out.push(if_with_nil_else(
+        bool_op(
+            BoolOpKind::And,
+            bool_op(BoolOpKind::And, present(plain.clone()), not(send(confirmation.clone(), "nil?", vec![]))),
+            send(confirmation, "!=", vec![plain]),
+        ),
+        errors_push(&format!("{}_confirmation", attr.as_str()), msgs.error(
+            &format!("{}_confirmation", attr.as_str()),
+            "confirmation",
+            &ErrorOpts { attribute: Some(human.clone()), ..Default::default() },
+        )),
+    ));
     out
 }
 
-fn declares_secure_password(expr: &Expr) -> bool {
-    matches!(&*expr.node, ExprNode::Send { recv: None, method, .. } if method.as_str() == "has_secure_password")
-}
-
-/// `has_secure_password` without `validations: false`.
-fn secure_password_validates(model: &Model) -> bool {
-    use crate::dialect::ModelBodyItem;
-    let mut declared = false;
-    for item in &model.body {
-        let ModelBodyItem::Unknown { expr, .. } = item else { continue };
-        if !declares_secure_password(expr) {
-            continue;
-        }
-        let ExprNode::Send { args, .. } = &*expr.node else { continue };
-        declared = true;
-        let off = args.iter().any(|a| matches!(&*a.node, ExprNode::Hash { entries, .. }
-            if entries.iter().any(|(k, v)|
-                matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "validations")
-                    && matches!(&*v.node, ExprNode::Lit { value: Literal::Bool { value: false } }))));
-        if off {
-            return false;
-        }
+/// The attribute a `has_secure_password` validates; none with `validations: false`, which is each declaration's own.
+fn validated_password(expr: &Expr) -> Option<Symbol> {
+    let ExprNode::Send { recv: None, method, args, .. } = &*expr.node else { return None };
+    if method.as_str() != "has_secure_password" {
+        return None;
     }
-    declared
+    let off = args.iter().any(|a| matches!(&*a.node, ExprNode::Hash { entries, .. }
+        if entries.iter().any(|(k, v)|
+            matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "validations")
+                && matches!(&*v.node, ExprNode::Lit { value: Literal::Bool { value: false } }))));
+    (!off).then(|| crate::lower::secure_password::declared_attr(args))
 }
 
 /// `ActiveModel::Model`'s attribute-hash constructor —
