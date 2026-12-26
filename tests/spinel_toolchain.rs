@@ -1695,6 +1695,14 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "spinel_toolchain/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/attachments_partial_app.rs"]
+mod attachments_partial_app;
+#[path = "spinel_toolchain/attachments_partial.rs"]
+mod attachments_partial;
+#[path = "support/none_and_where_scope_app.rs"]
+mod none_and_where_scope_app;
+#[path = "spinel_toolchain/none_and_where_scope.rs"]
+mod none_and_where_scope;
 #[path = "support/human_attribute_name_locale_app.rs"]
 mod human_attribute_name_locale_app;
 #[path = "spinel_toolchain/human_attribute_name_locale.rs"]

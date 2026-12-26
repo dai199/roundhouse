@@ -4919,7 +4919,8 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
                     && !m.params.iter().any(|p| p.as_str() == "__rel")
                 {
                     if !insert_rel_param(m, &rel_param, &lc.name) { continue; }
-                    crate::lower::scope_chain::rewrite_scope_body(
+                    // Not `rewrite_scope_body`: ingest qualified this method's bare `where` with the model, which there is a fresh relation (#670).
+                    crate::lower::scope_chain::rewrite_assoc_scope_body(
                         &mut m.body,
                         &lc.name,
                         &rel_param,
@@ -4927,7 +4928,6 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
                         &models,
                         &assocs,
                         &unique_keys,
-                        None,
                     );
                 }
             }

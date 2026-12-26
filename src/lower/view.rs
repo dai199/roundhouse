@@ -580,6 +580,8 @@ pub fn is_falsy_lit(e: &Expr) -> bool {
 /// A model's `to_partial_path`: its `model_name.collection` and its
 /// element, `Post` → `posts/post`, `Admin::Post` → `admin/posts/post`.
 fn model_partial_path(class_name: &str) -> String {
+    // Not the runtime class's own name: in Rails a `has_many_attached` row is an `ActiveStorage::Attachment` (#1732).
+    let class_name = if class_name == "ActiveStorage::ManyAttachment" { "ActiveStorage::Attachment" } else { class_name };
     let segs: Vec<&str> = class_name.split("::").collect();
     let (last, ns) = segs.split_last().expect("a class name");
     let mut parts: Vec<String> = ns.iter().map(|s| crate::naming::snake_case(s)).collect();
