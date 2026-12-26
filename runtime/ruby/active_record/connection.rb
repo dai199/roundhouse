@@ -877,9 +877,12 @@ module ActiveRecord
       self[key]
     end
 
-    # Not `read_attribute`: a name with no attribute is nil or the block's, and a Symbol names none.
+    # Not `read_attribute`: a Symbol names no attribute here, and the block answers for a column the row's `select` left out.
     def _read_attribute(name)
-      return read_attribute(name) if name.is_a?(String) && has_attribute?(name.to_sym)
+      return nil unless name.is_a?(String)
+      return read_attribute(name) if has_attribute?(name.to_sym)
+      unloaded = @__unloaded_columns
+      return nil if unloaded.nil? || !unloaded.include?(name.to_sym)
       block_given? ? yield(name) : nil
     end
 

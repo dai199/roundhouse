@@ -15,4 +15,5 @@
 [false, 1]
 [5, "row", nil, nil]
 nil
+["no n", nil, "row"]
 [5, "row", nil]

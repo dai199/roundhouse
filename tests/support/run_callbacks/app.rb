@@ -60,6 +60,7 @@ class Runner
       told { [item.persisted?, Item.count] },
       told { [row._read_attribute("n"), row._read_attribute("name"), row._read_attribute("zz"), row._read_attribute(:n)] },
       told { row._read_attribute("zz") { |name| "no #{name}" } },
+      told { part = Item.select(:id, :name).first; [part._read_attribute("n") { |name| "no #{name}" }, part._read_attribute("n"), part._read_attribute("name") { "unused" }] },
       told { %w[n name none].map { |name| row._read_attribute(name) } }
     ]
   end
