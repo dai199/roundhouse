@@ -74,13 +74,10 @@ same "blank", [blank.valid?, blank.noted, blank.invalid?], [false, "1", true]
 late = SignupForm.new(name: "late")
 same "late", [late.valid?, late.errors.to_a], [true, ["Name late"]]
 same "attributes", SignupForm.new(name: "Al").attributes, { "name" => "Al", "age" => 3 }
-<<<<<<< HEAD
 name = SignupForm.model_name
 same "name", [name.name, name.human, name.param_key, name.singular, name.plural, name.route_key, name.element, name.i18n_key],
   ["SignupForm", "Signup form", "signup_form", "signup_form", "signup_forms", "signup_forms", "signup_form", :signup_form]
 same "labels", SignupForm.labels, ["Age", "Name"]
-||||||| 41421861d88
-=======
 guarded = GuardedForm.new(name: "a", note: "kept")
 same "attributes under a reader", guarded.attributes, { "name" => "a", "note" => "kept" }
 same "no context", [guarded.valid?, guarded.name], [true, "a"]
@@ -90,7 +87,6 @@ stopped = GuardedForm.new(name: "stop")
 same "halted", [stopped.valid?, stopped.errors.to_a], [false, []]
 early = GuardedForm.new(name: "early")
 same "early", [early.valid?, early.errors.to_a], [false, ["early"]]
->>>>>>> active-model-gaps
 plain = PlainForm.new
 same "plain", [plain.valid?, plain.valid?(:create)], [true, false]
 puts "active model passed"
