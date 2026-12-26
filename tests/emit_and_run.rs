@@ -17562,12 +17562,16 @@ mod helper_text_methods;
 mod render_to_string_html_app;
 #[path = "support/own_field_error_proc_app.rs"]
 mod own_field_error_proc_app;
+#[path = "support/lone_plural_form_app.rs"]
+mod lone_plural_form_app;
 #[path = "support/app_plurals_app.rs"]
 mod app_plurals_app;
 #[path = "emit_and_run/render_to_string_html.rs"]
 mod render_to_string_html;
 #[path = "emit_and_run/own_field_error_proc.rs"]
 mod own_field_error_proc;
+#[path = "emit_and_run/lone_plural_form.rs"]
+mod lone_plural_form;
 #[path = "emit_and_run/pluralize_words.rs"]
 mod pluralize_words;
 #[path = "emit_and_run/javascript_include_tag_extname.rs"]

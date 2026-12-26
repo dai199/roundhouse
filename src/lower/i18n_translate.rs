@@ -106,6 +106,9 @@ fn plan(catalog: &Catalog, variant: &Variant, call: &Call, in_view: bool) -> Res
     let (mut keys, mut subtrees) = (Vec::new(), Vec::new());
     for reached in chain.iter().filter_map(|l| catalog.catalog_for(l)) {
         let (k, s) = reached.reach(&base, tail, call.lookup.counted);
+        if call.lookup.counted && s.iter().any(|node| reached.lacks_plural_form(node)) {
+            return Err(crate::i18n::PLURAL_FORM.to_string());
+        }
         keys.extend(k);
         subtrees.extend(s);
     }
@@ -595,6 +598,7 @@ fn runs_at_run_time(reason: &str, args: &[Expr], catalog: &Catalog) -> bool {
         || reason == "options that are not a literal Hash"
         || reason == "a `locale:` read after an option with effects"
         || reason == COUNT_BY_RULE
+        || reason == crate::i18n::PLURAL_FORM
         || reason.starts_with("missing interpolation argument");
     if !runtime || !matches!(args.len(), 1 | 2) {
         return false;
