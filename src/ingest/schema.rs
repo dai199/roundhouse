@@ -2763,9 +2763,10 @@ fn view_from_create_view(
 fn view_columns_from_sql(sql: &str, tables: &IndexMap<Symbol, Table>) -> Vec<Column> {
     super::view_columns::of(sql, tables)
         .into_iter()
-        .map(|super::view_columns::ViewColumn { name, source }| Column {
-            array: source.as_ref().is_some_and(|(_, array)| *array),
-            col_type: source.map(|(col_type, _)| col_type).unwrap_or_else(|| view_column_type(&name)),
+        .map(|super::view_columns::ViewColumn { name, kind }| (name, kind.known()))
+        .map(|(name, known)| Column {
+            array: known.as_ref().is_some_and(|(_, array)| *array),
+            col_type: known.map(|(col_type, _)| col_type).unwrap_or_else(|| view_column_type(&name)),
             name: Symbol::from(name),
             nullable: true,
             default: None,

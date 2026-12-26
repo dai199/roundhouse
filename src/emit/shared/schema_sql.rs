@@ -293,11 +293,14 @@ fn create_view_sql(table: &Table, view: &crate::schema::ViewDefinition, dialect:
     match dialect {
         Dialect::Postgres if view.materialized => Some(format!("CREATE MATERIALIZED VIEW IF NOT EXISTS {name} AS {}", view.sql)),
         // Not `OR REPLACE`, which fails on a database whose view has another column list: as for a table, one that is there stays.
-        Dialect::Postgres => Some(format!(
-            "DO $rh_do$ BEGIN IF to_regclass('{}') IS NULL THEN EXECUTE $rh_view$CREATE VIEW {name} AS {}$rh_view$; END IF; END $rh_do$",
-            name.replace('\'', "''"),
-            view.sql
-        )),
+        Dialect::Postgres => {
+            let quoted = |text: &str| format!("'{}'", text.replace('\'', "''"));
+            // `E''`: a backslash stays one whatever the server's `standard_conforming_strings`.
+            let create = format!("E{}", quoted(&format!("CREATE VIEW {name} AS {}", view.sql).replace('\\', "\\\\")));
+            let body = format!("BEGIN IF to_regclass({}) IS NULL THEN EXECUTE {create}; END IF; END", quoted(&name));
+            let tag = (0..).map(|n| format!("$rh{n}$")).find(|tag| !body.contains(tag.as_str()))?;
+            Some(format!("DO {tag} {body} {tag}"))
+        }
         Dialect::Sqlite => {
             let sql = crate::ingest::view_columns::sqlite_definition(&view.sql).map(|sql| format!("CREATE VIEW IF NOT EXISTS {name} AS {sql}"));
             if sql.is_none() {
@@ -2419,6 +2422,17 @@ end
     /// `user` is reserved in Postgres but not in SQLite, an unquoted
     /// `createdAt` would fold to `createdat` there, and an embedded quote
     /// is doubled in both — for table, key, column and index names alike.
+    #[test]
+    fn a_postgres_view_holds_any_query_text() {
+        let view = |sql: &str| crate::schema::ViewDefinition { sql: sql.to_string(), materialized: false };
+        let table = |sql: &str| Table { name: Symbol::from("it's"), columns: Vec::new(), indexes: Vec::new(), foreign_keys: Vec::new(), check_constraints: Vec::new(), virtual_module: None, view: Some(view(sql)), known_keyless: true, primary_key_columns: Vec::new() };
+        let made = |sql: &str| create_view_sql(&table(sql), &view(sql), Dialect::Postgres).unwrap();
+        assert_eq!(
+            made("SELECT 'a\\b' AS x, $rh0$web$rh0$ AS y"),
+            r#"DO $rh1$ BEGIN IF to_regclass('"it''s"') IS NULL THEN EXECUTE E'CREATE VIEW "it''s" AS SELECT ''a\\b'' AS x, $rh0$web$rh0$ AS y'; END IF; END $rh1$"#
+        );
+    }
+
     #[test]
     fn postgres_quotes_every_identifier() {
         let schema = schema_of(vec![table(

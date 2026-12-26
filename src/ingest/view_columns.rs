@@ -11,7 +11,25 @@ use crate::schema::{ColumnType, Table};
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ViewColumn {
     pub name: String,
-    pub source: Option<(ColumnType, bool)>,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Kind {
+    /// The type, and whether it is an array's element's.
+    Known(ColumnType, bool),
+    /// `NULL` alone, which takes the type of what it stands beside.
+    Null,
+    Unknown,
+}
+
+impl Kind {
+    pub(super) fn known(self) -> Option<(ColumnType, bool)> {
+        match self {
+            Kind::Known(ty, array) => Some((ty, array)),
+            Kind::Null | Kind::Unknown => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +71,7 @@ pub(super) fn of(sql: &str, tables: &IndexMap<Symbol, Table>) -> Vec<ViewColumn>
             table
                 .columns
                 .iter()
-                .map(|c| ViewColumn { name: c.name.as_str().to_string(), source: Some((c.col_type.clone(), c.array)) })
+                .map(|c| ViewColumn { name: c.name.as_str().to_string(), kind: Kind::Known(c.col_type.clone(), c.array) })
                 .collect()
         })
     };
@@ -86,10 +104,7 @@ fn tokens(sql: &str) -> Vec<Token> {
                 }
             }
             '/' if chars.get(at) == Some(&'*') => {
-                while at < chars.len() && !(chars[at] == '*' && chars.get(at + 1) == Some(&'/')) {
-                    at += 1;
-                }
-                at += 2;
+                at = comment_end(&chars, at + 1);
             }
             '\'' | '"' | '`' => {
                 let mut text = String::new();
@@ -146,6 +161,29 @@ fn tokens(sql: &str) -> Vec<Token> {
         }
     }
     out
+}
+
+/// Past the comment whose text starts at `from`. PostgreSQL's nest; where the levels do not close, as in MySQL's, whose do
+/// not, the first `*/` ends it.
+fn comment_end(chars: &[char], from: usize) -> usize {
+    let pair = |at: usize, text: &str| chars[at..].iter().take(2).copied().eq(text.chars());
+    let (mut depth, mut at, mut first) = (1usize, from, None);
+    while at < chars.len() {
+        if pair(at, "/*") {
+            depth += 1;
+            at += 2;
+        } else if pair(at, "*/") {
+            depth -= 1;
+            at += 2;
+            first = first.or(Some(at));
+            if depth == 0 {
+                return at;
+            }
+        } else {
+            at += 1;
+        }
+    }
+    first.unwrap_or(chars.len())
 }
 
 /// The dollar quote that opens at `at`, `$` to `$`.
@@ -219,7 +257,7 @@ fn query(tokens: &[Token], known: &Known<'_>) -> Option<Vec<ViewColumn>> {
         let end = until(tokens, at, SET_OPERATORS);
         let other = one_query(&tokens[at..end], known).unwrap_or_default();
         for (n, column) in columns.iter_mut().enumerate() {
-            column.source = common([column.source.clone(), other.get(n).and_then(|c| c.source.clone())]);
+            column.kind = common([column.kind.clone(), other.get(n).map_or(Kind::Unknown, |c| c.kind.clone())]);
         }
         at = end;
     }
@@ -228,29 +266,29 @@ fn query(tokens: &[Token], known: &Known<'_>) -> Option<Vec<ViewColumn>> {
 
 const SET_OPERATORS: &[&str] = &["UNION", "INTERSECT", "EXCEPT"];
 
-/// The type a value has that may be any of these: None where one is not known, or two differ and are not both numbers.
-fn common(sources: impl IntoIterator<Item = Option<(ColumnType, bool)>>) -> Option<(ColumnType, bool)> {
-    sources
+/// The type a value has that may be any of these: unknown where one is, or where two differ and are not both numbers or
+/// both text.
+fn common(kinds: impl IntoIterator<Item = Kind>) -> Kind {
+    let element = |a: ColumnType, b: ColumnType| {
+        let integer = |t: &ColumnType| matches!(t, ColumnType::Integer | ColumnType::BigInt | ColumnType::Reference { .. });
+        let number = |t: &ColumnType| integer(t) || matches!(t, ColumnType::Float);
+        let text = |t: &ColumnType| matches!(t, ColumnType::String { .. } | ColumnType::Text);
+        match () {
+            _ if a == b => Some(a),
+            _ if integer(&a) && integer(&b) => Some(ColumnType::BigInt),
+            _ if number(&a) && number(&b) => Some(ColumnType::Float),
+            _ if text(&a) && text(&b) => Some(ColumnType::Text),
+            _ => None,
+        }
+    };
+    kinds
         .into_iter()
-        .reduce(|a, b| {
-            let (a, b) = (a?, b?);
-            if a == b {
-                return Some(a);
-            }
-            let integer = |t: &(ColumnType, bool)| matches!(t, (ColumnType::Integer | ColumnType::BigInt | ColumnType::Reference { .. }, false));
-            let float = |t: &(ColumnType, bool)| matches!(t, (ColumnType::Float, false));
-            let text = |t: &(ColumnType, bool)| matches!(t, (ColumnType::String { .. } | ColumnType::Text, false));
-            if integer(&a) && integer(&b) {
-                Some((ColumnType::BigInt, false))
-            } else if (integer(&a) || float(&a)) && (integer(&b) || float(&b)) {
-                Some((ColumnType::Float, false))
-            } else if text(&a) && text(&b) {
-                Some((ColumnType::Text, false))
-            } else {
-                None
-            }
+        .reduce(|a, b| match (a, b) {
+            (Kind::Null, other) | (other, Kind::Null) => other,
+            (Kind::Known(a, array), Kind::Known(b, other)) if array == other => element(a, b).map_or(Kind::Unknown, |ty| Kind::Known(ty, array)),
+            _ => Kind::Unknown,
         })
-        .flatten()
+        .unwrap_or(Kind::Unknown)
 }
 
 fn one_query(tokens: &[Token], known: &Known<'_>) -> Option<Vec<ViewColumn>> {
@@ -306,11 +344,7 @@ fn one_query(tokens: &[Token], known: &Known<'_>) -> Option<Vec<ViewColumn>> {
     let mut merged: Vec<String> = Vec::new();
     if tokens.get(list_end).is_some_and(|t| t.is("FROM")) {
         let clause = &tokens[list_end + 1..until(tokens, list_end + 1, &AFTER_LIST[1..])];
-        sources(clause, known, &mut from);
-        for at in (0..clause.len()).filter(|at| clause[*at].is("USING")) {
-            let Some(close) = closing(clause, at + 1) else { continue };
-            merged.extend(split(&clause[at + 2..close]).into_iter().filter_map(|n| Some(n.first()?.name()?.to_string())));
-        }
+        sources(clause, known, &mut from, &mut merged);
     }
     Some(split(&tokens[at..list_end]).into_iter().flat_map(|item| select_item(item, &from, &merged, known)).collect())
 }
@@ -320,13 +354,13 @@ fn rename(columns: &mut Vec<ViewColumn>, names: &[&[Token]]) {
         let Some(name) = name.first().and_then(Token::name) else { continue };
         match columns.get_mut(at) {
             Some(column) => column.name = name.to_string(),
-            None => columns.push(ViewColumn { name: name.to_string(), source: None }),
+            None => columns.push(ViewColumn { name: name.to_string(), kind: Kind::Unknown }),
         }
     }
 }
 
-/// The tables a `FROM` reads, by the name each goes by in the query.
-fn sources(tokens: &[Token], known: &Known<'_>, out: &mut Vec<Source>) {
+/// The tables a `FROM` reads, by the name each goes by in the query, and the columns `USING` makes one of.
+fn sources(tokens: &[Token], known: &Known<'_>, out: &mut Vec<Source>, merged: &mut Vec<String>) {
     let mut at = 0;
     while at < tokens.len() {
         if tokens[at].is("LATERAL") || tokens[at].is("ONLY") {
@@ -341,8 +375,8 @@ fn sources(tokens: &[Token], known: &Known<'_>, out: &mut Vec<Source>) {
                 Some(columns) => (None, columns),
                 // A joined group, `(visits LEFT JOIN retailers ON (…))`.
                 None => {
-                    sources(inner, known, out);
-                    at = next_source(tokens, at);
+                    sources(inner, known, out, merged);
+                    at = next_source(tokens, at, merged);
                     continue;
                 }
             }
@@ -379,14 +413,19 @@ fn sources(tokens: &[Token], known: &Known<'_>, out: &mut Vec<Source>) {
             }
         }
         out.push((alias.or(own_name).unwrap_or_default(), columns));
-        at = next_source(tokens, at);
+        at = next_source(tokens, at, merged);
     }
 }
 
-/// Past the next `JOIN` or comma.
-fn next_source(tokens: &[Token], mut at: usize) -> usize {
+/// Past the next `JOIN` or comma, reading a `USING (…)` on the way.
+fn next_source(tokens: &[Token], mut at: usize, merged: &mut Vec<String>) -> usize {
     while at < tokens.len() {
         match &tokens[at] {
+            t if t.is("USING") => {
+                if let Some(close) = closing(tokens, at + 1) {
+                    merged.extend(split(&tokens[at + 2..close]).into_iter().filter_map(|n| Some(n.first()?.name()?.to_string())));
+                }
+            }
             Token::Open => at = closing(tokens, at).unwrap_or(tokens.len()),
             Token::Comma => return at + 1,
             t if t.is("JOIN") || t.is("STRAIGHT_JOIN") => return at + 1,
@@ -426,7 +465,7 @@ fn select_item(item: &[Token], from: &[Source], merged: &[String], known: &Known
         })),
     };
     let Some(name) = name else { return Vec::new() };
-    vec![ViewColumn { name: name.to_string(), source: source_of(value, from, known) }]
+    vec![ViewColumn { name: name.to_string(), kind: kind_of(value, from, known) }]
 }
 
 /// `column`, `table.column` or `schema.table.column`, whole.
@@ -438,24 +477,47 @@ fn column_ref(value: &[Token]) -> Option<(Option<&str>, &str)> {
     }
 }
 
-fn source_of(value: &[Token], from: &[Source], known: &Known<'_>) -> Option<(ColumnType, bool)> {
+fn kind_of(value: &[Token], from: &[Source], known: &Known<'_>) -> Kind {
     if value.first() == Some(&Token::Open) && closing(value, 0) == Some(value.len() - 1) {
         let inner = &value[1..value.len() - 1];
         // A subquery's one value, or the value parenthesized. What it reads of the outer query is not followed.
         return match query(inner, known) {
-            Some(columns) => columns.first().and_then(|c| c.source.clone()),
-            None => source_of(inner, from, known),
+            Some(columns) => columns.first().map_or(Kind::Unknown, |c| c.kind.clone()),
+            None => kind_of(inner, from, known),
         };
+    }
+    if matches!(value, [null] if null.is("NULL")) {
+        return Kind::Null;
     }
     if let [Token::Word(number)] = value
         && number.starts_with(|c: char| c.is_ascii_digit())
     {
-        return number.parse::<i64>().ok().map(|_| (ColumnType::BigInt, false)).or_else(|| number.parse::<f64>().ok().map(|_| (ColumnType::Float, false)));
+        return match (number.parse::<i64>(), number.parse::<f64>()) {
+            (Ok(_), _) => Kind::Known(ColumnType::BigInt, false),
+            (_, Ok(_)) => Kind::Known(ColumnType::Float, false),
+            _ => Kind::Unknown,
+        };
     }
     if let Some((table, column)) = column_ref(value) {
-        let found = |columns: &[ViewColumn]| columns.iter().find(|c| c.name == column).and_then(|c| c.source.clone());
-        return from.iter().filter(|(name, _)| table.is_none_or(|t| t == name)).find_map(|(_, columns)| found(columns));
+        let found = |columns: &[ViewColumn]| columns.iter().find(|c| c.name == column).map(|c| c.kind.clone());
+        return from.iter().filter(|(name, _)| table.is_none_or(|t| t == name)).find_map(|(_, columns)| found(columns)).unwrap_or(Kind::Unknown);
     }
+    if let [function, Token::Open, ..] = value
+        && closing(value, 1) == Some(value.len() - 1)
+    {
+        let mut args = split(&value[2..value.len() - 1]).into_iter();
+        if ["MAX", "MIN", "NULLIF"].iter().any(|k| function.is(k)) {
+            return args.next().map_or(Kind::Unknown, |arg| kind_of(arg, from, known));
+        }
+        if ["COALESCE", "GREATEST", "LEAST"].iter().any(|k| function.is(k)) {
+            return common(args.map(|arg| kind_of(arg, from, known)));
+        }
+    }
+    computed(value).map_or(Kind::Unknown, |(ty, array)| Kind::Known(ty, array))
+}
+
+/// What an expression's own shape says: a comparison, a cast or a count.
+fn computed(value: &[Token]) -> Option<(ColumnType, bool)> {
     let outside = {
         let (mut out, mut at) = (Vec::new(), 0);
         while at < value.len() {
@@ -476,25 +538,10 @@ fn source_of(value: &[Token], from: &[Source], known: &Known<'_>) -> Option<(Col
     if let Some(cast) = outside.iter().rev().find(|at| value[**at] == Token::Cast) {
         return cast_type(&value[cast + 1..]);
     }
-    // Not of an operator's operands: `a - b` of two times is no time.
-    if outside.iter().any(|at| matches!(value[*at], Token::Op(_))) {
-        return None;
+    match value {
+        [function, Token::Open, ..] if function.is("COUNT") && closing(value, 1) == Some(value.len() - 1) => Some((ColumnType::BigInt, false)),
+        _ => None,
     }
-    let [function, Token::Open, ..] = value else { return None };
-    if closing(value, 1) != Some(value.len() - 1) {
-        return None;
-    }
-    let args = split(&value[2..value.len() - 1]);
-    if function.is("COUNT") {
-        return Some((ColumnType::BigInt, false));
-    }
-    if ["MAX", "MIN", "NULLIF"].iter().any(|k| function.is(k)) {
-        return source_of(args.first()?, from, known);
-    }
-    if ["COALESCE", "GREATEST", "LEAST"].iter().any(|k| function.is(k)) {
-        return common(args.into_iter().map(|arg| source_of(arg, from, known)));
-    }
-    None
 }
 
 fn cast_type(words: &[Token]) -> Option<(ColumnType, bool)> {
@@ -537,6 +584,12 @@ pub(crate) fn sqlite_definition(sql: &str) -> Option<String> {
     ];
     let mut kept: Vec<Token> = Vec::new();
     let tokens = tokens(sql);
+    // A name before a parenthesis is a function's, or a `WITH`'s own, whose columns follow it: `WITH a(x) AS (…), b(y) AS (…)`.
+    let with_name = |at: usize| {
+        tokens.first().is_some_and(|t| t.is("WITH"))
+            && at.checked_sub(1).is_some_and(|b| tokens[b].is("WITH") || tokens[b].is("RECURSIVE") || tokens[b] == Token::Comma)
+            && closing(&tokens, at + 1).is_some_and(|close| tokens.get(close + 1).is_some_and(|t| t.is("AS")))
+    };
     let mut at = 0;
     while at < tokens.len() {
         let token = &tokens[at];
@@ -566,14 +619,11 @@ pub(crate) fn sqlite_definition(sql: &str) -> Option<String> {
                 at += words;
             }
             // `pg_catalog.lower(…)`, or a quoted name called.
-            Token::Word(_) | Token::Quoted(_) if tokens.get(at + 1) == Some(&Token::Open) && (after_dot || matches!(token, Token::Quoted(_))) => return None,
+            Token::Word(_) | Token::Quoted(_) if tokens.get(at + 1) == Some(&Token::Open) && (after_dot || matches!(token, Token::Quoted(_)) && !with_name(at)) => return None,
             Token::Word(w) if !after_dot => {
                 let called = tokens.get(at + 1) == Some(&Token::Open);
                 let on = |list: &[&str]| list.iter().any(|k| w.eq_ignore_ascii_case(k));
-                // A name before a parenthesis is a function's, or a `WITH`'s own, whose columns follow it.
-                let with_name = tokens.first().is_some_and(|t| t.is("WITH"))
-                    && closing(&tokens, at + 1).is_some_and(|close| tokens.get(close + 1).is_some_and(|t| t.is("AS")));
-                if on(REFUSED) || (called && !on(FUNCTIONS) && !on(BEFORE_PAREN) && !with_name) || (token.is("DISTINCT") && tokens.get(at + 1).is_some_and(|t| t.is("ON"))) {
+                if on(REFUSED) || (called && !on(FUNCTIONS) && !on(BEFORE_PAREN) && !with_name(at)) || (token.is("DISTINCT") && tokens.get(at + 1).is_some_and(|t| t.is("ON"))) {
                     return None;
                 }
                 kept.push(token.clone());
@@ -627,7 +677,7 @@ end
             "db/schema.rb",
         )
         .expect("the schema ingests");
-        of(sql, &schema.tables).into_iter().map(|c| (c.name, c.source.map(|(ty, _)| ty))).collect()
+        of(sql, &schema.tables).into_iter().map(|c| (c.name, c.kind.known().map(|(ty, _)| ty))).collect()
     }
 
     fn want(columns: &[(&str, Option<ColumnType>)]) -> Vec<(String, Option<ColumnType>)> {
@@ -705,6 +755,30 @@ end
         );
         assert_eq!(read("SELECT $$ FROM shops $$ AS note, $x$a$$b$x$ AS other, visits.user_id FROM visits").len(), 3);
         assert_eq!(sqlite_definition("SELECT 1e-3 AS rate, $$it's$$ AS note").as_deref(), Some("SELECT 1e-3 AS rate, 'it''s' AS note"));
+    }
+
+    #[test]
+    fn a_null_takes_the_type_beside_it() {
+        assert_eq!(
+            read("SELECT s.tier, COALESCE(s.tier, NULL) AS c, NULL AS n, s.tier AS t, NULL AS none FROM shops s UNION ALL SELECT NULL, 1, s.name, foo(1), NULL FROM shops s"),
+            want(&[("tier", Some(ColumnType::Integer)), ("c", Some(ColumnType::BigInt)), ("n", Some(STR)), ("t", None), ("none", None)])
+        );
+        let arrays = common([Kind::Known(ColumnType::Integer, true), Kind::Known(ColumnType::BigInt, true)]);
+        assert_eq!(arrays, Kind::Known(ColumnType::BigInt, true));
+        assert_eq!(common([Kind::Known(ColumnType::Integer, true), Kind::Known(ColumnType::Integer, false)]), Kind::Unknown);
+    }
+
+    #[test]
+    fn using_merges_in_its_own_query_alone() {
+        let label = |sql: &str| read(sql).into_iter().next();
+        assert_eq!(
+            label("WITH c(label, id) AS (SELECT * FROM (SELECT shops.name, shops.id FROM shops JOIN visits USING (id)) t) SELECT c.label FROM c"),
+            Some(("label".to_string(), Some(STR)))
+        );
+        assert_eq!(read("SELECT * FROM (visits JOIN shops USING (id)) v").iter().filter(|(n, _)| n == "id").count(), 1);
+        assert_eq!(read("SELECT visits.id AS visit_id /* a /* b */ , x AS y, z AS w */ FROM visits").len(), 1);
+        assert_eq!(read("SELECT visits.id AS a /* one /* two */, visits.user_id FROM visits").len(), 2);
+        assert!(sqlite_definition("WITH \"counts\"(title, n) AS (SELECT name, count(*) FROM shops GROUP BY name) SELECT \"counts\".* FROM \"counts\"").is_some());
     }
 
     #[test]
