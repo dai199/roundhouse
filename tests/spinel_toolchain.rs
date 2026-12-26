@@ -261,6 +261,10 @@ mod view_defs_app;
 mod view_defs;
 #[path = "support/prepended_form_app.rs"]
 mod prepended_form_app;
+#[path = "support/closure_tree_app.rs"]
+mod closure_tree_app;
+#[path = "spinel_toolchain/closure_tree.rs"]
+mod closure_tree;
 #[path = "spinel_toolchain/prepended_form.rs"]
 mod prepended_form;
 #[path = "support/local_object_defs_app.rs"]
