@@ -3,7 +3,7 @@
 
 use super::emit_and_run;
 
-const LOCALE: &str = "en:\n  activerecord:\n    attributes:\n      widget:\n        title: 'Issue'\n        body: 'Normal name'\nfr:\n  attributes:\n    title: 'Titre'\n";
+const LOCALE: &str = "en:\n  activerecord:\n    attributes:\n      widget:\n        title: 'Issue'\n        body: 'Normal name'\nfr:\n  attributes:\n    title: 'Titre'\n    profile:\n      name: 'Nom'\n";
 
 fn base() -> emit_and_run::Overlay {
     emit_and_run::empty_app()
@@ -35,6 +35,7 @@ check "title in fr", Widget.human_attribute_name(title, locale: "fr"), "Titre"
 check "title, no locale", Widget.human_attribute_name(title, locale: nil), "Issue"
 check "default", Widget.human_attribute_name("zip_code", default: "Z"), "Z"
 check "named, with a default", Widget.human_attribute_name(body, default: "Z"), "Normal name"
+check "a false default", Widget.human_attribute_name("zip_code", default: false), "Zip code"
 check "unnamed", Widget.human_attribute_name("zip_code"), "Zip code"
 I18n.locale = :fr
 check "literal under fr", Widget.human_attribute_name(:title), "Titre"

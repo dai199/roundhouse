@@ -2687,9 +2687,8 @@ module ActionView
 
     # Not without the "_" for an empty value: Haml 7.5.1 leaves out nil and false alone.
     def self.haml_id(static_id, value)
-      text = value.to_s
-      return static_id if value.nil? || text == "false"
-      static_id + "_" + text
+      return static_id if value.nil? || value.is_a?(FalseClass)
+      static_id + "_" + value.to_s
     end
 
     # Rails ActionView's `BOOLEAN_ATTRIBUTES`, verbatim — the attributes

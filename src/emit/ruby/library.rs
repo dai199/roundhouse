@@ -20162,7 +20162,7 @@ fn apply_dynamic_human_attribute_name(lcs: &mut [LibraryClass], app: &App) {
                 src.push_str("    end\n");
             }
         }
-        src.push_str("  end\n  fallback = options[:default]\n  return fallback.to_s unless fallback.nil?\n  ActiveSupport.humanize(key.tr(\".\", \"_\"))\nend\n");
+        src.push_str("  end\n  super\nend\n");
         let Ok(mut methods) = crate::runtime_src::parse_methods(&src) else { continue };
         for m in &mut methods {
             m.receiver = MethodReceiver::Class;

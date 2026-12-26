@@ -281,6 +281,6 @@ fn turbo_stream_and_its_methods_are_typed() {
     .expect("ingest");
     roundhouse::analyze::Analyzer::new(&app).analyze(&mut app);
     let about: Vec<String> =
-        roundhouse::analyze::diagnose(&app).iter().map(|d| format!("{d:?}")).filter(|d| d.contains("turbo_stream")).collect();
+        roundhouse::analyze::diagnose(&app).iter().map(|d| format!("{d:?}")).filter(|d| d.contains("turbo_stream") || d.contains("Turbo::Streams")).collect();
     assert!(about.is_empty(), "{about:#?}");
 }

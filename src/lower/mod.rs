@@ -898,7 +898,19 @@ pub(crate) fn apply_post_analyze_lowerings_for(
             | crate::build_target::BuildTarget::Spinel
     ) {
         let unreachable = &app.unreachable_views;
-        app.views.retain(|v| !unreachable.contains(&v.name) || !crate::analyze::has_errors(&v.body));
+        let mut left_out = crate::det::HashSet::default();
+        fn spans(e: &crate::expr::Expr, out: &mut crate::det::HashSet<crate::span::Span>) {
+            out.insert(e.span);
+            e.node.for_each_child(&mut |c| spans(c, out));
+        }
+        app.views.retain(|v| {
+            let keep = !unreachable.contains(&v.name) || !crate::analyze::has_errors(&v.body);
+            if !keep {
+                spans(&v.body, &mut left_out);
+            }
+            keep
+        });
+        app.time_tag_calls.retain(|(span, _)| !left_out.contains(span));
     }
     // Likewise the methods `ingest::graphql_ruby` gave graphql-ruby
     // classes so inference could type their fields.

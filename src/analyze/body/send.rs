@@ -3448,7 +3448,15 @@ impl<'a> BodyTyper<'a> {
                 // builds an element from the METHOD NAME, so every
                 // method is a rendered String. (`tag.attributes(h)` is
                 // one too.)
-                if matches!(id.0.as_str(), "ActionView::Helpers::TagHelper::TagBuilder" | "Turbo::Streams::TagBuilder") {
+                if id.0.as_str() == "ActionView::Helpers::TagHelper::TagBuilder" {
+                    return Ty::Str;
+                }
+                if id.0.as_str() == "Turbo::Streams::TagBuilder"
+                    && matches!(
+                        method.as_str().strip_suffix("_all").unwrap_or(method.as_str()),
+                        "remove" | "replace" | "before" | "after" | "update" | "append" | "prepend" | "action" | "refresh"
+                    )
+                {
                     return Ty::Str;
                 }
 

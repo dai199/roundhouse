@@ -807,7 +807,7 @@ module ActiveRecord
         found = ::I18n.runtime_lookup(loc, "attributes.#{attr_str}", nil)
         return found.to_s unless found.nil?
       end
-      if options.is_a?(Hash) && options.key?(:default) && !options[:default].nil?
+      if options.is_a?(Hash) && options[:default]
         return options[:default].to_s
       end
       ActiveSupport.humanize(attr_str.tr(".", "_"))

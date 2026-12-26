@@ -187,7 +187,26 @@ impl Drawn {
     /// A `routes.draw` block's body.
     fn body(body: Node<'_>, file: &str, cx: &Ctx<'_>) -> IngestResult<Drawn> {
         let mut drawn = Drawn::default();
+        // A `concern`'s are drawn where `concerns` names it, after the routes it draws there.
+        let mut in_concerns: HashMap<String, Vec<DirectHelper>> = HashMap::default();
         for stmt in flatten_statements(body) {
+            let call = stmt.as_call_node().map(|c| (constant_id_str(&c.name()).to_string(), called_names(&c)));
+            if let Some((method, names)) = &call
+                && method == "concern"
+                && let Some(name) = names.first()
+            {
+                in_concerns.insert(name.clone(), collect_direct_helpers(&stmt, file)?);
+                drawn.entries.extend(ingest_route_stmts(std::iter::once(stmt), file, None, cx)?);
+                continue;
+            }
+            if let Some((method, names)) = call
+                && method == "concerns"
+            {
+                drawn.entries.extend(ingest_route_stmts(std::iter::once(stmt), file, None, cx)?);
+                let helpers = names.iter().filter_map(|n| in_concerns.get(n)).flatten().cloned();
+                drawn.direct_helpers.extend(helpers.map(|helper| (drawn.entries.len(), helper)));
+                continue;
+            }
             let helpers = collect_direct_helpers(&stmt, file)?;
             drawn.direct_helpers.extend(helpers.into_iter().map(|helper| (drawn.entries.len(), helper)));
             drawn.entries.extend(ingest_route_stmts(std::iter::once(stmt), file, None, cx)?);
@@ -200,8 +219,10 @@ impl Drawn {
         let mut kept: Vec<DirectHelper> = Vec::new();
         for (at, helper) in std::mem::take(&mut self.direct_helpers) {
             kept.retain(|earlier| earlier.name != helper.name);
-            let later = crate::lower::routes::flatten_route_entries(&self.entries[at..]);
-            if !later.iter().any(|route| route.named && route.as_name == helper.name.as_str()) {
+            // Flattened with the routes before it: a later route of a name already taken has none of its own.
+            let before = crate::lower::routes::flatten_route_entries(&self.entries[..at]).len();
+            let all = crate::lower::routes::flatten_route_entries(&self.entries);
+            if !all[before..].iter().any(|route| route.named && route.as_name == helper.name.as_str()) {
                 kept.push(helper);
             }
         }
@@ -1272,6 +1293,18 @@ fn collect_direct_helpers(node: &Node<'_>, file: &str) -> IngestResult<Vec<Direc
     let mut out = Vec::new();
     collect_direct_helpers_into(node, file, &mut out)?;
     Ok(out)
+}
+
+/// The Symbols a `concern :a` / `concerns :a, :b` / `concerns [:a, :b]` names.
+fn called_names(call: &ruby_prism::CallNode<'_>) -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in call.arguments().into_iter().flat_map(|args| args.arguments().iter()) {
+        match arg.as_array_node() {
+            Some(list) => out.extend(list.elements().iter().filter_map(|e| symbol_value(&e))),
+            None => out.extend(symbol_value(&arg)),
+        }
+    }
+    out
 }
 
 fn collect_direct_helpers_into(

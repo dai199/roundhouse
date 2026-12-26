@@ -9,6 +9,10 @@ const PAGE: &str = "%a{ title: 't', href: '/w', class: 'g', data: { x: 1 } }\n\
 #a{ id: @none }\n\
 #a{ id: false }\n\
 #a{ id: '' }\n\
+#a{ id: 'false' }\n\
+- id = 'w'\n\
+#a{ id: }\n\
+%p{ data: { b: (@nested << 1).size, a: 2 } }\n\
 #a{ id: ['b', @none, 'c'] }\n\
 #a{ data: { id: 'x' } }\n\
 #a{ 'id' => @word, uuid: 'u' }\n\
@@ -21,6 +25,9 @@ pub const WANT: &str = "<a class=\"g\" data-x=\"1\" href=\"/w\" title=\"t\"></a>
 <div id=\"a\"></div>\
 <div id=\"a\"></div>\
 <div id=\"a_\"></div>\
+<div id=\"a_false\"></div>\
+<div id=\"a_w\"></div>\
+<p data-a=\"2\" data-b=\"1\"></p>\
 <div id=\"a_b_c\"></div>\
 <div data-id=\"x\" id=\"a\"></div>\
 <div id=\"a_w\" uuid=\"u\"></div>\
@@ -42,7 +49,7 @@ pub fn app() -> emit_and_run::Overlay {
         .write("config/routes.rb", "Rails.application.routes.draw do\n  get \"/widgets\", to: \"widgets#index\"\nend\n")
         .write(
             "app/controllers/widgets_controller.rb",
-            "class WidgetsController < ApplicationController\n  def index\n    @word = \"w\"\n    @none = nil\n    @ticks = []\n  end\nend\n",
+            "class WidgetsController < ApplicationController\n  def index\n    @word = \"w\"\n    @none = nil\n    @ticks = []\n    @nested = []\n  end\nend\n",
         )
         .write("app/views/widgets/index.html.haml", PAGE)
 }

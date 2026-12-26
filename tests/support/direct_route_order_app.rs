@@ -16,8 +16,28 @@ puts controller.body
 pub const DIRECT_LAST: &str = "/custom /c/5 /custom";
 pub const ROUTE_LAST: &str = "/widgets /widgets/5 /widgets?page=2";
 
-pub fn app(direct_last: bool) -> emit_and_run::Overlay {
-    let body = if direct_last { format!("{ROUTES}{DIRECT}") } else { format!("{DIRECT}{ROUTES}") };
+/// The routes, then the `direct` helpers.
+pub fn direct_last() -> emit_and_run::Overlay {
+    app(&format!("{ROUTES}{DIRECT}"))
+}
+
+pub fn route_last() -> emit_and_run::Overlay {
+    app(&format!("{DIRECT}{ROUTES}"))
+}
+
+/// A later route that repeats a path has no name of its own, so it replaces no `direct` helper.
+#[allow(dead_code)]
+pub fn repeated_route() -> emit_and_run::Overlay {
+    app(&format!("{ROUTES}{DIRECT}  get \"/widgets\", to: \"widgets#index\"\n"))
+}
+
+/// Both in a `concern`, drawn where `concerns` names it.
+#[allow(dead_code)]
+pub fn in_a_concern() -> emit_and_run::Overlay {
+    app(&format!("  concern :custom do\n{ROUTES}{DIRECT}  end\n  concerns :custom\n"))
+}
+
+fn app(body: &str) -> emit_and_run::Overlay {
     emit_and_run::empty_app()
         .write("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\nend\n")
         .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"name\"\n  end\nend\n")
