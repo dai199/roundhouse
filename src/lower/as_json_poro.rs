@@ -86,6 +86,25 @@ use super::as_json_shape::{as_json_pairs_for_no_arg_call, JsonPair, PairValue, S
 use super::as_json_writer::{typed_writer_method, writer_method, PairEncoding, WRITER_METHOD};
 use super::typing::with_ty;
 
+// Not emitted off the Ruby family: the root is a computed key, which those targets' Hash literals don't write.
+pub fn rooted_resources(app: &App, target: crate::build_target::BuildTarget) -> Vec<crate::diagnostic::Diagnostic> {
+    app.library_classes
+        .iter()
+        .filter(|c| matches!(c.origin, Some(crate::dialect::LibraryClassOrigin::ActiveModelSerializer { .. })))
+        .filter_map(|c| c.methods.iter().find(|m| m.name.as_str() == ROOTED_HASH))
+        .map(|m| {
+            crate::diagnostic::Diagnostic::unsupported(
+                m.name_span,
+                Some(crate::ident::Symbol::from(target.as_str())),
+                "SerializableResource under `adapter: :json`",
+                "its root is named by the object's class at run time; the ruby and spinel targets write it",
+            )
+        })
+        .collect()
+}
+
+pub(crate) const ROOTED_HASH: &str = "ams_rooted_hash";
+
 pub fn apply_as_json_synthesis(app: &mut App, registry: &HashMap<ClassId, ClassInfo>) {
     let wanted = json_rendered_classes(app);
     // BOTH homes. A tableless class under `app/models/` — which is what

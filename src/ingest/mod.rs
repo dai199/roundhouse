@@ -105,6 +105,7 @@ mod controller_csp;
 pub(crate) mod simple_format_sanitize;
 pub(crate) mod sitemap_config;
 mod render_layout_choice;
+mod response_values;
 mod container_specialize;
 mod controller_class_methods;
 mod controller_aliases;

@@ -7,7 +7,12 @@
     "RetryInWorker retry_count 0: score = failed + 15 + rand(10)",
     "RetryInWorker retry_count 1: score = failed + 26 + rand(20)",
     "RetryInNilWorker retry_count 0: score = failed + 15 + rand(10)",
-    "ExhaustedWorker retry_count 0: score = failed + 15 + rand(10)"
+    "ExhaustedWorker retry_count 0: score = failed + 15 + rand(10)",
+    "RetryInJob retry_count 0: score = failed + 15 + rand(10)",
+    "RetryInJob retry_count 1: score = failed + 26 + rand(20)",
+    "RetryInNilJob retry_count 0: score = failed + 15 + rand(10)",
+    "ExhaustedJob retry_count 0: score = failed + 15 + rand(10)",
+    "HookRaisesJob retry_count 0: score = failed + 15 + rand(10)"
   ],
   "scenarios": [
     {
@@ -327,6 +332,438 @@
       "name": "exhausted_not_dead",
       "ran": [
         "exhausted_not_dead 43"
+      ],
+      "writes": [],
+      "retry_left": 0,
+      "dead_now": 0
+    },
+    {
+      "name": "job_retry_in",
+      "ran": [
+        "job_retry_in 1",
+        "job_retry_in 1",
+        "job_retry_in 1"
+      ],
+      "writes": [
+        {
+          "set": "retry",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count"
+          ],
+          "record": {
+            "retry": 2,
+            "queue": "default",
+            "wrapped": "RetryInJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "retry_in 1",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 0
+          }
+        },
+        {
+          "set": "retry",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count",
+            "retried_at"
+          ],
+          "record": {
+            "retry": 2,
+            "queue": "default",
+            "wrapped": "RetryInJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "retry_in 1",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 1,
+            "retried_at": "<ms>"
+          }
+        },
+        {
+          "set": "dead",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count",
+            "retried_at"
+          ],
+          "record": {
+            "retry": 2,
+            "queue": "default",
+            "wrapped": "RetryInJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "retry_in 1",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 2,
+            "retried_at": "<ms>"
+          }
+        }
+      ],
+      "retry_left": 0,
+      "dead_now": 1
+    },
+    {
+      "name": "job_retry_in_kill",
+      "ran": [
+        "job_retry_in_kill_block 0 StickyError RetryInKillJob [1]",
+        "job_retry_in_kill_exhausted Sidekiq::ActiveJob::Wrapper kill 1 retry_count=0"
+      ],
+      "writes": [
+        {
+          "set": "dead",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count"
+          ],
+          "record": {
+            "retry": 5,
+            "queue": "default",
+            "wrapped": "RetryInKillJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "kill 1",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 0
+          }
+        }
+      ],
+      "retry_left": 0,
+      "dead_now": 1
+    },
+    {
+      "name": "job_retry_in_discard",
+      "ran": [],
+      "writes": [],
+      "retry_left": 0,
+      "dead_now": 0
+    },
+    {
+      "name": "job_retry_in_nil",
+      "ran": [],
+      "writes": [
+        {
+          "set": "retry",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count"
+          ],
+          "record": {
+            "retry": 1,
+            "queue": "default",
+            "wrapped": "RetryInNilJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "nil 1",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 0
+          }
+        },
+        {
+          "set": "dead",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count",
+            "retried_at"
+          ],
+          "record": {
+            "retry": 1,
+            "queue": "default",
+            "wrapped": "RetryInNilJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "nil 1",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 1,
+            "retried_at": "<ms>"
+          }
+        }
+      ],
+      "retry_left": 0,
+      "dead_now": 1
+    },
+    {
+      "name": "job_exhausted",
+      "ran": [
+        "job_exhausted 42 StickyError: exhausted 42 retry_count=1 keys=retry,queue,wrapped,args,class,jid,created_at,enqueued_at,error_message,error_class,failed_at,retry_count,retried_at"
+      ],
+      "writes": [
+        {
+          "set": "retry",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count"
+          ],
+          "record": {
+            "retry": 1,
+            "queue": "default",
+            "wrapped": "ExhaustedJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "exhausted 42",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 0
+          }
+        },
+        {
+          "set": "dead",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count",
+            "retried_at"
+          ],
+          "record": {
+            "retry": 1,
+            "queue": "default",
+            "wrapped": "ExhaustedJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "exhausted 42",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 1,
+            "retried_at": "<ms>"
+          }
+        }
+      ],
+      "retry_left": 0,
+      "dead_now": 1
+    },
+    {
+      "name": "job_exhausted_not_dead",
+      "ran": [
+        "job_exhausted_not_dead ExhaustedNotDeadJob"
+      ],
+      "writes": [],
+      "retry_left": 0,
+      "dead_now": 0
+    },
+    {
+      "name": "job_inherited",
+      "ran": [
+        "job_inherited_child HookChildJob"
+      ],
+      "writes": [],
+      "retry_left": 0,
+      "dead_now": 0
+    },
+    {
+      "name": "job_hook_raises",
+      "ran": [],
+      "writes": [
+        {
+          "set": "retry",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count"
+          ],
+          "record": {
+            "retry": 1,
+            "queue": "default",
+            "wrapped": "HookRaisesJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "raises 45",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 0
+          }
+        },
+        {
+          "set": "dead",
+          "keys": [
+            "retry",
+            "queue",
+            "wrapped",
+            "args",
+            "class",
+            "jid",
+            "created_at",
+            "enqueued_at",
+            "error_message",
+            "error_class",
+            "failed_at",
+            "retry_count",
+            "retried_at"
+          ],
+          "record": {
+            "retry": 1,
+            "queue": "default",
+            "wrapped": "HookRaisesJob",
+            "args": [
+              "<ActiveJob payload>"
+            ],
+            "class": "Sidekiq::ActiveJob::Wrapper",
+            "jid": "<jid>",
+            "created_at": "<ms>",
+            "enqueued_at": "<ms>",
+            "error_message": "raises 45",
+            "error_class": "StickyError",
+            "failed_at": "<ms>",
+            "retry_count": 1,
+            "retried_at": "<ms>"
+          }
+        }
+      ],
+      "retry_left": 0,
+      "dead_now": 1
+    },
+    {
+      "name": "job_script_error",
+      "ran": [
+        "job_script_error 0 NotImplementedError"
+      ],
+      "writes": [],
+      "retry_left": 0,
+      "dead_now": 0
+    },
+    {
+      "name": "script_error",
+      "ran": [
+        "script_error 0 NotImplementedError"
       ],
       "writes": [],
       "retry_left": 0,

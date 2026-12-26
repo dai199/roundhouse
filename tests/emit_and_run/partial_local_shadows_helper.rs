@@ -115,3 +115,30 @@ puts "ivar passed"
     run.assert_passes();
     assert!(run.stdout.contains("ivar passed"), "{}", run.stdout);
 }
+
+/// `flash` and a route helper's name are locals just the same, wherever the template reads them; with parentheses or an
+/// argument the route's name is the route, and a layout's own `flash` is the request's.
+#[test]
+fn a_local_named_like_flash_or_a_route_helper_reads_the_local() {
+    let body = "<%= flash %>|<%= flash || \"d\" %>|<%= flash.upcase %>|<% if flash == \"F\" %>eq<% end %>|<%= articles_path %>|<%= \"i#{articles_path}\" %>|<% unless articles_path == \"/a\" %>ne<% end %>|<%= link_to \"L\", articles_path %>|<%= root_url %>|<%= articles_path() %>|<%= article_path(3) %>\n";
+    let run = emit_and_run::real_blog()
+        .write("app/controllers/pages_controller.rb", "class PagesController < ApplicationController\n  def strict = render(layout: false)\n  def plain = render(layout: false)\n  def laid\n    flash.now[:notice] = \"N\"\n  end\nend\n")
+        .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/strict\", to: \"pages#strict\"\n  get \"/plain\", to: \"pages#plain\"\n  get \"/laid\", to: \"pages#laid\"\n")
+        .write("app/views/pages/strict.html.erb", "<%= render \"pages/s\", flash: \"F\", articles_path: \"/a\", root_url: \"/r\" %>")
+        .write("app/views/pages/plain.html.erb", "<%= render partial: \"pages/p\", locals: { flash: \"F\", articles_path: \"/a\", root_url: \"/r\" } %>")
+        .write("app/views/pages/_s.html.erb", &format!("<%# locals: (flash:, articles_path:, root_url:, article_path: nil) %>\n{body}"))
+        .write("app/views/pages/_p.html.erb", body)
+        .write("app/views/pages/laid.html.erb", "page")
+        .write("app/views/layouts/application.html.erb", "[<%= flash[:notice] %>]<%= yield %>")
+        .run_ruby(&format!(
+            r##"{GET}
+want = "F|F|F|eq|/a|i/a||<a href=\"/a\">L</a>|/r|/articles|/articles/3"
+%w[/strict /plain].each do |path|
+  text = get(path).strip
+  raise "#{{path}}: #{{text}}" unless text == want
+end
+raise "layout: #{{get("/laid")}}" unless get("/laid").start_with?("[N]page")
+"##
+        ));
+    run.assert_passes();
+}

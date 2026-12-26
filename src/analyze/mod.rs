@@ -69,6 +69,7 @@ pub mod open_classes;
 pub(crate) mod forwarding;
 mod private_calls;
 mod filter_targets;
+mod unresolved_mixins;
 pub mod graphql;
 mod harvest_return;
 mod fixpoint_bound;
@@ -10878,6 +10879,7 @@ fn association_builder_members(
             Symbol::from(format!("reload_{n}")),
             Ty::Union { variants: vec![record, Ty::Nil].into() },
         ),
+        (Symbol::from(format!("reset_{n}")), if matches!(assoc, Association::BelongsTo { .. }) { Ty::Bool } else { Ty::Nil }),
     ]
 }
 

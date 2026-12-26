@@ -23855,6 +23855,8 @@ mod library_concern_included_include;
 mod param_default_constant_rooting;
 #[path = "emit_and_run/compiled_rooted_constants.rs"]
 mod compiled_rooted_constants;
+#[path = "support/serializable_resource_scope_app.rs"]
+mod serializable_resource_scope_app;
 #[path = "emit_and_run/serializable_resource_as_json.rs"]
 mod serializable_resource_as_json;
 #[path = "emit_and_run/belongs_to_target.rs"]
@@ -23869,6 +23871,10 @@ mod has_one_writer;
 mod seed_helpers;
 #[path = "emit_and_run/has_one_attribute.rs"]
 mod has_one_attribute;
+#[path = "support/belongs_to_builders_app.rs"]
+mod belongs_to_builders_app;
+#[path = "emit_and_run/belongs_to_builders.rs"]
+mod belongs_to_builders;
 #[path = "support/guarded_calls_app.rs"]
 mod guarded_calls_app;
 #[path = "emit_and_run/guarded_calls.rs"]
@@ -24930,6 +24936,10 @@ mod delegate_block;
 mod as_json_only_list_app;
 #[path = "emit_and_run/as_json_only_list.rs"]
 mod as_json_only_list;
+#[path = "support/forbid_raw_params_app.rs"]
+mod forbid_raw_params_app;
+#[path = "emit_and_run/forbid_raw_params.rs"]
+mod forbid_raw_params;
 #[path = "support/rescue_from_env_guard_app.rs"]
 mod rescue_from_env_guard_app;
 #[path = "emit_and_run/rescue_from_env_guard.rs"]
@@ -25235,3 +25245,21 @@ mod action_rendered_partial;
 mod attachment_find_by_id_app;
 #[path = "emit_and_run/attachment_find_by_id.rs"]
 mod attachment_find_by_id;
+#[path = "support/listed_sends_app.rs"]
+mod listed_sends_app;
+#[path = "emit_and_run/listed_sends.rs"]
+mod listed_sends;
+#[path = "emit_and_run/unresolved_mixins.rs"]
+mod unresolved_mixins;
+#[path = "support/response_values_app.rs"]
+mod response_values_app;
+#[path = "emit_and_run/response_values.rs"]
+mod response_values;
+#[path = "support/insert_all_partial_index_app.rs"]
+mod insert_all_partial_index_app;
+#[path = "emit_and_run/insert_all_partial_index.rs"]
+mod insert_all_partial_index;
+#[path = "support/gem_binding_app.rs"]
+mod gem_binding_app;
+#[path = "emit_and_run/gem_binding.rs"]
+mod gem_binding;

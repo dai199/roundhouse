@@ -135,6 +135,21 @@ fn a_mixed_pair_with_a_nil_right_operand_stays_reported() {
     assert!(errors.iter().any(|e| e.contains("operator on some of its operands' types not supported (rust)")), "{errors:#?}");
 }
 
+/// Python and Elixir raise for `1.0 / 0.0`, which Ruby answers with Infinity: the division stays reported there.
+#[test]
+fn a_float_division_by_a_nilable_stays_reported_where_zero_raises() {
+    use roundhouse::project::BuildTarget;
+    let app = || {
+        app()
+            .edit("db/schema.rb", "    t.integer \"weight\"\n", "    t.integer \"weight\"\n    t.float \"ratio\"\n")
+            .edit("app/models/article.rb", "  def product\n", "  def share\n    1.0 / ratio\n  end\n\n  def product\n")
+    };
+    for (target, reported) in [(BuildTarget::Python, true), (BuildTarget::Elixir, true), (BuildTarget::Go, false), (BuildTarget::Rust, false)] {
+        let (_emitted, errors) = app().emit(target);
+        assert_eq!(!errors.is_empty(), reported, "{target:?}: {errors:#?}");
+    }
+}
+
 #[test]
 #[ignore = "requires the Rust toolchain; compiles and executes an emitted app"]
 fn nil_receiver_operators_run_on_rust() {

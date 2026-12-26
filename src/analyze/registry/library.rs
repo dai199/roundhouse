@@ -515,6 +515,11 @@ pub(in crate::analyze) fn register(
                     .entry(Symbol::from(m))
                     .or_insert(answer.clone());
             }
+            if app.queue_adapter.as_deref() == Some("sidekiq") {
+                for m in ["perform_bulk", "push_bulk"] {
+                    cls.class_methods.entry(Symbol::from(m)).or_insert_with(crate::lower::sidekiq_native::jids_ty);
+                }
+            }
         }
         // `lower::job_class_side` takes the `include` out of the emitted class, so it is not an unresolved one.
         for module in ["Sidekiq::Worker", "Sidekiq::Job"] {
