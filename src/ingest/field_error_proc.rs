@@ -169,7 +169,7 @@ fn answers_markup(tag: &Symbol, body: &Expr) -> bool {
     let mut names = Buffers { maybe: HashSet::default(), always: HashSet::default() };
     names.maybe.insert(tag.clone());
     names.always.insert(tag.clone());
-    names.always.extend(assigned.iter().map(|(name, _)| name.clone()));
+    names.always.extend(assigned.iter().filter(|(name, _)| assigned_first(body, name)).map(|(name, _)| name.clone()));
     // One name can settle at each round.
     for _ in 0..=assigned.len() {
         for (name, value) in &assigned {
@@ -182,6 +182,28 @@ fn answers_markup(tag: &Symbol, body: &Expr) -> bool {
         }
     }
     compiles(body, &names, false) && answers(body, &names)
+}
+
+/// Whether `e` gives `name` a value whichever way it runs.
+fn always_assigns(e: &Expr, name: &Symbol) -> bool {
+    match &*e.node {
+        ExprNode::Assign { target: LValue::Var { name: n, .. }, value } => n == name || always_assigns(value, name),
+        ExprNode::Seq { exprs } => exprs.iter().any(|e| always_assigns(e, name)),
+        ExprNode::If { cond, then_branch, else_branch } => {
+            always_assigns(cond, name) || always_assigns(then_branch, name) && always_assigns(else_branch, name)
+        }
+        ExprNode::Case { arms, .. } => {
+            arms.iter().any(|arm| matches!(arm.pattern, Pattern::Wildcard)) && arms.iter().all(|arm| always_assigns(&arm.body, name))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the body gives `name` a value before it reads it: one only a branch assigns is nil in the other.
+fn assigned_first(body: &Expr, name: &Symbol) -> bool {
+    let ExprNode::Seq { exprs } = &*body.node else { return false };
+    let Some(at) = exprs.iter().position(|e| always_assigns(e, name)) else { return false };
+    !exprs[..at].iter().any(|e| reads(e, name))
 }
 
 /// Whether every value `e` leaves the proc with is html-safe.
@@ -210,7 +232,9 @@ fn compiles(e: &Expr, names: &Buffers, in_block: bool) -> bool {
         ExprNode::Lambda { params, .. } => !params.iter().any(|p| names.maybe.contains(p)),
         // A block's answer could be the buffer itself, except where it is text put into a String.
         ExprNode::Send { recv: Some(recv), method, block, .. } => {
-            (!is_markup(recv, &names.maybe, false) || AS_A_STRING.contains(&method.as_str()))
+            // Not `match(…).string`: the buffer again.
+            method.as_str() != "string"
+                && (!is_markup(recv, &names.maybe, false) || AS_A_STRING.contains(&method.as_str()))
                 && (block.is_none() || matches!(method.as_str(), "sub" | "gsub"))
         }
         _ => false,

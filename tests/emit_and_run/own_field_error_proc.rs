@@ -36,6 +36,15 @@ puts "configured proc passed"
         .assert_passes();
 }
 
+/// A local each branch assigns has a value whichever runs.
+#[test]
+fn a_local_both_branches_assign_is_known() {
+    let body = "if html_tag.start_with?(\"<label\")\n    kept = html_tag\n  else\n    kept = \"<b>#{html_tag}</b>\".html_safe\n  end\n  kept";
+    let source = format!("ActionView::Base.field_error_proc = Proc.new do |html_tag, instance|\n  {body}\nend\n");
+    let errors = with_proc("config/initializers/field_error_proc.rb", &source).check_errors();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
 /// A collection's check boxes are fields of the attribute too.
 #[test]
 fn a_collection_s_check_box_goes_through_the_proc() {
@@ -68,6 +77,9 @@ fn a_proc_that_reads_more_than_the_tag_stays_an_error() {
         "html_tag.insert(5, \" class='bad'\").html_safe",
         "(kept = html_tag).insert(0, \"<br>\").html_safe",
         "(html_tag + \"<br>\").html_safe",
+        "html_tag.match(/.*/).string.dup.insert(0, \"<br>\").html_safe",
+        // nil where the branch does not run.
+        "kept = html_tag if html_tag.include?(\"textarea\")\n  kept",
         // Rails writes nothing for nil.
         "html_tag.html_safe if html_tag.include?(\"input\")",
         "[html_tag].map { |tag| tag + \"<br>\" }.join.html_safe",

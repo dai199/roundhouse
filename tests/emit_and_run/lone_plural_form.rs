@@ -27,5 +27,5 @@ fn an_entry_the_key_cannot_name_leaves_the_call_folded() {
         )
         .edit("app/models/article.rb", "  validates :title, presence: true\n", "  validates :title, presence: true\n\n  def self.named_text(name, count)\n    I18n.t(\"widgets.#{name}.label\", count: count)\n  end\n")
         .emit(roundhouse::project::BuildTarget::Rust);
-    assert!(!errors.iter().any(|e| e.contains("count")), "{errors:?}");
+    assert!(errors.is_empty(), "{errors:?}");
 }

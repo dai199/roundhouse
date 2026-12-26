@@ -10,12 +10,13 @@ const BODIES: &[(&str, &str, &str)] = &[
     ("After", "  include Relabel\n\n  def label\n    \"own\"\n  end\n", "[x.label]"),
     ("Aliased", "  def label\n    \"own\"\n  end\n\n  alias saved label\n\n  include Relabel\n\n  alias_method \"later\", \"label\"\n", "[x.label, x.saved, x.later]"),
     ("Between", "  def label\n    \"own\"\n  end\n\n  include Relabel\n\n  alias hooked label\n\n  def label\n    \"last\"\n  end\n", "[x.label, x.hooked]"),
+    ("Looped", "  def label\n    \"own\"\n  end\n\n  include Relabel\n\n  %w[label].each { |name| define_method(name) { \"looped\" } }\n", "[x.label]"),
     ("Outer", "  def label\n    \"own\"\n  end\n\n  include Wraps\n", "[x.label]"),
     ("Upper", "  def based\n    \"own\"\n  end\n\n  include Supers\n", "[x.based]"),
     ("Called", "  def label\n    \"own\"\n  end\n\n  def told\n    \"told \" + label\n  end\n\n  include Relabel\n", "[x.told]"),
 ];
 
-const WANT: &str = r#"[["concern"], ["own"], ["concern", "own", "concern"], ["last", "concern"], ["concern"], ["over base"], ["told concern"]]"#;
+const WANT: &str = r#"[["concern"], ["own"], ["concern", "own", "concern"], ["last", "concern"], ["looped"], ["concern"], ["over base"], ["told concern"]]"#;
 
 pub fn app() -> emit_and_run::Overlay {
     let mut app = emit_and_run::empty_app()

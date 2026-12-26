@@ -19,3 +19,21 @@ fn an_untyped_owners_association_query_picks_the_owners_model() {
         assert!(voted.contains(arm), "{arm} in {voted}");
     }
 }
+
+/// A subclass that defines the reader itself answers with its own.
+#[test]
+fn a_subclass_s_own_reader_answers_its_query() {
+    let script = r#"captain = Captain.create!
+player = Player.create!
+Vote.create!(player_id: captain.id, weight: 3)
+Vote.create!(player_id: player.id, weight: 3)
+room = Room.create!(name: "r")
+got = [room.total(captain), captain.votes.class.name]
+raise got.inspect unless got == [40, "Ballots"]
+"#;
+    app()
+        .write("app/models/ballots.rb", "class Ballots\n  def sum(column)\n    40\n  end\nend\n")
+        .write("app/models/captain.rb", "class Captain < Player\n  def votes\n    Ballots.new\n  end\nend\n")
+        .run_ruby(script)
+        .assert_passes();
+}

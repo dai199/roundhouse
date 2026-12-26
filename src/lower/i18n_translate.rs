@@ -107,7 +107,10 @@ fn plan(catalog: &Catalog, variant: &Variant, call: &Call, in_view: bool) -> Res
     for reached in chain.iter().filter_map(|l| catalog.catalog_for(l)) {
         let (k, s) = reached.reach(&base, tail, call.lookup.counted);
         // Not every subtree under the key's start: a call ending in `.label` names none that does not.
-        if call.lookup.counted && s.iter().any(|node| node.ends_with(tail.trim_end_matches('.')) && reached.lacks_plural_form(node)) {
+        // Nor one an earlier locale answers whole: that one never falls back.
+        if call.lookup.counted
+            && s.iter().any(|node| !keys.contains(node) && node.ends_with(tail.trim_end_matches('.')) && reached.lacks_plural_form(node))
+        {
             return Err(crate::i18n::PLURAL_FORM.to_string());
         }
         keys.extend(k);

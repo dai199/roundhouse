@@ -5176,6 +5176,11 @@ fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> 
     let mut answered: Vec<Option<ClassId>> = Vec::new();
     let mut arms: Vec<crate::expr::Arm> = Vec::new();
     for class in classes {
+        // A class below may define the reader itself, which the record then answers with.
+        if ctx.own_readers.is_some_and(|own| own.has(ctx.assocs, &(class.clone(), aname.clone()))) {
+            arms.push(crate::expr::Arm { pattern: crate::expr::Pattern::Expr { expr: const_expr(expr.span, &class) }, guard: None, body: unread(expr, &read, given, is_alias) });
+            continue;
+        }
         let mut owner = owner.clone();
         owner.ty = Some(crate::ty::Ty::Class { id: class.clone(), args: vec![].into() });
         let mut typed = read.clone();
@@ -5185,7 +5190,7 @@ fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> 
         let mut body = expr.clone();
         if let ExprNode::Send { recv, method, .. } = &mut *body.node {
             *recv = Some(typed.clone());
-            if method.as_str() == "new" {
+            if method.as_str() == "new" && !ctx.assocs.is_assoc_extension(Some(&[&class]), aname, method) {
                 *method = Symbol::from("build");
             }
             if let Some(name) = typed_sum {

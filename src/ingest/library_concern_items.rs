@@ -582,6 +582,11 @@ fn redefined_by_hooks(
             .collect();
         let body = OwnBody::around(ran_at);
         let (above, below) = body.defines(&def.name);
+        // Not the statements alone: a `define_method` loop's names are read only where it is unrolled.
+        let below = below
+            || class.methods.iter().any(|m| {
+                m.receiver == MethodReceiver::Instance && m.name == def.name && m.name_span.file == ran_at.file && m.name_span.start > ran_at.start
+            });
         if elsewhere.contains(&false) || !(above || elsewhere.contains(&true)) {
             continue;
         }

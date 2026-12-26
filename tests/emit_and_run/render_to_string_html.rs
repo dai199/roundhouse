@@ -39,6 +39,23 @@ fn render_to_string_html_is_refused_where_its_mark_could_tell() {
     }
 }
 
+/// `gsub!` leaves a buffer Rails escapes. A test of the text leaves it marked.
+#[test]
+fn rendered_markup_that_is_changed_in_place_is_escaped() {
+    for (body, escaped) in [
+        ("held = render_to_string(partial: \"articles/form\")\n    held.gsub!(\"x\", params[:q].to_s)\n    render html: held", true),
+        ("held = render_to_string(partial: \"articles/form\")\n    render html: held if held.present?", false),
+    ] {
+        let (emitted, errors) = emit_and_run::real_blog()
+            .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/gadgets/one\" => \"gadgets#one\"\n")
+            .write("app/controllers/gadgets_controller.rb", &format!("class GadgetsController < ApplicationController\n  def one\n    {body}\n  end\nend\n"))
+            .emit(roundhouse::project::BuildTarget::Ruby);
+        assert!(errors.is_empty(), "{errors:?}");
+        let text = std::fs::read_to_string(emitted.join("app/controllers/gadgets_controller.rb")).unwrap();
+        assert_eq!(text.contains("html_escape(held)"), escaped, "{text}");
+    }
+}
+
 /// A parameter holds what its caller gave where the render that would replace it did not run: Rails escapes that.
 #[test]
 fn a_parameter_a_branch_may_render_over_is_escaped() {

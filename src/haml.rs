@@ -739,7 +739,11 @@ fn sorted_pairs(body: &str, nested: bool) -> Option<String> {
             return None;
         }
         // Not dasherized at the top level, where Haml writes the name as given.
-        let name = normalize_hash_key(key).map(|n| if key.starts_with(':') { n.trim_matches(['"', '\'']).to_string() } else { n }).map(|n| if nested { n.replace('_', "-") } else { n })?;
+        let name = normalize_hash_key(key).map(|n| match key.strip_prefix(':').and_then(normalize_hash_key) {
+            // Its own quotes alone: `:"'z'"` is named `'z'`.
+            Some(name) if n.starts_with(['"', '\'']) => name,
+            _ => n,
+        }).map(|n| if nested { n.replace('_', "-") } else { n })?;
         let value = group[value_at..].trim();
         // Haml leaves a Hash with a bare `a:` in it to run time, in its source order.
         if value.is_empty() {

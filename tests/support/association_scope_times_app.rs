@@ -39,10 +39,12 @@ pub fn app() -> emit_and_run::Overlay {
   has_many :due_soon, -> { where(due_on: Time.zone.yesterday..Time.zone.tomorrow).order(:id) }, class_name: "Book"
   has_many :recent, -> { where("due_at > ?", 1.day.ago).order(:id) }, class_name: "Book"
   has_many :graced, -> { where(due_at: GRACE.ago..Time.current).order(:id) }, class_name: "Book"
+  has_many :stamped, -> { where(title: [Stamp.new.httpdate, Stamp.new.to_fs(:db)]).order(:id) }, class_name: "Book"
   has_one :latest, -> { where("due_at <= ?", Time.zone.now).order(due_at: :desc) }, class_name: "Book"
 end
 "#,
         )
+        .write("app/models/stamp.rb", "class Stamp\n  def httpdate\n    \"old\"\n  end\n\n  def to_fs(format)\n    format == :db ? \"now\" : \"\"\n  end\nend\n")
         .write(
             "app/models/book.rb",
             r#"class Book < ApplicationRecord
@@ -71,6 +73,7 @@ class ShelfTest < ActiveSupport::TestCase
       assert_equal ["yesterday", "now", "later"], shelf.recent.map(&:title)
       assert_equal ["yesterday", "now"], shelf.graced.map(&:title)
       assert_equal "now", shelf.latest.title
+      assert_equal ["old", "now"], shelf.stamped.map(&:title)
 
       loaded = Shelf.includes(:overdue, :due_today, :recent).find(shelf.id)
       assert_equal ["old", "yesterday", "now"], loaded.overdue.map(&:title)

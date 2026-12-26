@@ -642,10 +642,12 @@ impl<'a> Merge<'a> {
                 && self.class().methods.iter().enumerate().any(again)
                 && !super::hook_redefinition::OwnBody::around(at).defines(&name).1
             {
+                // Not one written below: a `define_method` loop there names it only as it runs.
+                let below: Vec<Span> = self.class().methods.iter().map(|o| o.name_span).filter(|span| self.written_below(*span)).collect();
                 let mut j = 0;
                 self.class_mut().methods.retain(|o| {
                     j += 1;
-                    !again((j - 1, o))
+                    !again((j - 1, o)) || below.contains(&o.name_span)
                 });
             }
         }
