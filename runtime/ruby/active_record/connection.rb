@@ -882,7 +882,8 @@ module ActiveRecord
       return nil unless name.is_a?(String)
       key = name.to_sym
       if has_attribute?(key)
-        value = read_attribute(name)
+        # Not through `read_attribute`, which an app may define over this.
+        value = self[key]
         return value unless value.is_a?(String) && self.class.schema_columns.include?(key)
         # The slot holds a temporal column's stored text.
         cast = ActiveRecord::Relation.new(self.class, false)._attribute_value(value, key)
