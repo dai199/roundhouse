@@ -2027,7 +2027,13 @@ evaluate, at run time) gets no wrapper, and each call to its
   (`sidekiq-adapter-not-honored`) and run the jobs in process. A pushed
   job carries `"retry":true`, or the job's literal `sidekiq_options`
   (`retry`, `retry_queue`, `retry_for`, `dead`), where Sidekiq writes
-  them. TLS (`rediss://`) and per-job durable adapters are still missing.
+  them. A native worker's `perform_bulk(rows, batch_size: n)` and the
+  sidekiq-bulk gem's `push_bulk` push in Sidekiq's batches. A row written
+  as an Array literal gives each argument its own type; any other (a
+  local, a splat) takes its element type for all of them, and one with no
+  known type is an error, as is `at:` or `spread_interval:`. On a target
+  with no push, only literal rows are taken.
+  TLS (`rediss://`) and per-job durable adapters are still missing.
   A literal Symbol or String `inline`/`test` setter on the exact job class
   selects immediate/held dispatch, including that class's reopenings.
   This exemption does not resolve inherited, constant, computed or runtime

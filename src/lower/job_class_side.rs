@@ -151,7 +151,7 @@ pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> 
     let mut folded: Vec<crate::span::Span> = Vec::new();
     let mut delayed: Vec<crate::span::Span> = Vec::new();
     let mut scheduled = SetFolds { in_process: !sidekiq, inline: inline_jobs, ..SetFolds::default() };
-    let mut native = super::sidekiq_native::NativeFolds::default();
+    let mut native = super::sidekiq_native::NativeFolds { drains, ..Default::default() };
     let mut refused_folds = super::sidekiq_native::NativeFolds::default();
     let native_models = super::sidekiq_native::native_models(app);
     super::for_each_hook_body(app, &mut |body| {
@@ -770,7 +770,7 @@ pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> 
                     extra.push(super::sidekiq_native::perform_async_with(async_));
                 }
                 if native.bulk.contains(lc.name.0.as_str()) && !class_side.contains("push_bulk_begin") {
-                    extra.extend(super::sidekiq_native::bulk_wrappers(async_));
+                    extra.extend(super::sidekiq_native::bulk_wrappers(async_, drains));
                 }
                 wrappers.extend(extra);
             }

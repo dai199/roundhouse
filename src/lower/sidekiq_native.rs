@@ -96,6 +96,8 @@ pub struct NativePlan {
     /// writes them, as `,"key":value` JSON text.
     pub extra: String,
     pub params: Vec<NativeParam>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<NativeCodec>,
     /// Set when the worker can't be pushed: why. `params` is then empty.
     pub fallback: Option<String>,
     /// The call site the fallback is about, when one is: where its error is filed.
@@ -109,7 +111,7 @@ impl NativePlan {
     }
 
     pub fn suffix(&self) -> String {
-        crate::naming::underscore(&self.worker).replace('/', "__")
+        suffix(&self.worker)
     }
 }
 
@@ -401,6 +403,7 @@ pub struct NativeFolds {
     pub bulk: BTreeSet<String>,
     pub rejected: Vec<Span>,
     pub rejected_bulk: Vec<Span>,
+    pub drains: bool,
     /// The workers an enqueue that splats its arguments names: not folded, but still a call of the worker's.
     pub splatted: BTreeSet<String>,
 }
@@ -715,7 +718,7 @@ pub(crate) fn jid_ty() -> Ty {
 }
 
 /// What a bulk push answers: its jobs' ids.
-fn jids_ty() -> Ty {
+pub(crate) fn jids_ty() -> Ty {
     Ty::Array { elem: std::sync::Arc::new(Ty::Str) }
 }
 
@@ -762,12 +765,16 @@ fn bulk_limit(args: &mut Vec<Expr>, name: &str) -> Result<Option<i64>, ()> {
 /// them as Sidekiq's `Client#push_bulk` does (`SidekiqPush.bulk_begin`):
 ///
 /// - `W.push_bulk(items, limit: N) { |x| …; [a, b] }` (the sidekiq-bulk
-///   gem): the block's last expression, an Array literal, is each job's
+///   gem): the block's last expression, an Array, is each job's
 ///   arguments; with no block each item is the one argument. `N` is
 ///   10,000 when not given, as the gem's.
-/// - `W.perform_bulk([[a], [b]], batch_size: N)`, after any literal
-///   `set(queue:, retry:)`: a literal list of literal argument lists,
-///   1,000 to a batch when not given, as Sidekiq's.
+/// - `W.perform_bulk(rows, batch_size: N)`, after any literal
+///   `set(queue:, retry:)`: a list of argument lists, 1,000 to a batch
+///   when not given, as Sidekiq's. The list is built whole before any of
+///   it is pushed, so every job is held until `push_bulk_all(N)`.
+///
+/// A row that isn't an Array literal takes its arguments' type from the
+/// row's elements ([`RowPush`]).
 ///
 /// On a target without the push the jobs run one by one, inline.
 /// Anything else is left as written and filed as an error
@@ -846,9 +853,21 @@ fn fold_bulk(
     };
     let opts = if sets.is_empty() { Some(SetOptions { at: None, queue: None, retry: None }) } else { set_options(&sets) };
     let Some(opts) = opts.filter(|o| o.at.is_none() && !(push_bulk && !sets.is_empty())) else { return reject(folds) };
-    let queue = || opts.queue.clone().unwrap_or_else(|| str_lit(span, ""));
+    // Not read again for each row: `set` runs its value once, before the list.
+    let held_queue = opts.queue.as_ref().filter(|q| !settled(q)).map(|q| {
+        let name = Symbol::from(format!("bulk_queue_{}", span.start));
+        let target = crate::expr::LValue::Var { id: crate::ident::VarId(0), name: name.clone() };
+        (typed(q.span, ExprNode::Assign { target, value: q.clone() }, Ty::Str), var(q.span, &name, Some(Ty::Str)))
+    });
+    let queue = || match &held_queue {
+        Some((_, read)) => read.clone(),
+        None => opts.queue.clone().unwrap_or_else(|| str_lit(span, "")),
+    };
     let retry = opts.retry.clone().unwrap_or_default();
     let mut args = args.clone();
+    // `perform_bulk` builds every row before it pushes any, and reads `batch_size:` after the list.
+    let hold_all = !push_bulk && folds.drains;
+    let computed_size = if hold_all { computed_batch_size(&mut args) } else { None };
     let Ok(limit) = bulk_limit(&mut args, if push_bulk { "limit" } else { "batch_size" }) else { return reject(folds) };
     let [list] = args.as_slice() else { return reject(folds) };
     let body = if push_bulk {
@@ -898,21 +917,8 @@ fn fold_bulk(
                 if leaves_block(&body) {
                     return reject(folds);
                 }
-                let mut stmts: Vec<Expr> = match &*body.node {
-                    ExprNode::Seq { exprs } => exprs.clone(),
-                    _ => vec![body.clone()],
-                };
-                let Some(last) = stmts.pop() else { return reject(folds) };
-                let ExprNode::Array { elements, .. } = &*last.node else { return reject(folds) };
-                if elements.iter().any(|a| matches!(&*a.node, ExprNode::Splat { .. })) {
-                    return reject(folds);
-                }
-                stmts.push(async_with_call(last.span, base, queue(), &retry, elements.clone()));
-                let new_body = if stmts.len() == 1 {
-                    stmts.pop().unwrap()
-                } else {
-                    typed(body.span, ExprNode::Seq { exprs: stmts }, Ty::Nil)
-                };
+                let push = RowPush { worker: base, name: &name, queue: queue(), retry: &retry, drains: folds.drains };
+                let Some(new_body) = push.tail(&body, None) else { return reject(folds) };
                 Expr::new(
                     b.span,
                     ExprNode::Lambda {
@@ -940,22 +946,12 @@ fn fold_bulk(
         each.ty = list.ty.clone();
         each
     } else {
-        // `perform_bulk([[1], [2]])`: one call per literal row.
         if block.is_some() {
             return reject(folds);
         }
-        let ExprNode::Array { elements: rows, .. } = &*list.node else { return reject(folds) };
-        let mut calls = Vec::new();
-        for row in rows {
-            let ExprNode::Array { elements, .. } = &*row.node else { return reject(folds) };
-            // Not a row that computes: each row is pushed as it comes, and a later row that raises would leave the
-            // earlier ones queued, where Sidekiq evaluates every row before pushing any.
-            if !elements.iter().all(settled) {
-                return reject(folds);
-            }
-            calls.push(async_with_call(row.span, base, queue(), &retry, elements.clone()));
-        }
-        typed(span, ExprNode::Seq { exprs: calls }, Ty::Nil)
+        let push = RowPush { worker: base, name: &name, queue: queue(), retry: &retry, drains: folds.drains };
+        let Some(rows) = push.literal_rows(list).or_else(|| push.each_row(list, models, env)) else { return reject(folds) };
+        rows
     };
     let limit = limit.unwrap_or(if push_bulk { 10_000 } else { 1_000 });
     let begin = typed(
@@ -963,15 +959,17 @@ fn fold_bulk(
         ExprNode::Send {
             recv: Some(base.clone()),
             method: Symbol::from("push_bulk_begin"),
-            args: vec![int_lit(span, limit)],
+            args: vec![int_lit(span, if hold_all { 0 } else { limit })],
             block: None,
             parenthesized: true,
         },
         Ty::Nil,
     );
+    let (end, end_args) =
+        if hold_all { ("push_bulk_all", vec![computed_size.unwrap_or_else(|| int_lit(span, limit))]) } else { ("push_bulk_end", vec![]) };
     let end = typed(
         span,
-        ExprNode::Send { recv: Some(base.clone()), method: Symbol::from("push_bulk_end"), args: vec![], block: None, parenthesized: false },
+        ExprNode::Send { recv: Some(base.clone()), method: Symbol::from(end), args: end_args, block: None, parenthesized: hold_all },
         jids_ty(),
     );
     let abort = typed(
@@ -996,7 +994,218 @@ fn fold_bulk(
     );
     folds.workers.insert(name.clone());
     folds.bulk.insert(name);
-    Some(typed(span, ExprNode::Seq { exprs: vec![begin, guarded] }, jids_ty()))
+    let exprs = held_queue.into_iter().map(|(hold, _)| hold).chain([begin, guarded]).collect();
+    Some(typed(span, ExprNode::Seq { exprs }, jids_ty()))
+}
+
+fn var(span: Span, name: &Symbol, ty: Option<Ty>) -> Expr {
+    let mut e = Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: name.clone() });
+    e.ty = ty;
+    e
+}
+
+fn computed_batch_size(args: &mut Vec<Expr>) -> Option<Expr> {
+    let ExprNode::Hash { entries, .. } = &*args.last()?.node else { return None };
+    let [(k, v)] = entries.as_slice() else { return None };
+    let named = matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "batch_size");
+    if !named || !matches!(v.ty, Some(Ty::Int)) {
+        return None;
+    }
+    let size = v.clone();
+    args.pop();
+    Some(size)
+}
+
+const ROW: &str = "bulk_row";
+
+struct RowPush<'a> {
+    worker: &'a Expr,
+    name: &'a str,
+    queue: Expr,
+    retry: &'a str,
+    drains: bool,
+}
+
+impl RowPush<'_> {
+    fn args(&self, span: Span, row: Vec<Expr>) -> Expr {
+        async_with_call(span, self.worker, self.queue.clone(), self.retry, row)
+    }
+
+    fn placed(&self, row: &Expr, tys: Vec<Option<Ty>>) -> Expr {
+        let span = row.span;
+        let reads = tys
+            .into_iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                let mut read = send(span, row.clone(), "[]", vec![int_lit(span, i as i64)], Ty::Untyped);
+                read.ty = ty;
+                read
+            })
+            .collect();
+        self.args(span, reads)
+    }
+
+    fn whole(&self, row: &Expr) -> Option<Expr> {
+        if !self.drains {
+            return None;
+        }
+        match row.ty.as_ref()? {
+            Ty::Tuple { elems } if matches!(&*row.node, ExprNode::Var { .. }) => {
+                Some(self.placed(row, elems.iter().cloned().map(Some).collect()))
+            }
+            Ty::Array { .. } => {
+                let registry = Expr::new(row.span, ExprNode::Const { path: vec![Symbol::from("JobRegistry")] });
+                let args = vec![self.queue.clone(), str_lit(row.span, self.retry), row.clone()];
+                let mut call = send(row.span, registry, &format!("{ROW_PUSH}{}", suffix(self.name)), args, Ty::Nil);
+                if let ExprNode::Send { parenthesized, .. } = &mut *call.node {
+                    *parenthesized = true;
+                }
+                Some(call)
+            }
+            _ => None,
+        }
+    }
+
+    fn tail(&self, e: &Expr, before: Option<&Expr>) -> Option<Expr> {
+        match &*e.node {
+            ExprNode::Array { elements, .. } if !splats(elements) => Some(self.args(e.span, elements.clone())),
+            ExprNode::Seq { exprs } => {
+                let (last, rest) = exprs.split_last()?;
+                let mut exprs = rest.to_vec();
+                exprs.push(self.tail(last, rest.last())?);
+                Some(if exprs.len() == 1 { exprs.pop()? } else { typed(e.span, ExprNode::Seq { exprs }, Ty::Nil) })
+            }
+            ExprNode::If { cond, then_branch, else_branch } if self.drains => {
+                let node = ExprNode::If {
+                    cond: cond.clone(),
+                    then_branch: self.tail(then_branch, None)?,
+                    else_branch: self.tail(else_branch, None)?,
+                };
+                Some(typed(e.span, node, Ty::Nil))
+            }
+            ExprNode::Var { name, .. } if self.drains => {
+                // Not the local's own type: that is one for all of `row = [a, b]`'s places.
+                if let Some(ExprNode::Assign { target: crate::expr::LValue::Var { name: set, .. }, value }) = before.map(|b| &*b.node)
+                    && set == name
+                    && let ExprNode::Array { elements, .. } = &*value.node
+                    && !splats(elements)
+                {
+                    return Some(self.placed(e, elements.iter().map(|a| a.ty.clone()).collect()));
+                }
+                self.whole(e)
+            }
+            _ => self.whole(e),
+        }
+    }
+
+    // Not rows that compute: a job run in process would run between two of them.
+    fn literal_rows(&self, list: &Expr) -> Option<Expr> {
+        let ExprNode::Array { elements: rows, .. } = &*list.node else { return None };
+        let calls: Option<Vec<Expr>> = rows
+            .iter()
+            .map(|row| match &*row.node {
+                ExprNode::Array { elements, .. } if elements.iter().all(settled) => Some(self.args(row.span, elements.clone())),
+                _ => None,
+            })
+            .collect();
+        Some(typed(list.span, ExprNode::Seq { exprs: calls? }, Ty::Nil))
+    }
+
+    // Not a push inside the `map`: Sidekiq is given the whole list, so a row that raises leaves nothing pushed.
+    fn each_row(&self, list: &Expr, models: &NativeModels, env: &[(Symbol, String)]) -> Option<Expr> {
+        if !self.drains {
+            return None;
+        }
+        let mut list = list.clone();
+        if let ExprNode::Send { recv: Some(items), block: Some(b), .. } = &mut *list.node
+            && let Some(model) = list_model(items, models, env)
+            && let ExprNode::Lambda { params, body, .. } = &mut *b.node
+            && let [item] = params.as_slice()
+        {
+            retype_item(body, item, &model, models);
+        }
+        let name = Symbol::from(ROW);
+        let elem = match &list.ty {
+            Some(Ty::Array { elem }) => Some((**elem).clone()),
+            _ => None,
+        };
+        let row = var(list.span, &name, elem);
+        let push = match written_rows(&list)? {
+            Some(tys) => self.placed(&row, tys),
+            None => self.whole(&row)?,
+        };
+        let block = Expr::new(
+            list.span,
+            ExprNode::Lambda {
+                extra_params: Vec::new(),
+                params: vec![name],
+                rest_param: None,
+                block_param: None,
+                block_locals: Vec::new(),
+                body: push,
+                block_style: crate::expr::BlockStyle::Brace,
+            },
+        );
+        let ty = list.ty.clone();
+        let mut each = Expr::new(
+            list.span,
+            ExprNode::Send { recv: Some(list), method: Symbol::from("each"), args: vec![], block: Some(block), parenthesized: false },
+        );
+        each.ty = ty;
+        Some(each)
+    }
+}
+
+fn splats(elements: &[Expr]) -> bool {
+    elements.iter().any(|a| matches!(&*a.node, ExprNode::Splat { .. }))
+}
+
+// `None`, not `Some(None)`, for a block a `next` or `break` leaves: the list's type doesn't say what those give either.
+fn written_rows(list: &Expr) -> Option<Option<Vec<Option<Ty>>>> {
+    let mut rows: Vec<&[Expr]> = Vec::new();
+    let written = match &*list.node {
+        ExprNode::Array { elements, .. } => elements.iter().all(|row| row_literals(row, &mut rows)),
+        ExprNode::Send { recv: Some(_), method, args, block: Some(b), .. }
+            if args.is_empty() && matches!(method.as_str(), "map" | "collect") =>
+        {
+            match &*b.node {
+                ExprNode::Lambda { body, .. } if leaves_block(body) => return None,
+                ExprNode::Lambda { body, .. } => row_literals(body, &mut rows),
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    let Some(first) = rows.first().filter(|_| written) else { return Some(None) };
+    if rows.iter().any(|r| r.len() != first.len()) {
+        return Some(None);
+    }
+    Some(Some(
+        (0..first.len())
+            .map(|i| {
+                let mut tys: Vec<Ty> = rows.iter().map(|r| r[i].ty.clone()).collect::<Option<_>>()?;
+                Some(if tys.len() == 1 { tys.remove(0) } else { Ty::Union { variants: tys.into() } })
+            })
+            .collect(),
+    ))
+}
+
+fn row_literals<'e>(e: &'e Expr, out: &mut Vec<&'e [Expr]>) -> bool {
+    match &*e.node {
+        ExprNode::Array { elements, .. } if !splats(elements) => {
+            out.push(elements);
+            true
+        }
+        ExprNode::Seq { exprs } => exprs.last().is_some_and(|last| row_literals(last, out)),
+        ExprNode::If { then_branch, else_branch, .. } => row_literals(then_branch, out) && row_literals(else_branch, out),
+        _ => false,
+    }
+}
+
+const ROW_PUSH: &str = "push_bulk_row_";
+
+fn suffix(worker: &str) -> String {
+    crate::naming::underscore(worker).replace('/', "__")
 }
 
 /// Give every read of the block parameter `name` the type `ty`, where
@@ -1034,11 +1243,11 @@ fn retype_item(e: &mut Expr, name: &Symbol, model: &str, models: &NativeModels) 
     e.node.for_each_child_mut(&mut |c| retype_item(c, name, model, models));
 }
 
-/// `push_bulk_begin(limit)`, `push_bulk_end` and `push_bulk_abort`:
+/// `push_bulk_begin(limit)`, `push_bulk_end`, `push_bulk_all(limit)` and `push_bulk_abort`:
 /// nothing on a target without the push, where the jobs between them run
 /// inline; on the Ruby family [`apply_ruby`] makes them
-/// `SidekiqPush.bulk_begin` / `bulk_end` / `bulk_abort`.
-pub fn bulk_wrappers(async_: &MethodDef) -> Vec<MethodDef> {
+/// `SidekiqPush.bulk_begin` / `bulk_end` / `bulk_all` / `bulk_abort`.
+pub fn bulk_wrappers(async_: &MethodDef, drains: bool) -> Vec<MethodDef> {
     let span = async_.body.span;
     let nil = typed(span, ExprNode::Lit { value: Literal::Nil }, Ty::Nil);
     let mut begin = async_.clone();
@@ -1073,7 +1282,17 @@ pub fn bulk_wrappers(async_: &MethodDef) -> Vec<MethodDef> {
         ret: std::sync::Arc::new(jids_ty()),
         effects: crate::effect::EffectSet::pure(),
     })));
-    vec![begin, end, no_args("push_bulk_abort")]
+    let mut all = begin.clone();
+    all.name = Symbol::from("push_bulk_all");
+    all.body = end.body.clone();
+    if let Some(Ty::Fn(f)) = &mut all.signature {
+        f.ret = std::sync::Arc::new(jids_ty());
+    }
+    let mut out = vec![begin, end, no_args("push_bulk_abort")];
+    if drains {
+        out.push(all);
+    }
+    out
 }
 
 /// The folds' errors: a `set(...)` before a worker's enqueue that isn't
@@ -1101,9 +1320,9 @@ pub fn rejected_diagnostics(folds: &NativeFolds) -> Vec<Diagnostic> {
             *span,
             "job-bulk-push",
             "bulk push not lowered",
-            "under queue_adapter :sidekiq a bulk push must be `W.push_bulk(items, limit: N) { |item| …; [args] }` \
-             (or with no block; no `next` or `break` in the block), or `W.perform_bulk([[args], …], batch_size: N)` \
-             with a literal list whose rows hold literals or locals, and literal `set(queue:, retry:)` options; \
+            "under queue_adapter :sidekiq a bulk push must be `W.push_bulk(items, limit: N) { |item| …; row }` \
+             (or with no block; no `next` or `break` in the block), or `W.perform_bulk(rows, batch_size: N)`, \
+             each row an Array whose elements have known types, and literal `set(queue:, retry:)` options; \
              this one isn't lowered, so its jobs would not be pushed"
                 .to_string(),
         )
@@ -1164,6 +1383,7 @@ fn lead_names(own: &[crate::dialect::Param]) -> Vec<String> {
 struct Site {
     span: Span,
     args: Vec<Option<Ty>>,
+    row: Option<Ty>,
 }
 
 fn collect_sites(
@@ -1180,7 +1400,7 @@ fn collect_sites(
         if workers.contains(&name) {
             match method.as_str() {
                 "perform_async_with" => {
-                    let site = Site { span: e.span, args: args.iter().skip(LEAD).map(|a| a.ty.clone()).collect() };
+                    let site = Site { span: e.span, args: args.iter().skip(LEAD).map(|a| a.ty.clone()).collect(), row: None };
                     out.entry(name).or_default().push(site);
                 }
                 // Left standing by the fold: a splat, whose types aren't known.
@@ -1190,6 +1410,14 @@ fn collect_sites(
                 _ => {}
             }
         }
+    }
+    if let ExprNode::Send { recv: Some(r), method, args, .. } = &*e.node
+        && matches!(&*r.node, ExprNode::Const { path } if path.len() == 1 && path[0].as_str() == "JobRegistry")
+        && let Some(pushed) = method.as_str().strip_prefix(ROW_PUSH)
+        && let Some(worker) = workers.iter().find(|w| suffix(w) == pushed)
+        && let Some(Some(Ty::Array { elem })) = args.last().map(|row| &row.ty)
+    {
+        out.entry(worker.clone()).or_default().push(Site { span: e.span, args: Vec::new(), row: Some((**elem).clone()) });
     }
     e.node.for_each_child(&mut |c| collect_sites(c, workers, out, unfolded));
 }
@@ -1247,11 +1475,12 @@ pub fn plan_workers(
         } else {
             plan_params(&perform.params, sites.get(name).map(Vec::as_slice).unwrap_or(&[]))
         };
-        let (params, fallback, fallback_site) = match planned {
+        let planned = planned.and_then(|p| Ok((p, plan_row(sites.get(name).map(Vec::as_slice).unwrap_or(&[]))?)));
+        let ((params, row), fallback, fallback_site) = match planned {
             Ok(p) => (p, None, None),
-            Err((reason, site)) => (Vec::new(), Some(reason), site),
+            Err((reason, site)) => ((Vec::new(), None), Some(reason), site),
         };
-        plans.push(NativePlan { worker: name.clone(), retry, queue, extra, params, fallback, fallback_site });
+        plans.push(NativePlan { worker: name.clone(), retry, queue, extra, params, row, fallback, fallback_site });
     }
     plans
 }
@@ -1259,6 +1488,25 @@ pub fn plan_workers(
 /// The fallback of a worker no call site enqueues. Nothing pushes it, so
 /// keeping its Proc is a ledger line, not an error.
 const NO_SITES: &str = "no call site enqueues it, so its argument types are unknown";
+
+fn plan_row(sites: &[Site]) -> Result<Option<NativeCodec>, (String, Option<Span>)> {
+    let mut codec: Option<NativeCodec> = None;
+    for site in sites {
+        let Some(ty) = &site.row else { continue };
+        let at = Some(site.span);
+        let c = codec_of(ty).map_err(|what| (format!("a bulk row's element is {what}; {NATIVE_JSON}"), at))?;
+        if contains_unknown(&c) {
+            return Err(("a bulk row's element is an Array or Hash whose elements' type is unknown".to_string(), at));
+        }
+        codec = Some(match codec {
+            None => c,
+            Some(prev) => join(prev, c).ok_or_else(|| ("bulk pushes disagree on their rows' type".to_string(), at))?,
+        });
+    }
+    Ok(codec)
+}
+
+const NATIVE_JSON: &str = "Sidekiq arguments must be native JSON (a String, Integer, Float, true, false, nil, Array, or Hash with String keys)";
 
 /// The codecs for `perform`'s parameters, or why there are none and the
 /// call site that shows it, when one does.
@@ -1287,7 +1535,7 @@ fn plan_params(params: &[crate::dialect::Param], sites: &[Site]) -> Result<Vec<N
         }
     }
     let required = params.iter().filter(|p| p.default.is_none()).count();
-    for site in sites {
+    for site in sites.iter().filter(|s| s.row.is_none()) {
         let n = site.args.len();
         if n < required {
             return Err((format!("a call site passes {n} arguments; perform needs {required}"), Some(site.span)));
@@ -1300,15 +1548,21 @@ fn plan_params(params: &[crate::dialect::Param], sites: &[Site]) -> Result<Vec<N
     for (i, p) in params.iter().enumerate() {
         let mut codec: Option<NativeCodec> = None;
         for site in sites {
-            let Some(slot) = site.args.get(i) else { continue };
             let at = Some(site.span);
+            let slot = match &site.row {
+                Some(elem) => Some(elem.clone()),
+                None => match site.args.get(i) {
+                    Some(slot) => slot.clone(),
+                    None => continue,
+                },
+            };
             let Some(ty) = slot else {
                 return Err((format!("`{}`: an argument's type is unknown", p.name.as_str()), at));
             };
-            let c = codec_of(ty).map_err(|what| {
+            let c = codec_of(&ty).map_err(|what| {
                 (
                     format!(
-                        "`{}` is {what}; Sidekiq arguments must be native JSON (a String, Integer, Float, true, false, nil, Array, or Hash with String keys)",
+                        "`{}` is {what}; {NATIVE_JSON}",
                         p.name.as_str()
                     ),
                     at,
@@ -1494,10 +1748,10 @@ pub fn apply_ruby(lcs: &mut [LibraryClass], app: &App) {
         for m in lc.methods.iter_mut() {
             if m.receiver == MethodReceiver::Class
                 && plan.is_payload()
-                && matches!(m.name.as_str(), "push_bulk_begin" | "push_bulk_end" | "push_bulk_abort")
+                && matches!(m.name.as_str(), "push_bulk_begin" | "push_bulk_end" | "push_bulk_all" | "push_bulk_abort")
             {
                 let span = m.body.span;
-                let args = if m.name.as_str() == "push_bulk_begin" {
+                let args = if matches!(m.name.as_str(), "push_bulk_begin" | "push_bulk_all") {
                     let mut limit = Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: Symbol::from("limit") });
                     limit.ty = Some(Ty::Int);
                     vec![limit]
@@ -1507,6 +1761,7 @@ pub fn apply_ruby(lcs: &mut [LibraryClass], app: &App) {
                 let method = match m.name.as_str() {
                     "push_bulk_begin" => "bulk_begin",
                     "push_bulk_end" => "bulk_end",
+                    "push_bulk_all" => "bulk_all",
                     _ => "bulk_abort",
                 };
                 m.body = typed(
@@ -1518,7 +1773,7 @@ pub fn apply_ruby(lcs: &mut [LibraryClass], app: &App) {
                         block: None,
                         parenthesized: true,
                     },
-                    if method == "bulk_end" { jids_ty() } else { Ty::Nil },
+                    if matches!(method, "bulk_end" | "bulk_all") { jids_ty() } else { Ty::Nil },
                 );
                 continue;
             }
@@ -1583,7 +1838,8 @@ pub fn apply_ruby(lcs: &mut [LibraryClass], app: &App) {
                 all.extend(vars);
                 all
             };
-            if !rewrite_enqueue(&mut m.body, plan, args) {
+            let shape = (m.name.as_str() == "perform_async_with").then(|| args[3].clone());
+            if !rewrite_enqueue(&mut m.body, plan, args, shape) {
                 crate::emit::diagnostics::push(error(
                     m.name_span,
                     "job-closure-fallback",
@@ -1601,7 +1857,7 @@ pub fn apply_ruby(lcs: &mut [LibraryClass], app: &App) {
 
 /// Replace `ActiveJob.enqueue_on(<queue>, <lambda>)` inside the
 /// `drain_registered` arm `job_class_side` writes.
-fn rewrite_enqueue(body: &mut Expr, plan: &NativePlan, args: Vec<Expr>) -> bool {
+fn rewrite_enqueue(body: &mut Expr, plan: &NativePlan, args: Vec<Expr>, shape: Option<Expr>) -> bool {
     let ExprNode::Seq { exprs } = &mut *body.node else { return false };
     let mut rewritten = false;
     for e in exprs.iter_mut() {
@@ -1629,12 +1885,16 @@ fn rewrite_enqueue(body: &mut Expr, plan: &NativePlan, args: Vec<Expr>) -> bool 
     // A job run in process has an id too, as under `Sidekiq::Testing.inline!`.
     if rewritten && let Some(last) = exprs.last_mut() {
         let span = last.span;
+        let (from, method, arg) = match shape {
+            Some(shape) => ("SidekiqPush", "in_process_jid", shape),
+            None => ("SecureRandom", "hex", int_lit(span, 12)),
+        };
         *last = typed(
             span,
             ExprNode::Send {
-                recv: Some(Expr::new(span, ExprNode::Const { path: vec![Symbol::from("SecureRandom")] })),
-                method: Symbol::from("hex"),
-                args: vec![int_lit(span, 12)],
+                recv: Some(Expr::new(span, ExprNode::Const { path: vec![Symbol::from(from)] })),
+                method: Symbol::from(method),
+                args: vec![arg],
                 block: None,
                 parenthesized: true,
             },
@@ -1687,7 +1947,35 @@ pub fn registry_source(plans: &[NativePlan]) -> String {
             ruby_str(&plan.extra),
         ));
         s.push_str("  end\n\n");
+        if let Some(row) = &plan.row {
+            s.push_str(&row_push_source(plan, row));
+        }
     }
+    s
+}
+
+// Not `perform_async_with` when it pushes: Sidekiq pushes a row of any length, and fails it in the worker.
+fn row_push_source(plan: &NativePlan, row: &NativeCodec) -> String {
+    let required = plan.params.iter().filter(|p| !p.optional).count();
+    let total = plan.params.len();
+    let expected = if required == total { required.to_string() } else { format!("{required}..{total}") };
+    let mut s = format!(
+        "  def self.{ROW_PUSH}{}(queue, retry_json, row)\n    if !ActiveJob.enqueue_only && ActiveJob.drain_registered\n      SidekiqPush.enqueue_native({}, retry_json == \"\" ? {} : retry_json, queue == \"\" ? {} : queue, {}, 0.0, {SHAPE_BULK_ITEM},\n        ActiveJob::Arguments.list(row.map {{ |e| {} }}))\n      return nil\n    end\n    n = row.length\n",
+        plan.suffix(),
+        ruby_str(&plan.worker),
+        ruby_str(&plan.retry),
+        ruby_str(&plan.queue),
+        ruby_str(&plan.extra),
+        write_expr(row, "e", 0),
+    );
+    for k in required..=total {
+        let kw = if k == required { "if" } else { "elsif" };
+        let reads: String = (0..k).map(|i| format!(", row[{i}]")).collect();
+        s.push_str(&format!("    {kw} n == {k}\n      {}.perform_async_with(0.0, queue, retry_json, {SHAPE_BULK_ITEM}, n{reads})\n", plan.worker));
+    }
+    s.push_str(&format!(
+        "    else\n      raise ArgumentError, \"wrong number of arguments (given \" + n.to_s + \", expected {expected})\"\n    end\n    nil\n  end\n\n"
+    ));
     s
 }
 

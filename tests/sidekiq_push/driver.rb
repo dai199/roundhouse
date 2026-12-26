@@ -261,6 +261,45 @@ lines = SidekiqPush.recorded
 check("nested bulk: the outer batch at its own limit", lines.length == 4 && lines[3].to_s.include?("\"args\":[11]") && lines[3].to_s.include?("\"args\":[13]"), lines.join(" | "))
 check("nested bulk: the outer raise drops its open slice", !lines.join(" ").include?("\"args\":[14]") && SidekiqPush.bulks.length == 0, lines.join(" | "))
 
+# `perform_bulk` holds every job until `bulk_all`, which pushes them by its size with one created_at; `push_bulk`'s
+# slice goes out 1,000 at a time.
+SidekiqPush.start_recording
+SidekiqPush.bulk_begin(0)
+[[15], [16], [17]].each do |row|
+  SidekiqPush.enqueue_native("OkWorker", "5", "pull", "", 0.0, 2, ActiveJob::Arguments.list(row.map { |e| ActiveJob::Arguments.int(e) }))
+end
+check("bulk_all: held until it is called", SidekiqPush.recorded.length == 0, SidekiqPush.recorded.length.to_s)
+ids = SidekiqPush.bulk_all(2)
+SidekiqPush.bulk_abort
+lines = SidekiqPush.recorded
+check("bulk_all: pushed by its size", lines.length == 4 && lines[1].to_s.split("\"jid\":").length == 3 && lines[3].to_s.include?("\"args\":[17]"), lines.length.to_s)
+check("bulk_all: answers the ids in order", ids.length == 3 && lines[1].to_s.index(ids[0]).to_i < lines[1].to_s.index(ids[1]).to_i && lines[3].to_s.include?(ids[2]), ids.join(" "))
+refused = ""
+SidekiqPush.bulk_begin(0)
+begin
+  SidekiqPush.bulk_all(0)
+rescue ArgumentError => e
+  refused = e.message
+end
+SidekiqPush.bulk_abort
+check("bulk_all: a size of 0 raises", refused == "invalid slice size", refused)
+SidekiqPush.start_recording
+SidekiqPush.bulk_begin(1200)
+sent = 0
+while sent < 1200
+  SidekiqPush.enqueue_native("OkWorker", "5", "pull", "", 0.0, 2, "[1]")
+  sent += 1
+end
+SidekiqPush.bulk_abort
+lines = SidekiqPush.recorded
+check("a slice goes out 1,000 at a time", lines.length == 4 && lines[1].to_s.split("\"jid\":").length == 1001 && lines[3].to_s.split("\"jid\":").length == 201, lines.length.to_s)
+SidekiqPush.bulk_begin(0)
+ran = SidekiqPush.in_process_jid(2)
+SidekiqPush.in_process_jid(0)
+ids = SidekiqPush.bulk_all(1000)
+SidekiqPush.bulk_abort
+check("a job run in process is among the ids", ids.length == 1 && ids[0] == ran, ids.join(" "))
+
 # A native argument of mixed JSON kinds, as JSON.generate writes each.
 mixed = { "s" => "a\"b", "i" => 2, "f" => 1.5, "t" => true, "u" => false, "n" => nil }
 check("native_value: a String-keyed Hash of mixed scalars",

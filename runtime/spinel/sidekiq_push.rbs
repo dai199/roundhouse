@@ -4,6 +4,7 @@ module SidekiqPush
   URL_PID: Array[Integer]
   RECORDING: Array[bool]
   RECORDED: Array[String]
+  CLIENT_BATCH: Integer
 
   class HeldPush
     def initialize: (String job_class, String queue, Float at, String aj_json) -> void
@@ -35,9 +36,11 @@ module SidekiqPush
 
   def self.bulk_begin: (Integer limit) -> nil
   def self.bulk_end: () -> Array[String]
+  def self.bulk_all: (Integer size) -> Array[String]
+  def self.in_process_jid: (Integer shape) -> String
   def self.bulk_abort: () -> nil
   def self.bulks: () -> Array[SidekiqPush::BulkBatch]
-  def self.flush_batch: (SidekiqPush::BulkBatch batch) -> nil
+  def self.flush_batch: (SidekiqPush::BulkBatch batch, Integer size) -> nil
   def self.push_many: (String queue, Array[String] jsons) -> nil
   def self.enqueue_after_commit: (String job_class, String queue, Float at, String aj_json) -> nil
   def self.held: () -> Array[SidekiqPush::HeldPush]

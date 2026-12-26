@@ -169,4 +169,35 @@ S << scenario("reject_symbol_keys", "PlainWorker.perform_async({a: 1})") { Plain
 S << scenario("reject_time", "PlainWorker.perform_async(Time.at(0))") { PlainWorker.perform_async(Time.at(0)) }
 S << scenario("reject_kwargs_style", "PlainWorker.perform_async(1, key: 2)") { PlainWorker.perform_async(1, key: 2) }
 
-puts JSON.pretty_generate("versions" => versions, "scenarios" => S)
+# --- how a bulk push is split -----------------------------------------------
+# Too many envelopes to keep: the size of each LPUSH, whether every job has
+# one created_at, and whether the ids answered are the pushed ones in order.
+def batches(name, call)
+  redis("FLUSHDB")
+  before = log_lines.size
+  result = begin
+    { "returned" => yield }
+  rescue => e
+    { "raised" => "#{e.class}: #{e.message}" }
+  end
+  pushes = log_lines.drop(before).flat_map { |l| JSON.parse(l)["commands"] }.select { |c| c[0].casecmp?("lpush") }
+  envs = pushes.map { |argv| argv[2..].map { |raw| JSON.parse(raw) } }
+  jids = result.delete("returned")
+  result["jids"] = jids.size if jids
+  result["jids_as_pushed"] = jids == envs.flatten.map { |e| e["jid"] } if jids
+  { "name" => name, "call" => call, **result, "sizes" => envs.map(&:size),
+    "created_at_per_push" => envs.map { |b| b.map { |e| e["created_at"] }.uniq.size }.uniq,
+    "args" => envs.flatten.map { |e| e["args"] }.then { |a| [a.first, a.last].compact } }
+end
+
+B = []
+B << batches("bulk_2500", "OkWorker.perform_bulk((1..2500).map { |i| [i] })") { OkWorker.perform_bulk((1..2500).map { |i| [i] }) }
+B << batches("bulk_size_2", "OkWorker.perform_bulk((1..5).map { |i| [i] }, batch_size: 1 + 1)") { OkWorker.perform_bulk((1..5).map { |i| [i] }, batch_size: 1 + 1) }
+B << batches("bulk_size_0", "OkWorker.perform_bulk((1..3).map { |i| [i] }, batch_size: 1 - 1)") { OkWorker.perform_bulk((1..3).map { |i| [i] }, batch_size: 1 - 1) }
+B << batches("bulk_empty", "OkWorker.perform_bulk([1].reject { |i| i == 1 }.map { |i| [i] })") { OkWorker.perform_bulk([1].reject { |i| i == 1 }.map { |i| [i] }) }
+B << batches("bulk_row_raises", "OkWorker.perform_bulk((1..3).map { |i| raise ArgumentError, \"bad\" if i == 3; [i] }, batch_size: 1)") { OkWorker.perform_bulk((1..3).map { |i| raise ArgumentError, "bad" if i == 3; [i] }, batch_size: 1) }
+B << batches("push_2500", "OkWorker.push_bulk((1..2500).to_a) { |i| [i] }") { OkWorker.push_bulk((1..2500).to_a) { |i| [i] } }
+B << batches("push_limit_1500", "OkWorker.push_bulk((1..2500).to_a, limit: 1500) { |i| row = [i]; row }") { OkWorker.push_bulk((1..2500).to_a, limit: 1500) { |i| row = [i]; row } }
+B << batches("push_empty", "OkWorker.push_bulk([1].reject { |i| i == 1 }) { |i| row = [i]; row }") { OkWorker.push_bulk([1].reject { |i| i == 1 }) { |i| row = [i]; row } }
+
+puts JSON.pretty_generate("versions" => versions, "scenarios" => S, "batches" => B)
