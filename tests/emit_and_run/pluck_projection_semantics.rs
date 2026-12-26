@@ -289,9 +289,9 @@ fn materialized_readers_and_sql_projections_have_different_types() {
             "reader_rows",
             array(tuple(vec![nilable(Ty::Str), Ty::Int])),
         ),
-        ("Owner", "stored_statuses", array(Ty::Int)),
+        ("Owner", "stored_statuses", array(nilable(Ty::Str))),
         ("Owner", "stored_names", array(Ty::Str)),
-        ("Owner", "stored_rows", array(tuple(vec![Ty::Int, Ty::Str]))),
+        ("Owner", "stored_rows", array(tuple(vec![nilable(Ty::Str), Ty::Str]))),
         ("ProjectionProbe", "class_names", array(Ty::Str)),
         ("ProjectionProbe", "relation_names", array(Ty::Str)),
         ("ProjectionProbe", "overridden_names", array(Ty::Str)),
@@ -412,9 +412,9 @@ ActiveRecord.adapter.execute_ddl("INSERT INTO keyed_widgets (identifier, name) V
 raise "enum reader" unless owner.enum_labels == ["active"]
 raise "overridden reader" unless owner.reader_names == [7]
 raise "reader rows" unless owner.reader_rows == [["active", 7]]
-raise "through enum SQL" unless owner.stored_statuses == [0]
+raise "through enum SQL" unless owner.stored_statuses == ["active"]
 raise "through name SQL" unless owner.stored_names == ["stored name"]
-raise "through row SQL" unless owner.stored_rows == [[0, "stored name"]]
+raise "through row SQL" unless owner.stored_rows == [["active", "stored name"]]
 raise "class names" unless ProjectionProbe.class_names == ["stored name"]
 raise "relation names" unless ProjectionProbe.relation_names == ProjectionProbe.class_names
 raise "schema primary key" unless KeyedWidget.primary_key == "identifier"
@@ -459,6 +459,7 @@ raise "requested runtime key alias pick" unless relation.pick(:id, :name) == exp
 other = Owner.create!(name: "unknown enum")
 ActiveRecord.adapter.execute_ddl("INSERT INTO widgets (id, owner_id, status, name) VALUES (12, #{other.id}, 9, 'unknown enum')")
 raise "nil enum reader" unless other.enum_labels == [nil]
+raise "nil enum SQL" unless Widget.where(id: 12).pluck(:status) == [nil]
 puts "Reader, SQL, primary-key and class-override projections passed"
 puts "Requested :id alias matches Rails explicit-key projections"
 "##;
