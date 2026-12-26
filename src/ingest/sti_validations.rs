@@ -245,7 +245,7 @@ pub(super) fn apply(
 }
 
 /// Leaves reported each `belongs_to` whose name the model, or another of its subclasses, gives something else, and one
-/// whose target a class in another module would find elsewhere.
+/// whose target a class in another module would find elsewhere, or whose key is no column of the table.
 fn decline_shared_names(app: &App, placed: &mut [(usize, usize, Harvested)]) {
     let module = |class: &ClassId| class.0.as_str().rsplit_once("::").map(|(module, _)| module.to_string());
     let associations = |h: &Harvested| -> Vec<Association> {
@@ -255,8 +255,10 @@ fn decline_shared_names(app: &App, placed: &mut [(usize, usize, Harvested)]) {
         placed.iter().flat_map(|(_, i, h)| associations(h).into_iter().map(|a| (*i, h.class.clone(), a))).collect();
     for (_, i, h) in placed.iter_mut() {
         let model = &app.models[*i];
+        let table = app.schema.tables.get(&model.table.0);
         let taken = |assoc: &Association| {
             module(&h.class) != module(&model.name)
+                || matches!(assoc, Association::BelongsTo { foreign_key, .. } if table.is_some_and(|t| t.columns.iter().all(|c| c.name != *foreign_key)))
                 || model.associations().any(|own| own.name() == assoc.name())
                 || model.methods().any(|m| m.name == *assoc.name())
                 || all.iter().any(|(at, class, other)| at == i && *class != h.class && other.name() == assoc.name())
