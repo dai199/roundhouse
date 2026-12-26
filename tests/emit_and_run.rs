@@ -22769,6 +22769,10 @@ mod namespaced_class_consts;
 mod active_storage_tables_app;
 #[path = "emit_and_run/active_storage_targets.rs"]
 mod active_storage_targets;
+#[path = "support/roda_form_fields_app.rs"]
+mod roda_form_fields_app;
+#[path = "emit_and_run/roda_form_fields.rs"]
+mod roda_form_fields;
 
 #[path = "emit_and_run/boolop_precedence.rs"]
 mod boolop_precedence;
