@@ -1580,6 +1580,8 @@ pub struct AssocRegistry {
     /// Here, as every body is rewritten with the registry, and one that is given its relation knows no more of its target.
     pub(crate) runtime_ranges: bool,
     finder_classes: HashMap<ClassId, crate::analyze::ClassInfo>,
+    /// Not in `finder_classes`: a decimal column's type there is the strict targets' Float. With its scale.
+    decimal_columns: HashMap<(ClassId, Symbol), Option<u8>>,
     /// (model, scope) a gem's code defines as the class loads (aasm's per-state scope, `analyze::aasm_surface`): a
     /// chain hop on the model's relation, which the runtime's `scope` gives the relation too.
     runtime_scopes: HashSet<(ClassId, Symbol)>,
@@ -2306,6 +2308,7 @@ impl AssocRegistry {
     fn forget(&mut self, model: &ClassId, name: &Symbol) {
         let Self {
             finder_classes: _,
+            decimal_columns: _,
             runtime_ranges: _,
             runtime_scopes: _,
             join_tails,
@@ -2623,6 +2626,9 @@ pub(crate) fn build_assoc_registry_for_app(app: &crate::App) -> AssocRegistry {
     let resolver = app.const_resolver.for_sources(&app.sources);
     let mut reg = build_assoc_registry(&app.models).with_finder_classes(&crate::analyze::source_finder_classes(app, &resolver));
     for model in &app.models {
+        for (name, scale) in app.schema.tables.get(&model.table.0).into_iter().flat_map(crate::lower::sum_symbol::decimal_columns) {
+            reg.decimal_columns.insert((model.name.clone(), name), scale);
+        }
         for name in crate::analyze::aasm_surface::scope_names(model, app) {
             reg.runtime_scopes.insert((model.name.clone(), name));
         }
@@ -5065,16 +5071,17 @@ fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> 
         crate::ty::Ty::Union { variants } => variants.iter().any(|v| *v == crate::ty::Ty::Int) && variants.iter().all(|v| matches!(v, crate::ty::Ty::Int | crate::ty::Ty::Nil)),
         ty => *ty == crate::ty::Ty::Int,
     };
-    let is_decimal = |ty: &crate::ty::Ty| matches!(ty.peel_nilable(), crate::ty::Ty::Class { id, .. } if id.0.as_str() == "BigDecimal");
     // As `lower::sum_symbol` spells it where the relation's model is known.
     let typed_sum = match args.as_slice() {
         [arg] if method.as_str() == "sum" => match &*arg.node {
-            ExprNode::Lit { value: Literal::Sym { value } } => ctx
-                .assocs
-                .finder_classes
-                .get(&target)
-                .and_then(|class| class.attributes.fields.get(value))
-                .and_then(|ty| if is_integer(ty) { Some("sum_integer") } else { is_decimal(ty).then_some("sum_decimal") }),
+            ExprNode::Lit { value: Literal::Sym { value } } => match ctx.assocs.decimal_columns.get(&(target.clone(), value.clone())) {
+                Some(Some(0)) => Some("sum_integer"),
+                Some(_) => Some("sum_decimal"),
+                None => {
+                    let ty = ctx.assocs.finder_classes.get(&target).and_then(|class| class.attributes.fields.get(value));
+                    ty.is_some_and(is_integer).then_some("sum_integer")
+                }
+            },
             _ => None,
         },
         _ => None,
