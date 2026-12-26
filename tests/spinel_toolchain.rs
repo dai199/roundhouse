@@ -189,6 +189,10 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/run_callbacks_app.rs"]
+mod run_callbacks_app;
+#[path = "spinel_toolchain/run_callbacks.rs"]
+mod run_callbacks;
 #[path = "support/raise_undefined_app.rs"]
 mod raise_undefined_app;
 #[path = "spinel_toolchain/raise_undefined.rs"]

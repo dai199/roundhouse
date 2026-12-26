@@ -24181,6 +24181,10 @@ mod eager_load_string_join_order;
 mod enumerate_columns_select;
 #[path = "emit_and_run/integer_bind_key_object.rs"]
 mod integer_bind_key_object;
+#[path = "support/run_callbacks_app.rs"]
+mod run_callbacks_app;
+#[path = "emit_and_run/run_callbacks.rs"]
+mod run_callbacks;
 #[path = "support/raise_undefined_app.rs"]
 mod raise_undefined_app;
 #[path = "emit_and_run/raise_undefined.rs"]

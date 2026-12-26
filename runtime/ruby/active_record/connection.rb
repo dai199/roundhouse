@@ -877,6 +877,12 @@ module ActiveRecord
       self[key]
     end
 
+    # Not `read_attribute`: a name with no attribute is nil or the block's, and a Symbol names none.
+    def _read_attribute(name)
+      return read_attribute(name) if name.is_a?(String) && has_attribute?(name.to_sym)
+      block_given? ? yield(name) : nil
+    end
+
     def write_attribute(name, value)
       self[name] = value
     end
@@ -2766,12 +2772,13 @@ module ActiveRecord
     end
 
     # Not in base.rb: a block here would put one on every strict target's runtime.
+    # A block that answers false ends the chain, as Rails' own `after_*` of these four ask `value != false`.
     def _run_save_callbacks
       done = false
       value = catch(:abort) do
         before_save
         result = block_given? ? yield : true
-        after_save
+        after_save unless result == false
         done = true
         result
       end
@@ -2783,7 +2790,7 @@ module ActiveRecord
       value = catch(:abort) do
         before_create
         result = block_given? ? yield : true
-        after_create
+        after_create unless result == false
         done = true
         result
       end
@@ -2795,7 +2802,7 @@ module ActiveRecord
       value = catch(:abort) do
         before_update
         result = block_given? ? yield : true
-        after_update
+        after_update unless result == false
         done = true
         result
       end
@@ -2807,7 +2814,7 @@ module ActiveRecord
       value = catch(:abort) do
         before_destroy
         result = block_given? ? yield : true
-        after_destroy
+        after_destroy unless result == false
         done = true
         result
       end

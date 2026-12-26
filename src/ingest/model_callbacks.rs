@@ -261,11 +261,12 @@ fn source(events: &indexmap::IndexMap<Symbol, Event>) -> String {
 }
 
 fn rewrite(e: &mut Expr, has_runner: &dyn Fn(&Symbol) -> bool) {
-    if let ExprNode::Send { recv: None, method, args, .. } = &mut *e.node
+    if let ExprNode::Send { recv, method, args, .. } = &mut *e.node
         && method.as_str() == "run_callbacks"
         && let [only] = args.as_slice()
         && let Some(event) = sym(only)
-        && has_runner(&event)
+        // Whatever the receiver is: Rails gives `_run_save_callbacks` to every class with the chain, and one without either is reported.
+        && if recv.as_ref().is_some_and(|r| !matches!(&*r.node, ExprNode::SelfRef)) { RUNTIME_EVENTS.contains(&event.as_str()) } else { has_runner(&event) }
     {
         *method = Symbol::from(format!("_run_{}_callbacks", event.as_str()));
         args.clear();

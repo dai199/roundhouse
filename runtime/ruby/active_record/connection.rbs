@@ -143,6 +143,7 @@ module ActiveRecord
     def _assign_unlisted_attribute: (Symbol name, untyped value) -> nil
     def _unknown_mass_attribute: (String name) -> nil
     def read_attribute: (Symbol | String name) -> untyped
+    def _read_attribute: (Symbol | String name) ?{ (Symbol | String) -> untyped } -> untyped
     def write_attribute: (Symbol name, untyped value) -> untyped
     def slice: (*(Symbol | String | Array[Symbol | String]) names) -> Hash[String, untyped]
     def saved_changes?: () -> bool
