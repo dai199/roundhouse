@@ -25123,3 +25123,7 @@ mod direct_route_order;
 mod hook_def_over_own_app;
 #[path = "emit_and_run/hook_def_over_own.rs"]
 mod hook_def_over_own;
+#[path = "support/hook_alias_over_accessor_app.rs"]
+mod hook_alias_over_accessor_app;
+#[path = "emit_and_run/hook_alias_over_reader.rs"]
+mod hook_alias_over_reader;

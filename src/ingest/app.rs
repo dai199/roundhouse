@@ -8682,16 +8682,16 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                     methods.push(ControllerBodyItem::Unknown { expr: call.clone(), leading_comments: Vec::new(), leading_blank_line: false });
                     continue;
                 };
-                // The includer's reader of `to` that one of its aliases took before the `include` (`attr_reader
-                // :label`, `alias saved label`): the call is carried as it is on main, for lowering to resolve after
-                // the readers and the aliases, so `saved` keeps the reader and `to` ends the hook's.
-                let aliased_reader = include_at(module).is_some_and(|at| {
+                // The includer's writer of `to` that one of its aliases took before the `include` (`attr_writer
+                // :value`, `alias saved= value=`): the call is carried as it is on main, for lowering to resolve after
+                // the writers and the aliases, so `saved=` keeps the writer and `to` ends the hook's.
+                let aliased_writer = to.as_str().ends_with('=') && include_at(module).is_some_and(|at| {
                     controller.body[..at].iter().enumerate().any(|(index, item)| {
                         item_expr(item).is_some_and(|expr| attr_names(expr).contains(&to))
                             && controller.body[index + 1..at].iter().any(|later| item_expr(later).and_then(alias_symbols).is_some_and(|(_, from)| from == to))
                     })
                 });
-                if aliased_reader {
+                if aliased_writer {
                     methods.push(ControllerBodyItem::Unknown { expr: call.clone(), leading_comments: Vec::new(), leading_blank_line: false });
                     continue;
                 }
@@ -9123,7 +9123,20 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             after_marker |= matches!(item, ControllerBodyItem::PrivateMarker { .. });
             match item {
                 ControllerBodyItem::Unknown { expr, leading_comments, leading_blank_line } => {
-                    let Some((to, written_from)) = alias_symbols(expr) else { continue };
+                    let Some((to, written_from)) = alias_symbols(expr) else {
+                        // An alias of a reader that goes becomes that method, as one of a dropped `def` does.
+                        for name in attr_names(expr).into_iter().filter(|name| !name.as_str().ends_with('=')) {
+                            rebound.remove(&name);
+                            replaced_defs.remove(&name);
+                            let replaced = replaced_readers.get(&index).and_then(|names| names.iter().find(|(n, _)| *n == name));
+                            if let Some(&(_, replaced_at)) = replaced {
+                                let method = super::library_class::synth_attr_reader(&controller.name, &name, MethodReceiver::Instance);
+                                let body = method.body.clone();
+                                replaced_defs.insert(name, (spliced_action(&method, body), replaced_at));
+                            }
+                        }
+                        continue;
+                    };
                     let from = rebound.get(&written_from).map(|(from, _)| from.clone()).unwrap_or(written_from.clone());
                     let hooked = hook_def_aliases.iter().rfind(|(at, _, name)| *at == index && *name == written_from).and_then(|(_, module, name)| {
                         let def = hook_methods.get(module)?.iter().rfind(|def| def.name == *name && !calls_super(&def.body) && !rest_then_required(def))?;
