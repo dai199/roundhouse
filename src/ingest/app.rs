@@ -4238,7 +4238,7 @@ end
     for model in &mut app.models {
         crate::dialect::replace_validation_callbacks(&mut model.body);
     }
-    super::sti_validations::apply(&mut app, sti_validations, &owned_validate_calls);
+    super::sti_validations::apply(&mut app, sti_validations, &owned_validate_calls, belongs_to_required_by_default(vfs, dir));
     // An app-owned macro, or a call with other unsupported options, did not
     // keep a validation. Report its scheduling fallback only if a callback
     // with that source span remains (including another concern includer).

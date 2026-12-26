@@ -3876,7 +3876,7 @@ fn queries_association(method: &Symbol, args: &[Expr], block: Option<&Expr>, ass
         || (block.is_none()
             && matches!(
                 method.as_str(),
-                "offset" | "limit" | "order" | "reorder" | "reverse_order" | "rewhere" | "joins" | "left_outer_joins"
+                "offset" | "limit" | "order" | "reorder" | "reverse_order" | "rewhere" | "in_order_of" | "joins" | "left_outer_joins"
                     | "left_joins" | "includes" | "preload" | "eager_load" | "references" | "group"
                     | "having" | "merge" | "unscope"
                     // Array's `load` is private (Kernel#load), so
@@ -8341,7 +8341,7 @@ fn rewrite_send_to_one(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Optio
                                 || ctx.sole_scope_owner(prev).is_some()
                                 || matches!(
                                     prev.as_str(),
-                                    "all" | "where" | "order" | "reorder" | "rewhere" | "joins"
+                                    "all" | "where" | "order" | "reorder" | "rewhere" | "in_order_of" | "joins"
                                         | "left_joins" | "left_outer_joins" | "includes" | "preload"
                                         | "eager_load" | "distinct" | "limit" | "offset" | "group"
                                         | "having" | "select" | "merge" | "unscoped" | "unscope" | "not"

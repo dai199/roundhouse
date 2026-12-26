@@ -369,10 +369,18 @@ mod condition_forms;
 mod collection_writes_app;
 #[path = "spinel_toolchain/collection_writes.rs"]
 mod collection_writes;
+#[path = "support/sti_belongs_to_app.rs"]
+mod sti_belongs_to_app;
+#[path = "spinel_toolchain/sti_belongs_to.rs"]
+mod sti_belongs_to;
 #[path = "support/message_translations_app.rs"]
 mod message_translations_app;
 #[path = "spinel_toolchain/message_translations.rs"]
 mod message_translations;
+#[path = "support/in_order_of_app.rs"]
+mod in_order_of_app;
+#[path = "spinel_toolchain/in_order_of.rs"]
+mod in_order_of;
 #[path = "support/attribute_present_app.rs"]
 mod attribute_present_app;
 #[path = "spinel_toolchain/attribute_present.rs"]
@@ -381,6 +389,10 @@ mod attribute_present;
 mod has_one_replace_app;
 #[path = "spinel_toolchain/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/find_by_sql_app.rs"]
+mod find_by_sql_app;
+#[path = "spinel_toolchain/find_by_sql.rs"]
+mod find_by_sql;
 #[path = "support/belongs_to_default_app.rs"]
 mod belongs_to_default_app;
 #[path = "spinel_toolchain/belongs_to_default.rs"]

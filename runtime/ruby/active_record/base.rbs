@@ -71,6 +71,7 @@ module ActiveRecord
   # First index in ascending `sorted` whose value is >= `value` (binary
   # search) — the `includes(:assoc)` distribute's run lookup; see `base.rb`.
   def self.lower_bound: (Array[Integer] sorted, Integer value) -> Integer
+  def self.doubled: (Integer number) -> Integer
 
   module Reflection
     class AssociationReflection
