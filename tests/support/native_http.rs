@@ -87,6 +87,18 @@ impl Server {
         server
     }
 
+    /// Ask the server to stop, as an operator does: a `--workers N` parent tells its workers, which a kill leaves behind.
+    #[allow(dead_code)]
+    pub fn terminate(mut self) {
+        let told = Command::new("kill").args(["-TERM", &self.child.id().to_string()]).status().expect("run kill");
+        assert!(told.success());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.child.try_wait().expect("poll the server").is_none() {
+            assert!(Instant::now() < deadline, "the server ignored SIGTERM:\n{}", self.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }

@@ -8383,7 +8383,7 @@ fn apply_app_initializers(files: &mut [(String, String)], app: &App, target: Req
         // Both lines are in `Main.start`, the body of the server's entry.
         RequireTarget::Spinel => &[
             ("main.rb", "      SidekiqWorker.cli(argv)", false),
-            ("main.rb", "    Thread.new do", true),
+            ("main.rb", "    Main.start_background(true) unless workers > 1", true),
             ("test/test_helper.rb", "class TestSkipped < Exception", false),
         ],
         RequireTarget::RubyFamily => &[
@@ -20282,7 +20282,7 @@ mod tests {
         let server = &start[at(start, "\n    Main.configure_default_adapter!\n")..];
         assert!(!server.contains(not_serving), "{server}");
         assert!(at(server, "\n    ActiveJob.register_drain\n") < at(server, &format!("\n    {serving}\n")));
-        assert!(at(server, &format!("\n    {serving}\n")) < at(server, "\n    Thread.new do\n      Main.job_loop\n"));
+        assert!(at(server, &format!("\n    {serving}\n")) < at(server, "\n    Main.start_background(true)"));
 
         let overlay = "runtime/spinel/scaffold/ruby_overlay";
         let mut ruby: Vec<(String, String)> = ["main.rb", "config.ru", "sidekiq.rb"]
