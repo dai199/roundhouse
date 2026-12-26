@@ -1032,9 +1032,7 @@ module ActiveRecord
 
     # Rails' `rewhere`: these conditions in place of the ones on the same columns.
     def rewhere(conditions)
-      names = []
-      conditions.each_key { |name| names << name.to_s }
-      unscope(where: names).where(conditions)
+      unscope(where: conditions.keys.map { |name| name.to_s }).where(conditions)
     end
 
     # Rails' `unscope(:where)`: every WHERE condition goes, whatever
@@ -3607,9 +3605,7 @@ module ActiveRecord
     def average(expr)
       raise NotImplementedError, "average(#{expr.inspect}) on a grouped relation" unless @groups.empty?
       return nil if @null
-      rows = ActiveRecord.adapter.select_rows(sum_sql(expr, "AVG"))
-      value = rows.length == 0 ? nil : rows[0]["n"]
-      value.nil? ? nil : value.to_f
+      ActiveRecord.adapter.select_rows(sum_sql(expr, "AVG"))[0]["n"]&.to_f
     end
 
     def sum_sql(expr, function = "SUM")

@@ -694,6 +694,13 @@ pub const AR_CATALOG: &[CatalogedMethod] = &[
         return_kind: Some(ReturnKind::RelationOfSelf),
     },
     CatalogedMethod {
+        name: "reverse_order",
+        receiver: ReceiverContext::Class,
+        effect: EffectClass::DbRead,
+        chain: ChainKind::Builder,
+        return_kind: Some(ReturnKind::RelationOfSelf),
+    },
+    CatalogedMethod {
         name: "rewhere",
         receiver: ReceiverContext::Class,
         effect: EffectClass::DbRead,
@@ -1398,6 +1405,13 @@ pub const AR_CATALOG: &[CatalogedMethod] = &[
         effect: EffectClass::DbRead,
         chain: ChainKind::NotApplicable,
         return_kind: Some(ReturnKind::ArrayOfSelf),
+    },
+    CatalogedMethod {
+        name: "reverse_order",
+        receiver: ReceiverContext::Relation,
+        effect: EffectClass::DbRead,
+        chain: ChainKind::Builder,
+        return_kind: Some(ReturnKind::RelationOfSelf),
     },
     CatalogedMethod {
         name: "rewhere",
