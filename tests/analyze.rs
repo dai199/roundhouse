@@ -4527,6 +4527,74 @@ fn a_multiple_assignment_of_an_unresolved_value_drops_the_earlier_type() {
     }
 }
 
+/// Whether Rails 8.1.4 loads each comment's user per row, by the SQL it
+/// runs, for the query and the read of the comments under it.
+#[test]
+fn a_nested_preload_reaches_the_association_reader() {
+    let preloaded: &[(&str, &str)] = &[
+        ("Post.includes(comments: :user)", "post.comments.each"),
+        ("Post.includes(comments: :user)", "post.comments.map"),
+        ("Post.includes(comments: :user)", "post.comments.find_each"),
+        ("Post.preload(comments: [:user, { likes: :user }]).order(:id)", "post.comments.each"),
+        ("Post.includes([{ \"comments\" => \"user\" }])", "post.comments.each"),
+        ("Post.includes(:comments)", "post.comments.includes(:user).each"),
+    ];
+    for (query, read) in preloaded {
+        let view = format!("<% @posts.each do |post| %><% {read} do |comment| %><%= comment.user.name %><% end %><% end %>\n");
+        let diags = post_preload_diags(&format!("@posts = {query}"), &[("app/views/posts/index.html.erb", &view)]);
+        assert_eq!(diags, vec![], "{query} / {read}");
+    }
+
+    // The comments are read back from the query that loaded them, so the fix belongs there.
+    let missing: &[(&str, &str, &str, &str)] = &[
+        ("Post.includes(:comments)", "post.comments.each", "posts_controller.rb:3", "add `.includes(comments: :user)`"),
+        ("Post.includes(comments: :likes)", "post.comments.each", "posts_controller.rb:3", "add `.includes(comments: :user)`"),
+        // A query method on the loaded comments runs again, without what was preloaded under them.
+        ("Post.includes(comments: :user)", "post.comments.order(:id).each", "index.html.erb:1", "add `.includes(:user)`"),
+        ("Post.includes(comments: :user)", "post.comments.all.each", "index.html.erb:1", "add `.includes(:user)`"),
+    ];
+    for (query, read, site, fix) in missing {
+        let view = format!("<% @posts.each do |post| %><% {read} do |comment| %><%= comment.user.name %><% end %><% end %>\n");
+        let diags = post_preload_diags(&format!("@posts = {query}"), &[("app/views/posts/index.html.erb", &view)]);
+        let about_user: Vec<&String> = diags.iter().map(|(_, m)| m).filter(|m| m.contains("`comment.user`")).collect();
+        assert_eq!(about_user.len(), 1, "{query} / {read}: {diags:?}");
+        assert!(about_user[0].contains(site) && about_user[0].contains(fix), "{query} / {read}: {about_user:?}");
+    }
+}
+
+#[test]
+fn a_nested_preload_goes_down_every_level_and_through_partials() {
+    let deep = "<% @posts.each do |post| %><% post.comments.each do |c| %><% c.likes.each do |like| %><%= like.user.name %><% end %><% end %><% end %>\n";
+    let index = |view| [("app/views/posts/index.html.erb", view)];
+    assert_eq!(post_preload_diags("@posts = Post.includes(comments: { likes: :user })", &index(deep)), vec![]);
+    let diags = post_preload_diags("@posts = Post.includes(comments: :likes)", &index(deep));
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].1.contains("does not preload comments: { likes: :user }"), "{diags:?}");
+
+    // One record keeps what its query preloaded; without a nested preload the reader is a query of its own.
+    let one = "<% @post.comments.each do |c| %><%= c.user.name %><% end %>\n";
+    for finder in ["find(1)", "find_by(id: 1)", "first", "last"] {
+        assert_eq!(post_preload_diags(&format!("@post = Post.includes(comments: :user).{finder}"), &index(one)), vec![], "{finder}");
+    }
+    let diags = post_preload_diags("@post = Post.find(1)", &index(one));
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].1.contains("index.html.erb:1") && diags[0].1.contains("add `.includes(:user)`"), "{diags:?}");
+
+    let partial = ("app/views/posts/_post.html.erb", "<% post.comments.each do |c| %><%= c.user.name %><% end %>\n");
+    for render in [
+        "<%= render @posts %>\n",
+        "<% @posts.each do |post| %><%= render \"post\", post: post %><% end %>\n",
+        "<% @posts.each do |post| %><%= render post %><% end %>\n",
+        "<% @posts.each do |post| %><%= render partial: \"post\", locals: { post: post } %><% end %>\n",
+    ] {
+        let views = [("app/views/posts/index.html.erb", render), partial];
+        assert_eq!(post_preload_diags("@posts = Post.includes(comments: :user)", &views), vec![], "{render}");
+        let diags = post_preload_diags("@posts = Post.includes(:comments)", &views);
+        assert_eq!(diags.len(), 1, "{render}: {diags:?}");
+        assert!(diags[0].1.contains("posts_controller.rb:3") && diags[0].1.contains("add `.includes(comments: :user)`"), "{diags:?}");
+    }
+}
+
 /// The Rails tutorial's shape: every collection is iterated by
 /// `render @collection`, never `.each`; the per-row read is an Active
 /// Storage attachment; and the one preloaded query lives in a model
