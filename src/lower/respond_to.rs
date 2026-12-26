@@ -385,7 +385,57 @@ pub(crate) fn responds(surface: &Surface, class: &ClassId, name: &Symbol) -> Opt
     if crate::ingest::delegate::declarations::NIL_PUBLIC_METHODS.contains(&name.as_str()) {
         return None;
     }
+    // Not a no: the registry signs only some of what Rails generates around a column's or an association's name.
+    if walk.record
+        && generated_stems(name.as_str()).any(|stem| {
+            let stem = Symbol::from(stem);
+            walk.order.iter().flatten().any(|cid| {
+                let cls = &registry[cid];
+                cls.instance_methods.contains_key(&stem) || column_method(cls, &stem)
+            })
+        })
+    {
+        return None;
+    }
     Some(false)
+}
+
+/// The names `name` may be generated from: Active Model's attribute method patterns, and the methods
+/// `has_many`/`belongs_to`/`has_one` and autosave define.
+fn generated_stems(name: &str) -> impl Iterator<Item = &str> {
+    const AFFIXES: &[(&str, &str)] = &[
+        ("", "="),
+        ("", "?"),
+        ("", "_before_type_cast"),
+        ("", "_for_database"),
+        ("", "_came_from_user?"),
+        ("", "_changed?"),
+        ("", "_change"),
+        ("", "_will_change!"),
+        ("", "_was"),
+        ("", "_previously_changed?"),
+        ("", "_previous_change"),
+        ("", "_previously_was"),
+        ("", "_before_last_save"),
+        ("", "_change_to_be_saved"),
+        ("", "_in_database"),
+        ("restore_", "!"),
+        ("clear_", "_change"),
+        ("saved_change_to_", ""),
+        ("saved_change_to_", "?"),
+        ("will_save_change_to_", "?"),
+        ("build_", ""),
+        ("create_", ""),
+        ("create_", "!"),
+        ("reload_", ""),
+        ("reset_", ""),
+        ("autosave_associated_records_for_", ""),
+        ("validate_associated_records_for_", ""),
+    ];
+    AFFIXES
+        .iter()
+        .filter_map(move |(prefix, suffix)| name.strip_prefix(prefix)?.strip_suffix(suffix))
+        .filter(|stem| !stem.is_empty())
 }
 
 /// The public instance methods the runtime defines on

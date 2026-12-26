@@ -15,3 +15,4 @@ LINES << Post.asked.inspect
 LINES << [Item.create!(name: "k").sync_mark, User.create!(name: "l", status: "active").sync_mark].inspect
 LINES << [Item.create!(name: "m").sync_last, User.create!(name: "o", status: "active").sync_last, Post.create!(title: "q").sync_notes, Item.create!(name: "p").sync_notes].inspect
 LINES << Note.new.secret.inspect
+LINES << Post.create!(title: "s", notes: [Note.new(user: User.create!(name: "t"))]).marked.inspect
