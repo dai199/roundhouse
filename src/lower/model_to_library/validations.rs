@@ -1110,8 +1110,9 @@ fn errors_json_body(span: Span, errors_readers: ErrorsReaders) -> Expr {
         typed(ExprNode::Send { recv: Some(error), method: Symbol::from("attribute"), args: vec![], block: None, parenthesized: false }, Ty::Str)
     };
     let messages = call(Some(Expr::new(span, ExprNode::SelfRef)), "error_messages_for", vec![attribute()], str_array.clone());
+    // The Send an app's own `out[key] = value` is read as, which every target writes.
     let store = typed(
-        ExprNode::Assign { target: crate::expr::LValue::Index { recv: out(), index: attribute() }, value: messages },
+        ExprNode::Send { recv: Some(out()), method: Symbol::from("[]="), args: vec![attribute(), messages], block: None, parenthesized: false },
         str_array,
     );
     let block = Expr::new(
