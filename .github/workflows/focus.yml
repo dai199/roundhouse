@@ -1,0 +1,34 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["all nolib", "nolib all", "all nolib ", "nolib all "]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_LTO: "off"
+      CARGO_PROFILE_TEST_SPLIT_DEBUGINFO: "off"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - run: |
+          export RUSTC_WORKSPACE_WRAPPER="$PWD/scripts/ci-rustc-test-opt0"
+          for w in warm ${{ matrix.order }}; do
+            case $w in nolib) s="--bins --test all_tests";; *) s="--lib --bins --test all_tests";; esac
+            [ $w = warm ] && { cargo build --locked --profile test --bins --timings 2>&1 | tail -1; continue; }
+            touch src/lib.rs; rm -rf target/cargo-timings
+            a=$(awk '/^cpu /{print $2+$3+$4}' /proc/stat); t=$(date +%s)
+            cargo test --locked --no-run $s --timings > log.txt 2>&1 || { tail -30 log.txt; exit 1; }
+            echo "MEASURE $w wall $(( $(date +%s) - t )) s cpu $(( ($(awk '/^cpu /{print $2+$3+$4}' /proc/stat) - a) / 100 )) s"
+            python3 focus.py
+          done
+          grep -m1 "model name" /proc/cpuinfo; nproc
