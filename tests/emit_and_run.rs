@@ -255,6 +255,10 @@ mod collection_writes;
 mod message_translations_app;
 #[path = "emit_and_run/message_translations.rs"]
 mod message_translations;
+#[path = "support/attribute_present_app.rs"]
+mod attribute_present_app;
+#[path = "emit_and_run/attribute_present.rs"]
+mod attribute_present;
 #[path = "support/has_one_replace_app.rs"]
 mod has_one_replace_app;
 #[path = "emit_and_run/has_one_replace.rs"]

@@ -1010,6 +1010,7 @@ impl Analyzer {
                 ("toggle!", Ty::Bool),
                 // Untyped, not a column type: the column is named only at run time.
                 ("read_attribute", Ty::Untyped),
+                ("attribute_present?", Ty::Bool),
                 ("write_attribute", Ty::Untyped),
                 ("attribute_in_database", Ty::Untyped),
                 ("attribute_change", Ty::Untyped),

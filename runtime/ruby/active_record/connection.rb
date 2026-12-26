@@ -877,6 +877,14 @@ module ActiveRecord
       self[key]
     end
 
+    # Not `present?`: a String of spaces and `false` are present here.
+    def attribute_present?(name)
+      value = read_attribute(name)
+      return false if value.nil?
+      return !value.empty? if value.is_a?(String) || value.is_a?(Array) || value.is_a?(Hash)
+      true
+    end
+
     def write_attribute(name, value)
       self[name] = value
     end

@@ -369,6 +369,10 @@ mod collection_writes;
 mod message_translations_app;
 #[path = "spinel_toolchain/message_translations.rs"]
 mod message_translations;
+#[path = "support/attribute_present_app.rs"]
+mod attribute_present_app;
+#[path = "spinel_toolchain/attribute_present.rs"]
+mod attribute_present;
 #[path = "support/has_one_replace_app.rs"]
 mod has_one_replace_app;
 #[path = "spinel_toolchain/has_one_replace.rs"]
