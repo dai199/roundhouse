@@ -131,6 +131,7 @@ fn multiple_rules_on_one_attribute_stay_grouped() {
                 unless_cond: None,
                 message: None,
                 message_key: None,
+                message_translation: None,
             },
             leading_comments: vec![],
             leading_blank_line: false,
