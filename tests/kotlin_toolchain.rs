@@ -21,6 +21,9 @@ mod scratch;
 #[path = "support/emit_and_run.rs"]
 #[allow(dead_code)]
 mod emit_and_run;
+#[path = "support/active_storage_tables_app.rs"]
+#[allow(dead_code)]
+mod active_storage_tables_app;
 #[path = "support/safe_navigation_app.rs"]
 #[allow(dead_code)]
 mod safe_navigation_app;
@@ -445,4 +448,23 @@ fn real_blog_safe_navigation_runs() {
         let report = std::fs::read_to_string(emitted.join("build/test-results/test/TEST-roundhouse.ArticleTest.xml")).expect("test report");
         assert_eq!(parse_testsuite_count(&report), 2, "{report}");
     }
+}
+
+/// #1707: the Active Storage tables alone bring no model a target cannot build (`active_storage_tables_app`).
+#[test]
+#[ignore]
+fn real_blog_active_storage_tables_run() {
+    let (emitted, errors) = active_storage_tables_app::app().emit(roundhouse::project::BuildTarget::Kotlin);
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut gradle = Command::new("gradle");
+    gradle.args(["--no-daemon", "--console=plain", "test", "--tests", "*ArticleTest"]).current_dir(&*emitted);
+    if let Ok(home) = std::env::var("KOTLIN_JAVA_HOME") {
+        gradle.env("JAVA_HOME", home);
+    }
+    let output = gradle
+        .output()
+        .expect("run gradle test");
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let report = std::fs::read_to_string(emitted.join("build/test-results/test/TEST-roundhouse.ArticleTest.xml")).expect("test report");
+    assert_eq!(parse_testsuite_count(&report), 2, "{report}");
 }

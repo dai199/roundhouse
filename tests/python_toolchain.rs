@@ -21,6 +21,9 @@ mod emit_and_run;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/active_storage_tables_app.rs"]
+#[allow(dead_code)]
+mod active_storage_tables_app;
 #[path = "support/safe_navigation_app.rs"]
 #[allow(dead_code)]
 mod safe_navigation_app;
@@ -1014,4 +1017,19 @@ fn real_blog_safe_navigation_runs() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success() && stderr.contains("Ran 2 tests"), "{}\n{stderr}", String::from_utf8_lossy(&output.stdout));
     }
+}
+
+/// #1707: the Active Storage tables alone bring no model a target cannot build (`active_storage_tables_app`).
+#[test]
+#[ignore]
+fn real_blog_active_storage_tables_run() {
+    let (emitted, errors) = active_storage_tables_app::app().emit(roundhouse::project::BuildTarget::Python);
+    assert!(errors.is_empty(), "{errors:?}");
+    let output = Command::new("python3")
+        .args(["-m", "unittest", "tests.test_article"])
+        .current_dir(&*emitted)
+        .output()
+        .expect("run python3");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && stderr.contains("Ran 2 tests"), "{}\n{stderr}", String::from_utf8_lossy(&output.stdout));
 }

@@ -239,6 +239,7 @@ pub mod send_dispatch;
 pub mod record_slice;
 pub mod relation_counted_terminal;
 pub(crate) mod secure_password;
+pub mod active_storage_targets;
 pub mod attached;
 pub mod attachment_model;
 pub mod attached_url;

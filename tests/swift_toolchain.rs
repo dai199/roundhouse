@@ -30,6 +30,9 @@ mod emit_and_run;
 #[path = "support/i18n_locales_app.rs"]
 #[allow(dead_code)]
 mod i18n_locales_app;
+#[path = "support/active_storage_tables_app.rs"]
+#[allow(dead_code)]
+mod active_storage_tables_app;
 #[path = "support/safe_navigation_app.rs"]
 #[allow(dead_code)]
 mod safe_navigation_app;
@@ -337,4 +340,20 @@ fn real_blog_safe_navigation_runs() {
         assert!(output.status.success(), "{text}");
         assert_eq!(parse_executed_count(&text), Some(2), "{text}");
     }
+}
+
+/// #1707: the Active Storage tables alone bring no model a target cannot build (`active_storage_tables_app`).
+#[test]
+#[ignore]
+fn real_blog_active_storage_tables_run() {
+    let (emitted, errors) = active_storage_tables_app::app().emit(roundhouse::project::BuildTarget::Swift);
+    assert!(errors.is_empty(), "{errors:?}");
+    let output = Command::new("swift")
+        .args(["test", "--filter", "ArticleTest"])
+        .current_dir(&*emitted)
+        .output()
+        .expect("run swift test");
+    let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{text}");
+    assert_eq!(parse_executed_count(&text), Some(2), "{text}");
 }

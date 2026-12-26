@@ -40,6 +40,9 @@ mod app_helpers_app;
 #[path = "support/class_side_ivars_app.rs"]
 #[allow(dead_code)]
 mod class_side_ivars_app;
+#[path = "support/active_storage_tables_app.rs"]
+#[allow(dead_code)]
+mod active_storage_tables_app;
 #[path = "support/safe_navigation_app.rs"]
 #[allow(dead_code)]
 mod safe_navigation_app;
@@ -1278,6 +1281,16 @@ fn real_blog_safe_navigation_runs() {
         assert_tsc_passes("real-blog with safe navigation", &emitted);
         assert_node_test_passes("real-blog with safe navigation", &emitted);
     }
+}
+
+/// #1707: the Active Storage tables alone bring no model a target cannot build (`active_storage_tables_app`).
+#[test]
+#[ignore]
+fn real_blog_active_storage_tables_run() {
+    let (emitted, errors) = active_storage_tables_app::app().emit(roundhouse::project::BuildTarget::Typescript);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_tsc_passes("real-blog with Active Storage tables", &emitted);
+    assert_node_test_passes("real-blog with Active Storage tables", &emitted);
 }
 
 /// #1266: a class-side ivar and a class method of one name stay two members, as CRuby keeps them (`class_side_ivars_app`).

@@ -4908,6 +4908,15 @@ fn target_files_inner(
         }
         None => app,
     };
+    let without_active_storage;
+    let ledgered = |name: &str| unavailable_class_module_construct(name, target.as_str()).is_some() && target != BuildTarget::Roda;
+    let app = match crate::lower::active_storage_targets::without_active_storage(app, target, ledgered) {
+        Some(trimmed) => {
+            without_active_storage = trimmed;
+            &without_active_storage
+        }
+        None => app,
+    };
     let without_gem_marks;
     let app = match crate::lower::html_safe::lower_for_target(app, target) {
         Some(lowered) => {

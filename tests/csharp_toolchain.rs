@@ -18,6 +18,9 @@ use std::process::Command;
 #[path = "support/emit_and_run.rs"]
 #[allow(dead_code)]
 mod emit_and_run;
+#[path = "support/active_storage_tables_app.rs"]
+#[allow(dead_code)]
+mod active_storage_tables_app;
 #[path = "support/safe_navigation_app.rs"]
 #[allow(dead_code)]
 mod safe_navigation_app;
@@ -337,4 +340,19 @@ fn real_blog_safe_navigation_runs() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && parse_passed_count(&stdout) == Some(2), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
     }
+}
+
+/// #1707: the Active Storage tables alone bring no model a target cannot build (`active_storage_tables_app`).
+#[test]
+#[ignore]
+fn real_blog_active_storage_tables_run() {
+    let (emitted, errors) = active_storage_tables_app::app().emit(roundhouse::project::BuildTarget::CSharp);
+    assert!(errors.is_empty(), "{errors:?}");
+    let output = Command::new("dotnet")
+        .args(["test", "tests", "--nologo", "--filter", "ArticleTest"])
+        .current_dir(&*emitted)
+        .output()
+        .expect("run dotnet test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && parse_passed_count(&stdout) == Some(2), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
 }

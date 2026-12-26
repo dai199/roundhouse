@@ -22765,6 +22765,10 @@ mod python_nested_modifier_if;
 
 #[path = "emit_and_run/namespaced_class_consts.rs"]
 mod namespaced_class_consts;
+#[path = "support/active_storage_tables_app.rs"]
+mod active_storage_tables_app;
+#[path = "emit_and_run/active_storage_targets.rs"]
+mod active_storage_targets;
 
 #[path = "emit_and_run/boolop_precedence.rs"]
 mod boolop_precedence;
