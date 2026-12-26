@@ -5032,9 +5032,11 @@ fn synth_settle_held_columns(owner: &ClassId, table: &Table, model: &Model) -> O
 
 // Not `attributes`: Rails serializes every attribute, `id` among them, through its reader (a Time, an enum's label), not the stored value.
 fn synth_serializable_hash(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
+    let unserialized = crate::ingest::lockbox::unserialized(model);
     let entries: Vec<(Expr, Expr)> = table
         .columns
         .iter()
+        .filter(|c| !unserialized.contains(&c.name))
         .map(|c| {
             let read = Expr::new(
                 Span::synthetic(),

@@ -124,7 +124,9 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
       assert_equal 0, loads
 
       # 2. Mixed Data with frozen container subtrees + mutable Date array -> CopyBox sharing frozen subtrees
-      frozen_leaves = [leaf, FrozenLeaf.new(id: 8, tag: "beta".freeze, at: Time.utc(2026, 6, 2, 12, 0, 0).freeze)].freeze
+      frozen_leaves = [leaf, FrozenLeaf.new(id: 8, tag: "beta".freeze, at: Time.utc(2026, 6, 2, 12, 0, 0).freeze)]
+      frozen_leaves.concat(Array.new(10) { |i| FrozenLeaf.new(id: i, tag: "t#{i}".freeze, at: Time.utc(2026, 6, 3).freeze) }).freeze
+      frozen_strings = Array.new(16) { |i| "s#{i}".freeze }.freeze
       frozen_totals = { "ok".freeze => 42 }.freeze
       dates = [Date.new(2026, 6, 1), Date.new(2026, 6, 2)].freeze
       bundle = MixedBundle.new(leaves: frozen_leaves, dates: dates, totals: frozen_totals)
@@ -159,7 +161,7 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
       ci = CustomInit.new(leaves: frozen_leaves, dates: dates)
       store.write("custom_init", ci)
       assert_equal 3, dumps
-      assert_equal 2, store.read("custom_init").leaves.length
+      assert_equal 12, store.read("custom_init").leaves.length
 
       mod_new = Module.new
       mod_new.define_method(:new) { |leaves, dates| super(leaves, dates) }
@@ -167,7 +169,7 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
       cn = CustomNew.new(frozen_leaves, dates)
       store.write("custom_new", cn)
       assert_equal 4, dumps, "expected CustomNew to fall back to Marshal"
-      assert_equal 2, store.read("custom_new").leaves.length
+      assert_equal 12, store.read("custom_new").leaves.length
 
       # 5. Data with member names shadowing Kernel reflection methods works safely without raising
       shadow_imm = ShadowReflectionData.new(7, 8, 9, 10)
@@ -193,23 +195,23 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
       aliased = AliasAllocNewData[frozen_leaves, dates]
       store.write("alias_alloc_new", aliased)
       assert_equal 6, dumps, "expected alias new allocate Data to fall back to Marshal"
-      assert_equal 2, store.read("alias_alloc_new").leaves.length
+      assert_equal 12, store.read("alias_alloc_new").leaves.length
 
       UndefNewData.singleton_class.undef_method(:new)
       undefed = UndefNewData[frozen_leaves, dates]
       store.write("undef_new", undefed)
       assert_equal 7, dumps, "expected undef new Data to fall back to Marshal"
-      assert_equal 2, store.read("undef_new").leaves.length
+      assert_equal 12, store.read("undef_new").leaves.length
 
-      # 8. Mutable Data with only an empty frozen Array stays on Marshal
-      empty_imm = MutableOnly.new(label: [].freeze, list: [1, 2])
+      # 8. Mutable Data with only a small frozen Array stays on Marshal
+      empty_imm = MutableOnly.new(label: ["a".freeze, "b".freeze].freeze, list: [1, 2])
       store.write("empty_imm_mut", empty_imm)
-      assert_equal 8, dumps, "expected empty frozen container not to trigger CopyBox for mutable Data"
+      assert_equal 8, dumps, "expected a small frozen container not to trigger CopyBox for mutable Data"
       assert_equal [1, 2], store.read("empty_imm_mut").list
 
       # 9. Shared large leaf String referenced 40x inside Data is counted once in byte budget
       big_str = "x" * 1_048_576
-      shared_pkt = SharedLeafData.new([1].freeze, Array.new(40, big_str))
+      shared_pkt = SharedLeafData.new(frozen_strings, Array.new(40, big_str))
       assert store.write("shared_leaf_data", shared_pkt), "expected shared 1 MiB String x40 to fit in default 32 MiB store"
       assert_equal 8, dumps
       shared_hit = store.read("shared_leaf_data")
@@ -218,14 +220,14 @@ class PerfMemoryStoreDirtyTzTest < ActiveSupport::TestCase
       refute shared_hit.copies[0].equal?(big_str), "expected mutable shared String copied on decode"
 
       # 10. Post-write constructor/initialize redefinition does not break CopyBox Data decode
-      sab = PostWriteSabotageData.new([1].freeze, [2])
+      sab = PostWriteSabotageData.new(frozen_strings, [2])
       assert store.write("post_write_sabotage", sab)
       assert_equal 8, dumps
       PostWriteSabotageData.define_singleton_method(:new) { |*| raise "sabotaged new" }
       PostWriteSabotageData.define_singleton_method(:allocate) { raise "sabotaged allocate" }
       PostWriteSabotageData.define_method(:initialize) { |*| raise "sabotaged initialize" }
       sab_hit = store.read("post_write_sabotage")
-      assert_equal [1], sab_hit.shared
+      assert_equal frozen_strings, sab_hit.shared
       assert_equal [2], sab_hit.mutable
       assert sab_hit.frozen?
 
