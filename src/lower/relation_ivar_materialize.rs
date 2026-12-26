@@ -195,8 +195,8 @@ fn kept_value(exprs: &mut [Expr]) -> Option<Expr> {
         ExprNode::MultiAssign { .. } => return None,
         _ => {}
     }
-    // Not a fixed name: a callback may hold an app's local of it.
-    let name = Symbol::from(format!("__rh_value_{}_{}", span.file.0, span.start));
+    // Not a fixed name: a callback may hold an app's local of it. Not the file's number either: an unrelated file moves it.
+    let name = Symbol::from(format!("__rh_value_{}", span.start));
     let statement = std::mem::replace(last, Expr::new(span, ExprNode::Lit { value: Literal::Nil }));
     let (value, returns) = match *statement.node {
         ExprNode::Return { value } => (value, true),

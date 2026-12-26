@@ -10,10 +10,10 @@
 //! to the caller's buffer in item order.
 //!
 //! What a render must not do, and what keeps the output a serial run's
-//! whichever worker takes an item: draw a read id or hoist a temporary
-//! (their names follow the order bodies are lowered in; [`map`] asserts
-//! no item did), or write state a later item reads. A pass that needs
-//! either is lowering, and stays serial.
+//! whichever worker takes an item: hoist a temporary (its name follows
+//! the order bodies are lowered in; [`map`] asserts no item did), or
+//! write state a later item reads. A pass that needs either is lowering,
+//! and stays serial.
 
 use crate::dialect::LibraryClass;
 use crate::App;
@@ -58,7 +58,6 @@ pub(super) fn map<T: Sync, R: Send>(
         |_, item| {
             let render = || crate::emit::diagnostics::scope(|| dialect.scope(|| render(item)));
             let (rendered, classes) = if recording { library::record_rendered(render) } else { (render(), Vec::new()) };
-            assert_eq!(crate::lower::arel::visitor::read_ids_drawn_here(), 0, "a parallel render drew a read id");
             assert_eq!(crate::lower::arel::hoisted_temporaries(), 0, "a parallel render hoisted a temporary");
             (rendered, classes)
         },

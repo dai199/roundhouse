@@ -25279,3 +25279,5 @@ mod token_for_include;
 
 #[path = "emit_and_run/engine_initializer_position.rs"]
 mod engine_initializer_position;
+#[path = "emit_and_run/read_local_names.rs"]
+mod read_local_names;

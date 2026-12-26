@@ -676,6 +676,7 @@ pub(crate) fn rewrite_arel_in_expr_with_ruby_values_and_arg_slots(
         collect_batch_walked_names(expr, &mut refined.always);
     }
     HOIST_TEMPORARIES.with(|c| c.set(0));
+    visitor::number_reads_after(expr);
     let mut changed = rewrite_arel_inner(
         expr,
         schema,
