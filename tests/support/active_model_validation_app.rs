@@ -21,7 +21,7 @@ const FORM: &str = r##"class SignupForm
   validates :name, length: { maximum: 3 }, on: :update
 
   def noted = @noted.to_s
-  def self.age_label = human_attribute_name(:age)
+  def self.labels = [human_attribute_name(:age), SignupForm.human_attribute_name(:name)]
 
   private
 
@@ -56,7 +56,7 @@ same "attributes", SignupForm.new(name: "Al").attributes, { "name" => "Al", "age
 name = SignupForm.model_name
 same "name", [name.name, name.human, name.param_key, name.singular, name.plural, name.route_key, name.element, name.i18n_key],
   ["SignupForm", "Signup form", "signup_form", "signup_form", "signup_forms", "signup_forms", "signup_form", :signup_form]
-same "labels", [SignupForm.human_attribute_name(:name), SignupForm.age_label], ["Name", "Age"]
+same "labels", SignupForm.labels, ["Age", "Name"]
 plain = PlainForm.new
 same "plain", [plain.valid?, plain.valid?(:create)], [true, false]
 puts "active model passed"
