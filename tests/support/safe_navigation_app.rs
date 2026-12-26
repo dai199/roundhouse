@@ -209,8 +209,7 @@ class ArticleTest < ActiveSupport::TestCase
 
   test "safe navigation stops at nil" do
     two = articles(:two)
-    comment = comments(:two)
-    comment.destroy
+    comments(:two).destroy
     assert_equal "early|blank|none|none|blank||nil||UNDERSTANDING MVC ARCHITECTURE|0|2", two.edge_report()
     assert_equal "nil|!|none|nobody|nil|nil|nil|/|no|none|nil|nil/0", two.reach_report()
   end
@@ -241,8 +240,7 @@ class ArticleTest < ActiveSupport::TestCase
 
   test "writes with none" do
     two = articles(:two)
-    comment = comments(:two)
-    comment.destroy
+    comments(:two).destroy
     assert_equal "nil", two.write_first()
     assert_nil two.write_tail()
   end

@@ -650,7 +650,9 @@ fn emit_model_test(tm: &TestModule, app: &App) -> EmittedFile {
     for test in &tm.tests {
         writeln!(s).unwrap();
         writeln!(s, "  test {:?} do", test.name).unwrap();
-        let body = emit_model_test_body(&test.body, ctx);
+        let mut test_body = test.body.clone();
+        name_records(&mut test_body, ctx, &mut crate::det::HashMap::default());
+        let body = emit_model_test_body(&test_body, ctx);
         if body.trim().is_empty() {
             writeln!(s, "    :ok").unwrap();
         } else {
@@ -747,7 +749,7 @@ fn dual_save_call(e: &Expr, ctx: ExTestCtx) -> Option<(String, String)> {
     }
     match &*r.node {
         ExprNode::Var { name, .. } if args.is_empty() => {
-            Some((camelize(name.as_str()), name.to_string()))
+            Some((receiver_module(r, ctx).unwrap_or_else(|| camelize(name.as_str())), name.to_string()))
         }
         ExprNode::Const { path } if args.len() == 1 => {
             let class = path.last()?.to_string();
@@ -758,6 +760,14 @@ fn dual_save_call(e: &Expr, ctx: ExTestCtx) -> Option<(String, String)> {
             }
         }
         _ => None,
+    }
+}
+
+/// The local a `save` leaves its record in: `row.save` gives `row` its id, and a struct is another value then.
+fn saved_as<'a>(save: &Expr, rec: &'a str) -> &'a str {
+    match &*save.node {
+        ExprNode::Send { recv: Some(r), .. } if matches!(&*r.node, ExprNode::Var { .. }) => rec,
+        _ => "_saved",
     }
 }
 
@@ -841,13 +851,13 @@ fn emit_model_test_send(
         match (method, args.len()) {
             ("assert_not" | "refute", 1) => {
                 if let Some((module, rec)) = dual_save_call(&args[0], ctx) {
-                    return format!("{{_saved, ok}} = {module}.save({rec})\nrefute ok");
+                    return format!("{{{}, ok}} = {module}.save({rec})\nrefute ok", saved_as(&args[0], &rec));
                 }
                 return format!("refute {}", args_s[0]);
             }
             ("assert", 1) => {
                 if let Some((module, rec)) = dual_save_call(&args[0], ctx) {
-                    return format!("{{_saved, ok}} = {module}.save({rec})\nassert ok");
+                    return format!("{{{}, ok}} = {module}.save({rec})\nassert ok", saved_as(&args[0], &rec));
                 }
                 return format!("assert {}", args_s[0]);
             }
@@ -930,7 +940,7 @@ fn emit_model_test_send(
             } else if method == "destroy" && args_s.is_empty() {
                 // Instance call on a record → module function (destroy
                 // returns the record, not a dual — fine as a statement).
-                format!("{}.destroy({recv_s})", camelize_recv(r))
+                format!("{}.destroy({recv_s})", receiver_module(r, ctx).unwrap_or_else(|| camelize_recv(r)))
             } else if args_s.is_empty() {
                 // Attribute / field read: `article.title`, `comment.id`.
                 format!("{recv_s}.{method}")
@@ -1013,6 +1023,26 @@ fn receiver_module(recv: &Expr, ctx: ExTestCtx) -> Option<String> {
         _ => return None,
     };
     ctx.known_models.iter().any(|s| s.as_str() == name).then_some(name)
+}
+
+/// Not left to the local's name, which need not be its class's: `row = Attachment.new` calls `Attachment`.
+fn name_records(e: &mut Expr, ctx: ExTestCtx, locals: &mut crate::det::HashMap<Symbol, crate::ty::Ty>) {
+    e.node.for_each_child_mut(&mut |c| name_records(c, ctx, locals));
+    let record = |id: crate::ident::ClassId| crate::ty::Ty::Class { id, args: Vec::new().into() };
+    match &*e.node {
+        ExprNode::Var { name, .. } if e.ty.is_none() => e.ty = locals.get(name).cloned(),
+        ExprNode::Send { recv: None, method, args, .. } if e.ty.is_none() && args.len() == 1 => {
+            e.ty = ctx.app.fixtures.iter().find(|f| f.name == *method).map(|f| record(f.class_id()));
+        }
+        ExprNode::Assign { target: LValue::Var { name, .. }, value } => {
+            let ty = value.ty.clone().filter(|t| matches!(t, crate::ty::Ty::Class { .. }));
+            match ty.or_else(|| receiver_module(value, ctx).map(|m| record(crate::ident::ClassId(Symbol::from(m))))) {
+                Some(ty) => locals.insert(name.clone(), ty),
+                None => locals.remove(name),
+            };
+        }
+        _ => {}
+    }
 }
 
 fn camelize_recv(recv: &Expr) -> String {
