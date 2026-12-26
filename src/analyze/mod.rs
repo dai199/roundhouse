@@ -2549,6 +2549,29 @@ impl Analyzer {
         app.routes.direct_helpers = helpers;
     }
 
+    /// The methods whose settled body can answer a value nobody typed (`h["lang"] || :en`) that the registry left out:
+    /// the harvest drops that arm to end its rounds (`harvest_return`), and dispatch goes on reading the typed ones.
+    fn returns_beyond_registry(&self, app: &App) -> BTreeSet<(ParamKey, Option<usize>)> {
+        let methods = app.library_classes.iter().map(|lc| (&lc.name, &lc.methods))
+            .chain(app.test_modules.iter().map(|module| (&module.name, &module.helpers)));
+        let mut out = BTreeSet::new();
+        for (owner, methods) in methods {
+            let Some(registered) = self.classes.get(owner) else { continue };
+            for method in methods.iter().filter(|m| m.signature.is_none()) {
+                let table = match method.receiver {
+                    MethodReceiver::Instance => &registered.instance_methods,
+                    MethodReceiver::Class => &registered.class_methods,
+                };
+                if table.get(&method.name).is_some_and(|t| !matches!(t, Ty::Fn(_)) && !t.has_unknown_arm())
+                    && self.method_return_ty(owner, method).is_some_and(|t| t.has_unknown_arm())
+                {
+                    out.insert(((owner.clone(), method.name.clone(), method.receiver), None));
+                }
+            }
+        }
+        out
+    }
+
     /// Post-fixpoint: write what inference discovered into the
     /// `MethodDef.signature` of library methods and source test helpers, so the
     /// emitted RBS carries it (`errors_for: (Comment | Story | …) ->
@@ -2600,7 +2623,7 @@ impl Analyzer {
                 }
             }
         }
-        let gradual = if app.pins_unresolved_params { forwarded_from_uncalled(app) } else { BTreeSet::new() };
+        let gradual = if app.pins_unresolved_params { forwarded_from_uncalled(app, self.returns_beyond_registry(app)) } else { BTreeSet::new() };
         for (owner, methods) in app.library_classes.iter_mut().map(|lc| (&lc.name, &mut lc.methods))
             .chain(app.test_modules.iter_mut().map(|module| (&module.name, &mut module.helpers))) {
             let registered = self.classes.get(owner);
@@ -15368,8 +15391,9 @@ mod library_reads_tests {
 /// The slots the signatures leave `untyped` on the Ruby family: a parameter a method nothing in the app calls passes on
 /// as it came (`GadgetMaker.build(value)` handing `value` to `Gadget.new`), followed down further forwards, and the
 /// reader of an ivar such a parameter is assigned to. The join dropped that pending argument beside the typed callers,
-/// so the analysis keeps their type; only the sidecar, which Spinel trusts, stops claiming it.
-fn forwarded_from_uncalled(app: &App) -> BTreeSet<(ParamKey, Option<usize>)> {
+/// so the analysis keeps their type; only the sidecar, which Spinel trusts, stops claiming it. `returns` are the methods
+/// already known to answer more than the analysis kept; the ones that answer their calls join them.
+fn forwarded_from_uncalled(app: &App, returns: BTreeSet<(ParamKey, Option<usize>)>) -> BTreeSet<(ParamKey, Option<usize>)> {
     use crate::dialect::{AccessorKind, MethodDef, MethodReceiver};
     let sent = sent_calls(app);
     let called = |owner: &ClassId, m: &MethodDef| {
@@ -15476,26 +15500,31 @@ fn forwarded_from_uncalled(app: &App) -> BTreeSet<(ParamKey, Option<usize>)> {
             out.insert((((*owner).clone(), m.name.clone(), m.receiver), None));
         }
     }
-    // A method answering such a reader's call as its own (`def self.current_tenant = instance.current_tenant`).
+    out.extend(returns);
+    // A method answering such a method's call as its own (`def self.current_tenant = instance.current_tenant`), on any path.
+    if out.iter().all(|(_, slot)| slot.is_some()) {
+        return out;
+    }
+    let parents: HashMap<&ClassId, &ClassId> = app.library_classes.iter().filter_map(|lc| Some((&lc.name, lc.parent.as_ref()?))).collect();
+    let own: crate::det::HashSet<ParamKey> = defs.iter().map(|(owner, m)| ((*owner).clone(), m.name.clone(), m.receiver)).collect();
+    // The method a call on `class` runs: its own, or the nearest ancestor's.
+    let resolve = |class: ClassId, method: &Symbol, side: MethodReceiver| {
+        let mut key = (class, method.clone(), side);
+        // Bounded: a reopened class can name itself as its parent.
+        for _ in 0..32 {
+            if own.contains(&key) {
+                break;
+            }
+            key.0 = (*parents.get(&key.0)?).clone();
+        }
+        Some(key)
+    };
     loop {
         let before = out.len();
         for (owner, m) in &defs {
-            let mut tail = &m.body;
-            while let ExprNode::Seq { exprs } = &*tail.node {
-                let Some(last) = exprs.last() else { break };
-                tail = last;
-            }
-            let ExprNode::Send { recv, method, .. } = &*tail.node else { continue };
-            let callee: Option<ParamKey> = match recv.as_ref().map(|r| (&*r.node, r.ty.as_ref())) {
-                None | Some((ExprNode::SelfRef, _)) => Some(((*owner).clone(), method.clone(), m.receiver)),
-                Some((ExprNode::Const { path }, _)) => {
-                    Some((ClassId(Symbol::from(path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::"))), method.clone(), MethodReceiver::Class))
-                }
-                Some((_, Some(Ty::Class { id, .. }))) => Some((id.clone(), method.clone(), MethodReceiver::Instance)),
-                _ => None,
-            };
-            if callee.is_some_and(|c| out.contains(&(c, None))) {
-                out.insert((((*owner).clone(), m.name.clone(), m.receiver), None));
+            let key = (((*owner).clone(), m.name.clone(), m.receiver), None);
+            if !out.contains(&key) && return_leaves(&m.body).into_iter().any(|leaf| answers_open_call(leaf, owner, m, &|class, method, side| resolve(class, method, side).is_some_and(|key| out.contains(&(key, None))), &mut Vec::new())) {
+                out.insert(key);
             }
         }
         if out.len() == before {
@@ -15503,6 +15532,52 @@ fn forwarded_from_uncalled(app: &App) -> BTreeSet<(ParamKey, Option<usize>)> {
         }
     }
     out
+}
+
+/// Whether `value`, in `m`'s body, can be what a method `open` answers for returns.
+fn answers_open_call(
+    value: &Expr,
+    owner: &ClassId,
+    m: &crate::dialect::MethodDef,
+    open: &dyn Fn(ClassId, &Symbol, crate::dialect::MethodReceiver) -> bool,
+    read: &mut Vec<Symbol>,
+) -> bool {
+    let mut any = |values: Vec<&Expr>| values.into_iter().any(|v| answers_open_call(v, owner, m, open, read));
+    match &*value.node {
+        ExprNode::BoolOp { left, right, .. } => any([left, right].into_iter().flat_map(|side| value_leaves(side, false)).collect()),
+        ExprNode::Assign { value, .. } | ExprNode::OpAssign { value, .. } => any(value_leaves(value, false)),
+        ExprNode::Var { name, .. } if !read.contains(name) => {
+            read.push(name.clone());
+            let mut written = Vec::new();
+            local_writes(&m.body, name, &mut written);
+            written.into_iter().any(|v| answers_open_call(v, owner, m, open, read))
+        }
+        ExprNode::Send { recv, method, .. } => {
+            use crate::dialect::MethodReceiver;
+            match recv.as_ref().map(|r| (&*r.node, r.ty.as_ref())) {
+                None | Some((ExprNode::SelfRef, _)) => open(owner.clone(), method, m.receiver),
+                Some((ExprNode::Const { path }, _)) => {
+                    open(ClassId(Symbol::from(path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::"))), method, MethodReceiver::Class)
+                }
+                Some((_, Some(ty))) => match ty.peel_nilable() {
+                    Ty::Class { id, .. } => open(id.clone(), method, MethodReceiver::Instance),
+                    _ => false,
+                },
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// What a body assigns to the local `name`.
+fn local_writes<'a>(body: &'a Expr, name: &Symbol, out: &mut Vec<&'a Expr>) {
+    if let ExprNode::Assign { target: LValue::Var { name: target, .. }, value } | ExprNode::OpAssign { target: LValue::Var { name: target, .. }, value, .. } = &*body.node
+        && target == name
+    {
+        out.extend(value_leaves(value, false));
+    }
+    body.node.for_each_child(&mut |c| local_writes(c, name, out));
 }
 
 fn visit_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {

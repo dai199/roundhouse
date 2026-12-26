@@ -25195,3 +25195,7 @@ mod hook_alias_over_writer;
 mod undecided_owner_query_app;
 #[path = "emit_and_run/undecided_owner_query.rs"]
 mod undecided_owner_query;
+#[path = "support/untyped_return_app.rs"]
+mod untyped_return_app;
+#[path = "emit_and_run/untyped_return.rs"]
+mod untyped_return;

@@ -1795,3 +1795,7 @@ mod hook_def_over_own;
 mod undecided_owner_query_app;
 #[path = "spinel_toolchain/undecided_owner_query.rs"]
 mod undecided_owner_query;
+#[path = "support/untyped_return_app.rs"]
+mod untyped_return_app;
+#[path = "spinel_toolchain/untyped_return.rs"]
+mod untyped_return;
