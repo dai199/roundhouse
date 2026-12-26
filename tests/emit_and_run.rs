@@ -25217,3 +25217,7 @@ mod listed_sends_app;
 mod listed_sends;
 #[path = "emit_and_run/unresolved_mixins.rs"]
 mod unresolved_mixins;
+#[path = "support/response_values_app.rs"]
+mod response_values_app;
+#[path = "emit_and_run/response_values.rs"]
+mod response_values;
