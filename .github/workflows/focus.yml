@@ -1,0 +1,31 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  rails:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        filter: ['^calculations','^finder_test','^relations_test','^relation/','^associations/has_many_associations','^associations/(belongs_to|has_one)_assoc','^(persistence|dirty)_test','^(enum|callbacks|scoping)','^(inheritance|counter_cache|batches|timestamp|insert_all)_test','^(autosave|nested_attributes|store|strict_loading|default)',]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures; mkdir -p fixtures/real-blog/{log,tmp,storage}
+          gem install --no-document rails -v 8.1.4
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack
+          git clone -q --depth 1 --branch v8.1.4 --filter=blob:none --sparse https://github.com/rails/rails "$RUNNER_TEMP/rails"
+          git -C "$RUNNER_TEMP/rails" sparse-checkout set activerecord/test
+      - run: cargo build --bin roundhouse
+      - run: |
+          export RAILS_DIR="$RUNNER_TEMP/rails" RH_FIXTURE="$PWD/fixtures/real-blog" TMPDIR="$RUNNER_TEMP"
+          bash focus/rc/ar/run.sh "$PWD/target/debug/roundhouse" '${{ matrix.filter }}' > out.txt 2>&1 || true
+          tail -1 out.txt; echo =====; cat out.txt; echo =====; cat "$RUNNER_TEMP/rc-ar/rails.err"; grep -q '"same" =>' out.txt
