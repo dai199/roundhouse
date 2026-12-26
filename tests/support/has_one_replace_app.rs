@@ -33,6 +33,10 @@ const MEMBER: &str = r##"class Member < ApplicationRecord
 
   attr_reader :noted
 
+  def give_badge(code)
+    build_badge(code: code)
+  end
+
   def add_profile
     build_profile(bio: "new #{name}")
   end
@@ -58,13 +62,13 @@ same "created", Badge.pluck(:code), ["a"]
 member.create_badge!(code: "b")
 same "created again", Badge.pluck(:code), ["b"]
 member = Member.find(member.id)
-badge = member.build_badge(code: "c")
+badge = member.give_badge("c")
 same "built", [badge.new_record?, member.badge.code, Badge.count], [true, "c", 0]
 member.save!
 same "saved with the owner", [badge.new_record?, Badge.pluck(:code, :member_id)], [false, [["c", member.id]]]
 member.save!
 same "saved once", Badge.count, 1
-member.build_badge(code: nil)
+member.give_badge(nil)
 same "an invalid one", [member.save, Badge.count], [true, 0]
 
 first = member.create_locker!(code: "x")
@@ -96,7 +100,7 @@ rescue ActiveRecord::RecordNotSaved => error
 end
 same "an unsaved owner", unsaved, "You cannot call create unless the parent is saved"
 owner = Member.new(name: "Cy")
-owner.build_badge(code: "with")
+owner.give_badge("with")
 owner.save!
 same "with a new owner", Badge.where(member_id: owner.id).pluck(:code), ["with"]
 puts "has_one replace passed"
