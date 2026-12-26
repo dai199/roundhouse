@@ -671,11 +671,12 @@ pub(super) fn project_model_errors(value: &mut Expr) {
         ExprNode::Array { elements, .. } => elements.iter_mut().for_each(each),
         _ => {}
     }
-    // Typed with the list `errors` was.
+    // Its values were typed with the list `errors` was; its keys are what they were.
     if projected {
-        value.ty = match &*value.node {
-            ExprNode::Hash { entries, .. } => entries.first().and_then(|(k, _)| k.ty.clone()).map(|key| Ty::Hash { key: key.into(), value: Ty::Untyped.into() }),
-            _ => Some(Ty::Array { elem: Ty::Untyped.into() }),
+        value.ty = match value.ty.take() {
+            Some(Ty::Hash { key, .. }) => Some(Ty::Hash { key, value: Ty::Untyped.into() }),
+            Some(Ty::Array { .. }) => Some(Ty::Array { elem: Ty::Untyped.into() }),
+            other => other,
         };
     }
 }

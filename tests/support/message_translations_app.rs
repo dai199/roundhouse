@@ -13,7 +13,7 @@ end
 
 const LABEL: &str = r##"class Label < ApplicationRecord
   validates :title,
-            presence: { message: I18n.t("errors.validations.presence") },
+            presence: { message: I18n.t("errors..validations.presence") },
             length: { maximum: 5, message: I18n.t("errors.validations.long") }
   validates :code, format: { with: /\A[a-z]+\z/, message: I18n.t(:letters) }, uniqueness: { message: I18n.translate("errors.validations.used") }
   validates :kind, inclusion: { in: %w[a b], message: I18n.t("errors.validations.none") }, allow_nil: true

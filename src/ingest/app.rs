@@ -4354,7 +4354,6 @@ end
     super::column_attribute_defaults::apply(&mut app);
     // Last: needs every model's complete `enums` table, including the
     // columns an included concern declared.
-    super::message_translations::write_messages(&mut app);
     map_enum_labels(&mut app);
     // Last of all: `has_rich_text` / `has_markdown` can arrive through a
     // concern's `included do`, so the declaration scan has to run after
@@ -4372,6 +4371,8 @@ end
     if !late_on_load.is_empty() {
         splice_concerns_into_models_named(&mut app, &late_on_load, &concern_class_method_spans, &hook_include_hops);
     }
+    // After the late splice too, which can bring a concern's validations.
+    super::message_translations::write_messages(&mut app);
     // After every association splice, the late one above included: the
     // splice rehomes a defaulted key first.
     resolve_inverse_foreign_keys(&mut app);
