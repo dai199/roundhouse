@@ -24965,6 +24965,10 @@ mod url_options_hash_local_app;
 mod url_options_hash_local;
 #[path = "support/as_json_keyword_call_app.rs"]
 mod as_json_keyword_call_app;
+#[path = "support/response_status_app.rs"]
+mod response_status_app;
+#[path = "emit_and_run/response_status.rs"]
+mod response_status;
 #[path = "support/view_begin_rescue_app.rs"]
 mod view_begin_rescue_app;
 #[path = "emit_and_run/view_begin_rescue.rs"]

@@ -8,9 +8,16 @@ module ActionController
       Rails.application.action_controller_escape_json_responses
     end
 
+    # `response.status = 201`, and the controller's own `self.status =`: `response` is the controller here.
+    def status=(value)
+      @_status = resolve_status(value)
+      @_status_given = @_status
+    end
+
     def render(body, status: :ok, content_type: nil, location: nil)
       @_body = body
-      @_status = resolve_status(status)
+      # Not over a `response.status =`: a render that names no status keeps the one the response has.
+      @_status = resolve_status(status) unless status == :ok && @_status_given == @_status
       @_performed = true
       unless content_type.nil?
         incoming = render_content_type_parts(head_option_content_type(content_type))
