@@ -14,7 +14,7 @@
 require_relative "../ipaddr"
 
 module ActionDispatch
-  module RemoteIp
+  class RemoteIp
     # Rails' list, then the IPv4 ranges as a mapped address holds them. Not `private?` and its kin: ipaddr 1.2.8, which
     # Ruby 4.0 ships, takes any address ending in `ffff:a00:1` for a mapped 10.0.0.1, and a client picks its own ending.
     TRUSTED_PROXIES = [

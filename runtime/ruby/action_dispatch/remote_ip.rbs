@@ -1,5 +1,5 @@
 module ActionDispatch
-  module RemoteIp
+  class RemoteIp
     TRUSTED_PROXIES: Array[::IPAddr]
     CGNAT: ::IPAddr
     CGNAT_MAPPED: ::IPAddr
