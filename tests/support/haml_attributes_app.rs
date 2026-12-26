@@ -12,6 +12,7 @@ const PAGE: &str = "%a{ title: 't', href: '/w', class: 'g', data: { x: 1 } }\n\
 #a{ id: 'false' }\n\
 - id = 'w'\n\
 #a{ id: }\n\
+#a{ class: (id = 'after'), id: }\n\
 %p{ data: { b: (@nested << 1).size, a: 2 } }\n\
 #a{ id: ['b', @none, 'c'] }\n\
 #a{ data: { id: 'x' } }\n\
@@ -27,6 +28,7 @@ pub const WANT: &str = "<a class=\"g\" data-x=\"1\" href=\"/w\" title=\"t\"></a>
 <div id=\"a_\"></div>\
 <div id=\"a_false\"></div>\
 <div id=\"a_w\"></div>\
+<div class=\"after\" id=\"a_after\"></div>\
 <p data-a=\"2\" data-b=\"1\"></p>\
 <div id=\"a_b_c\"></div>\
 <div data-id=\"x\" id=\"a\"></div>\
