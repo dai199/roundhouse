@@ -1637,8 +1637,8 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1420 with #3228 and #3212 together: each stayed within 1419 alone, on a main without the other.
     // MEASURED 1441 with `decimal_query_value` and `decimal_query_range` (+21, relation.rb): a condition's value, a list of them
     // or a Range's ends are of any class, as `column_bound_value` beside them reads them.
-    // MEASURED 1443 with `haml_id` (+2, view_helpers.rb): what a template gives as an `id:` is of any class, as `haml_class` beside it.
-    const CEILING: usize = 1443;
+    // MEASURED 1444 with `haml_id` (+3, view_helpers.rb): what a template gives as an `id:` is of any class, as `haml_class` beside it.
+    const CEILING: usize = 1444;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
