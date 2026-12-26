@@ -1079,11 +1079,15 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     stub_const::apply_stub_const_lowering(app);
     ran!("stub_const");
     crate::timings::phase("post-analyze: fused context rewrites", || {
-        fused::apply_fused_context_rewrites(
+        // Not left to the emit's scope, which opens after this: a declined `to_fs` was reported to nobody (#2709).
+        let ((), declined) = crate::emit::diagnostics::scope(|| {
+            fused::apply_fused_context_rewrites(
             app,
             matches!(target, crate::build_target::BuildTarget::Ruby | crate::build_target::BuildTarget::Jruby | crate::build_target::BuildTarget::Spinel),
             matches!(target, crate::build_target::BuildTarget::Ruby | crate::build_target::BuildTarget::Jruby),
-        );
+        )
+        });
+        diags.extend(declined);
     });
     ran!("time_current");
     ran!("webmock");
