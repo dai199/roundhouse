@@ -60,12 +60,32 @@ pub(super) fn source_gem_code(app: &App) -> SourceGemCode {
 struct ConstSetNames {
     exact: crate::det::HashSet<String>,
     prefixes: crate::det::HashSet<String>,
+    /// Of a `const_set` with no receiver (active_hash's `enum_accessor`), which writes into the class that has the gem's
+    /// module: the gem's own root namespace, then the name's shape.
+    on_self: crate::det::HashSet<(String, bool, String)>,
 }
 
 impl ConstSetNames {
     fn may_make(&self, segment: &str) -> bool {
+        self.made_on_a_receiver(segment) || self.on_self.iter().any(|(_, exact, shape)| shape_makes(*exact, shape, segment))
+    }
+
+    fn made_on_a_receiver(&self, segment: &str) -> bool {
         self.exact.contains(segment) || self.prefixes.iter().any(|p| segment.starts_with(p.as_str()))
     }
+
+    /// Whether a class found through `scopes`, its own ancestors, may have been given the constant.
+    fn may_make_in(&self, segment: &str, scopes: &[String], extended: &dyn Fn(&str) -> bool) -> bool {
+        self.made_on_a_receiver(segment)
+            || self.on_self.iter().any(|(root, exact, shape)| {
+                shape_makes(*exact, shape, segment)
+                    && (root.is_empty() || extended(root) || scopes.iter().any(|s| s.split("::").next() == Some(root.as_str())))
+            })
+    }
+}
+
+fn shape_makes(exact: bool, shape: &str, name: &str) -> bool {
+    if exact { name == shape } else { name.starts_with(shape) }
 }
 
 /// What a name argument may be: `Some(true, s)` the literal `s`, `Some(false, p)` a name starting with `p`.
@@ -105,6 +125,8 @@ fn gem_source_constants(texts: &[String]) -> (crate::det::HashSet<String>, Const
         locals: crate::det::HashMap<String, Vec<(bool, String)>>,
         /// Reading a method for its locals' writes, before its `const_set`s.
         gathering: bool,
+        /// Blocks around the read whose `self` is another object (`klass.class_eval do`, `Class.new do`).
+        other_self: usize,
     }
     impl Collect {
         fn under(&self, name: &str) -> String {
@@ -211,14 +233,26 @@ fn gem_source_constants(texts: &[String]) -> (crate::det::HashSet<String>, Const
                 && super::util::constant_id_str(&node.name()) == "const_set"
                 && let Some(first) = node.arguments().and_then(|a| a.arguments().iter().next())
             {
+                let on_self = self.other_self == 0 && node.receiver().is_none_or(|r| r.as_self_node().is_some());
+                let root = self.nesting.last().and_then(|n| n.split("::").next()).unwrap_or_default().to_string();
                 for (exact, name) in name_shapes(&first, &self.locals) {
-                    if exact { self.const_set.exact.insert(name) } else { self.const_set.prefixes.insert(name) };
+                    if on_self {
+                        self.const_set.on_self.insert((root.clone(), exact, name));
+                    } else if exact {
+                        self.const_set.exact.insert(name);
+                    } else {
+                        self.const_set.prefixes.insert(name);
+                    }
                 }
             }
+            let method = super::util::constant_id_str(&node.name());
+            let other = node.block().is_some() && (method == "new" || method.ends_with("_eval") || method.ends_with("_exec"));
+            self.other_self += usize::from(other);
             ruby_prism::visit_call_node(self, node);
+            self.other_self -= usize::from(other);
         }
     }
-    let mut collect = Collect { nesting: Vec::new(), written: Default::default(), const_set: Default::default(), locals: Default::default(), gathering: false };
+    let mut collect = Collect { nesting: Vec::new(), written: Default::default(), const_set: Default::default(), locals: Default::default(), gathering: false, other_self: 0 };
     for text in texts {
         let parsed = super::prism::parse_silent(text.as_bytes());
         collect.nesting.clear();
@@ -511,16 +545,26 @@ pub(super) fn mark(app: &mut App, source_gem: &SourceGemCode, shipped: &dyn Fn(&
     // nested class's name alone, as it does not say from where the class is found.
     let nested_leaves: crate::det::HashSet<&str> = own.iter().filter_map(|o| Some(o.rsplit_once("::")?.1)).collect();
     let up = Ancestry::of(app, &own);
+    // `Ancestry` holds no `extend`, which hands a class the gem's class methods as an `included` hook does.
+    let extending: Vec<String> = app
+        .sources
+        .iter()
+        .filter(|f| !is_source_gem_path(&f.path))
+        .flat_map(|f| f.text.lines())
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with('#') && line.contains("extend"))
+        .map(str::to_string)
+        .collect();
+    let extended = |root: &str| extending.iter().any(|line| line.contains(root));
     let not_found = |owner: &str, name: &str| {
         nested_leaves.contains(name)
             && !declared.contains(name)
-            && !const_set_names.may_make(name)
             && index.owners(name).is_empty()
             && !crate::gems::is_stdlib_namespace(name)
             && !crate::gems::is_core_constant(&[name])
             && !RAILS_BASE_EXCEPTIONS.contains(&name)
             && up.scopes(owner).is_some_and(|scopes| {
-                scopes.iter().flat_map(|scope| owner_chain(scope)).all(|scope| {
+                !const_set_names.may_make_in(name, &scopes, &extended) && scopes.iter().flat_map(|scope| owner_chain(scope)).all(|scope| {
                     let full = if scope.is_empty() { name.to_string() } else { format!("{scope}::{name}") };
                     !full_names.contains(&full) && !up.siblings.contains(&full)
                 })

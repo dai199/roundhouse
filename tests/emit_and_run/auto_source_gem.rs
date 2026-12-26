@@ -154,6 +154,33 @@ fn a_gem_s_const_set_hides_only_the_names_it_may_make() {
     assert!(errors.iter().any(|e| e.ends_with("constant not supported (all targets): MustImplement")), "{errors:#?}");
 }
 
+/// active_hash's `enum_accessor` calls `const_set` with no receiver, so it writes into the class that took the gem's
+/// module: a class that did not still raises Ruby's NameError for a class nested elsewhere, and one that did may find it.
+#[test]
+fn a_gem_s_const_set_on_self_reaches_only_the_classes_with_its_module() {
+    let names = "module Greetings\n  module Named\n    def self.included(base)\n      base.extend(Methods)\n    end\n\n    module Methods\n      def name_all(names)\n        names.each { |name| const_set(name, Class.new(StandardError)) }\n      end\n    end\n  end\nend\n";
+    let with = |head: &str, gem: &str| {
+        auto_source_gem::misnamed_overlay()
+            .write("vendor/bundle/ruby/3.4.0/gems/greetings-1.0/lib/greetings/named.rb", gem)
+            .edit("vendor/bundle/ruby/3.4.0/gems/greetings-1.0/lib/greetings.rb", "require \"greetings/codec\"\n", "require \"greetings/codec\"\nrequire \"greetings/named\"\n")
+            .write("app/models/gate.rb", "class Gate\n  class Refused < StandardError; end\nend\n")
+            .write("app/models/teller.rb", &format!("class Teller\n{head}  def tell = raise(Refused.new(\"no\"))\nend\n"))
+            .emit(BuildTarget::Spinel)
+            .1
+    };
+    let refused = |errors: &[String]| errors.iter().any(|e| e.ends_with("constant not supported (all targets): Refused"));
+    let errors = with("", names);
+    assert!(!refused(&errors), "{errors:#?}");
+    for head in ["  include Greetings::Named\n", "  extend Greetings::Named::Methods\n"] {
+        let errors = with(head, names);
+        assert!(refused(&errors), "{head}: {errors:#?}");
+    }
+    let errors = with("", &names.replace("const_set(name", "Object.const_set(name"));
+    assert!(refused(&errors), "{errors:#?}");
+    let errors = with("", &names.replace("names.each { |name| const_set(name, Class.new(StandardError)) }", "names.each { |name| Object.class_eval { const_set(name, 1) } }"));
+    assert!(refused(&errors), "{errors:#?}");
+}
+
 /// A constant a gem assigns into another class (`MessageBus::BACKENDS = {}` at a file's top level, redis-client's
 /// `CommandError::ERRORS = { … }` in `class RedisClient`) is that class's, as Ruby defines it.
 #[test]
