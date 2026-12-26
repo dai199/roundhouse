@@ -1,4 +1,4 @@
-//! A `belongs_to` an STI subclass declares, which was dropped with a warning. The expected values are Rails 8.1.4's.
+//! A `belongs_to` and a `scope` an STI subclass declares, each of which was dropped with a warning. The expected values are Rails 8.1.4's.
 
 use super::emit_and_run;
 
@@ -23,6 +23,8 @@ end
 
 const MERCHANT: &str = r##"class Merchant < ApplicationRecord
   validates :name, presence: true
+
+  scope :by_name, -> { order(:name) }
 end
 "##;
 
@@ -31,6 +33,11 @@ const FAMILY_MERCHANT: &str = r##"class FamilyMerchant < Merchant
   belongs_to :target, class_name: "Family", optional: true
 
   validates :name, uniqueness: { scope: :family }
+
+  scope :named, ->(name = "Shop") { where(name: name) }
+  scope :at, ->(family) { where(family_id: family.id) }
+  scope :shops_at, ->(family) { named.at(family) }
+  scope :aimed, -> { where.not(target_id: nil) }
 
   def label = "#{name} of #{family.name}"
 end
@@ -66,6 +73,15 @@ same "joins", FamilyMerchant.joins(:family).where(families: { name: "Away" }).ma
 same "includes", FamilyMerchant.includes(:family).map { |m| m.family.name }, ["Away"]
 same "where", FamilyMerchant.where(family: away).count, 1
 same "the other side", away.family_merchants.map(&:name), ["Shop"]
+ProviderMerchant.create!(name: "Shop", family_id: away.id)
+FamilyMerchant.create!(name: "Alley", family: away)
+same "a scope", FamilyMerchant.named.map(&:id), [shop.id]
+same "with an argument", FamilyMerchant.named("Alley").map(&:name), ["Alley"]
+same "one of another", [FamilyMerchant.shops_at(away).count, FamilyMerchant.shops_at(home).count], [1, 0]
+same "on a relation", FamilyMerchant.where(family: away).aimed.map(&:name), ["Shop"]
+same "with the model's", FamilyMerchant.at(away).by_name.map(&:name), %w[Alley Shop]
+same "the model's first", FamilyMerchant.by_name.at(away).pluck(:name), %w[Alley Shop]
+same "through the association", away.family_merchants.named.map(&:id), [shop.id]
 puts "merchants passed"
 "##;
 
