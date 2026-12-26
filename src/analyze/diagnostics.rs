@@ -1193,6 +1193,8 @@ fn unanswered_grouped_calculations(app: &App) -> Vec<Diagnostic> {
             "average" => "average",
             "minimum" => "minimum",
             "maximum" => "maximum",
+            // `count` alone: of a column, or of the rows. Not a relation's own `count { … }`.
+            "count" | "group_count" | "count_of" | "group_count_of" => "count",
             _ => return None,
         };
         let model = match recv.ty.as_ref()?.peel_nilable() {
@@ -1213,11 +1215,11 @@ fn unanswered_grouped_calculations(app: &App) -> Vec<Diagnostic> {
         if name == "average" {
             return Some((name, "no runtime computes a grouped average".to_string()));
         }
-        let Some(arg) = args.first() else {
+        if name != "count" && args.is_empty() {
             return Some((name, "it names no column".to_string()));
-        };
-        if name != "sum"
-            && let Some(column) = literal(arg)
+        }
+        if !matches!(name, "sum" | "count")
+            && let Some(column) = args.first().and_then(|arg| literal(arg))
             && !qualified(column.as_str())
             && !model.attributes.fields.is_empty()
             && !model.attributes.fields.contains_key(&column)
@@ -1225,6 +1227,10 @@ fn unanswered_grouped_calculations(app: &App) -> Vec<Diagnostic> {
             && !model.methods().any(|m| m.name == column)
         {
             return Some((name, format!("`{column}` is not a column of `{}`", model.name.0)));
+        }
+        // The Ruby family's runtime answers by label.
+        if app.native_library_keywords {
+            return None;
         }
         let label = group_args.iter().filter_map(|e| literal(e)).find(|column| model.enums.contains_key(column))?;
         Some((name, format!("Rails keys the Hash by the labels of the enum `{label}`, and the runtime by its stored values")))
