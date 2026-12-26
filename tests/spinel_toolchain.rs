@@ -369,6 +369,10 @@ mod condition_forms;
 mod collection_writes_app;
 #[path = "spinel_toolchain/collection_writes.rs"]
 mod collection_writes;
+#[path = "support/sti_belongs_to_app.rs"]
+mod sti_belongs_to_app;
+#[path = "spinel_toolchain/sti_belongs_to.rs"]
+mod sti_belongs_to;
 #[path = "support/message_translations_app.rs"]
 mod message_translations_app;
 #[path = "spinel_toolchain/message_translations.rs"]

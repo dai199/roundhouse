@@ -12,8 +12,14 @@
 //! A `validates_with` is guarded where it expands
 //! (`app.validates_with_guards`); one with its own `if:` / `unless:`, or
 //! a declaration ingest can't hold, stays as it was: dropped and reported.
+//!
+//! A `belongs_to` goes there too, and the subclass inherits its reader and
+//! writer. What it asks of a record is guarded: the parent has to exist for
+//! a `Feature` only, as the presence validation Rails makes of it. One the
+//! model or another subclass has by the same name, and one that writes when
+//! its record is saved (`touch:`, `counter_cache:`, `default:`), stays reported.
 
-use crate::dialect::ModelBodyItem;
+use crate::dialect::{Association, ModelBodyItem};
 use crate::expr::{BoolOpKind, Expr, ExprNode};
 use crate::ident::{ClassId, Symbol};
 use crate::App;
@@ -21,13 +27,15 @@ use crate::ingest::prism_api::PrismLocation;
 
 use super::util::{class_name_path, constant_id_str, find_all_classes_with_scope, flatten_statements};
 
-const DECLARATIONS: &[&str] = &["validate", "validates", "validates_with"];
+const DECLARATIONS: &[&str] = &["validate", "validates", "validates_with", "belongs_to"];
 
 /// One class's declarations: ingested, guarded, and the source offsets
 /// of the calls they came from.
 pub(super) struct Harvested {
     class: ClassId,
     items: Vec<ModelBodyItem>,
+    /// The presence validation of each `belongs_to` among them, for one that is required.
+    presence: Vec<(Symbol, crate::dialect::Validation)>,
     guard: Expr,
     calls: Vec<(u32, u32)>,
     /// The (file, start) of each `validates_with` among them.
@@ -55,6 +63,7 @@ pub(super) fn harvest(source: &[u8], file: &str) -> Vec<Harvested> {
         let class_start = class.location().start_offset();
         let Some(guard) = guard(&full.join("::"), class_start, file, &id, &consts) else { continue };
         let mut items = Vec::new();
+        let mut presence = Vec::new();
         let mut calls = Vec::new();
         let mut guards = Vec::new();
         for stmt in &stmts {
@@ -78,6 +87,16 @@ pub(super) fn harvest(source: &[u8], file: &str) -> Vec<Harvested> {
             let Some(got) = got.filter(|got: &Vec<ModelBodyItem>| !got.is_empty() && got.iter().all(is_declaration)) else {
                 continue;
             };
+            if let [ModelBodyItem::Association { assoc, .. }] = got.as_slice() {
+                // `message: :required`, as Rails' builder writes it.
+                let text = format!("{}validates :{}, presence: {{ message: :required }}", " ".repeat(start), assoc.name().as_str());
+                let Some(ModelBodyItem::Validation { validation, .. }) =
+                    ingest_text(&text, file, &id, &consts).and_then(|items| items.into_iter().next())
+                else {
+                    continue;
+                };
+                presence.push((assoc.name().clone(), validation));
+            }
             items.extend(got);
             calls.push((start as u32, end as u32));
         }
@@ -86,7 +105,7 @@ pub(super) fn harvest(source: &[u8], file: &str) -> Vec<Harvested> {
             let items = items.into_iter().map(|item| guarded(item, &guard)).collect();
             let file_id = super::sources::file_id(file).0;
             let guards = guards.into_iter().filter(|g| calls.iter().any(|(s, _)| s == g)).map(|g| (file_id, g)).collect();
-            out.push(Harvested { class: id, items, guard, calls, guards });
+            out.push(Harvested { class: id, items, presence, guard, calls, guards });
         }
     }
     out
@@ -125,6 +144,9 @@ fn has_condition(call: &ruby_prism::CallNode<'_>) -> bool {
 fn is_declaration(item: &ModelBodyItem) -> bool {
     match item {
         ModelBodyItem::Validation { .. } => true,
+        ModelBodyItem::Association {
+            assoc: Association::BelongsTo { polymorphic: false, touch: None, counter_cache: None, default: None, .. }, ..
+        } => true,
         ModelBodyItem::Unknown { expr, .. } => {
             matches!(&*expr.node, ExprNode::Send { recv: None, method, .. } if method.as_str() == "validates_with")
         }
@@ -152,7 +174,12 @@ fn guarded(item: ModelBodyItem, guard: &Expr) -> ModelBodyItem {
 /// Each harvested class under a model: its declarations go on the
 /// nearest model ancestor, a nearer subclass's first, and its calls
 /// leave the library class's dropped list.
-pub(super) fn apply(app: &mut App, harvested: Vec<Harvested>, owned: &crate::det::HashSet<(ClassId, crate::span::Span)>) {
+pub(super) fn apply(
+    app: &mut App,
+    harvested: Vec<Harvested>,
+    owned: &crate::det::HashSet<(ClassId, crate::span::Span)>,
+    required_by_default: bool,
+) {
     let parent_of = |app: &App, name: &str| -> Option<String> {
         let lc = app.library_classes.iter().find(|c| c.name.0.as_str() == name)?;
         Some(lc.parent.as_ref()?.0.as_str().trim_start_matches("::").to_string())
@@ -181,7 +208,9 @@ pub(super) fn apply(app: &mut App, harvested: Vec<Harvested>, owned: &crate::det
         }
     }
     placed.sort_by_key(|(depth, ..)| *depth);
-    for (_, i, h) in placed {
+    decline_shared_names(app, &mut placed);
+    for (_, i, mut h) in placed {
+        require_parents(&mut h, required_by_default);
         // Replacing a callback in one STI subclass must leave its parent's
         // callback intact for the parent and sibling records.
         let methods: Vec<_> = h.items.iter().filter_map(|item| match item {
@@ -213,4 +242,51 @@ pub(super) fn apply(app: &mut App, harvested: Vec<Harvested>, owned: &crate::det
             lc.unknown_calls.retain(|call| !h.calls.contains(&(call.span.start, call.span.end)));
         }
     }
+}
+
+/// Leaves reported each `belongs_to` whose name the model, or another of its subclasses, gives something else, and one
+/// whose target a class in another module would find elsewhere.
+fn decline_shared_names(app: &App, placed: &mut [(usize, usize, Harvested)]) {
+    let module = |class: &ClassId| class.0.as_str().rsplit_once("::").map(|(module, _)| module.to_string());
+    let associations = |h: &Harvested| -> Vec<Association> {
+        h.items.iter().filter_map(|item| match item { ModelBodyItem::Association { assoc, .. } => Some(assoc.clone()), _ => None }).collect()
+    };
+    let all: Vec<(usize, ClassId, Association)> =
+        placed.iter().flat_map(|(_, i, h)| associations(h).into_iter().map(|a| (*i, h.class.clone(), a))).collect();
+    for (_, i, h) in placed.iter_mut() {
+        let model = &app.models[*i];
+        let taken = |assoc: &Association| {
+            module(&h.class) != module(&model.name)
+                || model.associations().any(|own| own.name() == assoc.name())
+                || model.methods().any(|m| m.name == *assoc.name())
+                || all.iter().any(|(at, class, other)| at == i && *class != h.class && other.name() == assoc.name())
+        };
+        let declined: Vec<_> = h
+            .items
+            .iter()
+            .filter(|item| matches!(item, ModelBodyItem::Association { assoc, .. } if taken(assoc)))
+            .map(ModelBodyItem::span)
+            .collect();
+        h.items.retain(|item| !declined.contains(&item.span()));
+        h.calls.retain(|(start, end)| !declined.iter().any(|span| (span.start, span.end) == (*start, *end)));
+    }
+}
+
+/// Makes each `belongs_to` optional on the model, and a required one's presence the subclass's own validation.
+fn require_parents(h: &mut Harvested, required_by_default: bool) {
+    let mut items = Vec::new();
+    for mut item in std::mem::take(&mut h.items) {
+        let mut required = None;
+        if let ModelBodyItem::Association { assoc: Association::BelongsTo { name, optional, optional_unwritten, .. }, span, .. } = &mut item {
+            if if *optional_unwritten { required_by_default } else { !*optional } {
+                required = h.presence.iter().find(|(of, _)| of == name).map(|(_, validation)| (validation.clone(), *span));
+            }
+            (*optional, *optional_unwritten) = (true, false);
+        }
+        items.push(item);
+        if let Some((validation, span)) = required {
+            items.push(guarded(ModelBodyItem::Validation { validation, span, leading_comments: Vec::new(), leading_blank_line: false }, &h.guard));
+        }
+    }
+    h.items = items;
 }

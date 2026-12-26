@@ -251,6 +251,10 @@ mod condition_forms;
 mod collection_writes_app;
 #[path = "emit_and_run/collection_writes.rs"]
 mod collection_writes;
+#[path = "support/sti_belongs_to_app.rs"]
+mod sti_belongs_to_app;
+#[path = "emit_and_run/sti_belongs_to.rs"]
+mod sti_belongs_to;
 #[path = "support/message_translations_app.rs"]
 mod message_translations_app;
 #[path = "emit_and_run/message_translations.rs"]
