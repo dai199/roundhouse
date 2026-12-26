@@ -4144,7 +4144,8 @@ pub(crate) fn emit_relation_scope_delegates(app: &App) -> Option<EmittedFile> {
     // rest, whatever built the relation: campfire's
     // `Current.user.reachable_messages.search(q).last_page_of_matches(n)`
     // is a through-association, with no foreign key to seed from.
-    let assocs = crate::lower::scope_chain::build_assoc_registry_for_app(app);
+    let mut assocs = crate::lower::scope_chain::build_assoc_registry_for_app(app);
+    assocs.runtime_ranges = true;
     let (assoc_class_methods, _) =
         crate::lower::scope_chain::survey_assoc_class_methods(app, &assocs, &scopes);
     let mut class_methods: std::collections::BTreeMap<
@@ -4695,7 +4696,8 @@ pub(crate) fn apply_scope_lowering(lcs: &mut [LibraryClass], app: &App) {
     drop(_span);
     let _span = crate::timings::begin("scope lowering: registries");
     let scopes = crate::lower::scope_chain::build_scope_registry(&app.models);
-    let assocs = crate::lower::scope_chain::build_assoc_registry_for_app(app);
+    let mut assocs = crate::lower::scope_chain::build_assoc_registry_for_app(app);
+    assocs.runtime_ranges = true;
     let query_arguments = crate::lower::scope_chain::query_arguments::QueryArguments::build(app);
     // Class methods reached THROUGH an association (`user.sessions
     // .start!`) — demand-gated on the call sites this app actually
@@ -6815,7 +6817,11 @@ impl<'a> HopRegistries<'a> {
         HopRegistries {
             scopes: crate::lower::scope_chain::build_scope_registry(&app.models),
             models: crate::lower::scope_chain::model_set(&app.models),
-            assocs: crate::lower::scope_chain::build_assoc_registry_for_app(app),
+            assocs: {
+                let mut assocs = crate::lower::scope_chain::build_assoc_registry_for_app(app);
+                assocs.runtime_ranges = true;
+                assocs
+            },
             unique_keys: crate::lower::scope_chain::build_unique_keys(app),
             own_readers: crate::lower::scope_chain::OwnReaders::new(app),
         }

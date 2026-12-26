@@ -24105,6 +24105,10 @@ mod eager_load_string_join_order;
 mod enumerate_columns_select;
 #[path = "emit_and_run/integer_bind_key_object.rs"]
 mod integer_bind_key_object;
+#[path = "support/nil_range_app.rs"]
+mod nil_range_app;
+#[path = "emit_and_run/nil_range.rs"]
+mod nil_range;
 #[path = "emit_and_run/pluck_enum_labels.rs"]
 mod pluck_enum_labels;
 #[path = "emit_and_run/pluck_sql_string.rs"]
