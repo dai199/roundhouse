@@ -39,6 +39,20 @@ fn render_to_string_html_is_refused_where_its_mark_could_tell() {
     }
 }
 
+/// So does a `rescue_from` handler's exception.
+#[test]
+fn an_exception_a_branch_may_render_over_is_escaped() {
+    let (emitted, errors) = emit_and_run::real_blog()
+        .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/gadgets/one\" => \"gadgets#one\"\n")
+        .write(
+            "app/controllers/gadgets_controller.rb",
+            "class GadgetsController < ApplicationController\n  rescue_from ArgumentError do |error|\n    error = render_to_string(html: \"<\") if params[:replace]\n    render html: error\n  end\n\n  def one\n    raise ArgumentError, params[:q].to_s\n  end\nend\n",
+        )
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    let body = std::fs::read_to_string(emitted.join("app/controllers/gadgets_controller.rb")).unwrap_or_default();
+    assert!(!errors.is_empty() || !body.contains("html_safe") && body.contains("html_escape("), "{errors:?}\n{body}");
+}
+
 /// `gsub!` leaves a buffer Rails escapes. A test of the text leaves it marked.
 #[test]
 fn rendered_markup_that_is_changed_in_place_is_escaped() {

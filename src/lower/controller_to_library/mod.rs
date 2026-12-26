@@ -1822,6 +1822,8 @@ fn build_methods(
     let mut dispatcher_reads_action_name = false;
     if let Some(mut chain) = pending_dispatcher {
         let mut rescues = collect_rescue_handlers(controller, all_controllers, format_breadth);
+        // What a handler's parameter became: it holds the exception until the handler writes it.
+        let rescued = [Symbol::from("__rescued")];
         lower_dispatcher_bodies(&mut chain, &mut rescues, |body| {
             lower_action_body(
                 body, controller, "process_action", &privs, &params_privs, &json_helpers,
@@ -1829,7 +1831,7 @@ fn build_methods(
                 format_breadth, &shadows, route_id_segments, false, false, false, None, None, &[],
                 /*preserve_named_layout=*/ true, overlaid(controller, all_controllers),
                 &descendant_method_names(controller, all_controllers),
-                &ancestor_view_modules(controller, all_controllers), &[]).0
+                &ancestor_view_modules(controller, all_controllers), &rescued).0
         });
         // Template lowering can introduce a read of self.action_name.
         let default_render_sym = Symbol::from("default_render");

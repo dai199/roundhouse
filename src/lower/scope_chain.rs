@@ -3880,7 +3880,7 @@ fn queries_association(method: &Symbol, args: &[Expr], block: Option<&Expr>, ass
         || (block.is_none()
             && matches!(
                 method.as_str(),
-                "offset" | "limit" | "order" | "reorder" | "joins" | "left_outer_joins"
+                "offset" | "limit" | "order" | "reorder" | "reverse_order" | "rewhere" | "joins" | "left_outer_joins"
                     | "left_joins" | "includes" | "preload" | "eager_load" | "references" | "group"
                     | "having" | "merge" | "unscope"
                     // Array's `load` is private (Kernel#load), so
@@ -3928,6 +3928,7 @@ fn queries_association(method: &Symbol, args: &[Expr], block: Option<&Expr>, ass
                     | "in_batches"
                     | "maximum"
                     | "minimum"
+                    | "average"
                     // Array answers neither: acts_as_follower's `follows.find_or_create_by(…)`
                     | "find_or_create_by"
                     | "find_or_create_by!"
@@ -4699,6 +4700,7 @@ fn is_relation_terminal(name: &str, args: &[Expr], block: Option<&Expr>) -> bool
                 | "in_batches"
                 | "maximum"
                 | "minimum"
+                | "average"
                 // Reads the relation and, on a miss, WRITES through it —
                 // so it is a terminal on both counts. Listing it here is
                 // what lets `assoc_scope_shape` see a class method whose
@@ -4738,6 +4740,10 @@ fn is_relation_terminal(name: &str, args: &[Expr], block: Option<&Expr>) -> bool
 /// A block form is excluded: `first { … }` is Enumerable#detect, a
 /// different method again.
 pub(crate) fn counted_terminal(method: &Symbol, args: &[Expr], block: Option<&Expr>) -> Option<Symbol> {
+    // `take(nil)` is `take`, one record.
+    if method.as_str() == "take" && matches!(args, [n] if matches!(&*n.node, ExprNode::Lit { value: Literal::Nil })) {
+        return None;
+    }
     crate::catalog::relation_terminal_rename(method.as_str(), args.len(), block.is_some())
         .map(Symbol::from)
 }
@@ -5164,7 +5170,9 @@ fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> 
     if method.as_str() == "select" && block.is_some() {
         return None;
     }
-    let typed_sum = typed_sum(ctx, &target, method, args);
+    // Not where an extension of the association answers `sum` itself.
+    let extended = classes.iter().any(|class| ctx.assocs.is_assoc_extension(Some(&[class]), aname, method));
+    let typed_sum = typed_sum(ctx, &target, method, args).filter(|_| !extended);
     // Read once: a method's second answer may be another record.
     let bound = matches!(&*owner.node, ExprNode::Send { .. }).then(|| Symbol::from(format!("__rh_owner_{}", expr.span.start)));
     let owner = &match &bound {
