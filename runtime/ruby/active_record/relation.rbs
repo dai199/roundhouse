@@ -457,7 +457,7 @@ module ActiveRecord
     def reverse_order!: () -> Relation
     def take_n: (Integer n) -> Array[untyped]
     def sum_integer: (String | Symbol expr) -> Integer
-    private def sum_sql: (String | Symbol expr) -> String
+    private def sum_sql: (String | Symbol expr, ?String function) -> String
     def minimum: (String | Symbol expr) -> untyped
     def maximum: (String | Symbol expr) -> untyped
     private def extreme: (String | Symbol expr, String function) -> untyped

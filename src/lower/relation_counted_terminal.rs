@@ -192,7 +192,7 @@ mod tests {
         assert!(!catalog::is_relation_builder_name("last"));
 
         let int = int_arg();
-        for (name, runtime) in [("first", "first_n"), ("last", "last_n")] {
+        for (name, runtime) in [("first", "first_n"), ("last", "last_n"), ("take", "take_n")] {
             assert_eq!(counted_relation_terminal(name, 1, false), Some(runtime));
             assert_eq!(scope_rename(name, &[int.clone()], false).as_deref(), Some(runtime));
             assert!(counted_first_last(&Symbol::from(name), &[int.clone()]));
@@ -241,7 +241,7 @@ mod tests {
             assert!(counted_first_last(&Symbol::from("first"), &[arg]));
         }
 
-        for name in ["take", "sample"] {
+        for name in ["sample"] {
             assert_eq!(counted_relation_terminal(name, 1, false), None);
             assert_eq!(scope_rename(name, &[int.clone()], false), None);
             assert!(counted_first_last(&Symbol::from(name), &[int.clone()]));

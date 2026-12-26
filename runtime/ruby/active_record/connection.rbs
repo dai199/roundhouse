@@ -223,6 +223,8 @@ module ActiveRecord
     def decrement: (String | Symbol attribute, ?untyped by) -> Base
     def increment!: (String | Symbol attribute, ?untyped by, ?touch: untyped) -> Base
     def decrement!: (String | Symbol attribute, ?untyped by, ?touch: untyped) -> Base
+    def toggle: (String | Symbol attribute) -> Base
+    def toggle!: (String | Symbol attribute) -> bool
     def delete: () -> Base
     def _as_json_only: (Array[Symbol] only) -> Hash[String, untyped]
     # Nil and uncastable request keys reject before the scalar adapter.

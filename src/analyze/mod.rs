@@ -993,6 +993,8 @@ impl Analyzer {
                 // The record itself, as `Base` in connection.rb answers a self call.
                 ("increment!", Ty::Untyped),
                 ("decrement!", Ty::Untyped),
+                ("toggle", Ty::Untyped),
+                ("toggle!", Ty::Bool),
                 // Untyped, not a column type: the column is named only at run time.
                 ("read_attribute", Ty::Untyped),
                 ("write_attribute", Ty::Untyped),
