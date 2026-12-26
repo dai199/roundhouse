@@ -30,6 +30,27 @@ const FORM: &str = r##"class SignupForm
 end
 "##;
 
+/// Each callback and condition in a form that Active Record answers otherwise.
+const GUARDED: &str = r##"class GuardedForm
+  include ActiveModel::Model
+  include ActiveModel::Attributes
+  include ActiveModel::Validations::Callbacks
+
+  attribute :name, :string
+  attribute :note, :string
+  attr_accessor :born
+
+  before_validation(on: :create) { self.name = "created" }
+  before_validation { errors.add(:base, "early") if name == "early" }
+  before_validation { throw :abort if name == "stop" }
+  after_validation(on: :update) { self.name = "updated" }
+
+  validates :born, presence: true, if: -> { name == "asked" && (self.validation_context.nil? || self.validation_context == :create) }
+
+  def note = "shown"
+end
+"##;
+
 const PLAIN: &str = r##"class PlainForm
   include ActiveModel::Validations
 
@@ -52,11 +73,20 @@ same "blank", [blank.valid?, blank.noted, blank.invalid?], [false, "1", true]
 late = SignupForm.new(name: "late")
 same "late", [late.valid?, late.errors.to_a], [true, ["Name late"]]
 same "attributes", SignupForm.new(name: "Al").attributes, { "name" => "Al", "age" => 3 }
+guarded = GuardedForm.new(name: "a", note: "kept")
+same "attributes under a reader", guarded.attributes, { "name" => "a", "note" => "kept" }
+same "no context", [guarded.valid?, guarded.name], [true, "a"]
+same "given", [guarded.valid?(:create), guarded.name, guarded.valid?(:update), guarded.name], [true, "created", true, "updated"]
+same "own condition", GuardedForm.new(name: "asked").valid?, false
+stopped = GuardedForm.new(name: "stop")
+same "halted", [stopped.valid?, stopped.errors.to_a], [false, []]
+early = GuardedForm.new(name: "early")
+same "early", [early.valid?, early.errors.to_a], [false, ["early"]]
 plain = PlainForm.new
 same "plain", [plain.valid?, plain.valid?(:create)], [true, false]
 puts "active model passed"
 "##;
 
 pub fn app() -> emit_and_run::Overlay {
-    emit_and_run::real_blog().write("app/models/signup_form.rb", FORM).write("app/models/plain_form.rb", PLAIN)
+    emit_and_run::real_blog().write("app/models/signup_form.rb", FORM).write("app/models/plain_form.rb", PLAIN).write("app/models/guarded_form.rb", GUARDED)
 }
