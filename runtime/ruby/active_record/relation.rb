@@ -2406,6 +2406,12 @@ module ActiveRecord
       self
     end
 
+    # The rows with what `owner` holds of the association, or the relation itself while it holds nothing.
+    def _merged_with_held(owner, held)
+      return self if held.nil? || held.empty?
+      owner._merge_target(to_a, held)
+    end
+
     # The model class this relation queries — Rails' Relation#klass
     # (lobsters' Search switches on it to pick per-model joins).
     def klass
