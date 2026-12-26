@@ -25262,3 +25262,8 @@ mod concurrent_mutable_struct;
 mod gem_binding_app;
 #[path = "emit_and_run/gem_binding.rs"]
 mod gem_binding;
+
+#[path = "support/flash_types_app.rs"]
+mod flash_types_app;
+#[path = "emit_and_run/flash_types.rs"]
+mod flash_types;

@@ -4293,6 +4293,7 @@ end
     drop(sources);
     carry_included_block_includes_into_controllers(&mut app);
     carry_included_block_layouts_into_controllers(&mut app);
+    super::flash_types::carry_included_block_types(&mut app);
     refuse_unread_concern_filters(&app)?;
     drop_modelled_included_hooks(&mut app);
     let splice_resolver = const_resolver.for_sources(&app.sources);
@@ -4318,6 +4319,8 @@ end
     // Re-run rate_limit lowering for any `rate_limit(...)` calls produced by expanded controller concern macros.
     let macro_sources = std::mem::take(&mut app.sources);
     super::rate_limit::lower_rate_limit(&mut app, rate_limit_stores, &splice_resolver, &macro_sources);
+    // After the splice: a concern's `included do` may declare a type, or redirect with one.
+    super::flash_types::lower_flash_types(&mut app);
     app.sources = macro_sources;
     // After the splice: a guard constant may live on an ancestor or arrive with a concern.
     super::caches_page::expand(&mut app);
@@ -10396,7 +10399,7 @@ fn report_unrecognized_controller_macros(app: &App, inherited_formats: &crate::d
             let ExprNode::Send { recv: None, method, args, block, .. } = &*expr.node else {
                 continue;
             };
-            if CONSUMED_CONTROLLER_MACROS.contains(&method.as_str()) {
+            if CONSUMED_CONTROLLER_MACROS.contains(&method.as_str()) || super::flash_types::expands(app, controller, expr) {
                 continue;
             }
             // A class-body call carrying a BLOCK that no lowering

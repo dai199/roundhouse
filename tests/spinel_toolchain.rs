@@ -1859,3 +1859,8 @@ mod concurrent_mutable_struct;
 mod gem_binding_app;
 #[path = "spinel_toolchain/gem_binding.rs"]
 mod gem_binding;
+
+#[path = "support/flash_types_app.rs"]
+mod flash_types_app;
+#[path = "spinel_toolchain/flash_types.rs"]
+mod flash_types;

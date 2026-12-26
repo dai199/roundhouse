@@ -3631,6 +3631,22 @@ fn report_boot_program(app: &App, target: BuildTarget) {
     }
 }
 
+fn report_flash_types(app: &App, target: BuildTarget) {
+    if matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel) {
+        return;
+    }
+    for item in app.controllers.iter().flat_map(|c| &c.body) {
+        if let crate::dialect::ControllerBodyItem::Unknown { expr, .. } = item
+            && matches!(&*expr.node, crate::expr::ExprNode::Send { recv: None, method, .. } if method.as_str() == "add_flash_types")
+        {
+            emit::diagnostics::report_unsupported(
+                expr.span, target.as_str(), "add_flash_types",
+                "only the Ruby targets' flash holds a key other than notice and alert",
+            );
+        }
+    }
+}
+
 fn report_ruby_only_sends(app: &App, target: BuildTarget) {
     if matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby
         | BuildTarget::Spinel | BuildTarget::Roda) {
@@ -5059,6 +5075,7 @@ fn target_files_inner(
     report_digest_blake3(app, target);
     report_test_unknown_constants(app, target);
     report_boot_program(app, target);
+    report_flash_types(app, target);
     report_uri_reader_sends(app, target);
     report_descendant_ivar_reads(app, target);
     report_url_helpers_includes(app, target);
