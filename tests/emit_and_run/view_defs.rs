@@ -42,6 +42,9 @@ fn a_def_that_is_no_lambda_is_reported() {
         "<% def one = 1 %><%= send(:one) %>\n",
         "<% def one = 1 %><%= respond_to?(\"one\") %>\n",
         "<% def one = 1 %><%= defined?(one) %>\n",
+        "<% def one = 1 %><%= defined?(one.size) %>\n",
+        // It answers the name, as the last of its block.
+        "<%= [1].map { |n| n; def one = 1 }.join %>\n",
         "<% def one(n) = n > 1 %><%= [1].map(&method(:one)).size %>\n",
         "<% [3] => [rh_one] %><% def one = 1 %><%= one %><%= rh_one %>\n",
         "<% def shown(name) = name && content_tag(:b, name) %><%= shown(nil).nil? %>\n",

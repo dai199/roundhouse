@@ -176,14 +176,17 @@ fn answer_of(method: &MethodDef, made: &HashMap<Symbol, Made>, own: &HashSet<Sym
 
 /// The template's statements with each `def` as its lambda, and what they are called; `None` where one cannot be.
 fn defs_as_lambdas(body: &mut Expr, locals: &HashSet<Symbol>, own: &HashSet<Symbol>) -> Option<HashMap<Symbol, Made>> {
-    // Only a statement of a list: one alone in its block has nothing after it to call it.
-    fn defs(e: &mut Expr, listed: bool, f: &mut dyn FnMut(&mut Expr) -> bool) -> bool {
+    // Only a statement of a list with another after it: the last is what its block answers, the method's name.
+    fn defs(e: &mut Expr, followed: bool, f: &mut dyn FnMut(&mut Expr) -> bool) -> bool {
         if e.nested_def().is_some() {
-            return listed && f(e);
+            return followed && f(e);
         }
-        let list = matches!(&*e.node, ExprNode::Seq { .. });
+        if let ExprNode::Seq { exprs } = &mut *e.node {
+            let end = exprs.len().saturating_sub(1);
+            return exprs.iter_mut().enumerate().all(|(i, e)| defs(e, i < end, f));
+        }
         let mut ok = true;
-        e.node.for_each_child_mut(&mut |c| ok = ok && defs(c, list, f));
+        e.node.for_each_child_mut(&mut |c| ok = ok && defs(c, false, f));
         ok
     }
     // A lambda's name must reach it from the page and from inside each other lambda.
@@ -297,7 +300,8 @@ enum Use {
 }
 
 fn calls_any(e: &Expr, names: &HashMap<Symbol, Made>) -> bool {
-    let mut found = matches!(&*e.node, ExprNode::Send { method, .. } if names.contains_key(method));
+    let mut found = matches!(&*e.node, ExprNode::Send { recv, method, .. }
+        if names.contains_key(method) && recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef)));
     e.node.for_each_child(&mut |c| found = found || calls_any(c, names));
     found
 }

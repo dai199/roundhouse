@@ -59,7 +59,7 @@
 <em><%= label %> <%= value %><%= starred(label) %></em>
 <% end %>
 <% def spanned(text) = content_tag(:s, text) %>
-<%= in_days(9) %> <%= spanned("<") %>
+<%= in_days(9) %> <%= spanned("<") %> <%= defined?(@names.spanned).inspect %>
 <% if value_shown = 3 then @later << { line: "z" } end %>
 <% end %>
 <p><%= @later.map { |row| row[:line] }.join(",") %> <%= @count %> <%= total %> <%= line %> [<%= badge(nil) %>] <%= joined(@names.first(2)) %> <%= shouted("a") %> <%= told %> <%= number("x") ? 1 : 2 %> <%= echoed(nil) ? 1 : 2 %> <%= line %></p>
