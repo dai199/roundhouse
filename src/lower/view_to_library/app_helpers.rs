@@ -109,10 +109,7 @@ pub fn lower_for_target(app: &App, target: BuildTarget) -> Option<(App, Vec<Diag
             method.receiver = MethodReceiver::Class;
             method.name = Symbol::from(view.as_str().rsplit('/').next().unwrap_or_default());
             required_positionals(&mut method);
-            let safe = [false, true].iter().any(|side| {
-                let (owner, _) = helpers.methods[name];
-                app.html_safe_method_defs.contains(&(owner.0.as_str().to_string(), name.as_str().to_string(), *side))
-            });
+            let safe = helpers.marked(app, name);
             if safe {
                 let key = (module.0.as_str().to_string(), method.name.as_str().to_string(), true);
                 lowered.html_safe_method_defs.insert(key.clone());
@@ -193,6 +190,13 @@ impl<'a> Helpers<'a> {
         Helpers { methods }
     }
 
+    // Not a class method's mark: `def self.label` may answer markup where the helper answers text.
+    fn marked(&self, app: &App, name: &Symbol) -> bool {
+        self.methods.get(name).is_some_and(|(owner, _)| {
+            app.html_safe_method_defs.contains(&(owner.0.as_str().to_string(), name.as_str().to_string(), false))
+        })
+    }
+
     fn targets(&self, app: &App, names: &[Symbol], refused: &mut BTreeMap<Symbol, String>) -> HashMap<Symbol, (ClassId, Symbol)> {
         let mut taken: HashSet<(ClassId, String)> = app
             .views
@@ -239,12 +243,18 @@ fn view_scopes(app: &App) -> Vec<HashSet<Symbol>> {
     let stems = PartialStems::of(&app.views);
     let elements = collection_element_locals(&app.views, app);
     let keys = render_locals_keys(&app.views, &app.controllers, &app.library_classes, &app.models);
+    let template_keys = action_template_locals_keys(&app.views, &app.controllers);
     app.views
         .iter()
         .map(|view| {
             let mut scope: HashSet<Symbol> = HashSet::default();
             scope.extend(view.strict_locals.iter().flatten().map(|p| p.name.clone()));
-            let base = split_view_name(view.name.as_str()).1;
+            let (dir, base) = split_view_name(view.name.as_str());
+            if !base.starts_with('_') {
+                let module = if dir.is_empty() { String::new() } else { camelize_path(&snake_case(dir)) };
+                let stem = if view.format.as_str() == "html" { base.to_string() } else { format!("{base}_{}", view.format.as_str()) };
+                scope.extend(template_keys.get(&(module, stem)).into_iter().flatten().map(|k| Symbol::from(k.as_str())));
+            }
             if let Some(partial) = base.strip_prefix('_') {
                 scope.insert(Symbol::from(partial));
                 scope.insert(Symbol::from(effective_record_arg(view, &elements, &known_models, &stems)));
@@ -362,11 +372,7 @@ fn lost_marks(
     kept: bool,
     found: &mut impl FnMut(&Symbol, &str),
 ) {
-    let marked = |name: &Symbol| {
-        helpers.methods.get(name).is_some_and(|(owner, _)| {
-            [false, true].iter().any(|side| app.html_safe_method_defs.contains(&(owner.0.as_str().to_string(), name.as_str().to_string(), *side)))
-        })
-    };
+    let marked = |name: &Symbol| helpers.marked(app, name);
     let called = bare_call(e, scope);
     if let Some(name) = called
         && kept

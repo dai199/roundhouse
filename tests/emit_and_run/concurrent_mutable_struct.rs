@@ -38,3 +38,28 @@ fn a_subclass_of_a_struct_constant_beside_it_loads() {
         .run_ruby("c = Shelf::Config.new(3)\nraise c.label unless [c.size, c.label] == [3, \"plain\"]\n")
         .assert_passes();
 }
+
+/// concurrent-ruby takes a member twice, and keeps a member's reader over one the block defines: neither is a `Struct`'s.
+#[test]
+fn a_mutable_struct_that_differs_from_a_struct_stays_reported() {
+    for source in [
+        "PointPair = Concurrent::MutableStruct.new(:x, :x)\n",
+        "class PointPair < Concurrent::MutableStruct.new(:x, :x)\nend\n",
+        "PointPair = Concurrent::MutableStruct.new(:x) do\n  def x = 99\nend\n",
+    ] {
+        let (_, errors) = contract::app()
+            .write("app/models/point_pair.rb", source)
+            .write("app/models/article_box.rb", "class ArticleBox\nend\n")
+            .emit(BuildTarget::Spinel);
+        assert!(!errors.is_empty(), "{source}");
+    }
+}
+
+/// `::Tag` is the top level's, whatever the module beside it holds.
+#[test]
+fn a_rooted_superclass_is_not_the_struct_beside_it() {
+    emit_and_run::real_blog()
+        .write("app/lib/tally.rb", "module Tally\n  ArgumentError = Struct.new(:value)\n\n  class Failure < ::ArgumentError\n  end\nend\n")
+        .run_ruby("raise Tally::Failure.superclass.inspect unless Tally::Failure.superclass.equal?(::ArgumentError)\n")
+        .assert_passes();
+}

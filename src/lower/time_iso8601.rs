@@ -25,13 +25,21 @@ pub fn lower_for_target(app: &App, target: BuildTarget) -> Option<(App, Vec<Diag
         return None;
     }
     if crate::emit::ruby::app_presents_time_zoned(app) {
+        let mut unreachable = Vec::new();
+        for view in app.views.iter().filter(|v| app.unreachable_views.contains(&v.name)) {
+            collect(&view.body, &mut unreachable);
+        }
         let refused = found.into_iter().map(|span| {
-            Diagnostic::unsupported(
+            let mut d = Diagnostic::unsupported(
                 span,
                 Some(Symbol::from(target.as_str())),
                 "iso8601",
                 "`config.time_zone` is not UTC, and Rails writes that zone's offset, which this target does not know",
-            )
+            );
+            if unreachable.contains(&span) {
+                d.severity = crate::diagnostic::Severity::Warning;
+            }
+            d
         });
         return Some((app.clone(), refused.collect()));
     }
@@ -46,7 +54,9 @@ fn record_time(e: &Expr) -> Option<&Expr> {
     (method.as_str() == "to_rfc3339"
         && args.is_empty()
         && e.decisions & crate::expr::GROUNDED_TIME_FORMAT != 0
-        && !crate::lower::time_calendar::is_stdlib_time_clock(recv))
+        && !crate::lower::time_calendar::is_stdlib_time_clock(recv)
+        // Nor a local that is always a Time: it may hold the clock's, whose offset Ruby writes.
+        && !matches!((&*recv.node, &recv.ty), (ExprNode::Var { .. }, Some(Ty::Time))))
     .then_some(recv)
 }
 
@@ -69,7 +79,7 @@ fn rewrite(e: &mut Expr, next: &mut usize) {
     let int = |value: i64| typed(ExprNode::Lit { value: Literal::Int { value } }, Ty::Int);
     let text = |value: &str| InterpPart::Text { value: value.to_string() };
 
-    let name = Symbol::from(format!("iso8601_{next}"));
+    let name = Symbol::from(format!("rh_iso8601_{next}"));
     *next += 1;
     let read = |ty: Ty| typed(ExprNode::Var { id: VarId(0), name: name.clone() }, ty);
     let cut = |at: i64, length: i64| InterpPart::Expr { expr: send(read(Ty::Str), "[]", vec![int(at), int(length)], Ty::Str) };

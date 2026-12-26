@@ -20,24 +20,34 @@ use crate::span::Span;
 pub(crate) fn without_binding(app: &App, target: &str) -> Option<App> {
     let mut found = false;
     super::for_each_emit_body_ref(app, &mut |body| found |= mentions(body));
-    // An app method of the name anywhere keeps its calls, as a `require` of the app's own does.
-    if !found || defines_binding(app) {
+    if !found {
         return None;
     }
+    // An app method of the name anywhere keeps the app's calls, as a `require` of the app's own does, and a gem's the gems'.
+    let mut own = [false; 2];
+    super::for_each_method_name(app, &mut |name, span| {
+        if name.as_str() == "binding" {
+            own[usize::from(in_a_gem(app, span))] = true;
+        }
+    });
     let mut out = app.clone();
     let mut load_time = super::defined_const_fold::load_time_roots(&out);
     load_time.extend(out.boot_program.iter().map(|e| e as *const Expr as usize));
     super::for_each_emit_body(&mut out, &mut |body| {
+        if own[usize::from(in_a_gem(app, body.span))] {
+            return;
+        }
         let loading = load_time.contains(&(body as *const Expr as usize));
         rewrite(body, loading, &|span| place(app, span), target);
     });
     Some(out)
 }
 
-fn defines_binding(app: &App) -> bool {
-    let mut found = false;
-    super::for_each_method_name(app, &mut |name, _| found |= name.as_str() == "binding");
-    found
+fn in_a_gem(app: &App, span: Span) -> bool {
+    (span.file.0 as usize)
+        .checked_sub(1)
+        .and_then(|i| app.sources.get(i))
+        .is_some_and(|source| source.path.contains(crate::ingest::source_gems::MOUNT))
 }
 
 fn is_binding(e: &Expr) -> bool {

@@ -325,7 +325,11 @@ impl Names<'_> {
             return None;
         }
         // Not `class Shelf::Config < Settings`, whose superclass Ruby looks up outside `Shelf`.
-        let before = self.source(span)?.get(..span.start as usize)?.trim_end().strip_suffix('<')?.trim_end().strip_suffix(leaf)?;
+        let source = self.source(span)?;
+        if source.get(span.start as usize..)?.starts_with("::") {
+            return None;
+        }
+        let before = source.get(..span.start as usize)?.trim_end().strip_suffix('<')?.trim_end().strip_suffix(leaf)?;
         before.ends_with(char::is_whitespace).then(|| ClassId(Symbol::from(name)))
     }
 

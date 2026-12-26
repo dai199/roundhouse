@@ -646,6 +646,12 @@ fn answers_option_value(branch: &Expr) -> bool {
 fn owned_literal(branch: &Expr, text: String) -> String {
     match &*branch.node {
         ExprNode::Lit { value: Literal::Str { .. } } if !text.ends_with(".to_string()") => format!("{text}.to_string()"),
+        ExprNode::Seq { exprs }
+            if text.starts_with('{') && text.trim_end_matches([' ', '\n', '}']).ends_with('"')
+                && exprs.last().is_some_and(|last| matches!(&*last.node, ExprNode::Lit { value: Literal::Str { .. } })) =>
+        {
+            format!("{text}.to_string()")
+        }
         _ => text,
     }
 }

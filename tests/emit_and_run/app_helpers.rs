@@ -70,3 +70,36 @@ fn an_app_helper_call_is_refused_on_the_targets_not_run() {
         assert!(errors.iter().any(|e| e.contains("app helper call not supported")), "{target:?}: {errors:?}");
     }
 }
+
+/// A class method of the helper's name keeps its html-safe mark to itself: the helper's text is still escaped.
+#[test]
+fn a_class_methods_mark_does_not_reach_the_helper_of_its_name() {
+    let view = |own: &str| {
+        let (dir, errors) = super::emit_and_run::real_blog()
+            .write("app/helpers/caption_helper.rb", &format!("module CaptionHelper\n  def caption(text)\n    text\n  end\n{own}end\n"))
+            .edit("app/views/articles/index.html.erb", "<%= turbo_stream_from \"articles\" %>\n", "<%= turbo_stream_from \"articles\" %>\n<%= caption(\"<b>\") %>\n")
+            .emit(BuildTarget::Rust);
+        assert!(errors.is_empty(), "{errors:#?}");
+        let mut lines = Vec::new();
+        for entry in std::fs::read_dir(dir.join("src/views")).expect("views").flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            lines.extend(text.lines().filter(|l| l.contains("caption(")).map(|l| l.trim().to_string()));
+        }
+        lines
+    };
+    let plain = view("");
+    assert!(!plain.is_empty());
+    assert_eq!(view("\n  def self.caption(text)\n    text.html_safe\n  end\n"), plain);
+}
+
+/// A branch that runs something before its literal still answers a `String` in the `Some`.
+#[test]
+fn a_literal_at_the_end_of_a_branch_is_owned_on_rust() {
+    let (dir, errors) = emit_and_run::real_blog()
+        .write("app/helpers/note_helper.rb", "module NoteHelper\n  def noted(flag)\n    if flag\n      logged = 1\n      \"x\"\n    end\n  end\nend\n")
+        .edit("app/views/articles/index.html.erb", "<%= turbo_stream_from \"articles\" %>\n", "<%= turbo_stream_from \"articles\" %>\n<%= noted(true) %>\n")
+        .emit(BuildTarget::Rust);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let helper = std::fs::read_to_string(dir.join("src/views/note_helper.rs")).expect("note_helper.rs");
+    assert!(helper.contains("\"x\" }.to_string())"), "{helper}");
+}

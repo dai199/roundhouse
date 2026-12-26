@@ -2739,9 +2739,17 @@ fn makes_a_struct(call: &ruby_prism::CallNode<'_>) -> bool {
     match call.receiver().and_then(|recv| constant_path_of(&recv)) {
         Some(path) if path == ["Struct"] => true,
         // Not with `keyword_init:`, which it takes for a member and refuses.
-        Some(path) if path == ["Concurrent", "MutableStruct"] => call
-            .arguments()
-            .is_some_and(|args| args.arguments().iter().all(|arg| arg.as_keyword_hash_node().is_none())),
+        // Nor with a member twice, or one its block defines: concurrent-ruby keeps the last reader, over the block's own.
+        Some(path) if path == ["Concurrent", "MutableStruct"] => call.arguments().is_some_and(|args| {
+            let mut members = crate::det::HashSet::default();
+            args.arguments().iter().all(|arg| symbol_value(&arg).is_some_and(|name| members.insert(name)))
+                && call.block().and_then(|b| b.as_block_node()).and_then(|b| b.body()).is_none_or(|body| {
+                    !flatten_statements(body).iter().filter_map(struct_block_def).any(|def| {
+                        let name = constant_id_str(&def.name());
+                        def.receiver().is_none() && members.contains(name.strip_suffix('=').unwrap_or(name.as_ref()))
+                    })
+                })
+        }),
         _ => false,
     }
 }

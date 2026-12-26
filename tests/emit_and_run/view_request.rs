@@ -54,3 +54,14 @@ fn a_partials_local_named_request_is_not_refused() {
         assert!(!errors.iter().any(|e| e.contains("request in a view")), "{target:?}: {errors:?}");
     }
 }
+
+/// Nor is one the action gives its template.
+#[test]
+fn a_templates_local_named_request_is_not_refused() {
+    let (_, errors) = emit_and_run::real_blog()
+        .write("app/views/articles/asked.html.erb", "<p><%= request %></p>\n")
+        .edit("app/controllers/articles_controller.rb", "  def new\n", "  def asked\n    render :asked, locals: { request: \"x\" }\n  end\n\n  def new\n")
+        .edit("config/routes.rb", "  resources :articles do\n", "  get \"/asked\", to: \"articles#asked\"\n  resources :articles do\n")
+        .emit(BuildTarget::Rust);
+    assert!(!errors.iter().any(|e| e.contains("request in a view")), "{errors:?}");
+}

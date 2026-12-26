@@ -73,6 +73,8 @@ fn a_binding_method_of_an_extension_or_a_test_is_left_alone() {
             .write("app/models/book.rb", "class Book < ApplicationRecord\n  belongs_to :shelf\nend\n")
             .write("app/models/shelf.rb", "class Shelf < ApplicationRecord\n  has_many :books\nend\n")
             .write(path, source);
-        assert!(reported(app, BuildTarget::Spinel).is_empty(), "{path}");
+        // The gem's own call is still Kernel's.
+        let found = reported(app, BuildTarget::Spinel);
+        assert!(matches!(found.as_slice(), [(Severity::Warning, m)] if m.contains("raises NotImplementedError")), "{path}: {found:?}");
     }
 }
