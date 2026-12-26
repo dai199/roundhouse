@@ -714,6 +714,39 @@ fn lower_route_helpers(app: &App, form: HelperForm, id_models: IdModels) -> Vec<
     funcs
 }
 
+#[derive(Clone, Default)]
+struct GuardedRoute {
+    controller: String,
+    action: String,
+    segments: crate::det::HashSet<String>,
+    /// Not every segment: Rails refuses an empty text whatever the options only for a glob and a constrained one.
+    required_values: crate::det::HashSet<String>,
+    format: Option<String>,
+}
+
+/// Not read off the value: a number or a boolean reaches the helper as its text.
+fn bare_text_options(app: &App) -> crate::det::HashSet<(Symbol, Symbol)> {
+    fn walk(e: &Expr, seen: &mut crate::det::HashMap<(Symbol, Symbol), bool>) {
+        if let ExprNode::Send { method, args, .. } = &*e.node
+            && let Some(stem) = method.as_str().strip_suffix("_path").or_else(|| method.as_str().strip_suffix("_url"))
+            && let Some(ExprNode::Hash { entries, kwargs: true }) = args.last().map(|a| &*a.node)
+        {
+            for (k, v) in entries {
+                let ExprNode::Lit { value: Literal::Sym { value: key } } = &*k.node else { continue };
+                if matches!(&*v.node, ExprNode::Lit { value: Literal::Nil }) {
+                    continue;
+                }
+                let bare = crate::lower::controller_to_library::rewrites::scalar_value(v).is_some();
+                *seen.entry((Symbol::from(format!("{stem}_path")), key.clone())).or_insert(true) &= bare;
+            }
+        }
+        e.node.for_each_child(&mut |c| walk(c, seen));
+    }
+    let mut seen = Default::default();
+    for_each_route_call_site(app, &mut |e| walk(e, &mut seen));
+    seen.into_iter().filter_map(|(at, bare)| bare.then_some(at)).collect()
+}
+
 /// Ruby family: each generated path helper raises
 /// `ActionController::UrlGenerationError` when a required segment is nil
 /// or empty, as Rails' router does, instead of building
@@ -725,26 +758,35 @@ fn lower_route_helpers(app: &App, form: HelperForm, id_models: IdModels) -> Vec<
 /// ```
 ///
 /// with one `to_s.empty?` per required positional segment (`nil.to_s` is
-/// `""`). Optional segments keep their `nil` default. A format variant
-/// (`article_comments_json_path`) takes its base route's guard. The
-/// strict targets' helpers take typed segments, so a nil can't reach them.
+/// `""`). A call that passes an option raises `unmatched_constraints`
+/// instead, for a nil segment only (roundhouse#1498). Optional segments
+/// keep their `nil` default. A format variant (`article_comments_json_path`)
+/// takes its base route's guard. The strict targets' helpers take typed
+/// segments, so a nil can't reach them.
 pub fn guard_required_segments(funcs: &mut [LibraryFunction], app: &App, cruby: bool) {
-    let mut targets: crate::det::HashMap<String, (String, String)> = Default::default();
+    let mut targets: crate::det::HashMap<String, GuardedRoute> = Default::default();
     for route in flatten_routes_for_helpers(app).iter().filter(|r| r.named) {
         let controller = route.controller.0.as_str();
         let controller = crate::naming::underscore(controller.strip_suffix("Controller").unwrap_or(controller));
-        targets
-            .entry(format!("{}_path", route.as_name))
-            .or_insert_with(|| (controller, route.action.as_str().to_string()));
+        let target = targets.entry(format!("{}_path", route.as_name)).or_insert_with(|| GuardedRoute {
+            controller,
+            action: route.action.as_str().to_string(),
+            ..Default::default()
+        });
+        target.segments.extend(route.path_params.iter().cloned());
+        target.required_values.extend(route.path.split('/').filter_map(|s| s.strip_prefix('*')).map(str::to_string));
+        target.required_values.extend(route.int_params.iter().cloned());
+        target.required_values.extend(route.constraints.iter().map(|(name, _)| name.clone()));
     }
     // A format variant is built from its base route, so it takes the same
     // guard (CodeRabbit on #1491).
     let declared: crate::det::HashSet<String> = targets.keys().cloned().collect();
-    for (name, (as_name, _)) in format_variant_demand(app, &declared) {
+    for (name, (as_name, format)) in format_variant_demand(app, &declared) {
         if let Some(target) = targets.get(&format!("{as_name}_path")).cloned() {
-            targets.entry(name).or_insert(target);
+            targets.entry(name).or_insert(GuardedRoute { format: Some(format), ..target });
         }
     }
+    let bare_options = bare_text_options(app);
     // A `direct` helper of the same name is the app's own, defined after
     // the generated ones, so it's the one Ruby calls: never guarded.
     for helper in &app.routes.direct_helpers {
@@ -757,7 +799,8 @@ pub fn guard_required_segments(funcs: &mut [LibraryFunction], app: &App, cruby: 
         if f.module_path.last().map(|s| s.as_str()) != Some("RouteHelpers") {
             continue;
         }
-        let Some((controller, action)) = targets.get(f.name.as_str()) else { continue };
+        let Some(target) = targets.get(f.name.as_str()) else { continue };
+        let (controller, action) = (&target.controller, &target.action);
         let param_tys: Vec<Ty> = match &f.signature {
             Some(Ty::Fn(fn_ty)) => fn_ty.params.iter().map(|p| (*p.ty).clone()).collect(),
             _ => Vec::new(),
@@ -1049,8 +1092,32 @@ pub fn guard_required_segments(funcs: &mut [LibraryFunction], app: &App, cruby: 
                     opt_str.clone(),
                 )
             };
-            let error = send(
-                error_class,
+            let raise_of = |method: &str, args: Vec<Expr>| {
+                let error = send(error_class.clone(), method, args, Ty::Untyped);
+                with_ty(
+                    Expr::new(span, ExprNode::Send { recv: None, method: Symbol::from("raise"), args: vec![error], block: None, parenthesized: false }),
+                    Ty::Nil,
+                )
+            };
+            let choose = |cond: Expr, then_branch: Expr, else_branch: Expr, ty: Ty| {
+                with_ty(Expr::new(span, ExprNode::If { cond, then_branch, else_branch }), ty)
+            };
+            let either = |a: Expr, b: Expr| {
+                with_ty(
+                    Expr::new(span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: crate::expr::BoolOpSurface::Symbol, left: a, right: b }),
+                    Ty::Bool,
+                )
+            };
+            let entry = |name: &str, shown: Expr| {
+                with_ty(
+                    Expr::new(
+                        span,
+                        ExprNode::StringInterp { parts: vec![InterpPart::Text { value: format!("{name}: ") }, InterpPart::Expr { expr: shown }] },
+                    ),
+                    Ty::Str,
+                )
+            };
+            let missing = raise_of(
                 "missing_segments",
                 vec![
                     lit_str(controller.clone()),
@@ -1058,23 +1125,130 @@ pub fn guard_required_segments(funcs: &mut [LibraryFunction], app: &App, cruby: 
                     array(required.iter().map(|(n, _)| lit_str(n.as_str().to_string())).collect()),
                     array(required.iter().map(|(n, t)| shown(n, t)).collect()),
                 ],
-                Ty::Untyped,
             );
-            let raise = with_ty(
-                Expr::new(span, ExprNode::Send { recv: None, method: Symbol::from("raise"), args: vec![error], block: None, parenthesized: false }),
-                Ty::Nil,
-            );
-            let guard = with_ty(
-                Expr::new(
+            let mut names = Vec::new();
+            let mut entries = Vec::new();
+            let mut unmatched = Vec::new();
+            let mut fails: Option<Expr> = None;
+            let mut given: Option<Expr> = None;
+            for (_, name, ty, is_req) in &positional_segs {
+                names.push(lit_str(name.as_str().to_string()));
+                let text = entry(name.as_str(), send(read(name, ty), "inspect", vec![], Ty::Str));
+                if *is_req {
+                    entries.push(text);
+                    let fail = if target.required_values.contains(name.as_str()) {
+                        blank(name, ty)
+                    } else {
+                        send(read(name, ty), "nil?", vec![], Ty::Bool)
+                    };
+                    unmatched.push(choose(fail.clone(), lit_str(format!(":{}", name.as_str())), lit_str(String::new()), Ty::Str));
+                    fails = Some(match fails.take() {
+                        Some(f) => either(f, fail),
+                        None => fail,
+                    });
+                } else {
+                    let absent = send(read(name, ty), "nil?", vec![], Ty::Bool);
+                    entries.push(choose(absent.clone(), lit_str(String::new()), text, Ty::Str));
+                    let present = send(absent, "!", vec![], Ty::Bool);
+                    given = Some(match given.take() {
+                        Some(g) => either(g, present),
+                        None => present,
+                    });
+                }
+            }
+            let mut omitted_flags: Vec<(usize, Symbol)> = Vec::new();
+            for (i, p) in f.params.iter().enumerate().filter(|(_, p)| p.keyword && !p.rest) {
+                let ty = param_tys.get(i).cloned().unwrap_or(Ty::Untyped);
+                let name = p.name.as_str();
+                if target.segments.contains(name) {
+                    names.push(lit_str(name.to_string()));
+                    entries.push(entry(name, send(read(&p.name, &ty), "inspect", vec![], Ty::Str)));
+                    continue;
+                }
+                if !p.default.as_ref().is_some_and(|d| matches!(&*d.node, ExprNode::Lit { value: Literal::Nil })) {
+                    continue;
+                }
+                let flag = Symbol::from(format!("__rh_no_{name}"));
+                // Not the flag on Spinel, where an assignment in a default does not reach the body: `page: nil` reads as omitted there.
+                let is_omitted = || {
+                    if cruby {
+                        with_ty(Expr::new(span, ExprNode::Var { id: VarId(0), name: flag.clone() }), Ty::Bool)
+                    } else {
+                        send(read(&p.name, &ty), "nil?", vec![], Ty::Bool)
+                    }
+                };
+                let present = send(is_omitted(), "!", vec![], Ty::Bool);
+                given = Some(match given.take() {
+                    Some(g) => either(g, present),
+                    None => present,
+                });
+                if name != "anchor" {
+                    let as_given = send(read(&p.name, &ty), "inspect", vec![], Ty::Str);
+                    // The call sites wrote the scalar's `to_s`, so `page: 2` would show as `page: "2"`.
+                    let value = if bare_options.contains(&(f.name.clone(), p.name.clone())) {
+                        choose(
+                            send(read(&p.name, &ty), "nil?", vec![], Ty::Bool),
+                            lit_str("nil".to_string()),
+                            send(read(&p.name, &ty), "to_s", vec![], Ty::Str),
+                            Ty::Str,
+                        )
+                    } else {
+                        as_given
+                    };
+                    names.push(lit_str(name.to_string()));
+                    entries.push(choose(is_omitted(), lit_str(String::new()), entry(name, value), Ty::Str));
+                }
+                if cruby {
+                    omitted_flags.push((i, flag));
+                }
+            }
+            if let Some(format) = &target.format {
+                names.push(lit_str("format".to_string()));
+                entries.push(lit_str(format!("format: :{format}")));
+            }
+            let extra = Expr::new(span, ExprNode::Var { id: VarId(0), name: Symbol::from("__rh_extra") });
+            if has_extra {
+                let hash_const = Expr::new(span, ExprNode::Const { path: vec![Symbol::from("Hash")] });
+                let present = if has_pos_extra {
+                    send(extra.clone(), "is_a?", vec![hash_const], Ty::Bool)
+                } else {
+                    send(send(extra.clone(), "empty?", vec![], Ty::Bool), "!", vec![], Ty::Bool)
+                };
+                given = Some(match given.take() {
+                    Some(g) => either(g, present),
+                    None => present,
+                });
+            }
+            let mut unmatched_args =
+                vec![lit_str(controller.clone()), lit_str(action.clone()), array(names), array(entries), array(unmatched)];
+            let unmatched_error = if has_extra {
+                unmatched_args.push(extra);
+                "unmatched_constraints_with"
+            } else {
+                "unmatched_constraints"
+            };
+            // Not for an empty segment: beside an option Rails builds the path with it.
+            let unmatched_raise =
+                choose(fails.expect("a required segment"), raise_of(unmatched_error, unmatched_args), nil_lit(), Ty::Nil);
+            let always_unmatched = target.format.is_some() || required.iter().any(|(n, _)| target.required_values.contains(n.as_str()));
+            for (i, flag) in omitted_flags {
+                let set = Expr::new(
                     span,
-                    ExprNode::If {
-                        cond,
-                        then_branch: raise,
-                        else_branch: nil_lit(),
+                    ExprNode::Assign {
+                        target: crate::expr::LValue::Var { id: VarId(0), name: flag },
+                        value: with_ty(Expr::new(span, ExprNode::Lit { value: Literal::Bool { value: true } }), Ty::Bool),
                     },
-                ),
-                Ty::Nil,
-            );
+                );
+                f.params[i].default = Some(with_ty(Expr::new(span, ExprNode::Seq { exprs: vec![set, nil_lit()] }), Ty::Nil));
+            }
+            let raise = if always_unmatched {
+                unmatched_raise
+            } else if let Some(given) = given {
+                choose(given, unmatched_raise, missing, Ty::Nil)
+            } else {
+                missing
+            };
+            let guard = choose(cond, raise, nil_lit(), Ty::Nil);
             stmts.push(guard);
         }
         let ty = f.body.ty.clone();

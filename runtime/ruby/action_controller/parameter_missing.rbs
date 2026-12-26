@@ -42,6 +42,7 @@ module ActionController
 
   class UrlGenerationError < StandardError
     def self.missing_segments: (String controller, String action, Array[String] names, Array[String?] values) -> UrlGenerationError
+    def self.unmatched_constraints: (String controller, String action, Array[String] names, Array[String] entries, Array[String] unmatched) -> UrlGenerationError
   end
 end
 

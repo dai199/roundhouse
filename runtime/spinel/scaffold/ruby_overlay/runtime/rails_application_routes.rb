@@ -25,6 +25,23 @@ module ActionController
   # `ActionControllerError`, which the runtime does not define.
   class UnknownHttpMethod < StandardError
   end
+
+  class UrlGenerationError < StandardError
+    RESERVED_URL_OPTIONS = %w[
+      anchor domain host only_path original_script_name params port protocol
+      relative_url_root script_name subdomain tld_length trailing_slash
+    ].freeze
+
+    def self.unmatched_constraints_with(controller, action, names, entries, unmatched, extra)
+      shown = extra.is_a?(Hash) ? extra.reject { |key, _| RESERVED_URL_OPTIONS.include?(key.to_s) } : {}
+      unmatched_constraints(
+        controller, action,
+        names + shown.keys.map(&:to_s),
+        entries + shown.map { |key, value| { key => value }.inspect[1..-2] },
+        unmatched
+      )
+    end
+  end
 end
 
 module Rails
