@@ -189,6 +189,18 @@ mod format_variant_to_param;
 mod helper_returned_tags;
 #[path = "support/extension_gem_package_app.rs"]
 mod extension_gem_package_app;
+#[path = "support/lockbox_app.rs"]
+mod lockbox_app;
+#[path = "spinel_toolchain/lockbox.rs"]
+mod lockbox;
+#[path = "support/date_ago_app.rs"]
+mod date_ago_app;
+#[path = "support/shop_labels_app.rs"]
+mod shop_labels_app;
+#[path = "spinel_toolchain/shop_labels.rs"]
+mod shop_labels;
+#[path = "spinel_toolchain/date_ago.rs"]
+mod date_ago;
 #[path = "support/find_or_create_scopes_app.rs"]
 mod find_or_create_scopes_app;
 #[path = "spinel_toolchain/find_or_create_scopes.rs"]
@@ -251,6 +263,18 @@ mod core_ext_calls;
 mod grouped_collection_select_app;
 #[path = "spinel_toolchain/grouped_collection_select.rs"]
 mod grouped_collection_select;
+#[path = "support/view_defs_app.rs"]
+mod view_defs_app;
+#[path = "spinel_toolchain/view_defs.rs"]
+mod view_defs;
+#[path = "support/prepended_form_app.rs"]
+mod prepended_form_app;
+#[path = "spinel_toolchain/prepended_form.rs"]
+mod prepended_form;
+#[path = "support/local_object_defs_app.rs"]
+mod local_object_defs_app;
+#[path = "spinel_toolchain/local_object_defs.rs"]
+mod local_object_defs;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "spinel_toolchain/form_choice_fields.rs"]
@@ -303,6 +327,10 @@ fn ordinary_class_body_calls_run_natively() {
         .run_spinel_with_rbs(class_body_calls_contract::ASSERTIONS)
         .assert_passes();
 }
+#[path = "support/link_and_form_methods_app.rs"]
+mod link_and_form_methods_app;
+#[path = "spinel_toolchain/link_and_form_methods.rs"]
+mod link_and_form_methods;
 #[path = "support/select_pairs_required_app.rs"]
 mod select_pairs_required_app;
 #[path = "support/rails_cache_entries_app.rs"]
@@ -313,6 +341,10 @@ mod rails_cache_entries;
 mod time_zone_readers_app;
 #[path = "spinel_toolchain/time_zone_readers.rs"]
 mod time_zone_readers;
+#[path = "support/slot_text_app.rs"]
+mod slot_text_app;
+#[path = "spinel_toolchain/slot_text.rs"]
+mod slot_text;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "spinel_toolchain/time_current_zone.rs"]
@@ -477,6 +509,10 @@ mod action_mailer_smtp_app;
 mod after_commit_on_list;
 #[path = "support/after_commit_on_list_app.rs"]
 mod after_commit_on_list_app;
+#[path = "spinel_toolchain/decimal_scale.rs"]
+mod decimal_scale;
+#[path = "support/decimal_scale_app.rs"]
+mod decimal_scale_app;
 #[path = "spinel_toolchain/attributes_writer.rs"]
 mod attributes_writer;
 #[path = "support/attributes_writer_app.rs"]

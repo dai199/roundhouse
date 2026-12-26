@@ -2800,6 +2800,13 @@ impl<'a> BodyTyper<'a> {
                         | "date_prev_occurring"
                         | "date_change"
                         | "date_advance" => return Ty::Date,
+                        // Nil for nil, as their argument is.
+                        "date_in_utc" | "time_beside_date" => {
+                            return match call_args.first().and_then(|a| a.ty.as_ref()) {
+                                Some(Ty::Union { variants }) if variants.contains(&Ty::Nil) => Ty::Union { variants: vec![Ty::Time, Ty::Nil].into() },
+                                _ => Ty::Time,
+                            };
+                        }
                         "date_at_midnight"
                         | "date_beginning_of_day"
                         | "date_end_of_day" => return Ty::Time,
@@ -4548,6 +4555,8 @@ fn date_method(method: &Symbol, args: &[crate::expr::Expr]) -> Option<Ty> {
         | "at_beginning_of_day" | "at_end_of_day" | "noon" | "at_noon" | "middle_of_day"
         | "at_middle_of_day" if zero => time(),
         "in_time_zone" if args.len() <= 1 && zone_arg(args.first()) => time(),
+        // Midnight and the seconds or Duration given (`lower::duration::ground_ago_and_since`).
+        "ago" | "since" | "in" if args.len() == 1 => time(),
         // `all_day` is a Time range (day edges); month/week/year stay Date.
         "all_day" if zero => Ty::Class {
             id: ClassId(Symbol::from("Range")),

@@ -1063,6 +1063,7 @@ const FATES: &[(&str, GemFate)] = &[
     ("nokogiri", GemFate::Modeled),    // catalog/gems: Nokogiri
     ("oj", GemFate::Modeled),          // ingest/oj + lower/oj: under Oj.mimic_JSON, load/generate on ruby, jruby and spinel; dump and every other target refused
     ("aws-sdk-s3", GemFate::Modeled), // lower/aws_s3 + runtime/gems/aws_sdk_s3: Client, Resource, Bucket, Object and Presigner for put/get/head/delete/copy/list and URLs, with their common options; every other operation and option reported
+    ("lockbox", GemFate::Modeled), // ingest/lockbox + runtime/gems/lockbox: has_encrypted on text columns, byte-compatible with the gem; no attachments
     ("kt-paperclip", GemFate::Modeled), // ingest/paperclip + runtime/gems/paperclip: has_attached_file's reader (url, path, styles, the stored columns; filesystem and S3 URLs), validators, config.paperclip_defaults, and files kept on this machine or in an S3 bucket, with ImageMagick styles; not processors or command options of the app's own, each reported
     ("paperclip", GemFate::Modeled), // ingest/paperclip + runtime/gems/paperclip: has_attached_file's reader (url, path, styles, the stored columns; filesystem and S3 URLs), validators, config.paperclip_defaults, and files kept on this machine or in an S3 bucket, with ImageMagick styles; not processors or command options of the app's own, each reported
     ("pagy", GemFate::Modeled),        // registry/controllers + analyze/body/pagy + runtime action_controller/pagy.rb: pagy(scope[, limit: n]) offset paginator, Pagy#series_nav/info_tag/readers (English); before 43, pagy9.rb: pagy/pagy_array(limit:, page:, items:), readers, series, vars[k], pagy_url_for, the overflow/array extras; other paginators/options/helpers refused
@@ -1331,7 +1332,7 @@ pub const BOOT_CONFIGURED: &[(&str, &str)] = &[
 /// A class of a gem whose whole surface is the runtime under `runtime/gems/`: a method it lacks is an error, not a call
 /// the gem might answer.
 pub fn is_runtime_class(name: &str) -> bool {
-    matches!(name, "Paperclip::Attachment" | "Paperclip::IoAdapters" | "Paperclip::Source")
+    matches!(name, "Lockbox" | "Paperclip::Attachment" | "Paperclip::IoAdapters" | "Paperclip::Source")
         || name.strip_prefix("Aws::S3::").is_some_and(|class| crate::lower::aws_s3::CLASSES.contains(&class))
 }
 

@@ -453,6 +453,7 @@ fn is_definitely_time_ty(ty: &Ty) -> bool {
 /// only one operand would quietly change what the expression means.
 fn rewrite_time_duration_arith(expr: &mut Expr, time_operands: bool) {
     expr.node.for_each_child_mut(&mut |child| rewrite_time_duration_arith(child, time_operands));
+    ground_ago_and_since(expr);
     let is_static_time_arith = matches!(
         &*expr.node,
         ExprNode::Send { recv: Some(recv), method, args, block: None, .. }
@@ -633,6 +634,28 @@ fn rewrite_time_duration_arith(expr: &mut Expr, time_operands: bool) {
     else_branch.ty = expr_ty.clone();
     *expr = Expr::new(expr_span, ExprNode::If { cond, then_branch, else_branch });
     expr.ty = expr_ty;
+}
+
+/// `time.ago(x)` / `date.since(x)` as the arithmetic `rewrite_time_duration_arith` writes: Rails' `Time#since` is
+/// `self + x`, and a Date is its zone's midnight there. Not where the receiver may be another class, whose method of the
+/// name is its own.
+fn ground_ago_and_since(expr: &mut Expr) {
+    let ExprNode::Send { recv: Some(recv), method, args, block: None, parenthesized } = &mut *expr.node else { return };
+    if args.len() != 1 || !matches!(method.as_str(), "ago" | "since" | "in") {
+        return;
+    }
+    if super::time_calendar::is_date_value(recv) {
+        let span = recv.span;
+        let date = take(recv);
+        // Not `beginning_of_day`: the pass that grounds a Date's own methods has run by now.
+        *recv = Expr::new(span, super::time_calendar::active_support_call("date_at_midnight", vec![date]));
+        recv.ty = Some(Ty::Time);
+    } else if !super::time_calendar::is_time_value(recv) {
+        return;
+    }
+    *method = Symbol::from(if method.as_str() == "ago" { "-" } else { "+" });
+    *parenthesized = false;
+    expr.ty = Some(Ty::Time);
 }
 
 /// `ActiveSupport::Duration.<method>(args)`.

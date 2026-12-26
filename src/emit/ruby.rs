@@ -657,7 +657,7 @@ fn emit_lowered_controllers_with_param_binds(app: &App, param_binds: bool, cruby
     // multi-param layout (lobsters takes its 12-14 ivar-derived
     // params) can only be called where those ivars live. No-op for
     // apps without an emitted Layouts/application view.
-    library::apply_layout_lowering(&mut lcs, app);
+    library::apply_layout_lowering(&mut lcs, app, false);
     // A compact `class Gadget::WidgetsController` is emitted nested
     // (`module Gadget; class WidgetsController`), which would put
     // `Gadget::Util` in a bare `Util`'s scope; Ruby reads `::Util`.
@@ -725,7 +725,7 @@ fn lowered_controller_lcs_with_layout_and_param_binds(app: &App, param_binds: bo
     library::apply_raw_helper_monomorphization(&mut lcs, app);
     library::apply_time_format_lowering(&mut lcs, app);
     library::apply_dynamic_render_options_lowering(&mut lcs);
-    library::apply_layout_lowering(&mut lcs, app);
+    library::apply_layout_lowering(&mut lcs, app, true);
     // Same rooting as the spinel-shape controllers above.
     library::apply_constant_rooting(&mut lcs, app, library::RootingScope::AppAndRuntime);
     lcs

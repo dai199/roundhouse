@@ -1262,6 +1262,9 @@ impl Analyzer {
         if crate::lower::aws_s3::locked(app) {
             registry::ar::register_aws_s3(&mut classes);
         }
+        if crate::ingest::lockbox::used(app) {
+            registry::ar::register_lockbox(&mut classes);
+        }
         if crate::lower::activerecord_import::locked(app) {
             registry::ar::register_activerecord_import(&mut classes);
         }
@@ -4361,6 +4364,7 @@ impl Analyzer {
                     view_targets.push(conventional);
                 }
                 collect_action_render_views(&action.body, &prefix, &mut view_targets);
+                let mut has_dynamic_render = render::has_dynamic_action_render(&action.body);
                 // Helper-delegated renders: an action or helper that delegates
                 // its `render :show` to a private helper (`github_failure` →
                 // `render_listing` → `render :show`) still feeds the ivars it
@@ -4460,6 +4464,9 @@ impl Analyzer {
                                 .or_else(|| chained_bodies.get(&method).copied());
                             if let Some(callee_body) = next {
                                 collect_action_render_views(callee_body, &prefix, &mut helper_targets);
+                                if render::has_dynamic_action_render(callee_body) {
+                                    has_dynamic_render = true;
+                                }
                                 queue.push_back((callee_body, depth + 1));
                             }
                         }
@@ -4470,6 +4477,17 @@ impl Analyzer {
                             || existing_view_names.iter().any(|v| v.as_str().starts_with(&stem))
                         {
                             view_targets.push(target);
+                        }
+                    }
+                    if has_dynamic_render {
+                        let dir_prefix = format!("{prefix}/");
+                        for view in existing_view_names {
+                            if let Some(rest) = view.as_str().strip_prefix(&dir_prefix)
+                                && !rest.contains('/')
+                                && !rest.starts_with('_')
+                            {
+                                view_targets.push(view.clone());
+                            }
                         }
                     }
                 }

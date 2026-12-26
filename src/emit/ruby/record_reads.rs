@@ -31,7 +31,8 @@ const NAME_LISTS: [&str; 11] = [
 ];
 
 /// Class-level schema lookup Hashes whose bodies are pure symbol/literal Hash literals.
-const SCHEMA_HASH_METHODS: [&str; 2] = [
+const SCHEMA_HASH_METHODS: [&str; 3] = [
+    "schema_decimal_scales",
     "schema_column_types",
     "schema_integer_query_limits",
 ];
@@ -105,6 +106,7 @@ pub(super) fn apply(
             install_direct_hydration(lc, plan);
         }
         install_cruby_preload_tree(lc);
+        install_decode_plucked_metadata(lc);
         mass_attribute_writer_as_case(lc);
         dedup_update_methods(lc);
         if let Some(ivars) = cow_ivars {
@@ -445,6 +447,17 @@ pub(super) fn marks_as_written(lc: &LibraryClass, method: &MethodDef) -> bool {
     method.receiver == MethodReceiver::Instance && method.name.as_str() == "attributes" && lc.methods.iter().any(|m| asks(&m.body))
 }
 
+pub(super) fn marks_decode_plucked_as_written(lc: &LibraryClass, method: &MethodDef) -> bool {
+    method.receiver == MethodReceiver::Class
+        && method.name.as_str() == "decode_plucked"
+        && method.name_span.is_synthetic()
+        && lc.methods.iter().any(|m| {
+            m.receiver == MethodReceiver::Class
+                && m.name.as_str() == "_rh_decode_plucked_cols"
+                && m.name_span.is_synthetic()
+        })
+}
+
 /// `[:id, :title]` -> `[:id, :title].freeze`: a literal of names frozen where it is written is one Array on CRuby,
 /// made when the method is compiled. Only a body that is nothing but a list of names, so a method that computes
 /// its answer keeps computing it.
@@ -480,6 +493,86 @@ fn freeze_schema_hash(method: &mut MethodDef) {
     let freeze = Symbol::from("freeze");
     let frozen = ExprNode::Send { recv: Some(hash.clone()), method: freeze, args: vec![], block: None, parenthesized: false };
     method.body = Expr { node: Box::new(frozen), ..hash };
+}
+
+fn extract_decode_plucked_cols(expr: &Expr, col_param: &str, val_param: &str, out: &mut Vec<String>) -> bool {
+    match &*expr.node {
+        ExprNode::Var { name, .. } if name.as_str() == val_param => true,
+        ExprNode::If { cond, else_branch, .. } => {
+            let ExprNode::Send { recv: Some(lhs), method, args, block: None, .. } = &*cond.node else {
+                return false;
+            };
+            if method.as_str() != "==" || args.len() != 1 {
+                return false;
+            }
+            let ExprNode::Send { recv: Some(col_var), method: to_s, args: to_s_args, block: None, .. } = &*lhs.node else {
+                return false;
+            };
+            if to_s.as_str() != "to_s"
+                || !to_s_args.is_empty()
+                || !matches!(&*col_var.node, ExprNode::Var { name, .. } if name.as_str() == col_param)
+            {
+                return false;
+            }
+            let ExprNode::Lit { value: Literal::Str { value: col_name } } = &*args[0].node else {
+                return false;
+            };
+            out.push(col_name.clone());
+            extract_decode_plucked_cols(else_branch, col_param, val_param, out)
+        }
+        _ => false,
+    }
+}
+
+/// Emit `self._rh_decode_plucked_cols` for models with a pure synthetic
+/// `self.decode_plucked(column, value)` so `Relation#pluck` and `#pluck_sql`
+/// can prove in O(1) that non-JSON/non-array columns need no `decode_plucked`
+/// dispatch while still honoring any subclass or runtime override via
+/// `_rh_decode_plucked_as_written`.
+fn install_decode_plucked_metadata(lc: &mut LibraryClass) {
+    if lc.is_module
+        || lc.methods.iter().any(|m| {
+            m.receiver == MethodReceiver::Class
+                && (m.name.as_str() == "_rh_decode_plucked_cols"
+                    || (m.name.as_str() == "decode_plucked" && !m.name_span.is_synthetic()))
+        })
+    {
+        return;
+    }
+    let Some(dp) = lc.methods.iter().find(|m| {
+        m.receiver == MethodReceiver::Class
+            && m.name.as_str() == "decode_plucked"
+            && m.name_span.is_synthetic()
+    }) else {
+        return;
+    };
+    if dp.params.len() != 2 {
+        return;
+    }
+    let col_param = dp.params[0].name.as_str();
+    let val_param = dp.params[1].name.as_str();
+    let root = match &*dp.body.node {
+        ExprNode::Seq { exprs } if exprs.len() == 2 => &exprs[1],
+        _ => &dp.body,
+    };
+    let mut cols = Vec::new();
+    if !extract_decode_plucked_cols(root, col_param, val_param, &mut cols) || cols.is_empty() {
+        return;
+    }
+    let mut src = String::from("def self._rh_decode_plucked_cols\n  @_rh_decode_plucked_cols ||= {\n");
+    for col in cols {
+        let q = super::expr::ruby_quoted(&col);
+        src.push_str(&format!("    {q} => true,\n    :{q} => true,\n"));
+    }
+    src.push_str("  }.freeze\nend\n");
+    let mut cls_methods = crate::runtime_src::parse_methods(&src)
+        .expect("record_reads: _rh_decode_plucked_cols parses");
+    for m in &mut cls_methods {
+        m.receiver = MethodReceiver::Class;
+        m.name_span = Span::synthetic();
+        m.enclosing_class = Some(lc.name.0.clone());
+    }
+    lc.methods.extend(cls_methods);
 }
 
 /// `name = name.name if name.is_a?(::Symbol)` before the `case name.to_s` of a model's `[]`: `Symbol#name` is the
@@ -1017,7 +1110,8 @@ fn is_identity_cast_of_param(e: &Expr, param: &Symbol, read_kind: ReadKind) -> b
         &*recv.node,
         ExprNode::Const { path } if path.len() == 1 && path[0].as_str() == "ActiveSupport"
     );
-    if !is_as || args.len() != 1 {
+    let to_scale = method.as_str() == "cast_decimal_to_scale";
+    if !is_as || args.len() != if to_scale { 2 } else { 1 } {
         return false;
     }
     if !matches!(&*args[0].node, ExprNode::Var { name, .. } if name == param) {
@@ -1025,7 +1119,7 @@ fn is_identity_cast_of_param(e: &Expr, param: &Symbol, read_kind: ReadKind) -> b
     }
     match (read_kind, method.as_str()) {
         (ReadKind::Int | ReadKind::IntOpt, "cast_integer" | "cast_bigint") => true,
-        (ReadKind::Float | ReadKind::FloatOpt, "cast_float" | "cast_decimal") => true,
+        (ReadKind::Float | ReadKind::FloatOpt, "cast_float" | "cast_decimal" | "cast_decimal_to_scale") => true,
         (ReadKind::Bool | ReadKind::BoolOpt, "cast_boolean") => true,
         (ReadKind::Text | ReadKind::TextOpt, "cast_string") => true,
         _ => false,

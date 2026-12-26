@@ -41,7 +41,7 @@ Writebook conformance (`WRITEBOOK_SHA`, the second pinned app) runs on the
 same floor with its own test and green-file floors, so the claim does not
 rest on one app's codebase.
 `unit-build` compiles one archive of all library, binary, and integration
-tests. Five unit shards partition the active cases; ignored integrations
+tests. Eight unit shards partition the active cases; ignored integrations
 still need selected toolchain lanes. Framework and toolchain suites also
 run inside comparison jobs. compare-ruby and compare-ruby-next run
 their CRuby gates (`framework_tests_ruby`, `uuid_key_ruby`, tiny_api's
@@ -116,9 +116,16 @@ stay unchanged. Documentation tests, which Nextest does not run, are checked
 by `build-roundhouse` against the debug library it has already compiled.
 
 Each job checks the source SHA, archive digest, workspace paths, case identities,
-and ignored states before execution. The four hash partitions must be disjoint
+and ignored states before execution. The hash partitions must be disjoint
 and cover every active case. An empty combined suite or incomplete inventory
 fails the job. Build artifacts are shared; test results are never reused.
+
+On a pull request each job keeps one Ruby with the emitted app's libraries
+loaded, and `run_ruby` scripts run in children of it
+(`tests/support/emit_and_run/ruby_server.rb`). An app that does not itself
+require those libraries, or does not boot, is left to a Ruby of its own. `main`
+starts a Ruby for every script, which also finds a library used before it is
+required.
 
 Producer and consumer workspace paths stay identical because existing tests
 embed source and executable paths. Test binaries retain embedded backtrace line

@@ -35,6 +35,10 @@ mod duration_defined_units;
 mod form_field_attribute_order;
 #[path = "emit_and_run/nullable_column_to_s.rs"]
 mod nullable_column_to_s;
+#[path = "support/date_ago_app.rs"]
+mod date_ago_app;
+#[path = "emit_and_run/date_ago.rs"]
+mod date_ago;
 #[path = "support/find_or_create_scopes_app.rs"]
 mod find_or_create_scopes_app;
 #[path = "emit_and_run/find_or_create_scopes.rs"]
@@ -112,6 +116,18 @@ mod grouped_calculation_types;
 mod grouped_collection_select_app;
 #[path = "emit_and_run/grouped_collection_select.rs"]
 mod grouped_collection_select;
+#[path = "support/view_defs_app.rs"]
+mod view_defs_app;
+#[path = "emit_and_run/view_defs.rs"]
+mod view_defs;
+#[path = "support/prepended_form_app.rs"]
+mod prepended_form_app;
+#[path = "emit_and_run/prepended_form.rs"]
+mod prepended_form;
+#[path = "support/local_object_defs_app.rs"]
+mod local_object_defs_app;
+#[path = "emit_and_run/local_object_defs.rs"]
+mod local_object_defs;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "emit_and_run/form_choice_fields.rs"]
@@ -227,6 +243,10 @@ mod rails_cache_entries;
 mod time_zone_readers_app;
 #[path = "emit_and_run/time_zone_readers.rs"]
 mod time_zone_readers;
+#[path = "support/slot_text_app.rs"]
+mod slot_text_app;
+#[path = "emit_and_run/slot_text.rs"]
+mod slot_text;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "emit_and_run/time_current_zone.rs"]
@@ -694,6 +714,10 @@ mod cable_broadcast_json;
 mod encrypted_session_cookie_contract;
 #[path = "emit_and_run/encrypted_session_cookie.rs"]
 mod encrypted_session_cookie;
+#[path = "support/link_and_form_methods_app.rs"]
+mod link_and_form_methods_app;
+#[path = "emit_and_run/link_and_form_methods.rs"]
+mod link_and_form_methods;
 #[path = "support/select_pairs_required_app.rs"]
 mod select_pairs_required_app;
 #[path = "emit_and_run/select_pairs_required.rs"]
@@ -834,6 +858,10 @@ mod action_mailer_smtp_app;
 mod after_commit_on_list;
 #[path = "support/after_commit_on_list_app.rs"]
 mod after_commit_on_list_app;
+#[path = "emit_and_run/decimal_scale.rs"]
+mod decimal_scale;
+#[path = "support/decimal_scale_app.rs"]
+mod decimal_scale_app;
 #[path = "emit_and_run/attributes_writer.rs"]
 mod attributes_writer;
 #[path = "support/attributes_writer_app.rs"]
@@ -22224,6 +22252,12 @@ mod rebuild_with_old_violations;
 
 #[path = "emit_and_run/first_or_create_held_list.rs"]
 mod first_or_create_held_list;
+
+#[path = "emit_and_run/unlisted_attributes.rs"]
+mod unlisted_attributes;
+
+#[path = "emit_and_run/through_declared_twice.rs"]
+mod through_declared_twice;
 #[path = "emit_and_run/model_delegate_to_reader.rs"]
 mod model_delegate_to_reader;
 #[path = "emit_and_run/private_calls.rs"]
@@ -23743,6 +23777,10 @@ mod compiled_rooted_constants;
 mod serializable_resource_as_json;
 #[path = "emit_and_run/belongs_to_target.rs"]
 mod belongs_to_target;
+#[path = "support/shop_labels_app.rs"]
+mod shop_labels_app;
+#[path = "emit_and_run/shop_labels.rs"]
+mod shop_labels;
 #[path = "emit_and_run/has_one_writer.rs"]
 mod has_one_writer;
 #[path = "emit_and_run/seed_helpers.rs"]
@@ -24985,6 +25023,10 @@ mod attribute_api_super_app;
 mod attribute_api_super;
 #[path = "support/enum_input_type_app.rs"]
 mod enum_input_type_app;
+#[path = "support/lockbox_app.rs"]
+mod lockbox_app;
+#[path = "emit_and_run/lockbox.rs"]
+mod lockbox;
 #[path = "emit_and_run/enum_input_type.rs"]
 mod enum_input_type;
 #[path = "support/model_same_file_reopen_app.rs"]

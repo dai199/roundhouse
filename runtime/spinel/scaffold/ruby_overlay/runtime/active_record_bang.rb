@@ -42,6 +42,10 @@ module ActiveRecord
       EMPTY_SCHEMA_HASH
     end
 
+    def self.schema_decimal_scales
+      EMPTY_SCHEMA_HASH
+    end
+
     def self._rh_assoc_proxy_slots(name)
       epoch = ActiveRecord::Base._rh_assoc_slots_epoch
       if @_rh_assoc_slots_epoch != epoch
@@ -250,13 +254,22 @@ module ActiveRecord
     # so `==` stays symmetric, as Rails' is for a new record built with an
     # id (`Article.new(id: 1) == Article.find(1)`).
     def ==(other)
-      super ||
-        (other.instance_of?(self.class) && _equality_key? && other._equality_key? && other.id == id)
+      return true if equal?(other)
+      return false unless other.instance_of?(self.class)
+      my_id = id
+      other_id = other.id
+      return false unless my_id == other_id
+      (!my_id.nil? && my_id != 0 && my_id != "") || (_equality_key? && other._equality_key?)
     end
     alias eql? ==
 
     def hash
-      _equality_key? ? [self.class, id].hash : super
+      my_id = id
+      if (!my_id.nil? && my_id != 0 && my_id != "") || persisted? || destroyed?
+        self.class.hash ^ my_id.hash
+      else
+        super
+      end
     end
 
     # AR core's `<=>`: records of one class order by their keys
@@ -1608,7 +1621,127 @@ module ActiveRecord
       end
     end
 
+    SCALAR_DIRTY_KINDS = {
+      int: true,
+      int_opt: true,
+      bool: true,
+      bool_opt: true,
+      float: true,
+      float_opt: true,
+    }.freeze
+
+    def self._rh_default_changes_to_save?
+      epoch = ActiveRecord::Base._rh_prepend_epoch
+      return @_rh_default_cts if @_rh_default_cts_epoch == epoch && !@_rh_default_cts.nil?
+      @_rh_default_cts_epoch = epoch
+      @_rh_default_cts = instance_method(:changes_to_save).owner.equal?(ActiveRecord::Base)
+    end
+
+    def self._rh_scalar_dirty_specs
+      epoch = ActiveRecord::Base._rh_prepend_epoch
+      return @_rh_scalar_dirty_specs if @_rh_scalar_dirty_epoch == epoch && !@_rh_scalar_dirty_specs.nil?
+      @_rh_scalar_dirty_epoch = epoch
+      return @_rh_scalar_dirty_specs = false unless _rh_default_changes_to_save?
+      unless respond_to?(:_rh_hydrate_specs) && respond_to?(:schema_columns) &&
+             respond_to?(:_rh_direct_hydration_owner) && equal?(_rh_direct_hydration_owner)
+        return @_rh_scalar_dirty_specs = false
+      end
+      return @_rh_scalar_dirty_specs = false if respond_to?(:_rh_direct_hydration_blocked?) && _rh_direct_hydration_blocked?
+      specs = _rh_hydrate_specs
+      coded = respond_to?(:schema_coded_columns) ? schema_coded_columns : nil
+      api_cast = respond_to?(:schema_attribute_api_casting_names) ? schema_attribute_api_casting_names : nil
+      enums = respond_to?(:defined_enums) ? defined_enums : nil
+      col_types = respond_to?(:schema_column_types) ? schema_column_types : nil
+      out = {}
+      schema_columns.each_with_index do |col_sym, idx|
+        col_str = col_sym.to_s
+        spec = specs[col_str]
+        next if spec.nil?
+        kind = spec[0]
+        next unless SCALAR_DIRTY_KINDS.key?(kind)
+        next if coded && coded.include?(col_sym)
+        next if api_cast && api_cast.include?(col_sym)
+        next if enums && enums.key?(col_str)
+        if col_types
+          ct = col_types[col_sym]
+          next if ct == :json || ct == :jsonb || ct == :binary || ct == :decimal
+        end
+        out[col_str] = [idx, kind, spec[1], col_sym].freeze
+      end
+      @_rh_scalar_dirty_specs = out.empty? ? false : out.freeze
+    end
+
+    def _rh_decode_scalar_cell(raw_val, kind)
+      case kind
+      when :int
+        raw_val.instance_of?(::Integer) ? raw_val : ::Db._row_int(raw_val)
+      when :int_opt
+        (raw_val.nil? || raw_val.instance_of?(::Integer)) ? raw_val : ::Db._row_int_opt(raw_val)
+      when :bool
+        raw_val == 1 ? true : (raw_val == 0 ? false : ::Db._row_bool(raw_val))
+      when :bool_opt
+        raw_val.nil? ? nil : (raw_val == 1 ? true : (raw_val == 0 ? false : ::Db._row_bool_opt(raw_val)))
+      when :float
+        raw_val.instance_of?(::Float) ? raw_val : ::Db._row_float(raw_val)
+      when :float_opt
+        (raw_val.nil? || raw_val.instance_of?(::Float)) ? raw_val : ::Db._row_float_opt(raw_val)
+      else
+        raw_val
+      end
+    end
+    private :_rh_decode_scalar_cell
+
+    def singleton_method_added(name)
+      @__rh_has_singleton_override = true if (name == :attributes || name == :changes_to_save) && !frozen?
+      super
+    end
+
+    def singleton_class
+      @__rh_has_singleton_override = true unless frozen?
+      super
+    end
+
+    def changed?
+      if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? &&
+         @__rh_has_singleton_override.nil? &&
+         !respond_to?(:_rh_cow_dirty_baseline) && !self.class._rh_direct_hydration_blocked? &&
+         self.class._rh_default_changes_to_save?
+        return false
+      end
+      !changes_to_save.empty?
+    end
+
+    def attribute_changed?(name)
+      key = name.to_s
+      forced = @__forced_changes
+      return true if !forced.nil? && forced.include?(key)
+      if @__rh_has_singleton_override.nil? && self.class._rh_default_changes_to_save?
+        cow_clean = @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && forced.nil? && !self.class._rh_direct_hydration_blocked?
+        return false if cow_clean && !respond_to?(:_rh_cow_dirty_baseline)
+        specs = self.class._rh_scalar_dirty_specs
+        if specs && (entry = specs[key])
+          return false if cow_clean
+          unloaded = @__unloaded_columns
+          if unloaded.nil? || !unloaded.include?(entry[3])
+            base = @__last_saved_attributes
+            if !base.nil?
+              return base[key] != instance_variable_get(entry[2]) if base.key?(key)
+            elsif @__rh_raw_cols.nil? && @__rh_raw_row.is_a?(::Array)
+              prev = _rh_decode_scalar_cell(@__rh_raw_row[entry[0]], entry[1])
+              return prev != instance_variable_get(entry[2])
+            end
+          end
+        end
+      end
+      changes_to_save.key?(key)
+    end
+
     def changes_to_save
+      if @__rh_raw_row.equal?(true) && @__touched_updated_at.nil? && @__forced_changes.nil? &&
+         @__rh_has_singleton_override.nil? &&
+         !respond_to?(:_rh_cow_dirty_baseline) && !self.class._rh_direct_hydration_blocked?
+        return {}
+      end
       previous = _dirty_baseline
       defaults = previous.nil? ? self.class._new_record_defaults_snapshot : nil
       touched = @__touched_updated_at
@@ -1735,6 +1868,8 @@ module ActiveRecord
     # instead of Ruby's `Hash#to_s` / `Array#to_s`.
     def self._written_sql(column, value)
       value = encode_written(column, value) if value.is_a?(Array)
+      scale = schema_decimal_scales[column.to_sym]
+      return ActiveRecord.adapter.escape_value(ActiveSupport.cast_decimal_to_scale(value, scale)) unless scale.nil? || value.nil?
       return _written_text_sql(column.to_sym, value) if value.is_a?(String)
       value = JSON.generate(value) if value.is_a?(Hash) || value.is_a?(Array)
       ActiveRecord.adapter.escape_value(value)
@@ -1790,6 +1925,28 @@ module ActiveRecord
   end
 
   class Result
+    def self._from_positional(columns, positional_rows, affected_rows = -1)
+      hash_rows = positional_rows.map do |r|
+        h = {}
+        columns.each_with_index { |c, idx| h[c] = r[idx] }
+        h
+      end
+      res = new(hash_rows, affected_rows, columns)
+      res.instance_variable_set(:@__rh_positional_rows, positional_rows)
+      res
+    end
+
+    def columns
+      return @columns if @__rh_positional_rows && !@columns.nil?
+      return @rows[0].keys unless @rows.empty?
+      @columns.nil? ? [] : @columns
+    end
+
+    def rows
+      return @__rh_positional_rows if @__rh_positional_rows
+      @rows.map { |row| row.values }
+    end
+
     def length
       @rows.length
     end
@@ -2030,7 +2187,8 @@ module ActiveModel
     end unless const_defined?(:Value)
 
     class Boolean < Value
-      FALSE_VALUES = [false, 0, "0", :"0", "f", :f, "F", :F, "false", :false, "FALSE", :FALSE, "off", :off, "OFF", :OFF].freeze
+      require "set"
+      FALSE_VALUES = Set[false, 0, "0", :"0", "f", :f, "F", :F, "false", :false, "FALSE", :FALSE, "off", :off, "OFF", :OFF].freeze
 
       def cast(value)
         return nil if value.nil? || value == ""
@@ -2921,6 +3079,13 @@ module ActiveRecord
   end
 
   class Base
+    # Not `_assign_mass_attribute`, which knows the names the model itself declares: a parent class, a module or a gem may give a writer too.
+    def _assign_unlisted_attribute(name, value)
+      setter = "#{name}="
+      respond_to?(setter) ? public_send(setter, value) : _unknown_mass_attribute(name.to_s)
+      nil
+    end
+
     EMPTY_MODELS = [].freeze
     @cruby_subclasses = []
     @__rh_models_by_table = nil
@@ -3121,7 +3286,11 @@ module ActiveRecord
     end
 
     def extend_object(obj)
-      ActiveRecord::Base._rh_bump_direct_hydration_epoch! if obj.is_a?(Module)
+      if obj.is_a?(Module)
+        ActiveRecord::Base._rh_bump_direct_hydration_epoch!
+      elsif obj.is_a?(ActiveRecord::Base) && !obj.frozen?
+        obj.instance_variable_set(:@__rh_has_singleton_override, true)
+      end
       super
     end
 
@@ -3567,5 +3736,180 @@ module RoundhouseJsonColumn
 
   def self.snap_value(value)
     value.is_a?(Array) ? value.dup : value
+  end
+end
+
+module ActiveRecord
+  class Base
+    # Runtime fallback for dynamic `Model.normalize_value_for(attr, value)` calls
+    # (when `attr` is not a compile-time symbol literal lowered by `normalizes.rs`).
+    def self.normalize_value_for(name, value)
+      meth = :"_normalize_#{name}"
+      return public_send(meth, value) if respond_to?(meth)
+      return value unless respond_to?(:schema_column_types)
+      case schema_column_types[name.to_sym]
+      when :integer, :bigint
+        ActiveRecord::Type::Integer.new.cast(value)
+      when :string, :text
+        ActiveRecord::Type::String.new.cast(value)
+      when :boolean
+        value.nil? ? nil : ActiveSupport.cast_boolean(value)
+      when :float
+        return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+        value.respond_to?(:to_f) ? value.to_f : value
+      when :decimal
+        return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+        defined?(BigDecimal) ? (value.is_a?(BigDecimal) ? value : BigDecimal(value.to_s)) : value.to_f
+      else
+        value
+      end
+    end
+  end
+
+  class Connection
+    def clear_cache!
+      if defined?(Db)
+        if Db.respond_to?(:empty_query_cache)
+          Db.empty_query_cache
+        elsif Db.respond_to?(:query_cache_enabled?) && Db.query_cache_enabled?
+          Db.query_cache_end
+          Db.query_cache_begin
+        end
+      end
+      nil
+    end
+  end
+
+  module ConnectionAdapters
+    class SQLite3Adapter
+      attr_reader :raw_connection
+
+      def initialize(config = {})
+        require "sqlite3"
+        cfg = config.is_a?(Hash) ? config : {}
+        db_opt = cfg[:database] || cfg["database"] || ":memory:"
+        raw_db = db_opt.to_s
+        @config = cfg
+        @raw_connection = if raw_db == ":memory:"
+          ::SQLite3::Database.new(":memory:")
+        elsif raw_db.start_with?("file:")
+          query = raw_db.split("?", 2)[1].to_s
+          mode_param = query.split("&").find { |p| p.start_with?("mode=") }
+          mode = mode_param ? mode_param.split("=", 2)[1] : nil
+          flags = case mode
+                  when "ro"
+                    ::SQLite3::Constants::Open::READONLY | ::SQLite3::Constants::Open::URI
+                  when "rw"
+                    ::SQLite3::Constants::Open::READWRITE | ::SQLite3::Constants::Open::URI
+                  else
+                    ::SQLite3::Constants::Open::READWRITE | ::SQLite3::Constants::Open::CREATE | ::SQLite3::Constants::Open::URI
+                  end
+          ::SQLite3::Database.new(raw_db, flags: flags)
+        else
+          resolved = self.class.resolve_path(db_opt)
+          if defined?(::SqliteAdapter) && ::SqliteAdapter.respond_to?(:create_parent_directory)
+            ::SqliteAdapter.create_parent_directory(resolved)
+          else
+            require "fileutils"
+            dir = File.dirname(resolved)
+            FileUtils.mkdir_p(dir) unless dir.empty? || dir == "." || Dir.exist?(dir)
+          end
+          ::SQLite3::Database.new(resolved)
+        end
+        timeout = cfg.key?(:timeout) ? cfg[:timeout] : cfg["timeout"]
+        if !timeout.nil?
+          ms = timeout.is_a?(Integer) ? timeout : Integer(timeout.to_s, 10, exception: false)
+          if !ms.nil? && ms >= 0
+            if @raw_connection.respond_to?(:busy_handler_timeout=)
+              @raw_connection.busy_handler_timeout = ms
+            elsif @raw_connection.respond_to?(:busy_timeout=)
+              @raw_connection.busy_timeout = ms
+            end
+          end
+        end
+        pragmas = cfg[:pragmas] || cfg["pragmas"]
+        explicit_fk = pragmas.is_a?(Hash) && (pragmas.key?(:foreign_keys) || pragmas.key?("foreign_keys"))
+        execute("PRAGMA foreign_keys = ON") unless explicit_fk
+        if pragmas.is_a?(Hash)
+          pragmas.each do |k, v|
+            next if v.nil?
+            key = k.to_s
+            next unless /\A[a-zA-Z0-9_]+\z/.match?(key)
+            val = case v
+                  when true then "ON"
+                  when false then "OFF"
+                  when Integer, Float then v.to_s
+                  else "'#{v.to_s.gsub("'", "''")}'"
+                  end
+            execute("PRAGMA #{key} = #{val}")
+          end
+        end
+      end
+
+      def active?
+        !@raw_connection.nil? && !@raw_connection.closed?
+      end
+
+      def execute(sql)
+        @raw_connection.execute(sql.to_s)
+      rescue ::SQLite3::Exception => e
+        raise ActiveRecord::StatementInvalid, e.message
+      end
+
+      def exec_query(sql, _name = "SQL", binds = [], prepare: false)
+        bind_vals = Array(binds).map do |b|
+          if b.respond_to?(:value_for_database)
+            b.value_for_database
+          elsif b.respond_to?(:value)
+            b.value
+          else
+            b
+          end
+        end
+        changes_before = @raw_connection.total_changes
+        stmt = @raw_connection.prepare(sql.to_s)
+        cols = []
+        raw_rows = []
+        begin
+          cols = stmt.columns.map(&:to_s)
+          result_set = bind_vals.empty? ? stmt.execute : stmt.execute(*bind_vals)
+          raw_rows = result_set.to_a
+        ensure
+          stmt.close
+        end
+        affected = cols.empty? ? (@raw_connection.total_changes > changes_before ? @raw_connection.changes : 0) : -1
+        ActiveRecord::Result._from_positional(cols, raw_rows, affected)
+      rescue ::SQLite3::Exception => e
+        raise ActiveRecord::StatementInvalid, e.message
+      end
+
+      def select_rows(sql)
+        execute(sql)
+      end
+
+      def select_value(sql)
+        rows = execute(sql)
+        rows.is_a?(Array) && rows.first.is_a?(Array) ? rows.first.first : nil
+      end
+
+      def quote(value)
+        case value
+        when nil then "NULL"
+        when true then "1"
+        when false then "0"
+        when Integer, Float then value.to_s
+        else "'#{value.to_s.gsub("'", "''")}'"
+        end
+      end
+
+      def clear_cache!
+        nil
+      end
+
+      def disconnect!
+        return if @raw_connection.nil? || @raw_connection.closed?
+        @raw_connection.close
+      end
+    end
   end
 end

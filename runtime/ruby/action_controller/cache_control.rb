@@ -181,7 +181,12 @@ module ActionController
     def commit_cache_control!
       control = ActionController.parse_cache_control_header(@headers["Cache-Control"])
       stated = cache_control_as_hash
-      return if control.empty? && stated.empty?
+      if control.empty? && stated.empty?
+        if vary_on_turbo_frame? && (!@headers["ETag"].nil? || !@headers["Last-Modified"].nil?)
+          append_vary_turbo_frame!
+        end
+        return
+      end
 
       unless stated.empty?
         control.delete(:no_cache)
@@ -227,7 +232,42 @@ module ActionController
         end
       end
 
-      @headers["Cache-Control"] = options.join(", ")
+      cc_header = options.join(", ")
+      @headers["Cache-Control"] = cc_header
+
+      # A layout that varies on `Turbo-Frame` must declare that variant on any
+      # storable response (including `max-age=0` and `no-cache`, which permit
+      # storage with revalidation, and excluding `no-store`) so neither shared
+      # caches nor browser caches reuse the wrong layout.
+      if vary_on_turbo_frame? && cache_control_cacheable?(cc_header)
+        append_vary_turbo_frame!
+      end
+    end
+
+    def append_vary_turbo_frame!
+      vary = @headers["Vary"]
+      if vary.nil? || vary.strip.empty?
+        @headers["Vary"] = "Turbo-Frame"
+      elsif !vary_header_has_token?(vary, "turbo-frame") && !vary_header_has_token?(vary, "*")
+        @headers["Vary"] = vary + ", Turbo-Frame"
+      end
+      nil
+    end
+
+    def cache_control_cacheable?(cc)
+      !cc.strip.empty? && !vary_header_has_token?(cc, "no-store")
+    end
+
+    def vary_header_has_token?(vary, target)
+      parts = vary.split(",")
+      i = 0
+      found = false
+      while i < parts.length
+        part = parts[i]
+        found = true if !part.nil? && part.strip.downcase == target
+        i += 1
+      end
+      found
     end
   end
 

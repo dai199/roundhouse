@@ -116,7 +116,7 @@ module ActionController
     def fresh_when(subject)
       etag_src = fresh_when_etag_source(subject)
       return if etag_src.nil?
-      tag = weak_etag_for(etag_src)
+      tag = weak_etag_for(turbo_frame_etag_source(etag_src))
       response.headers["ETag"] = tag
       # RFC 9110 §15.4.5: 304 is only for conditional GET/HEAD.
       return unless conditional_get_verb_ok?
@@ -136,9 +136,9 @@ module ActionController
       tag = nil
       etag_text = etag.to_s
       if etag.is_a?(String)
-        tag = weak_etag_for(etag_text)
+        tag = weak_etag_for(turbo_frame_etag_source(etag_text))
       elsif !etag_text.empty?
-        tag = weak_etag_for(ActionController::Base.body_sha256_hex(etag_text))
+        tag = weak_etag_for(turbo_frame_etag_source(ActionController::Base.body_sha256_hex(etag_text)))
       end
       response.headers["ETag"] = tag unless tag.nil?
       lm_header = nil
@@ -192,6 +192,12 @@ module ActionController
 
     def weak_etag_for(src)
       "W/\"" + src + "\""
+    end
+
+    def turbo_frame_etag_source(src)
+      frame = request_header_value("Turbo-Frame")
+      return src if frame.nil?
+      ActionController::Base.body_sha256_hex(src + "\0turbo-frame\0" + frame)[0, 32].to_s
     end
 
     def request_if_none_match

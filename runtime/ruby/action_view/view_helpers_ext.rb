@@ -189,6 +189,13 @@ module ActionView
       !id.to_s.strip.empty?
     end
 
+    # turbo-rails `Turbo::Frames::FrameRequest`: minimal frame layout wrapper
+    # (`<html><head>…</head><body>…</body></html>`) preserving `content_for(:head)`.
+    def self.turbo_frame_layout(body)
+      head = content_for_get(:head)
+      "<html><head>" + (head.nil? ? "" : head) + "</head><body>" + body + "</body></html>"
+    end
+
     def self.number_helper_for_template(method, value, options = {})
       ActionView::Helpers::NumberHelper.template_number_helper(method, value, options)
     end
@@ -226,14 +233,18 @@ module ActionView
 
     # Rails' `ActionView::Helpers::TranslationHelper#localize` / `#l`:
     # formats a Time or Date with an explicit strftime String or an I18n
-    # `time.formats.*` / `date.formats.*` key (with Rails default fallbacks).
+    # `time.formats.*` / `date.formats.*` key (with Rails default fallbacks),
+    # expanding localized day/month/meridian names (`%a`, `%A`, `%b`, `%h`,
+    # `%B`, `%p`, `%P`) for the active or requested `locale`.
     def self.localize(object, format: :default, locale: nil)
       return "" if object.nil?
+      opts = {}
+      opts[:locale] = locale unless locale.nil?
       fmt = if format.is_a?(String)
         format
       else
         key = object.is_a?(Time) ? "time.formats.#{format}" : "date.formats.#{format}"
-        found = I18n.translate_runtime(key, {}, "", false, false)
+        found = I18n.translate_runtime(key, opts, "", false, false)
         if !found.start_with?("Translation missing:")
           found
         elsif object.is_a?(Time)
@@ -250,7 +261,78 @@ module ActionView
           end
         end
       end
-      object.strftime(fmt)
+      object.strftime(expand_localized_strftime(object, fmt, opts))
+    end
+
+    def self.localized_array_entry(key, index, opts)
+      arr = I18n.translate_nullable_items(key, opts)
+      return nil if arr.empty? || index < 0 || index >= arr.length
+      item = arr[index]
+      item.nil? ? nil : item.to_s
+    end
+
+    def self.expand_localized_strftime(object, fmt, opts)
+      out = +""
+      i = 0
+      n = fmt.length
+      while i < n
+        c = fmt[i, 1].to_s
+        if c == "%" && i + 1 < n
+          nxt = fmt[i + 1, 1].to_s
+          if nxt == "%"
+            out = out + "%%"
+            i = i + 2
+          else
+            # Match `I18n::Backend::Base#translate_localization_format`: only
+            # localize `%a`, `%^a`, `%A`, `%^A`, `%b`, `%^b`, `%B`, `%^B`,
+            # `%p`, and `%P`, leaving width/flag-modified directives (e.g.
+            # `%12B`, `%#b`) and `%h` intact for `strftime`.
+            upcase_flag = nxt == "^"
+            j = upcase_flag ? i + 2 : i + 1
+            if j >= n
+              out = out + fmt[i, n - i].to_s
+              i = n
+            else
+              spec = fmt[j, 1].to_s
+              name = if spec == "a"
+                localized_array_entry("date.abbr_day_names", object.wday, opts)
+              elsif spec == "A"
+                localized_array_entry("date.day_names", object.wday, opts)
+              elsif spec == "b"
+                localized_array_entry("date.abbr_month_names", object.month, opts)
+              elsif spec == "B"
+                localized_array_entry("date.month_names", object.month, opts)
+              elsif !upcase_flag && (spec == "p" || spec == "P") && object.is_a?(Time)
+                meridian_key = object.hour < 12 ? "time.am" : "time.pm"
+                found = I18n.translate_runtime(meridian_key, opts, "", false, false)
+                found.start_with?("Translation missing:") ? nil : found
+              else
+                nil
+              end
+              if name.nil?
+                out = out + fmt[i, 1].to_s
+                i = i + 1
+              else
+                formatted = if spec == "p"
+                  name.upcase
+                elsif spec == "P"
+                  name.downcase
+                elsif upcase_flag
+                  name.upcase
+                else
+                  name
+                end
+                out = out + formatted.gsub("%", "%%")
+                i = j + 1
+              end
+            end
+          end
+        else
+          out = out + c
+          i = i + 1
+        end
+      end
+      out
     end
 
     def self.l(object, format: :default, locale: nil)
@@ -469,6 +551,12 @@ module ActionView
     def self.text_area_tag(name, content = nil, opts = {})
       name_s = name.to_s
       head = { name: name_s, id: sanitize_to_id(name_s) }
+      size = (opts[:size] || opts["size"]).to_s
+      # Rails' `size: "10x5"`, which a textarea has no attribute for.
+      if size.include?("x")
+        cols, rows = size.split("x")
+        opts = opts.reject { |option, _| option.to_s == "size" }.merge({ cols: cols, rows: rows })
+      end
       "<textarea#{render_attrs(head)}#{render_attrs(opts)}>\n#{html_escape(content.to_s)}</textarea>"
     end
 
@@ -2139,6 +2227,11 @@ module ActionView
     def self.capture
       value = yield
       value.is_a?(String) ? value.to_s : ""
+    end
+
+    # What a helper's `content_for` block answers, before `capture` takes it, which takes a String alone.
+    def self.block_text(value)
+      value.is_a?(String) ? html_escape(value) : nil
     end
 
     # Rails appends to the view's output buffer; emitted views write
