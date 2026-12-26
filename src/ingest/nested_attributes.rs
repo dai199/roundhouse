@@ -18,8 +18,8 @@
 //! callbacks per association. An updated record's columns are assigned
 //! through `[]=`; a non-column key is not routed to a writer. `reject_if:`
 //! (`:all_blank`, a method name or a one-parameter lambda) skips an entry,
-//! #1335 part 3. Other options (`limit:`, `update_only:`) keep the whole
-//! declaration a reported gap, as do a name that is not a plain
+//! #1335 part 3. `update_only:` gives an entry the `id` of the record there.
+//! Another option keeps the whole declaration a reported gap, as does a name that is not a plain
 //! has_many/has_one/belongs_to of this model. Other targets keep the
 //! declaration as the reported gap it was.
 //!
@@ -176,6 +176,8 @@ struct Target {
     replace: Replace,
     /// A collection's `limit:` (Rails checks it in the collection writer only).
     limit: Option<Expr>,
+    /// `update_only: true`: a one-to-one writer assigns to the record there, whatever `id` it is given.
+    update_only: bool,
 }
 
 /// Rails' has_one replacement (`HasOneAssociation#remove_target!`).
@@ -284,11 +286,6 @@ fn targets(
                 }
                 _ => return None,
             };
-            // `update_only:` changes a one-to-one writer (it updates the record there whatever the id), which the
-            // generated source does not do; a collection's writer never reads it.
-            if options.update_only && kind != Kind::HasMany {
-                return None;
-            }
             // The target is one of the app's models (its constructor and
             // `save!` are the ones the generated source calls).
             // An STI subclass (a library class under a model) is built as itself, keyed and inversed as its base.
@@ -324,6 +321,7 @@ fn targets(
                 polymorphic_type,
                 replace,
                 limit: if kind == Kind::HasMany { options.limit.clone() } else { None },
+                update_only: options.update_only,
             })
         })
         .collect()
@@ -390,7 +388,7 @@ pub(crate) fn autosave_source(name: &str, class: &str, human: &str, skip_inverse
 /// has_many/has_one ones after it, with their foreign key, belongs_to
 /// ones before it, the parent carrying the id.
 fn source(target: &Target) -> String {
-    let Target { name, class, foreign_key, kind, inverse, allow_destroy, owner, reject_if, polymorphic_type, replace, limit } = target;
+    let Target { update_only, name, class, foreign_key, kind, inverse, allow_destroy, owner, reject_if, polymorphic_type, replace, limit } = target;
     let ivar = format!("@__nested_{name}");
     let doomed = format!("@__nested_{name}_destroy");
     let replaced = format!("@__nested_{name}_replaced");
@@ -454,13 +452,19 @@ fn source(target: &Target) -> String {
         } else {
             format!("          {replaced} = {name} unless new_record?\n")
         };
+        // Whatever `id` the entry has, or none; a record just built is assigned to below.
+        let find_there = if *update_only {
+            format!("    if built.nil? && !new_record?\n      there = {name}\n      id = there.id unless there.nil?\n    end\n")
+        } else {
+            String::new()
+        };
         // The record built is the association's target until the save,
         // as Rails' `build_<name>` makes it: a later entry without an `id`
         // assigns to it, and one with an `id` matches nothing. What is
         // pending is reset only once the entry is accepted, so an entry
         // that raises `RecordNotFound` changes nothing.
         format!(
-            "  def {name}_attributes=(attributes)\n    entry = attributes\n    built = {built}\n    {decode}    if id.nil? || id.to_s.empty?\n{skip_outer}      {ivar} = []\n      {doomed} = []\n      unless destroy\n        if built.nil?\n          built = {class}.new(attrs)\n{set_key}          {built} = built\n{replace_old}        else\n          attrs.each {{ |key, value| built[key] = value }}\n        end\n      end\n      {ivar} << built unless built.nil?\n    else\n      {not_found} unless built.nil?\n      existing = {name}\n      {not_found} if existing.nil? || existing.id.to_s != id.to_s\n{skip_outer}      {ivar} = []\n      {doomed} = []\n      if destroy\n        existing.mark_for_destruction\n        {doomed} << existing\n      else\n        attrs.each {{ |key, value| existing[key] = value }}\n        {ivar} << existing\n      end\n    end\n  end\n\n"
+            "  def {name}_attributes=(attributes)\n    entry = attributes\n    built = {built}\n    {decode}{find_there}    if id.nil? || id.to_s.empty?\n{skip_outer}      {ivar} = []\n      {doomed} = []\n      unless destroy\n        if built.nil?\n          built = {class}.new(attrs)\n{set_key}          {built} = built\n{replace_old}        else\n          attrs.each {{ |key, value| built[key] = value }}\n        end\n      end\n      {ivar} << built unless built.nil?\n    else\n      {not_found} unless built.nil?\n      existing = {name}\n      {not_found} if existing.nil? || existing.id.to_s != id.to_s\n{skip_outer}      {ivar} = []\n      {doomed} = []\n      if destroy\n        existing.mark_for_destruction\n        {doomed} << existing\n      else\n        attrs.each {{ |key, value| existing[key] = value }}\n        {ivar} << existing\n      end\n    end\n  end\n\n"
         )
     };
     let skip_inverse = inverse

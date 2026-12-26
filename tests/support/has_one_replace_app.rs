@@ -27,6 +27,7 @@ const MEMBER: &str = r##"class Member < ApplicationRecord
   has_one :badge, dependent: :destroy
   has_one :locker, as: :holder
   has_one :profile
+  accepts_nested_attributes_for :locker, update_only: true
   before_create :add_profile
   after_create :note
 
@@ -70,6 +71,14 @@ first = member.create_locker!(code: "x")
 second = member.create_locker!(code: "y")
 same "nullified", [first.reload.holder_id, first.holder_type, second.reload.holder_id], [nil, nil, member.id]
 same "read again", Member.find(member.id).locker.code, "y"
+
+kept = second.id
+Member.find(member.id).update!(locker_attributes: { code: "z" })
+same "update_only updates it", Locker.where(holder_id: member.id).pluck(:id, :code), [[kept, "z"]]
+other = Member.create!(name: "Di", locker_attributes: { code: "own" })
+same "update_only builds one", Locker.where(holder_id: other.id).pluck(:code), ["own"]
+Profile.delete_all
+member = Member.create!(name: "Ed")
 
 refused = begin
   member.create_profile!(bio: "z")
