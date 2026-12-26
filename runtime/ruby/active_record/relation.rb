@@ -1039,6 +1039,23 @@ module ActiveRecord
       unscope(where: columns).where(conditions)
     end
 
+    # Rails' `in_order_of`: the rows whose column holds one of `values`, in the order `values` gives them. With
+    # `filter: false` the others too, last.
+    def in_order_of(column, values, filter: true)
+      return none if values.empty?
+      name = column.to_s
+      sql = +"CASE"
+      position = 0
+      values.each do |value|
+        position += 1
+        sql << " WHEN #{column_predicate(name, value)} THEN #{position}"
+      end
+      sql << " ELSE #{position + 1}" unless filter
+      sql << " END ASC"
+      ordered = order_sql(sql)
+      filter ? ordered.where({ name.to_sym => values }) : ordered
+    end
+
     # Rails' `unscope(:where)`: every WHERE condition goes, whatever
     # built it (a hash, raw SQL, a merge), and the create attributes
     # those conditions seeded. A `none` stays.

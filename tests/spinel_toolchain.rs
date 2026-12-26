@@ -377,6 +377,10 @@ mod sti_belongs_to;
 mod message_translations_app;
 #[path = "spinel_toolchain/message_translations.rs"]
 mod message_translations;
+#[path = "support/in_order_of_app.rs"]
+mod in_order_of_app;
+#[path = "spinel_toolchain/in_order_of.rs"]
+mod in_order_of;
 #[path = "support/attribute_present_app.rs"]
 mod attribute_present_app;
 #[path = "spinel_toolchain/attribute_present.rs"]

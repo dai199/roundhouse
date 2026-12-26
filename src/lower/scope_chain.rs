@@ -8341,7 +8341,7 @@ fn rewrite_send_to_one(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Optio
                                 || ctx.sole_scope_owner(prev).is_some()
                                 || matches!(
                                     prev.as_str(),
-                                    "all" | "where" | "order" | "reorder" | "rewhere" | "joins"
+                                    "all" | "where" | "order" | "reorder" | "rewhere" | "in_order_of" | "joins"
                                         | "left_joins" | "left_outer_joins" | "includes" | "preload"
                                         | "eager_load" | "distinct" | "limit" | "offset" | "group"
                                         | "having" | "select" | "merge" | "unscoped" | "unscope" | "not"

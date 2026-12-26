@@ -351,7 +351,7 @@ const ITERATORS: &[&str] = &[
 const PRESERVERS: &[&str] = &[
     "where", "not", "order", "reorder", "limit", "offset", "joins", "left_joins",
     "left_outer_joins", "references", "distinct", "group", "having", "all", "unscope",
-    "rewhere", "readonly", "strict_loading", "in_batches", "with_discarded", "kept",
+    "rewhere", "in_order_of", "readonly", "strict_loading", "in_batches", "with_discarded", "kept",
     "page", "per", "paginate",
 ];
 
