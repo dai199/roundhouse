@@ -1626,6 +1626,10 @@ mod url_options_hash_local_app;
 mod url_options_hash_local;
 #[path = "support/as_json_keyword_call_app.rs"]
 mod as_json_keyword_call_app;
+#[path = "support/date_input_app.rs"]
+mod date_input_app;
+#[path = "spinel_toolchain/date_input.rs"]
+mod date_input;
 #[path = "support/render_json_options_app.rs"]
 mod render_json_options_app;
 #[path = "spinel_toolchain/render_json_options.rs"]
