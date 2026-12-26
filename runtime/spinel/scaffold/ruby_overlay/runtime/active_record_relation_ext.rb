@@ -846,7 +846,7 @@ module ActiveRecord
         out[key] = case val_mode
         when :int then vv.to_i
         when :float then vv.to_f
-        when :sum_auto then vv.nil? ? 0 : (vv.is_a?(Integer) ? vv : vv.to_f)
+        when :sum_auto then vv.nil? ? 0 : (vv.is_a?(Integer) || vv.is_a?(BigDecimal) ? vv : vv.to_f)
         when :extreme then cast_val_col.nil? ? vv : cast_schema_value(vv, cast_val_col)
         else vv
         end
@@ -1042,7 +1042,7 @@ module ActiveRecord
       grouped = {}
       ActiveRecord.adapter.select_rows(sql).each do |row|
         raw = row[alias_name]
-        grouped[grouped_key(row)] = integer_only || raw.nil? ? raw.to_i : raw.is_a?(Integer) ? raw : raw.to_f
+        grouped[grouped_key(row)] = integer_only || raw.nil? ? raw.to_i : raw.is_a?(Integer) || raw.is_a?(BigDecimal) ? raw : raw.to_f
       end
       grouped
     end
