@@ -30,6 +30,9 @@ mod emit_and_run;
 #[path = "support/i18n_locales_app.rs"]
 #[allow(dead_code)]
 mod i18n_locales_app;
+#[path = "support/safe_navigation_app.rs"]
+#[allow(dead_code)]
+mod safe_navigation_app;
 #[path = "support/record_slice_app.rs"]
 #[allow(dead_code)]
 mod record_slice_app;
@@ -316,4 +319,22 @@ fn controller_ivars_named_like_base_state_render() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// #938: `&.` on a receiver that is no plain read, and a write through one, answer as Rails 8.1.4 does (`safe_navigation_app`).
+#[test]
+#[ignore]
+fn real_blog_safe_navigation_runs() {
+    for app in [safe_navigation_app::app(), safe_navigation_app::writes_app()] {
+        let (emitted, errors) = app.emit(roundhouse::project::BuildTarget::Swift);
+        assert!(errors.is_empty(), "{errors:?}");
+        let output = Command::new("swift")
+            .args(["test", "--filter", "ArticleTest"])
+            .current_dir(&*emitted)
+            .output()
+            .expect("run swift test");
+        let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "{text}");
+        assert_eq!(parse_executed_count(&text), Some(2), "{text}");
+    }
 }

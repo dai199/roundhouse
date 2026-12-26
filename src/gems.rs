@@ -1267,6 +1267,7 @@ pub(crate) fn is_stdlib_namespace(root: &str) -> bool {
         "Reline", "Resolv", "Rinda", "Ripper", "RubyVM", "SecureRandom", "Set", "Shellwords", "Signal", "Singleton",
         "Socket", "StringIO", "StringScanner", "Syslog", "Tempfile", "Thread", "Time", "Timeout", "TracePoint",
         "TSort", "UNIXSocket", "URI", "Warning", "WeakRef", "YAML", "Zlib", "TCPSocket", "UDPSocket", "Addrinfo",
+        "BasicSocket", "Delegator", "IPSocket", "PStore", "SimpleDelegator", "SOCKSSocket", "TCPServer", "UNIXServer",
     ];
     RUBY_OWN.contains(&root)
         || PRELOADED.iter().any(|(_, namespace, _)| namespace.eq_ignore_ascii_case(root))

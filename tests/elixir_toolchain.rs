@@ -22,6 +22,9 @@ mod emit_and_run;
 #[path = "support/i18n_locales_app.rs"]
 #[allow(dead_code)]
 mod i18n_locales_app;
+#[path = "support/safe_navigation_app.rs"]
+#[allow(dead_code)]
+mod safe_navigation_app;
 #[path = "support/record_slice_app.rs"]
 #[allow(dead_code)]
 mod record_slice_app;
@@ -345,4 +348,23 @@ end
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// #938: `&.` on a receiver that is no plain read answers as Rails 8.1.4 does (`safe_navigation_app`).
+#[test]
+#[ignore]
+fn real_blog_safe_navigation_runs() {
+    let _mix = mix_guard();
+    let (emitted, errors) = safe_navigation_app::app().emit(roundhouse::project::BuildTarget::Elixir);
+    assert!(errors.is_empty(), "{errors:?}");
+    mix_deps_get(&emitted);
+    let output = Command::new("mix")
+        .args(["test", "test/article_test.exs"])
+        .env("MIX_ENV", "test")
+        .current_dir(&*emitted)
+        .output()
+        .expect("run mix test");
+    let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("2 tests, 0 failures") || text.contains("2 passed"), "{text}");
 }

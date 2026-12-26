@@ -3045,6 +3045,14 @@ jobs:
             --inventory "$RUNNER_TEMP/unit-tests/inventory.json" \
             --report "$RUNNER_TEMP/compare-select/swift_toolchain-real_blog_i18n_locales_run.json" \
             --select swift_toolchain::real_blog_i18n_locales_run
+      - name: cargo test --test swift_toolchain real_blog_safe_navigation_runs
+        if: ${{ !cancelled() && matrix.target == 'swift' }}
+        run: |
+          python3 scripts/ci-unit-tests.py select \
+            --archive "$RUNNER_TEMP/unit-tests/unit-tests.tar.zst" \
+            --inventory "$RUNNER_TEMP/unit-tests/inventory.json" \
+            --report "$RUNNER_TEMP/compare-select/swift_toolchain-real_blog_safe_navigation_runs.json" \
+            --select swift_toolchain::real_blog_safe_navigation_runs
       - name: cargo test --test swift_toolchain real_blog_rescue_modifier_runs
         if: ${{ !cancelled() && matrix.target == 'swift' }}
         run: |
