@@ -1876,12 +1876,13 @@ module ActiveRecord
     # `serialize ..., coder: JSON` columns) so `insert_all` writes valid JSON
     # instead of Ruby's `Hash#to_s` / `Array#to_s`.
     def self._written_sql(column, value)
+      return value.to_s if value.is_a?(Arel::Nodes::SqlLiteral)
       value = encode_written(column, value) if value.is_a?(Array)
       scale = schema_decimal_scales[column.to_sym]
       return ActiveRecord.adapter.escape_value(ActiveSupport.cast_decimal_to_scale(value, scale)) unless scale.nil? || value.nil?
       return _written_text_sql(column.to_sym, value) if value.is_a?(String)
-      value = JSON.generate(value) if value.is_a?(Hash) || value.is_a?(Array)
-      ActiveRecord.adapter.escape_value(value)
+      return ActiveRecord.adapter.escape_value(JSON.generate(value)) if (value.is_a?(Hash) || value.is_a?(Array)) && !schema_integer_query_limits.key?(column.to_sym)
+      ActiveRecord.adapter.escape_value(_cast_written(column.to_sym, value))
     end
 
     # Rails' `ActiveModel::Naming#model_name`: instance delegator to the class's
@@ -1945,15 +1946,15 @@ module ActiveRecord
       res
     end
 
+    alias_method :_shared_columns, :columns
+    alias_method :_shared_rows, :rows
+
     def columns
-      return @columns if @__rh_positional_rows && !@columns.nil?
-      return @rows[0].keys unless @rows.empty?
-      @columns.nil? ? [] : @columns
+      @__rh_positional_rows && !@columns.nil? ? @columns : _shared_columns
     end
 
     def rows
-      return @__rh_positional_rows if @__rh_positional_rows
-      @rows.map { |row| row.values }
+      @__rh_positional_rows || _shared_rows
     end
 
     def length

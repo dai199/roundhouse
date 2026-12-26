@@ -435,6 +435,14 @@ mod class_param_or_assign;
 mod forwarded_block_reach;
 #[path = "emit_and_run/superclass_respond_to.rs"]
 mod superclass_respond_to;
+#[path = "support/route_files_as_drawn_app.rs"]
+mod route_files_as_drawn_app;
+#[path = "emit_and_run/route_files_as_drawn.rs"]
+mod route_files_as_drawn;
+#[path = "support/forwarded_untyped_param_app.rs"]
+mod forwarded_untyped_param_app;
+#[path = "emit_and_run/forwarded_untyped_param.rs"]
+mod forwarded_untyped_param;
 #[path = "emit_and_run/unresolved_param_rbs.rs"]
 mod unresolved_param_rbs;
 #[path = "emit_and_run/declared_sig_rbs.rs"]
@@ -25149,6 +25157,10 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "emit_and_run/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/insert_all_values_app.rs"]
+mod insert_all_values_app;
+#[path = "emit_and_run/insert_all_values.rs"]
+mod insert_all_values;
 #[path = "emit_and_run/superclass_conflicts.rs"]
 mod superclass_conflicts;
 #[path = "support/association_scope_times_app.rs"]
@@ -25191,3 +25203,15 @@ mod hook_alias_over_writer;
 mod undecided_owner_query_app;
 #[path = "emit_and_run/undecided_owner_query.rs"]
 mod undecided_owner_query;
+#[path = "support/untyped_return_app.rs"]
+mod untyped_return_app;
+#[path = "emit_and_run/untyped_return.rs"]
+mod untyped_return;
+#[path = "support/action_rendered_partial_app.rs"]
+mod action_rendered_partial_app;
+#[path = "emit_and_run/action_rendered_partial.rs"]
+mod action_rendered_partial;
+#[path = "support/attachment_find_by_id_app.rs"]
+mod attachment_find_by_id_app;
+#[path = "emit_and_run/attachment_find_by_id.rs"]
+mod attachment_find_by_id;

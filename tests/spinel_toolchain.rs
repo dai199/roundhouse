@@ -581,6 +581,10 @@ mod multipart_file_parts;
 mod default_format_dispatch;
 #[path = "spinel_toolchain/route_default_format.rs"]
 mod route_default_format;
+#[path = "support/route_files_as_drawn_app.rs"]
+mod route_files_as_drawn_app;
+#[path = "spinel_toolchain/route_files_as_drawn.rs"]
+mod route_files_as_drawn;
 #[path = "support/route_files.rs"]
 mod route_files_contract;
 #[path = "spinel_toolchain/route_files.rs"]
@@ -723,6 +727,10 @@ mod stdlib_scan_zlib;
 mod stdlib_rexml_include_contract;
 #[path = "spinel_toolchain/stdlib_rexml_include.rs"]
 mod stdlib_rexml_include;
+#[path = "support/forwarded_untyped_param_app.rs"]
+mod forwarded_untyped_param_app;
+#[path = "spinel_toolchain/forwarded_untyped_param.rs"]
+mod forwarded_untyped_param;
 #[path = "support/gem_reopen_source.rs"]
 mod gem_reopen_source_contract;
 #[path = "spinel_toolchain/gem_reopen_source.rs"]
@@ -1755,6 +1763,10 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "spinel_toolchain/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/insert_all_values_app.rs"]
+mod insert_all_values_app;
+#[path = "spinel_toolchain/insert_all_values.rs"]
+mod insert_all_values;
 #[path = "support/association_scope_times_app.rs"]
 mod association_scope_times_app;
 #[path = "spinel_toolchain/association_scope_times.rs"]
@@ -1791,3 +1803,15 @@ mod hook_def_over_own;
 mod undecided_owner_query_app;
 #[path = "spinel_toolchain/undecided_owner_query.rs"]
 mod undecided_owner_query;
+#[path = "support/untyped_return_app.rs"]
+mod untyped_return_app;
+#[path = "spinel_toolchain/untyped_return.rs"]
+mod untyped_return;
+#[path = "support/action_rendered_partial_app.rs"]
+mod action_rendered_partial_app;
+#[path = "spinel_toolchain/action_rendered_partial.rs"]
+mod action_rendered_partial;
+#[path = "support/attachment_find_by_id_app.rs"]
+mod attachment_find_by_id_app;
+#[path = "spinel_toolchain/attachment_find_by_id.rs"]
+mod attachment_find_by_id;
