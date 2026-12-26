@@ -194,6 +194,7 @@ fn names_a_local(e: &Expr) -> bool {
     let mut found = match &*e.node {
         ExprNode::Assign { target: LValue::Var { .. }, .. } | ExprNode::OpAssign { target: LValue::Var { .. }, .. } => true,
         ExprNode::MultiAssign { targets, .. } => targets.iter().any(|t| matches!(t, LValue::Var { .. })),
+        ExprNode::BeginRescue { rescues, .. } => rescues.iter().any(|r| r.binding.is_some()),
         ExprNode::CaseMatch { .. } | ExprNode::MatchPredicate { .. } | ExprNode::MatchRequired { .. } => true,
         _ => false,
     };
@@ -342,7 +343,8 @@ pub(crate) fn responds(surface: &Surface, class: &ClassId, name: &Symbol) -> Opt
             // visibility analysis did not record: neither way.
             let private = cls.nonpublic_instance_methods.contains(name);
             let public = cls.public_instance_methods.contains(name);
-            return if private == public { None } else { Some(public) };
+            // A `respond_to_missing?` may answer for a private one.
+            return if private == public || private && !walk.complete { None } else { Some(public) };
         }
         // A signed member (a column, an association, a declared
         // accessor), which is public. Not a name whose only signature is

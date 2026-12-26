@@ -7,3 +7,4 @@
 [[[1], [2], true], [[], [], false]]
 ["nil TEXT", "\"active\" TEXT"]
 [nil, "active", 0, false]
+"yes"

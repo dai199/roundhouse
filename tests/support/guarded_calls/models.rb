@@ -4,6 +4,9 @@ class User < ApplicationRecord
 end
 class Item < ApplicationRecord
   include Syncs
+  def secret = respond_to?(:hidden) && hidden
+  def respond_to_missing?(name, include_all = false) = name == :hidden || super
+  private def hidden = "yes"
 end
 class Post < ApplicationRecord
   include Syncs
