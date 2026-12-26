@@ -56,9 +56,12 @@ module ActiveRecord
     # The `data` JSON `token` carries, or "" for every rejection:
     # tampered, signed for another purpose, or expired.
     def self.verified_data(token, purpose)
-      ActionController::MessageVerifier.verified_data_json(
+      return "" if token.nil?
+      json = ActionController::MessageVerifier.verified_data_json(
         Rails.application.secret_key_base, SALT, token, purpose, true
       )
+      # Not the decoder's bytes as they come: CRuby's are binary, and no non-ASCII value equals the record's then.
+      (+json).force_encoding("UTF-8")
     end
 
     # has_secure_password's payload: `[id, password_salt&.last(10)]` as

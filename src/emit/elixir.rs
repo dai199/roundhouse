@@ -857,22 +857,9 @@ fn module_funcs_to_library_class(
         })
         .collect();
     LibraryClass {
-        name: crate::ident::ClassId(crate::ident::Symbol::from(name)),
         is_module: true,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(crate::ident::ClassId(crate::ident::Symbol::from(name)))
     }
 }
 

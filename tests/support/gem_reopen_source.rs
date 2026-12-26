@@ -1129,3 +1129,70 @@ pub fn slug_reopen_prefix_app() -> emit_and_run::Overlay {
         .write("config/initializers/shelf_slug.rb", reopen)
         .edit("app/models/article.rb", "class Article < ApplicationRecord\n", "class Article < ApplicationRecord\n  include Shelf::Slug\n")
 }
+
+/// A helper the initializer mixes into the gem's class calls a second
+/// helper only the initializer defines, and reads a module nested in
+/// itself (#2268). Ruby 4.0.9 answers `box / app box / sourced`.
+#[allow(dead_code)]
+pub fn mixed_in_helper_app() -> emit_and_run::Overlay {
+    let source = "module TagSource\n  def self.tag\n    \"sour\"\n  end\nend\n\nmodule LabelHelper\n  module Suffix\n    def self.text\n      \"ced\"\n    end\n  end\n\n  def self.tag\n    TagSource.tag + Suffix.text\n  end\nend\n\nShelf::Box.include LabelHelper\n\nShelf::Box.class_eval do\n  def self.local_tag\n    LabelHelper.tag\n  end\n\n  def self.label\n    \"app box\"\n  end\nend\n";
+    with_gem()
+        .write("config/initializers/shelf_box.rb", source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
+/// Top-level constants beside a reopen of the gem's class (#2269): one the
+/// reopen has a namesake of, one a `class_eval` block reads bare, and one
+/// the reopen reads as its body runs.
+#[allow(dead_code)]
+pub fn top_level_constants_app() -> emit_and_run::Overlay {
+    let source = "TokenSource = \"top\"\nTOKEN = \"token\"\nWIDTH = 2\n\nclass Shelf::Box\n  TokenSource = \"shadow\"\n  AREA = WIDTH * 3\n\n  def self.sources\n    [TokenSource, ::TokenSource, AREA]\n  end\nend\n\nShelf::Box.class_eval do\n  def self.local_tag\n    TOKEN\n  end\nend\n";
+    with_gem()
+        .write("config/initializers/shelf_box.rb", source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+        // Not read by the script alone: the Spinel tree drops a gem method only a script calls.
+        .write("app/models/box_sources.rb", "class BoxSources\n  def self.read = Shelf::Box.sources\nend\n")
+}
+
+/// Ruby 4.0.9's answers for [`top_level_constants_app`]. The class does not
+/// answer for the top level's names.
+pub const TOP_LEVEL_CONSTANTS_ASSERTIONS: &str = r##"got = [ArticleBox.describe, BoxSources.read, TokenSource]
+raise "constants #{got.inspect}" unless got == ["box / shelf box / token", ["shadow", "top", 6], "top"]
+puts "constants passed"
+"##;
+
+/// The same, for a constant a class of the initializer's own reads, which
+/// is not the file's first.
+#[allow(dead_code)]
+pub fn top_level_constant_read_beside_app() -> emit_and_run::Overlay {
+    let source = "TOKEN = \"sourced\"\n\nclass Shelf::Box\n  def self.local_tag\n    LabelHelper.tag\n  end\n\n  def self.label\n    \"app box\"\n  end\nend\n\nmodule LabelHelper\n  def self.tag\n    TOKEN\n  end\nend\n";
+    with_gem()
+        .write("config/initializers/shelf_box.rb", source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}
+
+/// The gem's class gets a module holding a `TOKEN` of its own, from an
+/// initializer's reopen or its `Shelf::Box.include`, and a block reads
+/// `TOKEN` bare: the top level's in Ruby, the module's in an opening.
+#[allow(dead_code)]
+pub fn class_eval_mixed_in_constant_apps() -> Vec<emit_and_run::Overlay> {
+    let lib = SHELF.replace("  class Box\n", "  module Tokens\n    TOKEN = \"shadow\"\n\n    def token\n      TOKEN\n    end\n  end\n\n  class Box\n");
+    let block = "\nShelf::Box.class_eval do\n  def self.local_tag\n    TOKEN\n  end\nend\n";
+    ["class Shelf::Box\n  include Shelf::Tokens\nend\n", "Shelf::Box.include Shelf::Tokens\n"]
+        .iter()
+        .map(|mixin| {
+            with_gem_lib(&lib)
+                .write("config/initializers/shelf_box.rb", &format!("TOKEN = \"top\"\n\n{mixin}{block}"))
+                .write("app/models/article_box.rb", ARTICLE_BOX)
+        })
+        .collect()
+}
+
+/// A reopen whose constant reads the file's own as the class loads, in a block.
+#[allow(dead_code)]
+pub fn constants_read_at_load_app() -> emit_and_run::Overlay {
+    let source = "DEPTH = 5\n\nclass Shelf::Box\n  AREA = [1].map { |n| n * DEPTH }.first\n\n  def self.local_tag\n    AREA.to_s\n  end\nend\n";
+    with_gem()
+        .write("config/initializers/shelf_box.rb", source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}

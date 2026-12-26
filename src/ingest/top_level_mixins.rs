@@ -121,20 +121,11 @@ fn root_constants(expr: &mut Expr) {
 
 fn opening(name: String, includes: Vec<ClassId>, include_spans: Vec<Span>, constants: Vec<(Symbol, Expr)>, unknown_calls: Vec<Expr>) -> LibraryClass {
     LibraryClass {
-        name: ClassId(Symbol::from(name)),
-        is_module: false,
-        parent: None,
-        parent_span: Span::synthetic(),
         includes,
-        include_spans, include_statements: Vec::new(), ran: Vec::new(),
-        methods: Vec::new(),
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
+        include_spans,
         constants,
-        conditional_definitions: Vec::new(),
         unknown_calls,
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from(name)))
     }
 }
 

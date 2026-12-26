@@ -343,12 +343,10 @@ pub fn lower_models_to_library_classes_unfolding(
 }
 
 /// What one model lowering with raw-input finders leaves behind besides
-/// its classes: the registry, the diagnostics it reported, and how many
-/// read ids it took.
+/// its classes: the registry and the diagnostics it reported.
 struct RequestFinderRegistry {
     registry: std::rc::Rc<HashMap<ClassId, crate::analyze::ClassInfo>>,
     diagnostics: Vec<crate::diagnostic::Diagnostic>,
-    read_ids: usize,
 }
 
 type SharedRegistry = (usize, usize, usize, std::rc::Rc<std::cell::OnceCell<std::rc::Rc<RequestFinderRegistry>>>);
@@ -425,23 +423,20 @@ pub(crate) fn share_request_finder_registry<'a>(models: &'a [Model], schema: &'a
 /// when `report` (a caller that only wants the registry drops them).
 ///
 /// Computed once per [`share_request_finder_registry`] guard. A cached
-/// call stands in for a run exactly: it pushes the same diagnostics and
-/// takes the same read ids (`lower::arel::visitor::skip_read_ids`).
+/// call stands in for a run exactly: it pushes the same diagnostics.
 pub(crate) fn request_finder_registry(
     models: &[Model],
     schema: &Schema,
     report: bool,
 ) -> std::rc::Rc<HashMap<ClassId, crate::analyze::ClassInfo>> {
     let compute = || {
-        let before = crate::lower::arel::visitor::read_ids_taken();
         let ((_, registry), diagnostics) = crate::emit::diagnostics::scope(|| {
             lower_models_inner(
                 models, schema, Vec::new(), &Default::default(), &Default::default(),
                 Materialization::Emit, FinderInputs::Request,
             )
         });
-        let read_ids = crate::lower::arel::visitor::read_ids_taken() - before;
-        std::rc::Rc::new(RequestFinderRegistry { registry: std::rc::Rc::new(registry), diagnostics, read_ids })
+        std::rc::Rc::new(RequestFinderRegistry { registry: std::rc::Rc::new(registry), diagnostics })
     };
     let shared = REQUEST_FINDER_REGISTRY.with(|slot| {
         slot.borrow()
@@ -449,16 +444,10 @@ pub(crate) fn request_finder_registry(
             .filter(|(m, n, s, _)| (*m, *n, *s) == (models.as_ptr() as usize, models.len(), schema as *const Schema as usize))
             .map(|(_, _, _, cell)| cell.clone())
     });
-    let (entry, cached) = match shared {
-        Some(cell) => {
-            let hit = cell.get().cloned();
-            (hit.clone().unwrap_or_else(|| cell.get_or_init(compute).clone()), hit.is_some())
-        }
-        None => (compute(), false),
+    let entry = match shared {
+        Some(cell) => cell.get_or_init(compute).clone(),
+        None => compute(),
     };
-    if cached {
-        crate::lower::arel::visitor::skip_read_ids(entry.read_ids);
-    }
     if report {
         for d in &entry.diagnostics {
             crate::emit::diagnostics::push(d.clone());
@@ -1426,25 +1415,18 @@ fn model_class(model: &Model, mut methods: Vec<MethodDef>, table: Option<&Table>
     let mut unknown_calls = replayed_class_body(model);
     unknown_calls.extend(unmatched_visibility);
     LibraryClass {
-        name: model.name.clone(),
-        is_module: false,
         parent: model.parent.clone(),
-        parent_span: Default::default(),
         // Mixins and constants must survive in every model projection.
         includes: crate::analyze::model_includes(model),
         // A model's own includes stay `ModelBodyItem::Unknown` with a
         // real span (`analyze/mod.rs`'s model loop uses it directly,
-        // not this projection), so this envelope needs none.
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
+        // not this projection), so `include_spans` stays empty here.
         ran: crate::class_body::of_model(model),
         methods,
         // Not the reader's name: a nullable datetime is held in its `<col>_raw` text, and the reader answers a Time
         nullable_columns: table.map_or_else(Vec::new, |t| {
             t.columns.iter().filter(|c| c.holds_nil()).map(schema::col_storage_name).collect()
         }),
-        unopened_name_segments: Vec::new(),
-        origin: None,
         constants: {
             let mut constants = collect_model_constants(model);
             if let Some(table) = table {
@@ -1452,9 +1434,9 @@ fn model_class(model: &Model, mut methods: Vec<MethodDef>, table: Option<&Table>
             }
             constants
         },
-        conditional_definitions: Vec::new(),
         unknown_calls,
         class_ivar_initializers: collect_class_attr_initializers(model),
+        ..LibraryClass::new(model.name.clone())
     }
 }
 

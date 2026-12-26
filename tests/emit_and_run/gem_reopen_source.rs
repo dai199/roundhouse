@@ -328,6 +328,12 @@ fn a_helper_a_kept_helper_extends_is_kept() {
     contract::listed(contract::class_eval_extended_helper_app()).run_ruby(contract::TRANSITIVE_ASSERTIONS).assert_passes();
 }
 
+/// A helper kept because the initializer mixes it in keeps the helpers it calls.
+#[test]
+fn a_helper_a_mixed_in_helper_calls_is_kept() {
+    contract::listed(contract::mixed_in_helper_app()).run_ruby(contract::TRANSITIVE_ASSERTIONS).assert_passes();
+}
+
 /// A helper class a kept helper inherits from is kept.
 #[test]
 fn a_helper_a_kept_helper_inherits_from_is_kept() {
@@ -413,6 +419,40 @@ fn a_class_eval_reading_a_constant_an_initializer_reopen_defines_is_left_reporte
         .map(|d| d.message)
         .collect();
     assert!(warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+}
+
+/// An initializer's top-level constant stays at the top level: the gem's
+/// class it reopens beside it has only the constants its body writes.
+#[test]
+fn an_initializers_top_level_constant_is_not_the_reopened_classs() {
+    contract::listed(contract::top_level_constants_app()).run_ruby(contract::TOP_LEVEL_CONSTANTS_ASSERTIONS).assert_passes();
+    let source = shelf_box(contract::top_level_constants_app());
+    assert_eq!(source.matches("TokenSource = ").count(), 1, "{source}");
+    assert!(!source.contains("TOKEN = "), "{source}");
+}
+
+#[test]
+fn an_initializers_top_level_constant_is_read_from_its_other_classes() {
+    contract::listed(contract::top_level_constant_read_beside_app()).run_ruby(contract::TRANSITIVE_ASSERTIONS).assert_passes();
+}
+
+/// A constant the class has from a module an initializer mixes into it is
+/// the class's own for a block too, so the block stays reported.
+#[test]
+fn a_class_eval_reading_a_constant_of_a_mixed_in_module_is_left_reported() {
+    for app in contract::class_eval_mixed_in_constant_apps() {
+        let source = shelf_box(app);
+        assert!(!source.contains("local_tag"), "{source}");
+    }
+    for app in contract::class_eval_mixed_in_constant_apps() {
+        let warned: Vec<String> = app
+            .ingest_diagnostics()
+            .into_iter()
+            .filter(|d| matches!(d.kind, roundhouse::diagnostic::DiagnosticKind::UnconsumedInitializer { .. }))
+            .map(|d| d.message)
+            .collect();
+        assert!(warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+    }
 }
 
 /// A block whose method reads a class variable is not taken: Ruby looks
@@ -746,4 +786,17 @@ fn an_app_file_at_the_path_of_a_constant_only_a_lazy_gem_file_loads_is_loaded() 
         .write("app/models/helper_label.rb", "class HelperLabel\n  def self.read\n    Shelf::Helper.label\n  end\nend\n")
         .run_ruby("got = [Shelf::Helper.label, Shelf::Box.label, Shelf::Helper.label]\nraise got.inspect unless got == [\"app helper\", \"shelf box\", \"app helper\"]\n")
         .assert_passes();
+}
+
+/// The class reads the file's constants before it has its own (#2269).
+#[test]
+fn a_reopen_reads_the_files_constants_as_it_loads() {
+    contract::listed(contract::constants_read_at_load_app())
+        .run_ruby("raise ArticleBox.describe unless ArticleBox.describe.end_with?(\"/ 5\")\n")
+        .assert_passes();
+    // Ruby reads the file's `DEPTH` here; the class would read its own, so it is refused.
+    let errors = contract::constants_read_at_load_app()
+        .write("config/initializers/shelf_box.rb", "DEPTH = 5\n\nclass Shelf::Box\n  DEPTH = DEPTH * 3\n\n  def self.local_tag\n    DEPTH.to_s\n  end\nend\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("Shelf::Box::DEPTH")), "{errors:#?}");
 }

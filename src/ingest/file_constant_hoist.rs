@@ -168,6 +168,46 @@ fn class_reader_exprs(class: &LibraryClass) -> Vec<&Expr> {
     out
 }
 
+/// The `file_constants` that `class` reads while its body runs, by a name
+/// it does not define itself, and those their values read.
+pub(super) fn read_at_load(class: &LibraryClass, file_constants: &[(Symbol, Expr)]) -> HashSet<Symbol> {
+    fn bare(expr: &Expr, out: &mut Vec<Symbol>) {
+        match &*expr.node {
+            ExprNode::Lambda { .. } => return,
+            // Not a lambda's body, which runs later; the block of any other call may run as the class loads.
+            ExprNode::Send { method, block: Some(block), .. }
+                if !matches!(method.as_str(), "lambda" | "proc" | "define_method" | "define_singleton_method") =>
+            {
+                if let ExprNode::Lambda { body, .. } = &*block.node {
+                    bare(body, out);
+                }
+            }
+            ExprNode::Const { path } => out.extend(path.iter().find(|segment| !segment.as_str().is_empty()).cloned()),
+            _ => {}
+        }
+        expr.node.for_each_child(&mut |child| bare(child, out));
+    }
+    let mut pending = Vec::new();
+    // Not every constant of the class: `WIDTH = WIDTH * 3` reads the file's, as the class has none yet.
+    for (at, (_, value)) in class.constants.iter().enumerate() {
+        let mut read = Vec::new();
+        bare(value, &mut read);
+        pending.extend(read.into_iter().filter(|name| !class.constants[..at].iter().any(|(own, _)| own == name)));
+    }
+    let mut read = Vec::new();
+    class.class_ivar_initializers.iter().chain(&class.unknown_calls).for_each(|expr| bare(expr, &mut read));
+    pending.extend(read.into_iter().filter(|name| !class.constants.iter().any(|(own, _)| own == name)));
+    let mut out = HashSet::default();
+    while let Some(name) = pending.pop() {
+        if let Some((_, value)) = file_constants.iter().find(|(written, _)| *written == name)
+            && out.insert(name)
+        {
+            bare(value, &mut pending);
+        }
+    }
+    out
+}
+
 fn is_rooted_path(path: &[Symbol]) -> bool {
     path.first().is_some_and(|segment| segment.as_str().is_empty())
 }

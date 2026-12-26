@@ -138,22 +138,9 @@ fn module_singleton_shape() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("ActiveRecord")),
         is_module: true,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![reader, writer],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("ActiveRecord")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit module singleton");
@@ -272,22 +259,8 @@ fn module_singleton_does_not_fire_on_plain_class() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Configurable")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![reader],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Configurable")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit plain class");
@@ -406,22 +379,8 @@ fn raise_panic_peephole() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Crasher")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![fail_method, abort_method],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Crasher")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit crasher class");
@@ -504,22 +463,8 @@ fn time_now_utc_iso8601_peephole() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Clock")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![stamp],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Clock")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit clock class");
@@ -596,22 +541,8 @@ fn include_array_recv_routes_to_slices_contains() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("ColCheck")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![probe],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("ColCheck")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit colcheck class");
@@ -682,22 +613,8 @@ fn negative_index_rewrites_to_len_minus_n() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Tailer")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![last_method],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Tailer")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit tailer class");
@@ -857,22 +774,8 @@ fn class_reflection_rewrites() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Reflect")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![lookup_cols, lookup_name, diag],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Reflect")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit reflect class");
@@ -955,22 +858,8 @@ fn bare_new_in_class_method_resolves_to_constructor() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Widget")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![create],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Widget")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit widget class");
@@ -1111,22 +1000,8 @@ fn implicit_self_method_call_resolution() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Worker")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![status_reader, notify, tick],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Worker")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit worker class");
@@ -1214,22 +1089,8 @@ fn each_array_block_shape() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Loop")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![method],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Loop")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit each-block class");
@@ -1307,22 +1168,8 @@ fn each_hash_block_shape() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("HashLoop")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![method],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("HashLoop")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit each hash-block class");
@@ -1397,22 +1244,8 @@ fn map_array_block_shape() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Mapper")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![method],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Mapper")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit map-block class");
@@ -1508,22 +1341,8 @@ fn empty_body_with_nonvoid_return_synthesizes_zero_value() {
     );
 
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Stub")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![m1, m2],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Stub")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit empty-body class");
@@ -1628,22 +1447,8 @@ fn typed_empty_literals_back_propagate() {
     };
 
     let class = LibraryClass {
-        name: ClassId(Symbol::from("Schema")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![errors, lookup],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("Schema")))
     };
 
     let emitted = go::emit_library_class(&class).expect("emit typed-literal class");
@@ -1923,22 +1728,8 @@ fn nil_check_to_comma_ok_rewrites_pair() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("StubFlash")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![method],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("StubFlash")))
     };
 
     let out = lower_for_go(vec![class]);
@@ -2022,22 +1813,8 @@ fn nil_check_to_comma_ok_skips_non_hash_receiver() {
         block_param: None,
     };
     let class = LibraryClass {
-        name: ClassId(Symbol::from("StubFlash")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: vec![],
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![method],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from("StubFlash")))
     };
 
     let out = lower_for_go(vec![class]);

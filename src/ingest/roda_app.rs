@@ -365,22 +365,9 @@ fn ingest_roda_class(source: &[u8], file: &str, app: &mut App) -> IngestResult<S
             app.helper_method_index.insert(m.name.clone(), helper_id.clone());
         }
         app.library_classes.push(LibraryClass {
-            name: helper_id,
             is_module: true,
-            parent: None,
-            parent_span: Default::default(),
-            includes: Vec::new(),
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: helper_methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(helper_id)
         });
     }
 

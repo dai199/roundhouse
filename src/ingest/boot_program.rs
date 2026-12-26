@@ -53,25 +53,12 @@ pub(super) fn build<V: Vfs + ?Sized>(
     lock: Option<&crate::gems::Lockfile>,
     app_namespaces: &crate::det::HashSet<String>,
     carried_rate_limit_stores: &[crate::span::Span],
+    settled: &[(String, u32)],
 ) -> IngestResult<Taken> {
     let mut taken = Taken::default();
     let mut module = LibraryClass {
-        name: ClassId(Symbol::from(MODULE)),
         is_module: true,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
-        methods: Vec::new(),
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(Symbol::from(MODULE)))
     };
     let no_engines = crate::det::HashSet::default();
     let class_body_reads = class_body_constant_reads(vfs, dir, path_gems);
@@ -99,6 +86,7 @@ pub(super) fn build<V: Vfs + ?Sized>(
             .findings
             .iter()
             .filter(|f| if engine { is_engine_initializer_constant(f) } else { f.path.starts_with("config/initializers/") })
+            .filter(|f| !settled.iter().any(|(path, start)| *path == f.path && *start == f.start))
             // Not by the lock's holder: an app may name the gem's constant without locking it, and the tree still ships the gem.
             .filter(|f| (!engine && f.targets.iter().all(|t| boot_configured(t) || runtime_mailer_setting(t))) || match initializer_ledger::holder_of(&f.targets, lock, app_namespaces) {
                 Holder::App => true,

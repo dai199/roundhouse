@@ -61,22 +61,8 @@ pub fn apply_errors_add_lowering(app: &mut App) -> Vec<Diagnostic> {
 /// `Hash[String, String]` (empty for a model with none).
 fn error_tables_class(data: &LabelData) -> crate::dialect::LibraryClass {
     crate::dialect::LibraryClass {
-        name: crate::ident::ClassId(Symbol::from("ErrorTables")),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![table_method("names", &data.names), table_method("overrides", &data.overrides)],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..crate::dialect::LibraryClass::new(crate::ident::ClassId(Symbol::from("ErrorTables")))
     }
 }
 

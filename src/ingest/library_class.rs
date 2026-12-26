@@ -302,20 +302,14 @@ pub fn class_eval_openings(source: &[u8], file: &str) -> IngestResult<Vec<ClassE
         };
         let (bare_constants, rooted_constants) = constant_reads(&statements.as_node());
         let opening = LibraryClass {
-            name: owner,
-            is_module: false,
-            parent: None,
-            parent_span: Span::synthetic(),
             includes,
             include_spans, include_statements, ran,
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
             constants,
             conditional_definitions,
             unknown_calls,
             class_ivar_initializers: class_initializers,
+            ..LibraryClass::new(owner)
         };
         out.push(ClassEvalOpening { start: node.location().start_offset() as u32, phase, opening, bare_constants, rooted_constants });
     }
@@ -490,6 +484,19 @@ pub fn ingest_app_library_classes(
     ingest_library_classes_impl(source, file, Walk::App)
 }
 
+/// [`ingest_library_classes`] for a `config/initializers/` file. Its
+/// file-level constants are the boot program's, at the top level, so they
+/// are not hoisted onto a class a gem declares (`in_gem`), which would
+/// answer for a constant of its own by that name, nor where another class
+/// of the file could not see them there.
+pub(super) fn ingest_initializer_classes(
+    source: &[u8],
+    file: &str,
+    in_gem: &dyn Fn(&str) -> bool,
+) -> IngestResult<Vec<LibraryClass>> {
+    ingest_library_classes_impl(source, file, Walk::Initializer(in_gem))
+}
+
 /// Like [`ingest_library_classes`], but only classes/modules NESTED
 /// inside some other class or module body — never a top-level
 /// declaration. For a model file, the model's own top-level class is
@@ -582,6 +589,8 @@ pub(super) fn ingest_app_file_beside(
 #[derive(Clone, Copy)]
 enum Walk<'a> {
     All,
+    /// `All`, for an initializer ([`ingest_initializer_classes`]).
+    Initializer(&'a dyn Fn(&str) -> bool),
     /// `All`, for a file Rails autoloads (`ingest_app_library_classes`).
     App,
     NestedIn(&'a str),
@@ -644,6 +653,29 @@ fn has_marker_concern(root: &Node<'_>) -> bool {
         .any(|(scope, module)| is_marker_concern_module(scope, module))
 }
 
+/// The modules an initializer declares with an empty body (`module Billing; end`),
+/// and those holding only other declarations that `outer` asks for: such a
+/// body can as well reopen a module something else defines.
+pub(super) fn ingest_bare_modules(source: &[u8], file: &str, outer: &dyn Fn(&str) -> bool) -> IngestResult<Vec<LibraryClass>> {
+    let result = super::prism::parse_silent(source);
+    let root = result.node();
+    let mut out: Vec<LibraryClass> = Vec::new();
+    for (scope, module) in find_all_module_declarations_with_scope(&root) {
+        let declares_only = module.body().is_none_or(|body| {
+            flatten_statements(body).iter().all(|statement| statement.as_module_node().is_some() || statement.as_class_node().is_some())
+        });
+        if !declares_only {
+            continue;
+        }
+        let mut lc = library_class_from_module_node_with_scope(&module, &scope, file)?;
+        lc.parent_span = super::util::node_span(&module.constant_path(), file);
+        if (module.body().is_none() || outer(lc.name.0.as_str())) && !out.iter().any(|other| other.name == lc.name) {
+            out.push(lc);
+        }
+    }
+    Ok(out)
+}
+
 /// Marker `ActiveSupport::Concern` modules (`module Tag; extend ActiveSupport::Concern; end`)
 /// whose body has only `extend ActiveSupport::Concern` (no methods, constants,
 /// includes, or nested declarations). They carry no methods of their own, but
@@ -678,14 +710,14 @@ fn ingest_library_classes_impl(
         Walk::NestedIn(outer) => Some(outer),
         _ => None,
     };
-    let file_level = matches!(walk, Walk::All | Walk::App);
+    let file_level = matches!(walk, Walk::All | Walk::App | Walk::Initializer(_));
     let outside = |model: &str, name: &str| {
         name != model && !name.strip_prefix(model).is_some_and(|rest| rest.starts_with("::"))
     };
     // Nested is lexical: a rooted `class ::Parser` in a model's body is
     // named at the top level but still written inside the model.
     let walked = |scope: &[String], nesting: &[String], path: Option<Vec<String>>| match walk {
-        Walk::All | Walk::App => true,
+        Walk::All | Walk::App | Walk::Initializer(_) => true,
         Walk::NestedIn(_) if !nesting.is_empty() => true,
         Walk::NestedIn(outer) => path.is_some_and(|path| {
             path.join("::").strip_prefix(outer).is_some_and(|rest| rest.starts_with("::"))
@@ -999,12 +1031,21 @@ fn ingest_library_classes_impl(
     // Class.new-only library file drops `TIMEOUT = 5` beside the
     // factories, and a refused factory that should stay a constant has
     // nowhere to land.
-    let file_constants = if file_level {
+    let mut file_constants = if file_level {
         file_level_constants(&root, file, &made)?
     } else {
         Vec::new()
     };
     let mut factories: Vec<LibraryClass> = made.into_iter().map(|(_, c)| c).collect();
+    if let (Walk::Initializer(in_gem), false) = (walk, file_constants.is_empty())
+        && let Some(host) = out.first().or_else(|| factories.first())
+        && (in_gem(host.name.0.as_str())
+            || super::file_constant_hoist::ensure_safe(file, &file_constants, &out, &factories).is_err())
+    {
+        // Not one the class reads as it loads: the boot program runs after the classes load.
+        let loaded = super::file_constant_hoist::read_at_load(host, &file_constants);
+        file_constants.retain(|(name, _)| loaded.contains(name));
+    }
     // No class, module or factory to host them: the file is its
     // constants, which Ruby binds on Object as the autoloader loads it.
     // Only when they are all it runs: the holder carries the writes
@@ -1224,20 +1265,14 @@ fn data_block_classes(
             walk_decl_body_with_visibility(block.body(), &name, file, DeclBodyMode::Instance, &visibility)?;
         debug_assert!(includes.is_empty() && constants.is_empty() && unknown_calls.is_empty());
         out.push(LibraryClass {
-            name,
-            is_module: false,
-            parent: None,
-            parent_span: Span::synthetic(),
             includes,
             include_spans, include_statements, ran,
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
             constants,
             conditional_definitions,
             unknown_calls,
             class_ivar_initializers: class_initializers,
+            ..LibraryClass::new(name)
         });
     }
     Ok(out)
@@ -1358,15 +1393,9 @@ fn data_class(statement: &ruby_prism::Node<'_>, scope: Option<&ClassId>, file: &
         }
     }
     Ok(Some(LibraryClass {
-        name: owner,
-        is_module: false,
-        parent: None,
-        parent_span: Span::synthetic(),
         includes,
         include_spans, include_statements, ran,
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
         origin: Some(crate::dialect::LibraryClassOrigin::DataDefine {
             members,
             span: super::util::node_span(&call.as_node(), file),
@@ -1377,6 +1406,7 @@ fn data_class(statement: &ruby_prism::Node<'_>, scope: Option<&ClassId>, file: &
         conditional_definitions,
         unknown_calls,
         class_ivar_initializers: class_initializers,
+        ..LibraryClass::new(owner)
     }))
 }
 
@@ -1970,8 +2000,6 @@ pub(super) fn library_class_and_struct_base(
     class_initializers.extend(take_class_ivar_initializers(&mut unknown_calls));
     Ok((
         LibraryClass {
-            name: owner,
-            is_module: false,
             parent,
             // Generated bases replace the source superclass expression;
             // keep the source span only when the Const parent survived.
@@ -1983,13 +2011,11 @@ pub(super) fn library_class_and_struct_base(
             includes,
             include_spans, include_statements, ran,
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
             constants,
             conditional_definitions,
             unknown_calls,
             class_ivar_initializers: class_initializers,
+            ..LibraryClass::new(owner)
         },
         base,
     ))
@@ -2980,22 +3006,9 @@ fn struct_class(
 
 fn struct_library_class(base: ClassId, methods: Vec<MethodDef>, origin: crate::dialect::LibraryClassOrigin) -> LibraryClass {
     LibraryClass {
-        name: base,
-        is_module: false,
-        parent: None,
-        parent_span: Span::synthetic(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
         origin: Some(origin),
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(base)
     }
 }
 
@@ -3527,20 +3540,15 @@ pub(super) fn library_class_from_module_node_with_scope(
     let mut methods = methods;
     drop_followed_autoload_registrations(module, &mut methods);
     Ok(LibraryClass {
-        name: owner,
         is_module: true,
-        parent: None,
-        parent_span: Span::synthetic(),
         includes,
         include_spans, include_statements, ran,
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
         constants,
         conditional_definitions,
         unknown_calls,
         class_ivar_initializers: class_initializers,
+        ..LibraryClass::new(owner)
     })
 }
 
@@ -4992,6 +5000,18 @@ fn walk_decl_body_hosted<'pr>(
         if stmt.as_call_or_write_node().is_some_and(|w| self_receiver(w.receiver()))
             || stmt.as_call_and_write_node().is_some_and(|w| self_receiver(w.receiver()))
             || stmt.as_call_operator_write_node().is_some_and(|w| self_receiver(w.receiver()))
+        {
+            if let Ok(e) = ingest_expr(&stmt, file) {
+                out.unknown_calls.push(e);
+            }
+            continue;
+        }
+        // `CACHE[key] ||= 0`, `+=`, `&&=`: a compound write through `[]`,
+        // captured like `CACHE[key] = 0` (a call to `[]=`) rather than
+        // dropped without a word.
+        if stmt.as_index_or_write_node().is_some()
+            || stmt.as_index_and_write_node().is_some()
+            || stmt.as_index_operator_write_node().is_some()
         {
             if let Ok(e) = ingest_expr(&stmt, file) {
                 out.unknown_calls.push(e);
@@ -10781,22 +10801,8 @@ fn file_constants_holder(file: &str, constants: &[(Symbol, Expr)]) -> LibraryCla
     let mapped = crate::naming::camelize(stem);
     let name = constants.iter().find(|(name, _)| name.as_str() == mapped).unwrap_or(&constants[0]).0.clone();
     LibraryClass {
-        name: ClassId(name),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
-        methods: Vec::new(),
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
         origin: Some(crate::dialect::LibraryClassOrigin::FileConstants),
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(name))
     }
 }
 

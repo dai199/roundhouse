@@ -997,22 +997,10 @@ fn build_library_class(
         methods.push(m);
     }
     LibraryClass {
-        name: tm.name.clone(),
-        is_module: false,
         parent: tm.parent.clone(),
-        parent_span: Default::default(),
         includes: tm.includes.clone(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(tm.name.clone())
     }
 }
 

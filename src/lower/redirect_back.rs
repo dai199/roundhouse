@@ -11,7 +11,7 @@
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::ident::Symbol;
 
-const PASSED: &[&str] = &["notice", "alert", "status"];
+const PASSED: &[&str] = &["notice", "alert", "status", "flash"];
 
 pub(crate) fn rewrite_node(expr: &mut Expr) {
     let ExprNode::Send { recv: None, method, args, block: None, .. } = &mut *expr.node else { return };

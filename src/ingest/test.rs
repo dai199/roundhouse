@@ -641,22 +641,9 @@ fn test_body_prepend(stmt: &Node<'_>, file: &str, acc: &mut ClassBody, name: &Cl
         block_param: None,
     };
     let lc = LibraryClass {
-        name: module.clone(),
         is_module: true,
-        parent: None,
-        parent_span: Span::synthetic(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![hook],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(module.clone())
     };
     acc.inner_classes.push(lc);
     acc.prepends.push((model, module, span));

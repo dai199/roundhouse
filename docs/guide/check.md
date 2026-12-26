@@ -32,6 +32,24 @@ tasks])` is honored: a directory the app takes off its own load path
 is off the walk as well, which is where a RuboCop cop or a test-support
 tree under `app/` goes if you do not want it analyzed.
 
+What an initializer tells the autoloader is honored too:
+
+```ruby
+Rails.autoloaders.main.ignore(Rails.root.join("lib/rubocop"))
+
+module Billing; end
+Rails.autoloaders.main.push_dir(Rails.root.join("app/billing"), namespace: Billing)
+```
+
+A pushed directory is walked, each of its files has to define the
+constant its path names (`Billing::Invoice` in `app/billing/invoice.rb`),
+and an ignored file is left out unless something requires it. The calls
+can sit in an `each` over a list or hash written out. One whose directory
+or namespace only the boot decides (`ENV`, `Dir[…]`, an `if`) is an error
+at the call. Files the autoloader does load, but the compiled app should
+not hold, go under [`exclude`](roundhouse-yml.md#exclude) in
+`roundhouse.yml`.
+
 A Packwerk app (`packwerk.yml` or `packs.yml` at the root) contributes
 each selected package's `app/` and `lib/` trees.
 Roundhouse expands brace alternatives in `package_paths`, such as

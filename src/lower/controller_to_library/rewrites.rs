@@ -4451,6 +4451,42 @@ pub(super) fn rewrite_redirect_to(
                 },
             ))
         }
+        // Rails passes these two's options to `redirect_to`, which ignores a key it does not know.
+        ExprNode::Send { recv: None, method, args, block, parenthesized }
+            if matches!(method.as_str(), "redirect_back" | "redirect_back_or_to") =>
+        {
+            let (last, before) = args.split_last()?;
+            let ExprNode::Hash { entries, kwargs: true } = &*last.node else { return None };
+            let known = |k: &Expr| match &*k.node {
+                ExprNode::Lit { value: Literal::Sym { value } } => {
+                    matches!(value.as_str(), "fallback_location" | "notice" | "alert" | "status" | "flash" | "allow_other_host")
+                }
+                _ => true,
+            };
+            if entries.iter().all(|(k, _)| known(k)) {
+                return None;
+            }
+            let kept: Vec<_> = entries.iter().filter(|(k, _)| known(k)).cloned().collect();
+            // Not dropped with the option: Ruby runs its value whatever Rails does with it.
+            let mut run: Vec<Expr> = entries
+                .iter()
+                .filter(|(k, v)| !known(k) && !matches!(&*v.node, ExprNode::Lit { .. } | ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Const { .. }))
+                .map(|(_, v)| v.clone())
+                .collect();
+            let mut new_args = before.to_vec();
+            if !kept.is_empty() {
+                new_args.push(Expr::new(last.span, ExprNode::Hash { entries: kept, kwargs: true }));
+            }
+            let call = Expr::new(
+                e.span,
+                ExprNode::Send { recv: None, method: method.clone(), args: new_args, block: block.clone(), parenthesized: *parenthesized },
+            );
+            if run.is_empty() {
+                return Some(call);
+            }
+            run.push(call);
+            Some(Expr::new(e.span, ExprNode::Seq { exprs: run }))
+        }
         _ => None,
     })
 }

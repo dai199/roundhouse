@@ -1811,6 +1811,10 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "spinel_toolchain/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/autoload_setup_app.rs"]
+mod autoload_setup_app;
+#[path = "spinel_toolchain/autoload_setup.rs"]
+mod autoload_setup;
 #[path = "support/insert_all_values_app.rs"]
 mod insert_all_values_app;
 #[path = "spinel_toolchain/insert_all_values.rs"]
@@ -1883,3 +1887,12 @@ mod concurrent_mutable_struct;
 mod gem_binding_app;
 #[path = "spinel_toolchain/gem_binding.rs"]
 mod gem_binding;
+
+#[path = "support/flash_types_app.rs"]
+mod flash_types_app;
+#[path = "spinel_toolchain/flash_types.rs"]
+mod flash_types;
+#[path = "support/token_for_include_app.rs"]
+mod token_for_include_app;
+#[path = "spinel_toolchain/token_for_include.rs"]
+mod token_for_include;

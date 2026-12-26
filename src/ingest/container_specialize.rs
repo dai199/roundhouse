@@ -94,22 +94,11 @@ pub(super) fn specialize(app: &mut App) {
                 count_method_sites(m, &keys, &mut |i| found[i].saw(Some(&name)));
             }
             app.library_classes.push(LibraryClass {
-                name: name.clone(),
-                is_module: false,
                 parent: Some(class.clone()),
                 parent_span: original.parent_span,
-                includes: Vec::new(),
-                include_spans: Vec::new(),
-                include_statements: Vec::new(),
-                ran: Vec::new(),
                 methods,
-                nullable_columns: Vec::new(),
-                unopened_name_segments: Vec::new(),
                 origin: original.origin.clone(),
-                constants: Vec::new(),
-                conditional_definitions: Vec::new(),
-                unknown_calls: Vec::new(),
-                class_ivar_initializers: Vec::new(),
+                ..LibraryClass::new(name.clone())
             });
         }
     }

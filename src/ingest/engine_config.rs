@@ -1357,8 +1357,13 @@ fn dead_branches<V: Vfs + ?Sized>(vfs: &V, dir: &Path, libs: &[PathBuf], forward
                     } else {
                         continue;
                     };
+                    // Not a source gem's: a call with a position there is judged as the app's own.
+                    if super::absence_guards::source_gem_name(&boot.file).is_none() {
+                        super::sources::register(&boot.file, &String::from_utf8_lossy(&source));
+                    }
                     let replayer = Replayer { app, ..replayer.clone() };
-                    if let Some(statements) = replayer.block(&hook) {
+                    if let Some(mut statements) = replayer.block(&hook) {
+                        statements.iter_mut().for_each(unlocate_constants);
                         settled.replays.push(Replay { file: boot.file.clone(), start, phase, statements });
                     }
                 }
@@ -1367,6 +1372,14 @@ fn dead_branches<V: Vfs + ?Sized>(vfs: &V, dir: &Path, libs: &[PathBuf], forward
         }
     }
     settled
+}
+
+// Not given the file its calls have: a constant with a position is looked up in the source index, where the replay's own are not written.
+fn unlocate_constants(e: &mut Expr) {
+    if matches!(&*e.node, ExprNode::Const { .. }) {
+        e.span.file = crate::span::FileId(0);
+    }
+    e.node.for_each_child_mut(&mut unlocate_constants);
 }
 
 /// `Klass.include M` / `Klass.prepend M` run at boot, carried as the
@@ -1412,22 +1425,10 @@ fn carry_boot_mixin(app: &mut App, statement: &Expr) -> bool {
             }
             let count = mixins.len();
             app.library_classes.push(crate::dialect::LibraryClass {
-                name,
-                is_module: false,
-                parent: None,
                 parent_span: statement.span,
                 includes: mixins,
                 include_spans: vec![statement.span; count],
-                include_statements: Vec::new(),
-                ran: Vec::new(),
-                methods: Vec::new(),
-                nullable_columns: Vec::new(),
-                unopened_name_segments: Vec::new(),
-                origin: None,
-                constants: Vec::new(),
-                conditional_definitions: Vec::new(),
-                unknown_calls: Vec::new(),
-                class_ivar_initializers: Vec::new(),
+                ..crate::dialect::LibraryClass::new(name)
             });
         }
     }

@@ -437,6 +437,9 @@ fn transpile(
     if !input.exists() {
         return Err(format!("input {} does not exist", input.display()));
     }
+    if target == BuildTarget::Futamura {
+        project::set_futamura_output(out);
+    }
     // Survey mode: record unsupported constructs as gaps and substitute
     // a nil placeholder instead of aborting at the first one. Without
     // it the ingester is fail-fast, which is right for a supported app
@@ -845,11 +848,20 @@ fn transpile(
             roundhouse::memory_census::live_bytes() as f64 / 1e6,
         ),
     );
+    if target == BuildTarget::Futamura {
+        project::drop_stale_links(&files, out)?;
+    }
     roundhouse::timings::phase("write: text files", || project::write_to_dir(&files, out))?;
     // The app's own binary files — images, fonts, binary test fixtures.
     // They never became `EmittedFile`s (that type's content is a
     // `String`), so before this they were dropped without a word.
-    let assets = project::write_binary_assets(&app.binary_assets, &files, out)?;
+    let mut assets = 0;
+    if target == BuildTarget::Futamura {
+        assets += project::write_futamura_rest(input, &files, out)?;
+        // Those are the app's own; only what ingest made is left to write.
+        app.binary_assets.retain(|(path, _)| !input.join(path).exists());
+    }
+    assets += project::write_binary_assets(&app.binary_assets, &files, out)?;
     if matches!(target, BuildTarget::Futamura | BuildTarget::Ruby | BuildTarget::Jruby) {
         project::copy_exec_bits(input, &files, out)?;
     }

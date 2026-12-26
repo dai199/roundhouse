@@ -108,8 +108,9 @@ module ActionView
       array.flatten.map { |item| ActionView::ViewHelpers.html_escape(item.to_s) }.join(ActionView::ViewHelpers.html_escape(sep.to_s)).html_safe
     end
 
-    # Rails' `tag(name, options)`: a void element, `<br />`.
-    def tag(name, options = nil)
+    # Rails' `tag(name, options)`: a void element, `<br />`. With no name, the builder `tag.span("x")` reads.
+    def tag(name = nil, options = nil)
+      return ActionView::TagBuilder.new if name.nil?
       "<#{ActionView::ViewHelpers.content_tag_name(name.to_s)}#{ActionView::ViewHelpers.render_attrs(Helpers::FormBuilder.tag_options(options))} />".html_safe
     end
 
