@@ -149,8 +149,17 @@ const METHODS: &str = r##"
     count.to_s
   end
 
+  def maybe_text(given)
+    given ? "ab" : nil
+  end
+
+  def absent_text
+    size = maybe_text(comments.empty?)&.length
+    size.nil? ? "nil" : size.to_s
+  end
+
   def edge_report
-    "#{early_text}|#{unless_text}|#{predicate_text}|#{negated_text}|#{either_text}|#{join_text}|#{local_text}|#{args_text}|#{title_text}|#{words_text}"
+    "#{early_text}|#{unless_text}|#{predicate_text}|#{negated_text}|#{either_text}|#{join_text}|#{local_text}|#{args_text}|#{title_text}|#{words_text}|#{absent_text}"
   end
 "##;
 
@@ -183,6 +192,8 @@ const SIGNATURES: &str = "class Article < ApplicationRecord
   def args_text: () -> String
   def title_text: () -> String
   def words_text: () -> String
+  def maybe_text: (bool given) -> String?
+  def absent_text: () -> String
   def edge_report: () -> String
 end
 ";
@@ -192,7 +203,7 @@ const TEST: &str = r##"require "test_helper"
 class ArticleTest < ActiveSupport::TestCase
   test "safe navigation reaches a row" do
     one = articles(:one)
-    assert_equal "Alice|present|row|row|text|26|held|ALICE|GETTING STARTED WITH RAILS|3", one.edge_report()
+    assert_equal "Alice|present|row|row|text|26|held|ALICE|GETTING STARTED WITH RAILS|3|nil", one.edge_report()
     assert_equal "62|ALICE!|some|Alice|26|0|false|Alice/Alice|yes|saved|Alice|62/1", one.reach_report()
   end
 
@@ -200,7 +211,7 @@ class ArticleTest < ActiveSupport::TestCase
     two = articles(:two)
     comment = comments(:two)
     comment.destroy
-    assert_equal "early|blank|none|none|blank||nil||UNDERSTANDING MVC ARCHITECTURE|0", two.edge_report()
+    assert_equal "early|blank|none|none|blank||nil||UNDERSTANDING MVC ARCHITECTURE|0|2", two.edge_report()
     assert_equal "nil|!|none|nobody|nil|nil|nil|/|no|none|nil|nil/0", two.reach_report()
   end
 end
@@ -257,4 +268,10 @@ pub fn writes_app() -> emit_and_run::Overlay {
 /// Shapes no strict target has a form for.
 pub fn unwritable_app() -> emit_and_run::Overlay {
     with("\n  def loose(given)\n    given&.length\n  end\n\n  def chosen\n    label = (comments.first&.commenter = \"x\")\n    label\n  end\n")
+}
+
+/// An element read whose target answers no nil for a missing one, and an assignment that goes through nothing.
+pub fn element_app() -> emit_and_run::Overlay {
+    with("\n  def sizes\n    [title.length]\n  end\n\n  def first_size\n    sizes.first&.to_s\n  end\n\n  def words\n    [\"a\", \"b\"]\n  end\n\n  def second_word\n    words[1]&.upcase\n  end\n\n  def counted(key)\n    count = 0\n    key.nil? ? nil : (count += 1)\n    count\n  end\n")
+        .write("sig/app/models/article.rbs", "class Article < ApplicationRecord\n  def sizes: () -> Array[Integer]\n  def first_size: () -> String?\n  def words: () -> Array[String]\n  def second_word: () -> String?\n  def counted: (String? key) -> Integer\nend\n")
 }

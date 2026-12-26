@@ -82,6 +82,7 @@ impl Pass {
         }
         let mut call = nav.call;
         self.check_write(&call);
+        nav.bound.iter().map(|(_, value)| value).chain(&nav.read).for_each(|value| self.check_index(value));
         let mut exprs = Vec::new();
         let read = match nav.bound {
             Some((temp, value)) => {
@@ -172,6 +173,8 @@ impl Pass {
             (None, None) => return call,
         };
         self.check_receiver(value.ty.as_ref().unwrap_or(&Ty::Untyped), span);
+        self.check_index(&value);
+        self.check_index(&call);
         guarded(&name, value, call, absent, ty, span)
     }
 
@@ -180,6 +183,15 @@ impl Pass {
         let typed = matches!(self.target, BuildTarget::Rust | BuildTarget::Go | BuildTarget::Kotlin | BuildTarget::Swift | BuildTarget::CSharp);
         if typed && matches!(present_ty(ty), Ty::Untyped | Ty::Var { .. }) {
             self.refuse(span, "the receiver's type is not known, so this target has no call to write");
+        }
+    }
+
+    fn check_index(&mut self, e: &Expr) {
+        if self.target == BuildTarget::Rust
+            && matches!(&*e.node, ExprNode::Send { recv: Some(r), method, .. }
+                if method.as_str() == "[]" && matches!(r.ty.as_ref().map(present_ty), Some(Ty::Array { .. })))
+        {
+            self.refuse(e.span, "an Array's `[]` answers the bare element on this target, with no nil past its end");
         }
     }
 
@@ -217,7 +229,15 @@ fn safe_nav(e: &Expr) -> Option<SafeNav> {
         ExprNode::BoolOp { op, surface, left, right } if is_safe_navigation(*op, *surface, left) => (left, right),
         ExprNode::If { cond, then_branch, else_branch } if is_nil(then_branch) && matches!(&*else_branch.node, ExprNode::OpAssign { .. }) => {
             let ExprNode::Send { recv: Some(recv), method, args, .. } = &*cond.node else { return None };
-            if method.as_str() != "nil?" || !args.is_empty() {
+            // Not any `x.nil? ? nil : (n += 1)`, whose assignment goes through nothing.
+            let ExprNode::OpAssign { target: LValue::Attr { recv: through, .. } | LValue::Index { recv: through, .. }, .. } = &*else_branch.node else {
+                return None;
+            };
+            let read = match &*recv.node {
+                ExprNode::Assign { target: LValue::Var { id, name }, .. } => ExprNode::Var { id: *id, name: name.clone() },
+                node => node.clone(),
+            };
+            if method.as_str() != "nil?" || !args.is_empty() || !same_read(&read, &through.node) {
                 return None;
             }
             (recv, else_branch)
@@ -244,6 +264,15 @@ fn safe_nav(e: &Expr) -> Option<SafeNav> {
         Some(name) => SafeNav { bound: Some((name, value.clone())), read: None, call: call.clone() },
         None => SafeNav { bound: None, read: Some(value.clone()), call: call.clone() },
     })
+}
+
+fn same_read(one: &ExprNode, other: &ExprNode) -> bool {
+    match (one, other) {
+        (ExprNode::Var { name: a, .. }, ExprNode::Var { name: b, .. }) | (ExprNode::Ivar { name: a }, ExprNode::Ivar { name: b }) => a == b,
+        (ExprNode::SelfRef, ExprNode::SelfRef) => true,
+        (ExprNode::Const { path: a }, ExprNode::Const { path: b }) => a == b,
+        _ => false,
+    }
 }
 
 fn written(call: &Expr) -> Option<Option<&Expr>> {

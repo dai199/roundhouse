@@ -1287,7 +1287,11 @@ fn real_blog_class_side_ivars_run_under_tsx() {
     let (emitted, errors) = class_side_ivars_app::app().emit(roundhouse::project::BuildTarget::Typescript);
     assert!(errors.is_empty(), "{errors:?}");
     let calls: Vec<String> =
-        class_side_ivars_app::CALLS.iter().map(|c| if c.ends_with(')') { c.to_string() } else { format!("{c}()") }).collect();
+        class_side_ivars_app::CALLS.iter().map(|c| match c.strip_suffix(".length") {
+            Some(list) => format!("{list}().length"),
+            None if c.ends_with(')') => c.to_string(),
+            None => format!("{c}()"),
+        }).collect();
     let out = run_under_tsx(
         &emitted,
         &format!(

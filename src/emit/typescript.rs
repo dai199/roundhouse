@@ -2232,7 +2232,12 @@ fn memoized_literals(
         let ExprNode::OpAssign { target: LValue::Ivar { name }, op: OpAssignOp::OrOr, value } = &*body.node else {
             continue;
         };
-        if name.as_str() != m.name.as_str() {
+        // Not only its own name: `static_ivars` moves the field a class method of the name would meet.
+        let renamed = matches!(m.receiver, crate::dialect::MethodReceiver::Class)
+            && name.as_str().strip_prefix("class_").and_then(|n| n.strip_prefix(m.name.as_str())).is_some_and(|rest| {
+                rest.is_empty() || rest.strip_prefix('_').is_some_and(|n| n.parse::<u32>().is_ok())
+            });
+        if name.as_str() != m.name.as_str() && !renamed {
             continue;
         }
         if let Some(literal) = declarable_constant_value(value) {

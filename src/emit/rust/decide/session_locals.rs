@@ -93,13 +93,22 @@ fn retype(e: &mut Expr, held: &HashSet<Symbol>, present: &HashSet<Symbol>) {
                     _ => Vec::new(),
                 };
                 retype(child, held, &present);
+                // A branch or a loop that wrote the local may have left nil in it.
+                present.retain(|name| !writes(child, name));
                 present.extend(left.into_iter().filter(|n| held.contains(n)));
             }
             return;
         }
         _ => {}
     }
-    e.node.for_each_child_mut(&mut |c| retype(c, held, present));
+    let kept: HashSet<Symbol> = present.iter().filter(|name| !writes(e, name)).cloned().collect();
+    e.node.for_each_child_mut(&mut |c| retype(c, held, &kept));
+}
+
+fn writes(e: &Expr, name: &Symbol) -> bool {
+    let mut found = matches!(&*e.node, ExprNode::Assign { target: LValue::Var { name: to, .. }, .. } if to == name);
+    e.node.for_each_child(&mut |c| found |= writes(c, name));
+    found
 }
 
 fn leaves(e: &Expr) -> bool {

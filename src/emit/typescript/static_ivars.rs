@@ -51,15 +51,21 @@ pub(super) fn shadowing(app: &[&LibraryClass], runtime: &[LibraryClass]) -> Hash
             taken.extend(ivars.iter().map(|n| n.as_str().to_string()));
         }
     }
-    let field = |name: &Symbol| {
+    let mut names: Vec<Symbol> = moved.iter().take(app.len()).flatten().cloned().collect();
+    names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    names.dedup();
+    let mut fields: HashMap<Symbol, Symbol> = HashMap::default();
+    for name in names {
         let base = format!("class_{}", name.as_str());
         let free = (2..).map(|n| format!("{base}_{n}"));
-        Symbol::from(std::iter::once(base.clone()).chain(free).find(|n| !taken.contains(n)).expect("an unused name"))
-    };
+        let to = std::iter::once(base.clone()).chain(free).find(|n| !taken.contains(n)).expect("an unused name");
+        taken.insert(to.clone());
+        fields.insert(name, Symbol::from(to));
+    }
     app.iter()
         .zip(&moved)
         .filter(|(_, names)| !names.is_empty())
-        .map(|(class, names)| (class.name.0.as_str().to_string(), names.iter().map(|n| (n.clone(), field(n))).collect()))
+        .map(|(class, names)| (class.name.0.as_str().to_string(), names.iter().map(|n| (n.clone(), fields[n].clone())).collect()))
         .collect()
 }
 
