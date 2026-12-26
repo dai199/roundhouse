@@ -25215,3 +25215,5 @@ mod attachment_find_by_id;
 mod listed_sends_app;
 #[path = "emit_and_run/listed_sends.rs"]
 mod listed_sends;
+#[path = "emit_and_run/unresolved_mixins.rs"]
+mod unresolved_mixins;
