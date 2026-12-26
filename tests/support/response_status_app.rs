@@ -6,6 +6,11 @@ pub const TEST: &str = "test/controllers/statuses_controller_test.rb";
 
 const ROUTES: &str = r####"  root "articles#index"
   get "/int", to: "statuses#int"
+  get "/named_ok", to: "statuses#named_ok"
+  get "/named_nil", to: "statuses#named_nil"
+  get "/named_200", to: "statuses#named_200"
+  get "/rescued", to: "statuses#rescued"
+  get "/body", to: "statuses#body"
   get "/sym", to: "statuses#sym"
   get "/own", to: "statuses#own"
   get "/named", to: "statuses#named"
@@ -18,6 +23,33 @@ const ROUTES: &str = r####"  root "articles#index"
 "####;
 
 const CONTROLLER: &str = r####"class StatusesController < ApplicationController
+  rescue_from(ArgumentError) { |e| render plain: e.message }
+
+  def named_ok
+    response.status = 201
+    render plain: "x", status: :ok
+  end
+
+  def named_nil
+    response.status = 201
+    render plain: "x", status: nil
+  end
+
+  def named_200
+    response.status = 201
+    render json: { a: 1 }, status: 200
+  end
+
+  def rescued
+    response.status = 201
+    raise ArgumentError, "bad"
+  end
+
+  def body
+    response.status = 202
+    render body: "x"
+  end
+
   def int
     response.status = 201
     render plain: "x"
@@ -72,6 +104,36 @@ end
 const CASES: &str = r####"require "test_helper"
 
 class StatusesControllerTest < ActionDispatch::IntegrationTest
+  test "named_ok" do
+    get "/named_ok"
+    assert_equal 200, response.status
+    assert_equal %q(x), response.body
+  end
+
+  test "named_nil" do
+    get "/named_nil"
+    assert_equal 201, response.status
+    assert_equal %q(x), response.body
+  end
+
+  test "named_200" do
+    get "/named_200"
+    assert_equal 200, response.status
+    assert_equal %q({"a":1}), response.body
+  end
+
+  test "rescued" do
+    get "/rescued"
+    assert_equal 201, response.status
+    assert_equal %q(bad), response.body
+  end
+
+  test "body" do
+    get "/body"
+    assert_equal 202, response.status
+    assert_equal %q(x), response.body
+  end
+
   test "int" do
     get "/int"
     assert_equal 201, response.status
