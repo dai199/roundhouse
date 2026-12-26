@@ -2712,6 +2712,10 @@ fn build_params_class(spec: &ParamsSpec) -> LibraryClass {
         if spec.ruby_values {
             methods.push(synth_to_hash(&spec.class_id));
             methods.push(synth_slice(spec));
+            // A model's `initialize` asks which columns it was given, and an app's method may hand it these.
+            if !methods.iter().any(|m| m.name.as_str() == "key?") {
+                methods.push(synth_params_key_p(spec, "key?"));
+            }
         }
         if spec.lookup_methods.contains(&Symbol::from("require")) {
             methods.push(super::params_values::require_method(spec));
