@@ -44,13 +44,13 @@ end
 pub const SCRIPT: &str = r##"def same(name, got, want) = got == want || raise("#{name}: want #{want.inspect}, got #{got.inspect}")
 form = SignupForm.new(name: "  Al  ", age: nil)
 same "valid", [form.valid?, form.name, form.noted], [true, "Al", "0"]
-same "create", [form.valid?(:create), form.errors.full_messages], [false, ["Age can't be blank"]]
+same "create", [form.valid?(:create), form.errors.to_a], [false, ["Age can't be blank"]]
 same "update", [form.valid?(:update), SignupForm.new(name: "Alan").valid?(:update)], [true, false]
 same "noted", form.noted, "010"
 blank = SignupForm.new
 same "blank", [blank.valid?, blank.noted, blank.invalid?], [false, "1", true]
 late = SignupForm.new(name: "late")
-same "late", [late.valid?, late.errors.full_messages], [true, ["Name late"]]
+same "late", [late.valid?, late.errors.to_a], [true, ["Name late"]]
 same "attributes", SignupForm.new(name: "Al").attributes, { "name" => "Al", "age" => 3 }
 plain = PlainForm.new
 same "plain", [plain.valid?, plain.valid?(:create)], [true, false]
