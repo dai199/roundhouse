@@ -1016,6 +1016,14 @@ module Tep
 
   def self.on_worker_start(index)
     Db.reopen_after_fork
+    # Not in every worker: a job an initializer queued is in each one's copy of the parent's queue, and would run in all.
+    if index != 0
+      ActiveJob::PENDING.clear
+      ActiveJob::PENDING_QUEUES.clear
+      ActiveJob::SCHEDULED.clear
+      ActiveJob::SCHEDULED_AT.clear
+      ActiveJob::SCHEDULED_QUEUES.clear
+    end
     Main.start_background(index == 0)
     nil
   end

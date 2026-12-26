@@ -1186,6 +1186,7 @@ fn real_blog_session_locals_run() {
 
   def self.converted(store)
     raw = store[:visits]
+    raw.clone
     raw.to_s
   end
 

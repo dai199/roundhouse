@@ -67,7 +67,13 @@ fn retype(e: &mut Expr, held: &HashSet<Symbol>, present: &HashSet<Symbol>) {
         }
         // Not the optional: Ruby raises on a nil that is asked for a String's method, and an `Option` has none of them.
         ExprNode::Send { recv: Some(recv), method, args, block, .. }
-            if !matches!(method.as_str(), "nil?" | "to_s" | "!" | "==" | "!=" | "is_a?" | "blank?" | "present?" | "presence" | "inspect")
+            // Every method a nil answers too, so only one it lacks unwraps.
+            if !matches!(
+                method.as_str(),
+                "nil?" | "to_s" | "!" | "==" | "!=" | "is_a?" | "blank?" | "present?" | "presence" | "inspect" | "clone" | "dup" | "itself"
+                    | "freeze" | "frozen?" | "hash" | "object_id" | "class" | "respond_to?" | "kind_of?" | "instance_of?" | "===" | "eql?"
+                    | "equal?" | "tap" | "then" | "yield_self" | "to_a" | "to_i" | "to_f" | "to_json" | "as_json" | "try" | "in?" | "&" | "|"
+            )
                 && matches!(&*recv.node, ExprNode::Var { name, .. } if held.contains(name)) =>
         {
             recv.ty = Some(Ty::Str);
