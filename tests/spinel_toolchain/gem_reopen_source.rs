@@ -67,3 +67,9 @@ fn a_reopen_of_a_gem_class_required_in_a_method_runs_natively() {
     run.assert_passes();
     assert!(run.stdout.contains("lazy gem file passed"), "{}", run.stdout);
 }
+
+#[test]
+#[ignore = "requires the Spinel toolchain, run in its CI lane"]
+fn a_helper_a_mixed_in_helper_calls_runs_natively() {
+    contract::mixed_in_helper_app().run_spinel(contract::TRANSITIVE_ASSERTIONS).assert_passes();
+}

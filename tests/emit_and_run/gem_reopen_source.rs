@@ -328,6 +328,12 @@ fn a_helper_a_kept_helper_extends_is_kept() {
     contract::listed(contract::class_eval_extended_helper_app()).run_ruby(contract::TRANSITIVE_ASSERTIONS).assert_passes();
 }
 
+/// A helper kept because the initializer mixes it in keeps the helpers it calls.
+#[test]
+fn a_helper_a_mixed_in_helper_calls_is_kept() {
+    contract::listed(contract::mixed_in_helper_app()).run_ruby(contract::TRANSITIVE_ASSERTIONS).assert_passes();
+}
+
 /// A helper class a kept helper inherits from is kept.
 #[test]
 fn a_helper_a_kept_helper_inherits_from_is_kept() {

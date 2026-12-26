@@ -1129,3 +1129,14 @@ pub fn slug_reopen_prefix_app() -> emit_and_run::Overlay {
         .write("config/initializers/shelf_slug.rb", reopen)
         .edit("app/models/article.rb", "class Article < ApplicationRecord\n", "class Article < ApplicationRecord\n  include Shelf::Slug\n")
 }
+
+/// A helper the initializer mixes into the gem's class calls a second
+/// helper only the initializer defines, and reads a module nested in
+/// itself (#2268). Ruby 4.0.9 answers `box / app box / sourced`.
+#[allow(dead_code)]
+pub fn mixed_in_helper_app() -> emit_and_run::Overlay {
+    let source = "module TagSource\n  def self.tag\n    \"sour\"\n  end\nend\n\nmodule LabelHelper\n  module Suffix\n    def self.text\n      \"ced\"\n    end\n  end\n\n  def self.tag\n    TagSource.tag + Suffix.text\n  end\nend\n\nShelf::Box.include LabelHelper\n\nShelf::Box.class_eval do\n  def self.local_tag\n    LabelHelper.tag\n  end\n\n  def self.label\n    \"app box\"\n  end\nend\n";
+    with_gem()
+        .write("config/initializers/shelf_box.rb", source)
+        .write("app/models/article_box.rb", ARTICLE_BOX)
+}

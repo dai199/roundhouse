@@ -292,6 +292,7 @@ fn keep_initializer_defined(
     sources: &[crate::span::SourceFile],
     gem_mounts: &[PathBuf],
     candidates: Vec<LibraryClass>,
+    mixed_in: &[LibraryClass],
     class_evals: Vec<((String, u32), super::library_class::ClassEvalOpening)>,
     callback_constants: &std::collections::HashSet<String>,
 ) -> Vec<(String, u32)> {
@@ -397,6 +398,10 @@ fn keep_initializer_defined(
     // What the kept blocks' methods read: a helper the initializer defines
     // for them is live, whether or not the app names it.
     let mut read_by_kept: crate::det::HashSet<String> = crate::det::HashSet::default();
+    // A module the initializer mixes in is kept already, so what it reads is live too.
+    for lc in mixed_in {
+        read_by_kept.extend(opening_constant_reads(lc, sources));
+    }
     for (statement, eval) in class_evals {
         let mut lc = eval.opening;
         let Some(&is_module) = gem_declared.get(lc.name.0.as_str()) else { continue };
@@ -424,6 +429,8 @@ fn keep_initializer_defined(
     gem_reopens.sort_by(|(a, _), (b, _)| a.cmp(b));
     app.library_classes.extend(gem_reopens.into_iter().map(|(_, lc)| lc));
     let initializer_roots = initializer_declared_roots(sources, root);
+    let under_mixed_in =
+        |name: &str| mixed_in.iter().any(|m| name.strip_prefix(m.name.0.as_str()).is_some_and(|rest| rest.starts_with("::")));
     let eligible: Vec<LibraryClass> = rest
         .into_iter()
         .filter(|lc| {
@@ -435,6 +442,9 @@ fn keep_initializer_defined(
             };
             if FRAMEWORK_ROOTS.contains(&name) || CORE.contains(&name) || owned(name) {
                 return false;
+            }
+            if under_mixed_in(name) {
+                return true;
             }
             // A nested name is the initializer's only under a root it opens itself (`module SiteSettings`): under a
             // gem's (`module WebPush::PersistentRequest`) or the app's own namespace it is a reopen of theirs.
@@ -455,7 +465,7 @@ fn keep_initializer_defined(
             // A nested class loads with its root namespace's initializer, so it is live when the root is.
             let live = |n: &str| referenced(n) || read_by_kept.contains(n);
             let root = name.split("::").next().unwrap_or(name);
-            if kept[at] || !(live(name) || (root != name && live(root))) {
+            if kept[at] || !(live(name) || (root != name && live(root)) || under_mixed_in(name)) {
                 continue;
             }
             kept[at] = true;
@@ -2673,6 +2683,8 @@ end
     // kept or dropped after every app file is read (see
     // `keep_initializer_defined`).
     let mut initializer_defined: Vec<LibraryClass> = Vec::new();
+    // The modules an initializer defines and mixes in, kept as they are read.
+    let mut initializer_mixed_in: Vec<LibraryClass> = Vec::new();
     // An initializer's top-level (or `to_prepare`) `Const.class_eval do … end` of `def`s,
     // by the statement it is (path, start): kept or left on the ledger
     // with `initializer_defined` (see `keep_initializer_defined`).
@@ -2731,6 +2743,7 @@ end
                 if let Ok(classes) = ingest_library_classes(&bytes, &path_str) {
                     for lc in classes {
                         if mixins.iter().any(|m| m.module.as_str() == lc.name.0.as_str()) {
+                            initializer_mixed_in.push(lc.clone());
                             app.library_classes.push(lc);
                         } else {
                             initializer_defined.push(lc);
@@ -3891,7 +3904,7 @@ end
     enum_constants.validate_consumed_sources(&app, &sources, &observed)?;
     let gem_mounts: Vec<PathBuf> = source_gems.iter().map(|gem| gem.mount.clone()).collect();
     let callback_constants = super::after_initialize::named_constants(&callbacks);
-    let class_evals_taken = keep_initializer_defined(&mut app, dir, &sources, &gem_mounts, initializer_defined, class_eval_openings, &callback_constants);
+    let class_evals_taken = keep_initializer_defined(&mut app, dir, &sources, &gem_mounts, initializer_defined, &initializer_mixed_in, class_eval_openings, &callback_constants);
     // `self.queue_adapter =` on ApplicationJob (see `App::queue_adapter`).
     apply_application_job_queue_adapter(&mut app);
     // Solid Queue's recurring tasks (`recurring_schedule`), started by the
