@@ -373,7 +373,7 @@ const PRELOADERS: &[&str] = &["includes", "preload", "eager_load"];
 /// `size`/`length`, which read the loaded target when there is one.
 const SQL_TAILS: &[&str] = &[
     "count", "sum", "minimum", "maximum", "average", "calculate", "pluck", "pick", "ids",
-    "exists?", "where", "not", "order", "reorder", "limit", "offset", "group", "distinct",
+    "exists?", "where", "not", "order", "reorder", "in_order_of", "limit", "offset", "group", "distinct",
     "find", "find_by", "find_by!", "select", "joins", "left_joins",
 ];
 

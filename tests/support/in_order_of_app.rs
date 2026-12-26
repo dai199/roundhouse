@@ -18,6 +18,8 @@ end
 "##;
 
 const BLOCK: &str = r##"class Block < ApplicationRecord
+  belongs_to :list, optional: true
+
   enum :severity, { silence: 0, suspend: 1, noop: 2 }
 
   scope :by_severity, -> { in_order_of(:severity, %w[noop silence suspend]).order(:domain) }
@@ -62,6 +64,10 @@ const PROBE: &str = r##"module Probe
     same "the others last", Block.localized("ja").map(&:domain), ["b", "a", "c", "it's"]
     same "a quote", Block.in_order_of(:domain, ["it's", "a"]).pluck(:domain), ["it's", "a"]
     same "nil", Block.in_order_of(:weight, [nil, 2, 1]).pluck(:domain), ["b", "it's", "c"]
+    Block.create!(domain: "z,y")
+    commas = Block.in_order_of(:domain, ["b", "z,y"])
+    same "reversed, with a comma", [commas.last.domain, commas.reverse_order.map(&:domain)], ["z,y", ["z,y", "b"]]
+    Block.find_by!(domain: "z,y").destroy
     same "none", Block.in_order_of(:id, []).to_a, []
     same "a string name", Block.in_order_of("weight", [3, 1]).count, 2
     same "a condition after", Block.in_order_of(:id, wanted).where(domain: "a").pluck(:id), [ids[0]]
@@ -69,6 +75,8 @@ const PROBE: &str = r##"module Probe
     Block.where(domain: %w[a b]).each { |block| block.update!(list_id: list.id) }
     same "an association", list.ordered(ids.reverse), %w[b a]
     same "one held", [list.held(ids.reverse), List.find(list.id).held(ids.reverse)], [%w[b a], %w[b a]]
+    names = Block.includes(:list).in_order_of("lists.name", ["l"], filter: false).order(:id).map(&:domain)
+    same "another table's column", names, ["a", "b", "c", "it's"]
     same "one held and loaded", list.held_after_loading(ids.reverse), %w[b a]
     "order passed"
   end

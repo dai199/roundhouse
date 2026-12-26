@@ -1053,6 +1053,8 @@ module ActiveRecord
       sql << " ELSE #{position + 1}" unless filter
       sql << " END ASC"
       ordered = order_sql(sql)
+      # Another table's column brings the `includes` of it into the query, as a condition on one does.
+      ordered.reference_names!([name.split(".")[0].to_s]) if name.include?(".")
       filter ? ordered.where({ name.to_sym => values }) : ordered
     end
 
@@ -1482,16 +1484,19 @@ module ActiveRecord
     # no direction is ASC (SQLite and Rails). `order_term` joins a Hash
     # into one comma-separated string (`"a ASC, b DESC"`), and a raw
     # `"created_at DESC, id DESC"` is stored as one `@orders` entry, so
-    # each comma-separated fragment is reversed on its own.
+    # each comma-separated fragment is reversed on its own. Not at a comma
+    # inside a quoted value: `in_order_of` writes the values it is given.
     def reverse_order_term(term)
       t = term.strip
       out = ""
       start = 0
       i = 0
       n = t.length
+      quoted = false
       while i <= n
         comma = false
-        comma = true if i < n && t[i] == ","
+        quoted = !quoted if i < n && t[i] == "'"
+        comma = true if i < n && !quoted && t[i] == ","
         if i == n || comma
           part = t[start, i - start].to_s.strip
           if part.length > 0
