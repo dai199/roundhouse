@@ -169,6 +169,7 @@ fn tiny_blog_round_trips() {
     };
 
     let app = App {
+        file_alias_uses: Default::default(),
         schema_version: App::SCHEMA_VERSION,
         schema,
         migrations: Vec::new(),
