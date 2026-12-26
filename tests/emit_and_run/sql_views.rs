@@ -1,5 +1,8 @@
 //! The Ruby half of `support/sql_views_app.rs`.
 
+#[path = "../support/prerequisite.rs"]
+mod prerequisite;
+
 use super::sql_views_app::{app, script};
 
 #[test]
@@ -14,8 +17,11 @@ fn a_model_on_a_view_reads_its_query_s_rows() {
 fn rails_answers_the_expected_lines() {
     let oracle = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/sql_views/oracle.rb");
     let out = super::emit_and_run::ruby().args(["-W0", oracle, "--check"]).output().expect("ruby runs");
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success() && (said.starts_with("checked") || said.starts_with("skipped")), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    if out.status.code() == Some(77) {
+        prerequisite::missing(String::from_utf8_lossy(&out.stdout).trim());
+        return;
+    }
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
 /// Not an empty table without a word: SQLite has no `DISTINCT ON`.

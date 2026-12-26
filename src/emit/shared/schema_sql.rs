@@ -275,6 +275,10 @@ pub fn render_schema_statements_for(schema: &Schema, dialect: Dialect) -> Result
         out.push(create_view_sql(table, view, dialect).map_or_else(|| create_table_sql(table, dialect, true, &|_| false), Ok)?);
     }
     for (_name, table) in &schema.tables {
+        // SQLite indexes no view.
+        if dialect == Dialect::Sqlite && table.view.as_ref().is_some_and(|view| crate::ingest::view_columns::sqlite_definition(&view.sql).is_some()) {
+            continue;
+        }
         for idx in &table.indexes {
             out.push(create_index_sql(table, idx, dialect, true, schema.expression_dialect));
         }
@@ -288,7 +292,12 @@ fn create_view_sql(table: &Table, view: &crate::schema::ViewDefinition, dialect:
     let name = dialect.ident(table.name.as_str());
     match dialect {
         Dialect::Postgres if view.materialized => Some(format!("CREATE MATERIALIZED VIEW IF NOT EXISTS {name} AS {}", view.sql)),
-        Dialect::Postgres => Some(format!("CREATE OR REPLACE VIEW {name} AS {}", view.sql)),
+        // Not `OR REPLACE`, which fails on a database whose view has another column list: as for a table, one that is there stays.
+        Dialect::Postgres => Some(format!(
+            "DO $rh_do$ BEGIN IF to_regclass('{}') IS NULL THEN EXECUTE $rh_view$CREATE VIEW {name} AS {}$rh_view$; END IF; END $rh_do$",
+            name.replace('\'', "''"),
+            view.sql
+        )),
         Dialect::Sqlite => {
             let sql = crate::ingest::view_columns::sqlite_definition(&view.sql).map(|sql| format!("CREATE VIEW IF NOT EXISTS {name} AS {sql}"));
             if sql.is_none() {

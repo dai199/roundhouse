@@ -32,4 +32,5 @@ ActiveRecord::Schema.define(version: 1) do
      FROM (shops
        LEFT JOIN counts ON ((counts.shop_id = shops.id)));
   SQL
+  add_index "shop_totals", ["id"], name: "index_shop_totals_on_id", unique: true
 end
