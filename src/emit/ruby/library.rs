@@ -6195,11 +6195,13 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                 span,
             ));
         }
-        if assocs.is_empty() {
+        let belongs = belongs_to_builders(model, app);
+        if assocs.is_empty() && belongs.is_empty() {
             continue;
         }
         let owner = model.name.0.as_str();
         let mut module: Option<LibraryClass> = None;
+        let mut sources: Vec<(String, Span)> = Vec::new();
         for (name, target, fk, owner_key, as_interface, inverse, dependent, span) in assocs {
             let n = name.as_str();
             let fk = fk.as_str();
@@ -6305,9 +6307,18 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                  \x20   @{n}_loaded = false\n\
                  \x20   @{n}_cache = nil\n\
                  \x20   {n}\n\
+                 \x20 end\n\n\
+                 \x20 def reset_{n}\n\
+                 \x20   @{n}_loaded = false\n\
+                 \x20   @{n}_cache = nil\n\
+                 \x20   nil\n\
                  \x20 end\n\
                  end\n"
             );
+            sources.push((src, span));
+        }
+        sources.extend(belongs);
+        for (src, span) in sources {
             let (parsed, diags) = crate::ingest::prism::scope(|| {
                 crate::ingest::ingest_library_classes(src.as_bytes(), "<has_one_builders>")
             });
@@ -6338,6 +6349,82 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
         }
     }
     lcs.extend(generated);
+}
+
+/// A belongs_to's `build_<name>`, `create_<name>`, `create_<name>!`, `reload_<name>` and `reset_<name>`, as modules of
+/// source. The writer holds an unsaved record and the owner's save saves it (`apply_belongs_to_autosave`).
+fn belongs_to_builders(model: &crate::dialect::Model, app: &App) -> Vec<(String, Span)> {
+    use crate::dialect::Association;
+    let owner = model.name.0.as_str();
+    let mut out: Vec<(Symbol, String, Span)> = Vec::new();
+    for (span, assoc) in model.spanned_associations() {
+        // Not one with a scope: Rails gives what it builds the scope's attributes too.
+        let Association::BelongsTo { name, target, polymorphic: false, scope: None, .. } = assoc else { continue };
+        let n = name.as_str();
+        // Not through an app's own writer: Rails' builders go to the association itself.
+        if !names_a_builder(&app.sources, n)
+            || crate::lower::model_to_library::associations::model_defines_instance_method(model, &Symbol::from(format!("{n}=")))
+        {
+            continue;
+        }
+        let target = target.0.as_str().trim_start_matches("::");
+        let built = format!(
+            "    merged = attrs.nil? ? {{}} : attrs.to_h.dup\n\
+             \x20   merged.merge!(kwargs) unless kwargs.empty?\n\
+             \x20   record = ::{target}.new(merged)\n\
+             \x20   yield(record) if block_given?\n"
+        );
+        let src = format!(
+            "module {owner}::GeneratedAssociationMethods\n\
+             \x20 def build_{n}(attrs = ActiveRecord::Base::EMPTY_ATTRS, **kwargs)\n\
+             {built}\
+             \x20   self.{n} = record\n\
+             \x20   record\n\
+             \x20 end\n\n\
+             \x20 def create_{n}(attrs = ActiveRecord::Base::EMPTY_ATTRS, **kwargs)\n\
+             {built}\
+             \x20   record.save\n\
+             \x20   self.{n} = record\n\
+             \x20   record\n\
+             \x20 end\n\n\
+             \x20 def create_{n}!(attrs = ActiveRecord::Base::EMPTY_ATTRS, **kwargs)\n\
+             {built}\
+             \x20   saved = record.save\n\
+             \x20   self.{n} = record\n\
+             \x20   raise ActiveRecord::RecordInvalid, record unless saved\n\
+             \x20   record\n\
+             \x20 end\n\n\
+             \x20 def reload_{n}\n\
+             \x20   @{n}_loaded = false\n\
+             \x20   @{n}_cache = nil\n\
+             \x20   {n}\n\
+             \x20 end\n\n\
+             \x20 def reset_{n}\n\
+             \x20   @{n}_loaded = false\n\
+             \x20   @{n}_cache = nil\n\
+             \x20   false\n\
+             \x20 end\n\
+             end\n"
+        );
+        out.retain(|(earlier, ..)| *earlier != *name);
+        out.push((name.clone(), src, span));
+    }
+    out.into_iter().map(|(_, src, span)| (src, span)).collect()
+}
+
+/// Whether the app's source names one of `<name>`'s builders. The text, not the calls: a callback names it by a Symbol,
+/// and `send("build_#{kind}")` names any.
+fn names_a_builder(sources: &[crate::span::SourceFile], name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    ["build_", "create_", "reload_", "reset_"].iter().any(|prefix| {
+        let (built, any) = (format!("{prefix}{name}"), format!("{prefix}#{{"));
+        sources.iter().any(|source| {
+            source.text.contains(&any)
+                || source.text.match_indices(&built).any(|(at, _)| {
+                    !source.text[at + built.len()..].starts_with(word) && !source.text[..at].ends_with(word)
+                })
+        })
+    })
 }
 
 pub(crate) fn apply_belongs_to_autosave(lcs: &mut [LibraryClass], app: &App) {
