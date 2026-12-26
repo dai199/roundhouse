@@ -1,6 +1,46 @@
 //! App controller ivars that a target's emit would merge with the
 //! runtime `ActionController::Base`'s own members.
 
+use crate::expr::{Expr, ExprNode, LValue};
+use crate::ident::Symbol;
+
+pub(crate) fn ivars_in(e: &Expr, out: &mut crate::det::HashSet<Symbol>) {
+    let lvalue = |lv: &LValue, out: &mut crate::det::HashSet<Symbol>| {
+        if let LValue::Ivar { name } = lv {
+            out.insert(name.clone());
+        }
+    };
+    match &*e.node {
+        ExprNode::Ivar { name } => {
+            out.insert(name.clone());
+        }
+        ExprNode::Assign { target, .. } | ExprNode::OpAssign { target, .. } => lvalue(target, out),
+        ExprNode::MultiAssign { targets, .. } => targets.iter().for_each(|t| lvalue(t, out)),
+        _ => {}
+    }
+    e.node.for_each_child(&mut |c| ivars_in(c, out));
+}
+pub(crate) fn rename(e: &mut Expr, map: &crate::det::HashMap<Symbol, Symbol>) {
+    let lvalue = |lv: &mut LValue| {
+        if let LValue::Ivar { name } = lv
+            && let Some(to) = map.get(name)
+        {
+            *name = to.clone();
+        }
+    };
+    match &mut *e.node {
+        ExprNode::Ivar { name } => {
+            if let Some(to) = map.get(name) {
+                *name = to.clone();
+            }
+        }
+        ExprNode::Assign { target, .. } | ExprNode::OpAssign { target, .. } => lvalue(target),
+        ExprNode::MultiAssign { targets, .. } => targets.iter_mut().for_each(lvalue),
+        _ => {}
+    }
+    e.node.for_each_child_mut(&mut |c| rename(c, map));
+}
+
 /// An app controller's ivar that shares a name with a member of the
 /// runtime `ActionController::Base` takes another name. Ruby keeps
 /// `@status` apart from the runtime's own `@status` and its `status`
@@ -37,45 +77,6 @@ pub(crate) fn rename_ivars_shadowing_controller_base(
     emitted: impl Fn(&crate::ident::Symbol) -> crate::ident::Symbol,
     implied_parents: &[(&str, &str)],
 ) {
-    use crate::expr::{Expr, ExprNode, LValue};
-    use crate::ident::Symbol;
-    fn ivars_in(e: &Expr, out: &mut crate::det::HashSet<Symbol>) {
-        let lvalue = |lv: &LValue, out: &mut crate::det::HashSet<Symbol>| {
-            if let LValue::Ivar { name } = lv {
-                out.insert(name.clone());
-            }
-        };
-        match &*e.node {
-            ExprNode::Ivar { name } => {
-                out.insert(name.clone());
-            }
-            ExprNode::Assign { target, .. } | ExprNode::OpAssign { target, .. } => lvalue(target, out),
-            ExprNode::MultiAssign { targets, .. } => targets.iter().for_each(|t| lvalue(t, out)),
-            _ => {}
-        }
-        e.node.for_each_child(&mut |c| ivars_in(c, out));
-    }
-    fn rename(e: &mut Expr, map: &crate::det::HashMap<Symbol, Symbol>) {
-        let lvalue = |lv: &mut LValue| {
-            if let LValue::Ivar { name } = lv
-                && let Some(to) = map.get(name)
-            {
-                *name = to.clone();
-            }
-        };
-        match &mut *e.node {
-            ExprNode::Ivar { name } => {
-                if let Some(to) = map.get(name) {
-                    *name = to.clone();
-                }
-            }
-            ExprNode::Assign { target, .. } | ExprNode::OpAssign { target, .. } => lvalue(target),
-            ExprNode::MultiAssign { targets, .. } => targets.iter_mut().for_each(lvalue),
-            _ => {}
-        }
-        e.node.for_each_child_mut(&mut |c| rename(c, map));
-    }
-
     const BASE: &str = "ActionController::Base";
     let mut taken: crate::det::HashSet<Symbol> = crate::det::HashSet::default();
     for class in runtime.iter().filter(|c| c.name.0.as_str() == BASE) {

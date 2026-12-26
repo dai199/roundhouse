@@ -120,6 +120,7 @@ mod naming;
 mod package;
 pub mod printer;
 mod sourcemap;
+mod static_ivars;
 mod ty;
 
 pub use ty::{ts_async_return_ty, ts_return_ty, ts_ty};
@@ -614,6 +615,15 @@ pub fn emit(app: &App) -> Vec<EmittedFile> {
         }
     }
 
+    let mut library_classes = std::borrow::Cow::Borrowed(app.library_classes.as_slice());
+    let moved_ivars = {
+        let classes: Vec<&crate::dialect::LibraryClass> = model_lcs.iter().chain(&controller_lcs).chain(library_classes.iter()).collect();
+        static_ivars::shadowing(&classes, &runtime_seed_classes)
+    };
+    if !moved_ivars.is_empty() {
+        model_lcs.iter_mut().chain(&mut controller_lcs).chain(library_classes.to_mut()).for_each(|c| static_ivars::apply(c, &moved_ivars));
+    }
+
     let mut all_app_classes: Vec<crate::dialect::LibraryClass> =
         Vec::with_capacity(model_lcs.len() + view_lcs.len() + jbuilder_lcs.len() + controller_lcs.len() + fixture_lcs.len() + test_lcs.len() + test_inner_lcs.len());
     all_app_classes.extend(model_lcs.iter().cloned());
@@ -629,14 +639,14 @@ pub fn emit(app: &App) -> Vec<EmittedFile> {
     all_app_classes.extend(test_inner_lcs.iter().cloned());
     // Each class's `static` constants, for a child constant that shadows
     // an ancestor's (`expr::ancestor_declares_static`).
-    expr::set_static_constants(all_app_classes.iter().chain(runtime_seed_classes.iter()).chain(app.library_classes.iter()));
+    expr::set_static_constants(all_app_classes.iter().chain(runtime_seed_classes.iter()).chain(library_classes.iter()));
     // Send-site shapes for every class this emit knows: see
     // `expr::set_class_shapes`.
     expr::set_class_shapes(
         all_app_classes
             .iter()
             .chain(runtime_seed_classes.iter())
-            .chain(app.library_classes.iter())
+            .chain(library_classes.iter())
             .map(|c| (c, instance_field_names(c), static_field_names(c))),
     );
 
@@ -932,7 +942,7 @@ pub fn emit(app: &App) -> Vec<EmittedFile> {
     synthesized_names.dedup();
     let mut nested_by_root: std::collections::BTreeMap<&str, Vec<&crate::dialect::LibraryClass>> =
         std::collections::BTreeMap::new();
-    for lc in &app.library_classes {
+    for lc in library_classes.iter() {
         if let Some(root) = library::nested_class_root(lc) {
             nested_by_root.entry(root).or_default().push(lc);
         }
@@ -1033,7 +1043,7 @@ pub fn emit(app: &App) -> Vec<EmittedFile> {
         ));
     }
 
-    for lc in &app.library_classes {
+    for lc in library_classes.iter() {
         if library::nested_class_root(lc).is_some() {
             continue;
         }

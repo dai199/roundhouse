@@ -111,3 +111,23 @@ fn a_truthy_class_body_value_outlasts_a_memo_and_a_falsy_one_gives_way() {
     assert!(ts.contains("static armed: boolean = true;"), "{ts}");
     assert!(ts.contains("static label: string = \"idle\";"), "{ts}");
 }
+
+#[path = "support/class_side_ivars_app.rs"]
+mod class_side_ivars_app;
+
+#[test]
+fn a_class_side_ivar_leaves_the_name_to_an_inherited_class_method() {
+    let answers = format!(
+        "answers = [{}].join(\" \")\nraise answers unless answers == {:?}\n",
+        class_side_ivars_app::CALLS.join(", "),
+        class_side_ivars_app::ANSWERS
+    );
+    class_side_ivars_app::app().run_ruby(&answers).assert_passes();
+    let (emitted, errors) = class_side_ivars_app::app().emit(BuildTarget::Typescript);
+    assert!(errors.is_empty(), "{errors:?}");
+    let hue = std::fs::read_to_string(emitted.join("app/models/hue.ts")).expect("hue.ts");
+    assert!(hue.contains("this.class_label = \"c\";") && hue.contains("return this.label();"), "{hue}");
+    assert!(!hue.contains("static declare label"), "{hue}");
+    // No method shares this one's name but its own memo, which the field stands for.
+    assert!(hue.contains("static memo: string = \"m\";"), "{hue}");
+}
