@@ -636,6 +636,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Not target/: this job compiles none of the workspace, and what lies there is the test archive it unpacked, a gigabyte.
+          cache-targets: false
+          # Not the key the caches with target/ have: a hit on one restores all of it, and saves nothing smaller.
+          key: registry
       - uses: ./.github/actions/setup-nextest
       - uses: actions/download-artifact@v8
         with:
@@ -3397,6 +3401,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Not target/: this job compiles none of the workspace, and what lies there is the test archive it unpacked, a gigabyte.
+          cache-targets: false
+          # Not the key the caches with target/ have: a hit on one restores all of it, and saves nothing smaller.
+          key: registry
       - uses: ./.github/actions/setup-nextest
       - uses: actions/download-artifact@v8
         with:
