@@ -280,7 +280,8 @@ fn rewrite_to_json(e: &mut Expr, written: &HashSet<ClassId>, variants: &HashSet<
 
 /// `list.to_json(only: …)` → `ActiveSupport::JSON.encode(list.map { |__record| … })`.
 fn list_as_json_text(list: &Expr, options: &Expr, plain: &HashSet<ClassId>) -> Option<Expr> {
-    let rows = list_as_json(list, options, plain)?;
+    record_class(list.ty.as_ref()?).filter(|(_, list)| *list)?;
+    let rows = as_json_of(list, options, plain);
     let json = Expr::new(list.span, ExprNode::Const { path: vec![Symbol::from("ActiveSupport"), Symbol::from("JSON")] });
     Some(call(json, "encode", vec![rows], None, Ty::Str))
 }
@@ -295,7 +296,50 @@ pub(super) fn as_json_with(value: &Expr, options: &Expr) -> Expr {
 }
 
 fn as_json_of(value: &Expr, options: &Expr, plain: &HashSet<ClassId>) -> Expr {
-    list_as_json(value, options, plain).unwrap_or_else(|| record_as_json(value.clone(), options, plain))
+    let own = value.ty.as_ref().and_then(record_class).is_some_and(|(id, _)| plain.contains(&id));
+    // Not every value's: a Hash hands `methods:` on to its members, and an `as_json` of the app's own may not read it.
+    let (options, names) = match literal_methods(options).filter(|_| own) {
+        Some((others, names)) => (others, names),
+        None => (options.clone(), Vec::new()),
+    };
+    evaluated_once(&options, |options| {
+        list_as_json(value, options, &names).unwrap_or_else(|| record_as_json(value.clone(), options, &names))
+    })
+}
+
+/// `use_it(options)`, with options the source computes held first: a list would compute them for each record, and an empty one never.
+pub(super) fn evaluated_once(options: &Expr, use_it: impl FnOnce(&Expr) -> Expr) -> Expr {
+    fn literal(e: &Expr) -> bool {
+        match &*e.node {
+            ExprNode::Lit { .. } => true,
+            ExprNode::Array { elements, .. } => elements.iter().all(literal),
+            ExprNode::Hash { entries, .. } => entries.iter().all(|(k, v)| literal(k) && literal(v)),
+            _ => false,
+        }
+    }
+    if literal(options) {
+        return use_it(options);
+    }
+    let ty = Ty::Hash { key: std::sync::Arc::new(Ty::Sym), value: std::sync::Arc::new(Ty::Untyped) };
+    let mut hash = options.clone();
+    if let ExprNode::Hash { kwargs, .. } = &mut *hash.node {
+        *kwargs = false;
+    }
+    held_and("__json_options", with_ty(hash, ty.clone()), ty, |held| use_it(&held))
+}
+
+/// `(name = value) && then(name)`: nil stays nil, and the value is computed once.
+fn held_and(name: &str, value: Expr, ty: Ty, then: impl FnOnce(Expr) -> Expr) -> Expr {
+    let span = value.span;
+    let name = Symbol::from(format!("{name}{}", span.end));
+    let read = with_ty(Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: name.clone() }), ty);
+    let bound = Expr::new(span, ExprNode::Assign { target: crate::expr::LValue::Var { id: crate::ident::VarId(0), name }, value });
+    with_ty(Expr::new(span, ExprNode::BoolOp {
+        op: crate::expr::BoolOpKind::And,
+        surface: crate::expr::BoolOpSurface::Symbol,
+        left: with_ty(bound, Ty::Untyped),
+        right: then(read),
+    }), Ty::Untyped)
 }
 
 /// The table-backed models whose `as_json` is ActiveRecord's own.
@@ -306,9 +350,11 @@ fn plain_records(app: &App) -> HashSet<ClassId> {
         return HashSet::default();
     }
     let own = |model: &crate::dialect::Model| model.body.iter().any(|item| matches!(item, ModelBodyItem::Method { method, .. } if defines(method)));
-    let inherited: HashSet<&ClassId> = app.models.iter().filter(|m| own(m)).map(|m| &m.name).collect();
+    let by_name: HashMap<&ClassId, &crate::dialect::Model> = app.models.iter().map(|m| (&m.name, m)).collect();
+    // Bounded: a class written as its own ancestor would never end.
+    let ancestors = |model| std::iter::successors(Some(model), |m: &&crate::dialect::Model| m.parent.as_ref().and_then(|p| by_name.get(p).copied())).take(64);
     app.models.iter()
-        .filter(|m| app.schema.tables.contains_key(&m.table.0) && !own(m) && !m.parent.as_ref().is_some_and(|p| inherited.contains(p)))
+        .filter(|m| app.schema.tables.contains_key(&m.table.0) && !ancestors(*m).any(own))
         .map(|m| m.name.clone())
         .collect()
 }
@@ -353,8 +399,9 @@ fn record_class(ty: &Ty) -> Option<(ClassId, bool)> {
     }
 }
 
-fn list_as_json(list: &Expr, options: &Expr, plain: &HashSet<ClassId>) -> Option<Expr> {
-    let elem = match list.ty.as_ref()?.peel_nilable() {
+fn list_as_json(list: &Expr, options: &Expr, names: &[Symbol]) -> Option<Expr> {
+    let ty = list.ty.as_ref()?;
+    let elem = match ty.peel_nilable() {
         Ty::Array { elem } if matches!(elem.peel_nilable(), Ty::Class { .. }) => (**elem).clone(),
         Ty::Relation { of } => Ty::Class { id: of.clone(), args: vec![].into() },
         _ => return None,
@@ -368,10 +415,12 @@ fn list_as_json(list: &Expr, options: &Expr, plain: &HashSet<ClassId>) -> Option
         extra_params: Vec::new(),
         block_param: None,
         block_locals: Vec::new(),
-        body: record_as_json(read, options, plain),
+        body: record_as_json(read, options, names),
         block_style: Default::default(),
     });
-    Some(call(list.clone(), "map", Vec::new(), Some(block), Ty::Array { elem: std::sync::Arc::new(Ty::Untyped) }))
+    let rows = |list: Expr| call(list, "map", Vec::new(), Some(block), Ty::Array { elem: std::sync::Arc::new(Ty::Untyped) });
+    let present = ty.peel_nilable().clone();
+    Some(if present == *ty { rows(list.clone()) } else { held_and("__json_list", list.clone(), present, rows) })
 }
 
 /// The options without their `methods:`, and its names, when it is written as Symbols.
@@ -392,42 +441,28 @@ fn literal_methods(options: &Expr) -> Option<(Expr, Vec<Symbol>)> {
 }
 
 /// `record.as_json(options)`, with each `methods:` name called where it is written: Spinel calls no method by a name it holds.
-fn own_as_json(record: Expr, options: &Expr, methods: Option<(Expr, Vec<Symbol>)>) -> Expr {
-    let Some((others, names)) = methods else { return call(record, "as_json", vec![options.clone()], None, Ty::Untyped) };
+fn own_as_json(record: Expr, options: &Expr, names: &[Symbol]) -> Expr {
     let span = options.span;
-    let empty = matches!(&*others.node, ExprNode::Hash { entries, .. } if entries.is_empty());
-    let columns = call(record.clone(), "as_json", if empty { vec![] } else { vec![others] }, None, Ty::Untyped);
-    let entries = names.into_iter().map(|name| {
+    let empty = matches!(&*options.node, ExprNode::Hash { entries, .. } if entries.is_empty());
+    let columns = call(record.clone(), "as_json", if empty { vec![] } else { vec![options.clone()] }, None, Ty::Untyped);
+    if names.is_empty() {
+        return columns;
+    }
+    let entries = names.iter().map(|name| {
         let key = with_ty(Expr::new(span, ExprNode::Lit { value: Literal::Str { value: name.as_str().to_string() } }), Ty::Str);
         (key, call(record.clone(), name.as_str(), vec![], None, Ty::Untyped))
     }).collect();
     call(columns, "merge", vec![Expr::new(span, ExprNode::Hash { entries, kwargs: false })], None, Ty::Untyped)
 }
 
-fn record_as_json(record: Expr, options: &Expr, plain: &HashSet<ClassId>) -> Expr {
+fn record_as_json(record: Expr, options: &Expr, names: &[Symbol]) -> Expr {
     let read_again = matches!(&*record.node, ExprNode::Var { .. });
-    let class = matches!(record.ty.as_ref(), Some(Ty::Class { .. }));
-    // Not every value's: a Hash hands `methods:` on to its members, and an `as_json` of the app's own may not read it.
-    let own = record.ty.as_ref().and_then(record_class).is_some_and(|(id, list)| !list && plain.contains(&id));
-    let methods = if own { literal_methods(options) } else { None };
-    if class && (read_again || methods.is_none()) {
-        return own_as_json(record, options, methods);
+    if matches!(record.ty.as_ref(), Some(Ty::Class { .. })) && (read_again || names.is_empty()) {
+        return own_as_json(record, options, names);
     }
     // Not `record && record.as_json`: that would run the query twice.
-    let span = record.span;
-    let held = Symbol::from(format!("__json_record{}", span.end));
     let ty = record.ty.as_ref().map_or(Ty::Untyped, |ty| ty.peel_nilable().clone());
-    let read = with_ty(Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: held.clone() }), ty);
-    let bound = Expr::new(span, ExprNode::Assign {
-        target: crate::expr::LValue::Var { id: crate::ident::VarId(0), name: held },
-        value: record,
-    });
-    with_ty(Expr::new(span, ExprNode::BoolOp {
-        op: crate::expr::BoolOpKind::And,
-        surface: crate::expr::BoolOpSurface::Symbol,
-        left: with_ty(bound, Ty::Untyped),
-        right: own_as_json(read, options, methods),
-    }), Ty::Untyped)
+    held_and("__json_record", record, ty, |held| own_as_json(held, options, names))
 }
 
 /// Settle the `as_json_str` writers `ingest::representable` synthesized.
