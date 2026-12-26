@@ -604,7 +604,7 @@ end
             "config/initializers/boot.rb",
             "Rails.application.config.middleware.use Rack::Deflater
              Rails.application.config.assets.paths << \"vendor\"
-             Rails.autoloaders.main.ignore(\"lib/tasks\")
+             Rails.autoloaders.main.do_not_eager_load(\"lib/tasks\")
              Devise.setup do |config|
   config.password_length = 8..128
 end
@@ -628,7 +628,7 @@ end
         [
             ("Rails.application.config.middleware.use", "rails"),
             ("Rails.application.config.assets.paths.<<", "rails-boot-only"),
-            ("Rails.autoloaders.main.ignore", "rails-boot-only"),
+            ("Rails.autoloaders.main.do_not_eager_load", "rails-boot-only"),
             ("config.password_length =", "gem:devise:unknown"),
             ("orm :active_record", "gem:doorkeeper:unknown"),
             ("Rack::Attack.throttle", "gem:rack-attack:unknown"),

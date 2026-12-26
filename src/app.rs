@@ -109,6 +109,16 @@ pub struct ClassMethodFactoryFallback {
     pub original_body: crate::expr::Expr,
 }
 
+/// A constant defined by a file `roundhouse.yml`'s `exclude` leaves out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExcludedConstant {
+    /// Its full name.
+    pub name: String,
+    /// The file, relative to the app, and the pattern that covers it.
+    pub path: String,
+    pub pattern: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct App {
     pub schema_version: u32,
@@ -345,6 +355,10 @@ pub struct App {
     /// when it lists none.
     #[serde(default, skip_serializing_if = "crate::extensions::Extensions::is_empty")]
     pub extensions: crate::extensions::Extensions,
+    /// What the files `roundhouse.yml`'s `exclude` leaves out define, for
+    /// the diagnostic at a use of one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_constants: Vec<ExcludedConstant>,
     /// `roundhouse.yml`'s `spinel.int_overflow` (`promote`, `wrap`), handed
     /// to Spinel as `--int-overflow`. Provisional: an app should not have
     /// to choose this, and the setting is to go once the need is decided
@@ -1793,6 +1807,7 @@ impl App {
             assume_ssl_envs: Vec::new(),
             gem_boundary: Default::default(),
             extensions: Default::default(),
+            excluded_constants: Vec::new(),
             spinel_int_overflow: None,
             content_helper_allowed_attributes: Vec::new(),
             content_helper_allowed_tags: Vec::new(),

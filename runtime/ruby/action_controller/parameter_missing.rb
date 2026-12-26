@@ -112,6 +112,19 @@ module ActionController
       error = new("No route matches {#{shown}}, missing required keys: [#{missing.sort.join(", ")}]")
       error
     end
+
+    # Not nil for an option the call omitted: an entry left "" keeps the arrays Strings alone.
+    def self.unmatched_constraints(controller, action, names, entries, unmatched)
+      pairs = [["action", "action: #{action.inspect}"], ["controller", "controller: #{controller.inspect}"]]
+      names.each_with_index do |name, i|
+        entry = entries[i].to_s
+        pairs << [name, entry] unless entry.empty?
+      end
+      shown = pairs.sort_by { |pair| pair[0] }.map { |pair| pair[1] }.join(", ")
+      failed = unmatched.reject { |key| key.empty? }.sort.join(", ")
+      error = new("No route matches {#{shown}}, possible unmatched constraints: [#{failed}]")
+      error
+    end
   end
 end
 

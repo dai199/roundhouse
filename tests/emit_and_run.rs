@@ -12564,22 +12564,23 @@ fn human_attribute_name_runs() {
         .assert_passes();
 }
 
-/// #140 bound `form_with builder: X`'s block param to `X`, which took a
-/// custom builder's own helpers from errors to clean. But the emitted
-/// tree cannot load `X` (no runtime `ActionView::Helpers::FormBuilder`
-/// to subclass), and the view calls `form.marker_field` on a `form`
-/// that no longer exists, because lowering expands the stock builder
-/// inline. Passing needs a builder the emitted view can call; until
-/// then, the honest state is an error in `check`.
+/// An HTML parser drops the newline after `<textarea>`, so Rails writes one of its own.
 #[test]
-#[ignore = "check is clean but the emitted tree fails to load: no runtime FormBuilder, and the inlined form has no builder object (#148)"]
+fn a_tag_builders_textarea_keeps_a_leading_newline() {
+    emit_and_run::real_blog()
+        .run_ruby("got = ActionView::TagBuilder.new.textarea(\"\\nfirst\")\nraise got.inspect unless got == \"<textarea>\\n\\nfirst</textarea>\"\n")
+        .assert_passes();
+}
+
+/// A form's own builder runs its helpers at request time, by `content_tag` and by Rails' `tag` builder (#148).
+#[test]
 fn a_custom_form_builder_runs() {
     emit_and_run::real_blog()
         .write(
             "app/helpers/custom_form_builder.rb",
             "class CustomFormBuilder < ActionView::Helpers::FormBuilder\n  \
                def marker_field(name)\n    \
-                 @template.content_tag(:span, name.to_s, class: \"builder-marker\")\n  \
+                 @template.content_tag(:span, name.to_s, class: \"builder-marker\") + @template.tag.b(name.to_s)\n  \
                end\n\
              end\n",
         )
@@ -25201,6 +25202,12 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "emit_and_run/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "emit_and_run/exclude_config.rs"]
+mod exclude_config;
+#[path = "support/autoload_setup_app.rs"]
+mod autoload_setup_app;
+#[path = "emit_and_run/autoload_setup.rs"]
+mod autoload_setup;
 #[path = "support/insert_all_values_app.rs"]
 mod insert_all_values_app;
 #[path = "emit_and_run/insert_all_values.rs"]
@@ -25281,3 +25288,18 @@ mod concurrent_mutable_struct;
 mod gem_binding_app;
 #[path = "emit_and_run/gem_binding.rs"]
 mod gem_binding;
+
+#[path = "support/flash_types_app.rs"]
+mod flash_types_app;
+#[path = "emit_and_run/flash_types.rs"]
+mod flash_types;
+
+#[path = "support/token_for_include_app.rs"]
+mod token_for_include_app;
+#[path = "emit_and_run/token_for_include.rs"]
+mod token_for_include;
+
+#[path = "emit_and_run/engine_initializer_position.rs"]
+mod engine_initializer_position;
+#[path = "emit_and_run/read_local_names.rs"]
+mod read_local_names;

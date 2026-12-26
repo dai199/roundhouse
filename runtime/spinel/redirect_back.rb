@@ -15,7 +15,7 @@
 # lobsters' comments/stories controllers answer a vote this way.
 module ActionController
   class Base
-    def redirect_back_or_to(fallback, notice: nil, alert: nil, status: :found, allow_other_host: false)
+    def redirect_back_or_to(fallback, notice: nil, alert: nil, status: :found, flash: nil, allow_other_host: false)
       target = fallback
       req = ActionController::Current.request
       unless req.nil?
@@ -23,14 +23,14 @@ module ActionController
         ref = req.referer.to_s
         target = ref if !ref.empty? && (allow_other_host || referer_host_allowed?(ref, req.host))
       end
-      redirect_to(target, notice: notice, alert: alert, status: status, allow_other_host: allow_other_host)
+      redirect_to(target, notice: notice, alert: alert, status: status, flash: flash, allow_other_host: allow_other_host)
     end
 
     # Rails' `redirect_back(fallback_location:, ...)` — handles calls that
     # bypass the static lowerer (e.g. forwarded `**flash` kwargs or
     # `allow_other_host:`).
-    def redirect_back(fallback_location:, notice: nil, alert: nil, status: :found, allow_other_host: false)
-      redirect_back_or_to(fallback_location, notice: notice, alert: alert, status: status, allow_other_host: allow_other_host)
+    def redirect_back(fallback_location:, notice: nil, alert: nil, status: :found, flash: nil, allow_other_host: false)
+      redirect_back_or_to(fallback_location, notice: notice, alert: alert, status: status, flash: flash, allow_other_host: allow_other_host)
     end
 
     # Not a prefix match on `base_url`: Rails' `_url_host_allowed?` compares the HOST alone, scheme and port aside,

@@ -1692,9 +1692,9 @@ data `[id, password_salt.last(10)]`, purpose `"User\npassword_reset\n900"`.
 
 Only `reset_token: true`, the default, is reproduced. `reset_token: false`
 defines nothing, as in Rails; a custom `expires_in:` hash is left without
-methods rather than given the default lifetime. General
-`generates_token_for :purpose do … end` is still analyzer-typed with no
-runtime. `<attr>_reset_token_expires_in` answers the Integer `900` where
+methods rather than given the default lifetime. An app's own
+`generates_token_for :purpose do … end` is `lower::generates_token_for`,
+over the same runtime. `<attr>_reset_token_expires_in` answers the Integer `900` where
 Rails answers the Duration `15.minutes`; every reader in the generator
 takes seconds.
 

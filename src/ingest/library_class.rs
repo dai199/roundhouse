@@ -484,6 +484,19 @@ pub fn ingest_app_library_classes(
     ingest_library_classes_impl(source, file, Walk::App)
 }
 
+/// [`ingest_library_classes`] for a `config/initializers/` file. Its
+/// file-level constants are the boot program's, at the top level, so they
+/// are not hoisted onto a class a gem declares (`in_gem`), which would
+/// answer for a constant of its own by that name, nor where another class
+/// of the file could not see them there.
+pub(super) fn ingest_initializer_classes(
+    source: &[u8],
+    file: &str,
+    in_gem: &dyn Fn(&str) -> bool,
+) -> IngestResult<Vec<LibraryClass>> {
+    ingest_library_classes_impl(source, file, Walk::Initializer(in_gem))
+}
+
 /// Like [`ingest_library_classes`], but only classes/modules NESTED
 /// inside some other class or module body — never a top-level
 /// declaration. For a model file, the model's own top-level class is
@@ -576,6 +589,8 @@ pub(super) fn ingest_app_file_beside(
 #[derive(Clone, Copy)]
 enum Walk<'a> {
     All,
+    /// `All`, for an initializer ([`ingest_initializer_classes`]).
+    Initializer(&'a dyn Fn(&str) -> bool),
     /// `All`, for a file Rails autoloads (`ingest_app_library_classes`).
     App,
     NestedIn(&'a str),
@@ -638,6 +653,29 @@ fn has_marker_concern(root: &Node<'_>) -> bool {
         .any(|(scope, module)| is_marker_concern_module(scope, module))
 }
 
+/// The modules an initializer declares with an empty body (`module Billing; end`),
+/// and those holding only other declarations that `outer` asks for: such a
+/// body can as well reopen a module something else defines.
+pub(super) fn ingest_bare_modules(source: &[u8], file: &str, outer: &dyn Fn(&str) -> bool) -> IngestResult<Vec<LibraryClass>> {
+    let result = super::prism::parse_silent(source);
+    let root = result.node();
+    let mut out: Vec<LibraryClass> = Vec::new();
+    for (scope, module) in find_all_module_declarations_with_scope(&root) {
+        let declares_only = module.body().is_none_or(|body| {
+            flatten_statements(body).iter().all(|statement| statement.as_module_node().is_some() || statement.as_class_node().is_some())
+        });
+        if !declares_only {
+            continue;
+        }
+        let mut lc = library_class_from_module_node_with_scope(&module, &scope, file)?;
+        lc.parent_span = super::util::node_span(&module.constant_path(), file);
+        if (module.body().is_none() || outer(lc.name.0.as_str())) && !out.iter().any(|other| other.name == lc.name) {
+            out.push(lc);
+        }
+    }
+    Ok(out)
+}
+
 /// Marker `ActiveSupport::Concern` modules (`module Tag; extend ActiveSupport::Concern; end`)
 /// whose body has only `extend ActiveSupport::Concern` (no methods, constants,
 /// includes, or nested declarations). They carry no methods of their own, but
@@ -672,14 +710,14 @@ fn ingest_library_classes_impl(
         Walk::NestedIn(outer) => Some(outer),
         _ => None,
     };
-    let file_level = matches!(walk, Walk::All | Walk::App);
+    let file_level = matches!(walk, Walk::All | Walk::App | Walk::Initializer(_));
     let outside = |model: &str, name: &str| {
         name != model && !name.strip_prefix(model).is_some_and(|rest| rest.starts_with("::"))
     };
     // Nested is lexical: a rooted `class ::Parser` in a model's body is
     // named at the top level but still written inside the model.
     let walked = |scope: &[String], nesting: &[String], path: Option<Vec<String>>| match walk {
-        Walk::All | Walk::App => true,
+        Walk::All | Walk::App | Walk::Initializer(_) => true,
         Walk::NestedIn(_) if !nesting.is_empty() => true,
         Walk::NestedIn(outer) => path.is_some_and(|path| {
             path.join("::").strip_prefix(outer).is_some_and(|rest| rest.starts_with("::"))
@@ -993,12 +1031,21 @@ fn ingest_library_classes_impl(
     // Class.new-only library file drops `TIMEOUT = 5` beside the
     // factories, and a refused factory that should stay a constant has
     // nowhere to land.
-    let file_constants = if file_level {
+    let mut file_constants = if file_level {
         file_level_constants(&root, file, &made)?
     } else {
         Vec::new()
     };
     let mut factories: Vec<LibraryClass> = made.into_iter().map(|(_, c)| c).collect();
+    if let (Walk::Initializer(in_gem), false) = (walk, file_constants.is_empty())
+        && let Some(host) = out.first().or_else(|| factories.first())
+        && (in_gem(host.name.0.as_str())
+            || super::file_constant_hoist::ensure_safe(file, &file_constants, &out, &factories).is_err())
+    {
+        // Not one the class reads as it loads: the boot program runs after the classes load.
+        let loaded = super::file_constant_hoist::read_at_load(host, &file_constants);
+        file_constants.retain(|(name, _)| loaded.contains(name));
+    }
     // No class, module or factory to host them: the file is its
     // constants, which Ruby binds on Object as the autoloader loads it.
     // Only when they are all it runs: the holder carries the writes

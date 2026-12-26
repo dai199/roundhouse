@@ -38,6 +38,12 @@ fn app_tree(root: &Path) {
     write(root, "app/models/application_record.rb", b"class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n");
     write(root, "app/models/widget.rb", b"class Widget < ApplicationRecord\n  def method_missing(name, *args) = name\nend\n");
     write(root, "app/assets/images/logo.png", PNG);
+    write(root, "app/javascript/images/logo.png", PNG);
+    write(root, "spec/fixtures/requests/koi8.txt", b"\xf0\xf2\xe9\n");
+    write(root, "db/development.sqlite3", b"SQLite format 3\0\xff");
+    write(root, "public/oops.html", b"<p>oops</p>\n");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("oops.html", root.join("public/500.html")).unwrap();
     write(root, "bin/rails", b"#!/usr/bin/env ruby\n");
     write(root, "log/.keep", b"");
     write(root, "log/test.log", b"noise\n");
@@ -78,6 +84,9 @@ fn identity_carries_source_and_drops_run_time_state() {
         "config/routes.rb",
         "app/models/widget.rb",
         "app/assets/images/logo.png",
+        "app/javascript/images/logo.png",
+        "spec/fixtures/requests/koi8.txt",
+        "public/oops.html",
         "bin/rails",
         "log/.keep",
         "tmp/.keep",
@@ -85,9 +94,11 @@ fn identity_carries_source_and_drops_run_time_state() {
     ] {
         assert_eq!(fs::read(out.join(rel)).ok(), fs::read(src.join(rel)).ok(), "{rel}");
     }
-    for rel in ["log/test.log", "tmp/cache/x", "storage/test.sqlite3", "config/master.key"] {
+    for rel in ["log/test.log", "tmp/cache/x", "storage/test.sqlite3", "db/development.sqlite3", "config/master.key"] {
         assert!(!out.join(rel).exists(), "{rel} is run-time state, not source");
     }
+    #[cfg(unix)]
+    assert_eq!(fs::read_link(out.join("public/500.html")).unwrap(), Path::new("oops.html"), "a symlink stays one");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2205,4 +2216,32 @@ end
         stderr.contains("GET /*legacy_path is refused by the lowered router and matches first"),
         "{stderr}"
     );
+}
+
+/// The default output directory is inside the app, and a file may take a symlink's place between two emits.
+#[cfg(unix)]
+#[test]
+fn an_emit_into_the_app_copies_neither_itself_nor_through_an_old_link() {
+    let src = scratch("inside");
+    app_tree(&src);
+    let emit = || {
+        let status = Command::new(env!("CARGO_BIN_EXE_roundhouse"))
+            .args(["--target", "futamura"])
+            .arg(&src)
+            .arg("-o")
+            .arg(src.join("out/futamura"))
+            .output()
+            .expect("run roundhouse");
+        assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+    };
+    emit();
+    fs::remove_file(src.join("public/500.html")).unwrap();
+    write(&src, "public/500.html", b"<p>five hundred</p>\n");
+    emit();
+    let out = src.join("out/futamura");
+    assert!(!out.join("out").exists(), "the output is no source of the next emit");
+    assert!(!out.join("public/500.html").is_symlink());
+    assert_eq!(fs::read(out.join("public/500.html")).unwrap(), b"<p>five hundred</p>\n");
+    assert_eq!(fs::read(out.join("public/oops.html")).unwrap(), b"<p>oops</p>\n");
+    fs::remove_dir_all(&src).unwrap();
 }

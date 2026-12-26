@@ -11,8 +11,6 @@
 //! adapter_emit to build Arel + call this visitor instead of
 //! synthesizing inline).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use crate::expr::{ArrayStyle, BlockStyle, Expr, ExprNode, Literal, LValue};
 use crate::ident::{ClassId, Symbol, VarId};
 use crate::schema::{ColumnType, Schema, Table};
@@ -37,39 +35,38 @@ struct Bind {
     parameterized: bool,
 }
 
-/// One shaped-read site gets one id so `__rh_value_0` from two reads in
-/// the same method cannot collide under Spinel's pinned local types.
-fn next_read_id() -> usize {
-    DRAWN_HERE.with(|n| n.set(n.get() + 1));
-    NEXT_READ_ID.fetch_add(1, Ordering::Relaxed)
-}
-
-static NEXT_READ_ID: AtomicUsize = AtomicUsize::new(1);
-
-/// Read ids handed out so far. A lowering whose output is cached and
-/// replayed (`model_to_library::request_finder_registry`) reads this
-/// before and after it runs and calls [`skip_read_ids`] with the
-/// difference on a hit, so the ids every later lowering takes are the
-/// ones it would have taken had the cached one run again.
-pub(crate) fn read_ids_taken() -> usize {
-    NEXT_READ_ID.load(Ordering::Relaxed)
-}
-
-/// A skip moves the counter on in lowering order as a draw does, so it
-/// counts as drawn here too.
-pub(crate) fn skip_read_ids(count: usize) {
-    DRAWN_HERE.with(|n| n.set(n.get() + count));
-    NEXT_READ_ID.fetch_add(count, Ordering::Relaxed);
-}
-
 thread_local! {
-    static DRAWN_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LAST_READ_ID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Read ids drawn on this thread. Work handed to a worker thread must
-/// draw none: the ids follow the order reads are lowered in.
-pub(crate) fn read_ids_drawn_here() -> usize {
-    DRAWN_HERE.with(std::cell::Cell::get)
+/// One shaped-read site gets one id so `__rh_value_0` from two reads in
+/// the same method cannot collide under Spinel's pinned local types. The
+/// ids count within one method body ([`number_reads_after`]).
+fn next_read_id() -> usize {
+    LAST_READ_ID.with(|last| {
+        last.set(last.get() + 1);
+        last.get()
+    })
+}
+
+/// Number the reads lowered from here on after the ones `body` already
+/// holds: a method the adapter synthesized is lowered once more with the
+/// model's own.
+pub(super) fn number_reads_after(body: &Expr) {
+    fn highest(e: &Expr, last: &mut usize) {
+        // Every read that has bind locals assigns its value local.
+        if let ExprNode::Assign { target: LValue::Var { name, .. }, .. } = &*e.node
+            && let Some(id) = name.as_str().strip_prefix("__rh_value_")
+                .and_then(|rest| rest.split_once('_'))
+                .and_then(|(_, id)| id.parse().ok())
+        {
+            *last = (*last).max(id);
+        }
+        e.node.for_each_child(&mut |child| highest(child, last));
+    }
+    let mut last = 0;
+    highest(body, &mut last);
+    LAST_READ_ID.with(|id| id.set(last));
 }
 
 fn bind_local(kind: &str, i: usize, read_id: usize) -> Symbol {
@@ -270,7 +267,9 @@ impl SqliteVisitor {
 }
 
 impl ArelVisitor for SqliteVisitor {
+    /// The one read of a synthesized method, so it is numbered first.
     fn visit(&self, op: &ArelOp, schema: &Schema, owner: &ClassId) -> Expr {
+        LAST_READ_ID.with(|last| last.set(0));
         match op {
             ArelOp::Select(s) => visit_select(s, schema, owner, None, self.param_binds),
             ArelOp::Insert(i) => visit_insert(i, schema),
@@ -1057,6 +1056,7 @@ fn visit_update(upd: &Update, schema: &Schema) -> Expr {
 /// `sets` grows by `+`, never `<<`: a String mutated in place through a
 /// second name is a shape Spinel refuses.
 pub fn visit_partial_update(upd: &Update, schema: &Schema, cols: &Symbol, sets: &Symbol) -> Expr {
+    LAST_READ_ID.with(|last| last.set(0));
     let table = lookup_table(schema, &upd.table.0);
     let db = ClassId(Symbol::from(DB_MOD));
     let sets_ref = || {

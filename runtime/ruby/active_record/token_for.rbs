@@ -6,7 +6,7 @@
 module ActiveRecord
   module TokenFor
     def self.generate: (String data_json, String purpose, Integer expires_in) -> String
-    def self.verified_data: (String token, String purpose) -> String
+    def self.verified_data: (String? token, String purpose) -> String
     def self.secure_password_data: (Integer id, String? digest) -> String
     def self.value_data: (String key, String? value) -> String
     def self.int_value_data: (String key, Integer? value) -> String

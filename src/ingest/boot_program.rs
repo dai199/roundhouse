@@ -53,6 +53,7 @@ pub(super) fn build<V: Vfs + ?Sized>(
     lock: Option<&crate::gems::Lockfile>,
     app_namespaces: &crate::det::HashSet<String>,
     carried_rate_limit_stores: &[crate::span::Span],
+    settled: &[(String, u32)],
 ) -> IngestResult<Taken> {
     let mut taken = Taken::default();
     let mut module = LibraryClass {
@@ -85,6 +86,7 @@ pub(super) fn build<V: Vfs + ?Sized>(
             .findings
             .iter()
             .filter(|f| if engine { is_engine_initializer_constant(f) } else { f.path.starts_with("config/initializers/") })
+            .filter(|f| !settled.iter().any(|(path, start)| *path == f.path && *start == f.start))
             // Not by the lock's holder: an app may name the gem's constant without locking it, and the tree still ships the gem.
             .filter(|f| (!engine && f.targets.iter().all(|t| boot_configured(t) || runtime_mailer_setting(t))) || match initializer_ledger::holder_of(&f.targets, lock, app_namespaces) {
                 Holder::App => true,
