@@ -28,7 +28,7 @@ end
 # file app/models/special_item.rb
 class SpecialItem < Item
   self.table_name = "items"
-  after_save { note("special") }
+  def note(text) = super("#{text}!")
 end
 # file app/models/runner.rb
 class Runner
