@@ -715,6 +715,9 @@ pub struct App {
     /// gem instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_source_gems: Vec<String>,
+    /// Those of `auto_source_gems` that nothing names, compiled for a gem they depend on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_source_extenders: Vec<String>,
     /// Not in the classes themselves: ingest reads them with the alias resolved, and Spinel refuses the alias by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_alias_uses: Vec<crate::dialect::FileAliasUse>,
@@ -1851,6 +1854,7 @@ impl App {
             initializer_defs: Vec::new(),
             gem_package_settings: Vec::new(),
             auto_source_gems: Vec::new(),
+            auto_source_extenders: Vec::new(),
             file_alias_uses: Vec::new(),
             extension_gems: Vec::new(),
             initializer_response_headers: Vec::new(),
