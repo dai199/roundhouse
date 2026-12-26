@@ -24940,6 +24940,8 @@ mod as_json_only_list;
 mod forbid_raw_params_app;
 #[path = "emit_and_run/forbid_raw_params.rs"]
 mod forbid_raw_params;
+#[path = "emit_and_run/own_initialize.rs"]
+mod own_initialize;
 #[path = "support/rescue_from_env_guard_app.rs"]
 mod rescue_from_env_guard_app;
 #[path = "emit_and_run/rescue_from_env_guard.rs"]
