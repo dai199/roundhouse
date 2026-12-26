@@ -124,6 +124,10 @@ mod view_defs;
 mod prepended_form_app;
 #[path = "emit_and_run/prepended_form.rs"]
 mod prepended_form;
+#[path = "support/local_object_defs_app.rs"]
+mod local_object_defs_app;
+#[path = "emit_and_run/local_object_defs.rs"]
+mod local_object_defs;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "emit_and_run/form_choice_fields.rs"]
@@ -698,6 +702,10 @@ mod cable_broadcast_json;
 mod encrypted_session_cookie_contract;
 #[path = "emit_and_run/encrypted_session_cookie.rs"]
 mod encrypted_session_cookie;
+#[path = "support/link_and_form_methods_app.rs"]
+mod link_and_form_methods_app;
+#[path = "emit_and_run/link_and_form_methods.rs"]
+mod link_and_form_methods;
 #[path = "support/select_pairs_required_app.rs"]
 mod select_pairs_required_app;
 #[path = "emit_and_run/select_pairs_required.rs"]
@@ -25007,6 +25015,10 @@ mod attribute_api_super_app;
 mod attribute_api_super;
 #[path = "support/enum_input_type_app.rs"]
 mod enum_input_type_app;
+#[path = "support/lockbox_app.rs"]
+mod lockbox_app;
+#[path = "emit_and_run/lockbox.rs"]
+mod lockbox;
 #[path = "emit_and_run/enum_input_type.rs"]
 mod enum_input_type;
 #[path = "support/model_same_file_reopen_app.rs"]

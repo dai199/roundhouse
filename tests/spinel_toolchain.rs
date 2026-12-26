@@ -181,6 +181,10 @@ mod extension_gem_package_app;
 mod nil_range_app;
 #[path = "spinel_toolchain/nil_range.rs"]
 mod nil_range;
+#[path = "support/lockbox_app.rs"]
+mod lockbox_app;
+#[path = "spinel_toolchain/lockbox.rs"]
+mod lockbox;
 #[path = "support/date_ago_app.rs"]
 mod date_ago_app;
 #[path = "support/shop_labels_app.rs"]
@@ -259,6 +263,10 @@ mod view_defs;
 mod prepended_form_app;
 #[path = "spinel_toolchain/prepended_form.rs"]
 mod prepended_form;
+#[path = "support/local_object_defs_app.rs"]
+mod local_object_defs_app;
+#[path = "spinel_toolchain/local_object_defs.rs"]
+mod local_object_defs;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "spinel_toolchain/form_choice_fields.rs"]
@@ -311,6 +319,10 @@ fn ordinary_class_body_calls_run_natively() {
         .run_spinel_with_rbs(class_body_calls_contract::ASSERTIONS)
         .assert_passes();
 }
+#[path = "support/link_and_form_methods_app.rs"]
+mod link_and_form_methods_app;
+#[path = "spinel_toolchain/link_and_form_methods.rs"]
+mod link_and_form_methods;
 #[path = "support/select_pairs_required_app.rs"]
 mod select_pairs_required_app;
 #[path = "support/rails_cache_entries_app.rs"]
