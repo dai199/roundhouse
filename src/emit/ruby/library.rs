@@ -6246,6 +6246,7 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                 ),
                 None => String::new(),
             };
+            let unstage = unstage_nested(model, n);
             let mut src = String::new();
             // Not the model class itself: as Rails' GeneratedAssociationMethods, a module the model includes first, so
             // the model's own def and its concerns override a builder and reach it through `super`.
@@ -6304,11 +6305,13 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
                  \x20   record\n\
                  \x20 end\n\n\
                  \x20 def reload_{n}\n\
+                 {unstage}\
                  \x20   @{n}_loaded = false\n\
                  \x20   @{n}_cache = nil\n\
                  \x20   {n}\n\
                  \x20 end\n\n\
                  \x20 def reset_{n}\n\
+                 {unstage}\
                  \x20   @{n}_loaded = false\n\
                  \x20   @{n}_cache = nil\n\
                  \x20   nil\n\
@@ -6351,6 +6354,14 @@ pub(crate) fn apply_has_one_builders(lcs: &mut Vec<LibraryClass>, app: &App) {
     lcs.extend(generated);
 }
 
+/// What `<name>_attributes=` staged for the owner's save, dropped with the target a reset or reload leaves behind.
+fn unstage_nested(model: &crate::dialect::Model, n: &str) -> String {
+    if !model.methods().any(|m| m.name.as_str() == format!("__nested_{n}_save")) {
+        return String::new();
+    }
+    ["", "_built", "_destroy", "_replaced"].iter().map(|slot| format!("    @__nested_{n}{slot} = nil\n")).collect()
+}
+
 /// A belongs_to's `build_<name>`, `create_<name>`, `create_<name>!`, `reload_<name>` and `reset_<name>`, as modules of
 /// source. The writer holds an unsaved record and the owner's save saves it (`apply_belongs_to_autosave`).
 fn belongs_to_builders(model: &crate::dialect::Model, app: &App) -> Vec<(String, Span)> {
@@ -6368,6 +6379,7 @@ fn belongs_to_builders(model: &crate::dialect::Model, app: &App) -> Vec<(String,
             continue;
         }
         let target = target.0.as_str().trim_start_matches("::");
+        let unstage = unstage_nested(model, n);
         let built = format!(
             "    merged = attrs.nil? ? {{}} : attrs.to_h.dup\n\
              \x20   merged.merge!(kwargs) unless kwargs.empty?\n\
@@ -6395,11 +6407,13 @@ fn belongs_to_builders(model: &crate::dialect::Model, app: &App) -> Vec<(String,
              \x20   record\n\
              \x20 end\n\n\
              \x20 def reload_{n}\n\
+             {unstage}\
              \x20   @{n}_loaded = false\n\
              \x20   @{n}_cache = nil\n\
              \x20   {n}\n\
              \x20 end\n\n\
              \x20 def reset_{n}\n\
+             {unstage}\
              \x20   @{n}_loaded = false\n\
              \x20   @{n}_cache = nil\n\
              \x20   false\n\
@@ -6440,7 +6454,7 @@ pub(crate) fn apply_belongs_to_autosave(lcs: &mut [LibraryClass], app: &App) {
             .filter_map(|(span, a)| match a {
                 Association::BelongsTo { name, foreign_key, .. } => {
                     // `autosave: false`: the target is held, and never saved for the owner.
-                    let saves = crate::ingest::nested_attributes::declared_option(&app.sources, span, "autosave") != Some(false);
+                    let saves = !crate::ingest::nested_attributes::declares_no_autosave(&app.sources, span);
                     Some((name.clone(), foreign_key.clone(), saves))
                 }
                 _ => None,

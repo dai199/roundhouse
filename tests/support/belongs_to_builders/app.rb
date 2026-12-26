@@ -24,7 +24,9 @@ class Item < ApplicationRecord
   belongs_to :coded, class_name: "Shop", foreign_key: :shop_code, primary_key: :code, optional: true
   belongs_to :maker, class_name: "Trade::Maker", optional: true
   belongs_to :unsaved, class_name: "Shop", autosave: false, optional: true
+  belongs_to :kept, class_name: "Shop", autosave: nil, optional: true
   has_one :label
+  accepts_nested_attributes_for :backup, :label, allow_destroy: true
 
   def build_maker(attrs = {})
     record = super
@@ -60,6 +62,12 @@ class Item < ApplicationRecord
       told { i = new(name: "a"); s = i.build_shop(name: "first"); s.save!; [i.shop_id, i.save, i.shop_id == s.id] },
       told { i = new(name: "a", unsaved: Shop.new(id: 5000, name: "n")); [i.unsaved.name, i.save, i.unsaved.persisted?, i.unsaved_id, Shop.exists?(5000)] },
       told { i = new(name: "a"); s = i.build_unsaved(name: "n"); [i.save, s.persisted?, i.unsaved_id, i.create_unsaved(name: "c").persisted?, i.unsaved.name] },
+      told { i = new(name: "a"); s = i.build_kept(name: "n"); [i.save, s.persisted?, i.kept_id == s.id] },
+      told { i = create!(name: "a"); i.backup_attributes = { name: "" }; i.reset_backup; [i.valid?, i.save, i.backup] },
+      told { i = create!(name: "a"); i.backup_attributes = { name: "staged" }; i.reload_backup; [i.save, i.backup, Shop.where(name: "staged").count] },
+      told { i = create!(name: "a", backup: Shop.create!(name: "stays")); i.backup_attributes = { id: i.backup_id, _destroy: "1" }; i.reset_backup; [i.save, i.reload.backup&.name] },
+      told { i = create!(name: "a"); i.label_attributes = { text: "staged" }; i.reset_label; [i.save, i.label, Label.where(text: "staged").count] },
+      told { i = create!(name: "a"); l = i.create_label!(text: "stays"); i.label_attributes = { id: l.id, _destroy: "1" }; i.reload_label; [i.save, i.reload.label&.text] },
       told { i = new(name: "a"); [i.build_maker(name: "m").name, i.save, i.maker.class.name, i.reload.maker.name] },
       told { %w[shop backup].map { |kind| new.send("build_#{kind}", name: kind).name } },
       told { %w[shop].map { |kind| new.send("build_" + kind, name: kind).name } },
