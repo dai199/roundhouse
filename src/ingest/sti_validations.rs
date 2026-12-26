@@ -20,6 +20,7 @@
 //! its record is saved (`touch:`, `counter_cache:`, `default:`), stays reported.
 //!
 //! So does a `scope`: called on the subclass, a model's scope is limited to the subclass's rows (`lower::sti_scope`).
+//! Neither for a table with no `type`, where a row does not say which class it is.
 //! One that names a constant or a class method of the subclass's own stays reported, as the model has neither.
 
 use crate::dialect::{Association, ModelBodyItem};
@@ -276,19 +277,21 @@ fn decline_shared_names(app: &App, placed: &mut [(usize, usize, Harvested)]) {
         .iter()
         .flat_map(|(_, i, h)| h.scopes.iter().filter_map(|(item, _)| Some((*i, h.class.clone(), scope_name(item)?))).collect::<Vec<_>>())
         .collect();
+    let sti = crate::lower::sti_scope::sti_bases_during_ingest(app);
     for (_, i, h) in placed.iter_mut() {
         let model = &app.models[*i];
         let class = h.class.clone();
+        let typed = sti.contains_key(&class);
         h.scopes.retain(|(item, _)| {
             let Some(name) = scope_name(item) else { return false };
-            module(&class) == module(&model.name)
+            typed && module(&class) == module(&model.name)
                 && model.scopes().all(|own| own.name != name)
                 && model.methods().all(|m| m.name != name)
                 && !scopes.iter().any(|(at, other, taken)| at == i && *other != class && *taken == name)
         });
         let table = app.schema.tables.get(&model.table.0);
         let taken = |assoc: &Association| {
-            module(&h.class) != module(&model.name)
+            !typed || module(&h.class) != module(&model.name)
                 || matches!(assoc, Association::BelongsTo { foreign_key, .. } if table.is_some_and(|t| t.columns.iter().all(|c| c.name != *foreign_key)))
                 || model.associations().any(|own| own.name() == assoc.name())
                 || model.methods().any(|m| m.name == *assoc.name())
