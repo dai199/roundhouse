@@ -247,7 +247,9 @@ fn rewrite_to_json(e: &mut Expr, written: &HashSet<ClassId>, variants: &HashSet<
         if let [arg] = args.as_slice() {
             let ExprNode::Hash { entries, .. } = &*arg.node else { return };
             let Ok(Some(opts)) = super::as_json_record::SerializeOpts::read(entries, &[]) else { return };
-            if let Some(t) = variant_text(r, &opts, variants) {
+            // Not left as written without a writer: the Array's own `to_json` takes no `only:`, and writes each record's `to_s`.
+            let text = variant_text(r, &opts, variants).or_else(|| list_as_json_text(r, arg));
+            if let Some(t) = text {
                 let span = e.span;
                 *e = t;
                 e.span = span;
@@ -272,6 +274,97 @@ fn rewrite_to_json(e: &mut Expr, written: &HashSet<ClassId>, variants: &HashSet<
         }
         None => super::to_json::rewrite_node_now(e),
     }
+}
+
+/// `list.to_json(only: …)` → `ActiveSupport::JSON.encode(list.map { |__record| … })`.
+fn list_as_json_text(list: &Expr, options: &Expr) -> Option<Expr> {
+    let rows = list_as_json(list, options)?;
+    let json = Expr::new(list.span, ExprNode::Const { path: vec![Symbol::from("ActiveSupport"), Symbol::from("JSON")] });
+    Some(call(json, "encode", vec![rows], None, Ty::Str))
+}
+
+fn call(recv: Expr, method: &str, args: Vec<Expr>, block: Option<Expr>, ty: Ty) -> Expr {
+    with_ty(Expr::new(recv.span, ExprNode::Send { recv: Some(recv), method: Symbol::from(method), args, block, parenthesized: true }), ty)
+}
+
+/// The value a `render json:` or `to_json` encodes under `options`, each record asked for its own `as_json(options)`.
+pub(super) fn as_json_with(value: &Expr, options: &Expr) -> Expr {
+    list_as_json(value, options).unwrap_or_else(|| record_as_json(value.clone(), options))
+}
+
+fn list_as_json(list: &Expr, options: &Expr) -> Option<Expr> {
+    let elem = match list.ty.as_ref()?.peel_nilable() {
+        Ty::Array { elem } if matches!(elem.peel_nilable(), Ty::Class { .. }) => (**elem).clone(),
+        Ty::Relation { of } => Ty::Class { id: of.clone(), args: vec![].into() },
+        _ => return None,
+    };
+    let span = list.span;
+    let record = Symbol::from("__record");
+    let read = with_ty(Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: record.clone() }), elem);
+    let block = Expr::new(span, ExprNode::Lambda {
+        params: vec![record],
+        rest_param: None,
+        extra_params: Vec::new(),
+        block_param: None,
+        block_locals: Vec::new(),
+        body: record_as_json(read, options),
+        block_style: Default::default(),
+    });
+    Some(call(list.clone(), "map", Vec::new(), Some(block), Ty::Array { elem: std::sync::Arc::new(Ty::Untyped) }))
+}
+
+/// The options without their `methods:`, and its names, when it is written as Symbols.
+fn literal_methods(options: &Expr) -> Option<(Expr, Vec<Symbol>)> {
+    let ExprNode::Hash { entries, kwargs } = &*options.node else { return None };
+    let at = entries.iter().position(|(k, _)| is_sym(k, "methods"))?;
+    let name = |e: &Expr| match &*e.node {
+        ExprNode::Lit { value: Literal::Sym { value } } => Some(value.clone()),
+        _ => None,
+    };
+    let names = match &*entries[at].1.node {
+        ExprNode::Array { elements, .. } => elements.iter().map(name).collect::<Option<Vec<_>>>()?,
+        _ => vec![name(&entries[at].1)?],
+    };
+    let mut others = entries.clone();
+    others.remove(at);
+    Some((Expr::new(options.span, ExprNode::Hash { entries: others, kwargs: *kwargs }), names))
+}
+
+/// `record.as_json(options)`, with each `methods:` name called where it is written: Spinel calls no method by a name it holds.
+fn own_as_json(record: Expr, options: &Expr, methods: Option<(Expr, Vec<Symbol>)>) -> Expr {
+    let Some((others, names)) = methods else { return call(record, "as_json", vec![options.clone()], None, Ty::Untyped) };
+    let span = options.span;
+    let empty = matches!(&*others.node, ExprNode::Hash { entries, .. } if entries.is_empty());
+    let columns = call(record.clone(), "as_json", if empty { vec![] } else { vec![others] }, None, Ty::Untyped);
+    let entries = names.into_iter().map(|name| {
+        let key = with_ty(Expr::new(span, ExprNode::Lit { value: Literal::Str { value: name.as_str().to_string() } }), Ty::Str);
+        (key, call(record.clone(), name.as_str(), vec![], None, Ty::Untyped))
+    }).collect();
+    call(columns, "merge", vec![Expr::new(span, ExprNode::Hash { entries, kwargs: false })], None, Ty::Untyped)
+}
+
+fn record_as_json(record: Expr, options: &Expr) -> Expr {
+    let read_again = matches!(&*record.node, ExprNode::Var { .. });
+    let class = matches!(record.ty.as_ref(), Some(Ty::Class { .. }));
+    let methods = literal_methods(options);
+    if class && (read_again || methods.is_none()) {
+        return own_as_json(record, options, methods);
+    }
+    // Not `record && record.as_json`: that would run the query twice.
+    let span = record.span;
+    let held = Symbol::from(format!("__json_record{}", span.end));
+    let ty = record.ty.as_ref().map_or(Ty::Untyped, |ty| ty.peel_nilable().clone());
+    let read = with_ty(Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: held.clone() }), ty);
+    let bound = Expr::new(span, ExprNode::Assign {
+        target: crate::expr::LValue::Var { id: crate::ident::VarId(0), name: held },
+        value: record,
+    });
+    with_ty(Expr::new(span, ExprNode::BoolOp {
+        op: crate::expr::BoolOpKind::And,
+        surface: crate::expr::BoolOpSurface::Symbol,
+        left: with_ty(bound, Ty::Untyped),
+        right: own_as_json(read, options, methods),
+    }), Ty::Untyped)
 }
 
 /// Settle the `as_json_str` writers `ingest::representable` synthesized.
