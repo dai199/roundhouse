@@ -13,3 +13,4 @@ LINES << item.sync_action.inspect
 LINES << [Post.create!(title: "p").sync_note, RankedPost.create!(title: "r").sync_note].inspect
 LINES << Post.asked.inspect
 LINES << [Item.create!(name: "k").sync_mark, User.create!(name: "l", status: "active").sync_mark].inspect
+LINES << [Item.create!(name: "m").sync_last, User.create!(name: "o", status: "active").sync_last, Post.create!(title: "q").sync_notes, Item.create!(name: "p").sync_notes].inspect

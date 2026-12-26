@@ -16,6 +16,8 @@ pub fn app() -> Overlay {
         .write("app/models/concerns/syncs.rb", include_str!("guarded_calls/syncs.rb"))
         .write("app/models/user.rb", &class("User"))
         .write("app/models/item.rb", &class("Item"))
+        // Of no model's: it says nothing of `Post#note_ids`.
+        .write("app/models/concerns/margins.rb", "module Margins\n  def note_ids = [\"margin\"]\nend\n")
         .write("app/models/note.rb", &class("Note"))
         .write("app/models/post.rb", &class("Post"))
         .write("app/models/ranked_post.rb", &class("RankedPost"))

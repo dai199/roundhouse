@@ -163,7 +163,15 @@ fn fold_unanswered(e: &mut Expr, missing: &dyn Fn(&Symbol) -> bool) -> bool {
             fold_unanswered(else_branch, missing);
             if never {
                 let other = std::mem::replace(else_branch, Expr::new(e.span, ExprNode::Seq { exprs: Vec::new() }));
-                *e = other;
+                // An empty `else` answers nil, where no statement at all would leave the one before it to answer.
+                *e = match &*other.node {
+                    ExprNode::Seq { exprs } if exprs.is_empty() => {
+                        let mut nil = Expr::new(e.span, ExprNode::Lit { value: Literal::Nil });
+                        nil.ty = Some(Ty::Nil);
+                        nil
+                    }
+                    _ => other,
+                };
             } else {
                 fold_unanswered(then_branch, missing);
             }

@@ -10769,9 +10769,9 @@ fn association_builder_members(
         | Association::HasOne { name, target, .. } => (name, target),
         Association::HasMany { name, target, .. } => {
             let ids = Symbol::from(format!("{}_ids", crate::naming::singularize(name.as_str())));
-            // One a module writes is called instead where the model includes it.
+            // One a module writes is called instead where the model includes it, and answers what it likes.
             if module_ids_readers.contains(&ids) {
-                return Vec::new();
+                return vec![(ids, Ty::Untyped)];
             }
             let id = crate::lower::model_to_library::associations::record_id_ty(models, target);
             return vec![(ids, Ty::Array { elem: id.into() })];

@@ -23,6 +23,16 @@ module Syncs
     "#{mark.inspect} #{"text".instance_eval { respond_to?(:upcase) ? upcase : "none" }}"
   end
 
+  def sync_last
+    42
+    if respond_to?(:inactive?)
+      status
+    else
+    end
+  end
+
+  def sync_notes = respond_to?(:note_ids) && note_ids.length
+
   def sync_note
     return "asleep" if self.respond_to?(:inactive?) && inactive?
     unless respond_to?(:rank_of)

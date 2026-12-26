@@ -1201,8 +1201,9 @@ fn through_ids_writer(
 /// The type of a record's `id`: a String where the table's key is a uuid, and the key's own where it has another name.
 pub(crate) fn record_id_ty(models: &[Model], target: &ClassId) -> Ty {
     let Some(model) = models.iter().find(|m| m.name == *target) else { return Ty::Int };
-    let id = Symbol::from("id");
-    match model.attributes.fields.get(model.primary_key.as_ref().unwrap_or(&id)) {
+    // A column named `id` is what `id` reads, whatever `self.primary_key` names.
+    let fields = &model.attributes.fields;
+    match fields.get(&Symbol::from("id")).or_else(|| fields.get(model.primary_key.as_ref()?)) {
         Some(Ty::Str) => Ty::Str,
         Some(_) => Ty::Int,
         // A key the table alone names.
