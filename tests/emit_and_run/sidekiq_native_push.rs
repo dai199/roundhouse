@@ -107,6 +107,34 @@ const COMPUTED_SCENARIOS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Bulk pushes whose rows aren't written as literals, each held to the oracle's scenario named beside it.
+const RUNTIME_SCENARIOS: &[(&str, &str, &str)] = &[
+    ("rows_mapped", "perform_bulk", "ids = [1, 2, 3]\n    OkWorker.perform_bulk(ids.map { |id| [id] })"),
+    ("rows_local", "perform_bulk", "rows = [1, 2, 3].map { |id| [id] }\n    OkWorker.perform_bulk(rows)"),
+    ("rows_computed", "perform_bulk", "OkWorker.perform_bulk([[Article.count - 3], [2], [Article.count - 1]])"),
+    ("rows_pluck", "perform_bulk", "OkWorker.perform_bulk(Article.where(id: [1, 2, 3]).order(:id).pluck(:id).map { |id| [id] })"),
+    ("rows_records", "perform_bulk", "OkWorker.perform_bulk(Article.where(id: [1, 2, 3]).order(:id).map { |article| [article.id] })"),
+    ("rows_batches", "perform_bulk_batches", "size = 2\n    OkWorker.perform_bulk([1, 2, 3, 4, 5].map { |id| [id] }, batch_size: size)"),
+    ("rows_set", "perform_bulk_set", "OkWorker.set(queue: \"other\").perform_bulk([1, 2].map { |id| [id] })"),
+    ("row_local", "push_bulk_block", "OkWorker.push_bulk([1, 2, 3, 4, 5], limit: 2) do |i|\n      row = [i, \"n#{i}\"]\n      row\n    end"),
+    ("row_branches", "push_bulk_block", "OkWorker.push_bulk([1, 2, 3, 4, 5], limit: 2) { |i| i > 3 ? [i, \"n#{i}\"] : [i, \"n\" + i.to_s] }"),
+    ("row_appended", "push_bulk_no_block", "PlainWorker.push_bulk([1, 2, 3]) do |i|\n      row = [0]\n      row.clear\n      row << i\n      row\n    end"),
+    ("row_splat", "push_bulk_no_block", "PlainWorker.push_bulk([1, 2, 3]) { |i| [*[i]] }"),
+    ("row_options", "push_bulk_all_options", "OptionsWorker.push_bulk([1, 2]) do |i|\n      row = [i]\n      row\n    end"),
+];
+
+/// The oracle's `batches`: how a bulk push is split, what it answers, and what a bad size or row raises.
+const BATCH_SCENARIOS: &[(&str, &str)] = &[
+    ("bulk_2500", "OkWorker.perform_bulk((1..2500).map { |i| [i] })"),
+    ("bulk_size_2", "OkWorker.perform_bulk((1..5).map { |i| [i] }, batch_size: 1 + 1)"),
+    ("bulk_size_0", "OkWorker.perform_bulk((1..3).map { |i| [i] }, batch_size: 1 - 1)"),
+    ("bulk_empty", "OkWorker.perform_bulk([1].reject { |i| i == 1 }.map { |i| [i] })"),
+    ("bulk_row_raises", "OkWorker.perform_bulk((1..3).map { |i| raise ArgumentError, \"bad\" if i == 3; [i] }, batch_size: 1)"),
+    ("push_2500", "OkWorker.push_bulk((1..2500).to_a) { |i| [i] }"),
+    ("push_limit_1500", "OkWorker.push_bulk((1..2500).to_a, limit: 1500) { |i| row = [i]; row }"),
+    ("push_empty", "OkWorker.push_bulk([1].reject { |i| i == 1 }) { |i| row = [i]; row }"),
+];
+
 const RELATION_SETUP: &str = r##"SidekiqPush.start_recording
 3.times { |i| Article.create!(title: "Article #{i}", body: "A long enough article body.") }
 Article.create!(title: "Skipped", body: "Another long enough body.")
@@ -115,7 +143,7 @@ Article.create!(title: "Skipped", body: "Another long enough body.")
 
 /// The oracle scenario a scenario here is held to, when not its own name.
 fn oracle_name(name: &str) -> &str {
-    if let Some((_, oracle, _)) = COMPUTED_SCENARIOS.iter().find(|(n, _, _)| *n == name) {
+    if let Some((_, oracle, _)) = COMPUTED_SCENARIOS.iter().chain(RUNTIME_SCENARIOS).find(|(n, _, _)| *n == name) {
         return oracle;
     }
     if RELATION_SCENARIOS.iter().any(|(n, _)| *n == name) { "push_bulk_no_block" } else { name }
@@ -449,6 +477,120 @@ fn bulk_rows_computed_from_items_match_sidekiq() {
     check_against_oracle(&run, &scenarios);
 }
 
+/// A `perform_bulk` list built at run time, and a `push_bulk` row that isn't an Array literal.
+#[test]
+fn bulk_rows_built_at_run_time_match_sidekiq() {
+    let scenarios: Vec<(&str, &str)> = RUNTIME_SCENARIOS.iter().map(|&(n, _, code)| (n, code)).collect();
+    let run = on_sidekiq(&scenarios)
+        .write("app/workers/ok_worker.rb", BULK_OK_WORKER)
+        .run_ruby(&script_after(&scenarios, RELATION_SETUP));
+    run.assert_passes();
+    assert!(run.stdout.contains("native pushes recorded"), "{}", run.stdout);
+    check_against_oracle(&run, &scenarios);
+}
+
+/// A bulk push reaches Redis in Sidekiq's batches, and answers its ids in the order it pushed them.
+#[test]
+fn bulk_pushes_split_as_sidekiq_splits_them() {
+    let names: Vec<String> = BATCH_SCENARIOS.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+    let run = on_sidekiq(BATCH_SCENARIOS).write("app/workers/ok_worker.rb", BULK_OK_WORKER).run_ruby(&format!(
+        r##"ActiveJob.register_drain
+[{}].each do |name|
+  SidekiqPush.start_recording
+  got = {{}}
+  begin
+    jids = Article.send("native_" + name)
+    got["jids"] = jids.length
+  rescue StandardError => e
+    got["raised"] = e.class.name + ": " + e.message
+  end
+  pushes = SidekiqPush.recorded.select {{ |l| l.start_with?("lpush ") }}
+  envs = pushes.map {{ |l| JSON.parse("[" + l.split(" ", 3)[2].gsub('}} {{"retry"', '}},{{"retry"') + "]") }}
+  got["jids_as_pushed"] = jids == envs.flatten.map {{ |e| e["jid"] }} unless jids.nil?
+  got["sizes"] = envs.map(&:length)
+  got["created_at_per_push"] = envs.map {{ |b| b.map {{ |e| e["created_at"] }}.uniq.length }}.uniq
+  args = envs.flatten.map {{ |e| e["args"] }}
+  got["args"] = [args.first, args.last].compact
+  puts "split " + name + " " + JSON.generate(got)
+end
+"##,
+        names.join(", ")
+    ));
+    run.assert_passes();
+    let oracle: Value = serde_json::from_str(include_str!("../sidekiq_native/sidekiq.json")).unwrap();
+    for (name, _) in BATCH_SCENARIOS {
+        let mut want = oracle["batches"].as_array().unwrap().iter().find(|b| b["name"] == *name).unwrap().clone();
+        for key in ["name", "call"] {
+            want.as_object_mut().unwrap().remove(key);
+        }
+        let line = run.stdout.lines().find_map(|l| l.strip_prefix(&format!("split {name} "))).unwrap_or_else(|| panic!("{name}: {}", run.stdout));
+        assert_eq!(serde_json::from_str::<Value>(line).unwrap(), want, "{name}");
+    }
+}
+
+/// `set`'s queue is read once and before the list, a mapped list is built whole before a job of it is pushed or run,
+/// and a row Sidekiq pushes unchecked (too long for `perform`) is pushed too.
+#[test]
+fn a_run_time_bulk_push_keeps_sidekiqs_order() {
+    let run = on_sidekiq(&[
+        ("ordered", "OkWorker.set(queue: pick).perform_bulk([1, 2].map { |i| LOG << \"row #{i}\"; [i] })"),
+        ("long", "rows = [[1, 2, 3], [1]]\n    OkWorker.perform_bulk(rows)"),
+        ("inline", "NoteWorker.perform_bulk([1, 2].map { |i| LOG << \"row #{i}\"; [i] })"),
+        ("inline_rows", "rows = [[3], [4, 5]]\n    NoteWorker.perform_bulk(rows)"),
+    ])
+    .edit("app/models/article.rb", "  validates :title, presence: true\n", "  LOG = [\"\"]\n  validates :title, presence: true\n\n  def self.pick\n    LOG << \"queue\"\n    \"low\"\n  end\n")
+    .write("app/workers/ok_worker.rb", "class OkWorker\n  include Sidekiq::Job\n\n  def perform(id, other = 0)\n    nil\n  end\nend\n")
+    .write("app/workers/note_worker.rb", "class NoteWorker\n  include Sidekiq::Job\n\n  def perform(id, other = 0)\n    Article::LOG << \"ran #{id} #{other}\"\n    nil\n  end\nend\n")
+    .run_ruby(
+        r##"Article::LOG.clear
+jids = Article.native_inline
+raise "in process: #{Article::LOG.inspect}" unless Article::LOG == ["row 1", "row 2", "ran 1 0", "ran 2 0"]
+raise "in process ids: #{jids.inspect}" unless jids.length == 2 && jids.uniq.length == 2
+Article::LOG.clear
+Article.native_inline_rows
+raise "in process rows: #{Article::LOG.inspect}" unless Article::LOG == ["ran 3 0", "ran 4 5"]
+ActiveJob.register_drain
+Article::LOG.clear
+SidekiqPush.start_recording
+Article.native_ordered
+raise "order: #{Article::LOG.inspect}" unless Article::LOG == ["queue", "row 1", "row 2"]
+raise "queue: #{SidekiqPush.recorded.inspect}" unless SidekiqPush.recorded[1].start_with?("lpush queue:low ")
+SidekiqPush.start_recording
+Article.native_long
+raise "long: #{SidekiqPush.recorded.inspect}" unless SidekiqPush.recorded[1].include?('"args":[1,2,3],') && SidekiqPush.recorded[1].include?('"args":[1],')
+raise "the batch stayed open" unless SidekiqPush.bulks.length == 0
+puts "bulk order passed"
+"##,
+    );
+    run.assert_passes();
+    assert!(run.stdout.contains("bulk order passed"), "{}", run.stdout);
+}
+
+/// Not pushed on a guess: rows whose elements have no known type, or one Sidekiq refuses, stay errors, as does a
+/// block a `next` leaves. So does a run-time list on a target that runs its jobs inline.
+#[test]
+fn a_run_time_bulk_push_of_unknown_rows_is_an_error() {
+    let errors = |call: &str, target: BuildTarget| {
+        on_sidekiq(&[("bad", call)]).write("app/workers/ok_worker.rb", BULK_OK_WORKER).emit(target).1
+    };
+    for (call, want) in [
+        ("OkWorker.perform_bulk(JSON.parse(\"[[1]]\"))", "a bulk push must be"),
+        ("OkWorker.perform_bulk(JSON.parse(\"[1]\").map { |id| [id] })", "OkWorker"),
+        ("OkWorker.perform_bulk([1, 2])", "a bulk push must be"),
+        ("OkWorker.perform_bulk([1, 2].map { |id| [id, :a] })", "is a Symbol"),
+        ("rows = [1, 2].map { |id| [id.to_s.to_sym] }\n    OkWorker.perform_bulk(rows)", "a Symbol"),
+        ("OkWorker.perform_bulk([1, 2].map { |id| next [id] if id == 1; [id, \"b\"] })", "a bulk push must be"),
+        ("OkWorker.perform_bulk([1, 2].map { |id| [id] }, at: 60)", "a bulk push must be"),
+        ("OkWorker.push_bulk([1, 2]) { |id| id }", "a bulk push must be"),
+        ("OkWorker.push_bulk([1, 2]) { |id| [id] if id == 1 }", "a bulk push must be"),
+    ] {
+        let got = errors(call, BuildTarget::Ruby);
+        assert!(got.iter().any(|e| e.contains(want)), "{call}: {got:#?}");
+    }
+    let got = errors("OkWorker.perform_bulk([1, 2].map { |id| [id] })", BuildTarget::Rust);
+    assert!(got.iter().any(|e| e.contains("a bulk push must be")), "{got:#?}");
+}
+
 const MIXED_WORKER: &str = "class MixedWorker\n  include Sidekiq::Job\n\n  def perform(label, opts = {})\n    nil\n  end\nend\n";
 
 const MIXED_SCENARIOS: &[(&str, &str)] = &[
@@ -656,9 +798,8 @@ fn non_json_arguments_are_errors_under_sidekiq() {
         // A non-JSON value among a Hash's mixed scalars.
         ("NoRetryWorker.perform_async({ \"a\" => 1, \"b\" => :x })", "`n` is a Symbol"),
         ("NoRetryWorker.set(priority: 3).perform_async(1)", "must be literal `queue:`"),
-        // The gem pushes a row a `next` gives; a row that computes could raise after earlier rows went out.
+        // The gem pushes a row a `next` gives.
         ("OkWorker.push_bulk([1, 2]) { |x| next [x] if x == 1; [x + 10] }", "no `next` or `break` in the block"),
-        ("OkWorker.perform_bulk([[1], [Article.count]], batch_size: 1)", "no `next` or `break` in the block"),
         // Items of no inferred type: each row holds an untyped value.
         ("PlainWorker.push_bulk(JSON.parse(\"[1, 2]\")) { |x| [x] }", "`a` is of a type not inferred"),
         // A Hash's one block parameter is its whole pair, which no binding here types.

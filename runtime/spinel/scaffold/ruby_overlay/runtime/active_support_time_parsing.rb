@@ -50,10 +50,13 @@ module ActiveSupport
     return nil if value.is_a?(String) && value.empty?
     date = case value
     when Date, Time then value.to_date
-    when String then Date.iso8601(value)
-    else raise TypeError, "expected Date, Time or ISO date text"
+    # Not `Date.iso8601`, which raises for what a form may hold: Rails reads `Jan 2 2026`, and nil from `2026-02-30`.
+    when String then cast_date(value)
+    # `params[:day]` of `day[x]=1`.
+    when Hash then nil
+    else raise TypeError, "expected Date, Time or date text"
     end
-    date.iso8601
+    date.nil? ? nil : date.iso8601
   end
 
   # Date calendar helpers (`date_*`) live only in
@@ -255,6 +258,10 @@ module ActiveSupport
   # and lexicographically ordered.
   def self.format_db_time(value)
     return nil if value.nil?
+    # A Date is midnight in the app's zone, as Rails' `Date#in_time_zone`.
+    if value.is_a?(Date)
+      value = value.is_a?(DateTime) ? value.to_time : ActiveSupport.local_time(value.year, value.month, value.day, 0, 0, 0, 0)
+    end
     if value.is_a?(Time)
       t = value.getutc
       return format(

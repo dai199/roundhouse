@@ -4371,6 +4371,8 @@ end
     if !late_on_load.is_empty() {
         splice_concerns_into_models_named(&mut app, &late_on_load, &concern_class_method_spans, &hook_include_hops);
     }
+    // After the late splice too, which can bring a concern's validations.
+    super::message_translations::write_messages(&mut app);
     // After every association splice, the late one above included: the
     // splice rehomes a defaulted key first.
     resolve_inverse_foreign_keys(&mut app);
@@ -4513,6 +4515,8 @@ end
     let shipped = |feature: &str| locked_gem_libs.iter().any(|lib| vfs.exists(&lib.join(format!("{feature}.rb"))));
     let gem_texts: Vec<String> = source_gems.iter().flat_map(|gem| gem.texts(vfs)).collect();
     super::absence_guards::mark(&mut app, &source_gem_code, &shipped, &gem_texts);
+    // Not after analysis, which would type the value nil, nor before the splices, whose methods read them.
+    super::response_values::expand(&mut app);
     // After every pass that changes a controller's methods, the concern
     // splice and the class-body macros above all: the lowering clones
     // from the controller they leave.

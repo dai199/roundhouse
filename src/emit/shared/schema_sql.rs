@@ -131,8 +131,8 @@ impl Dialect {
     ///   predicates were kept, and `project::report_sqlite_index_predicates`
     ///   names it.
     ///
-    /// The `insert_all` guard and the upsert conflict target read the
-    /// same answer, so all three agree on which rows are constrained.
+    /// The upsert conflict target reads the same answer, so both agree on
+    /// which rows are constrained.
     pub fn index_predicate<'a>(self, table: &Table, idx: &'a Index, source: crate::schema::generated::GeneratedExpressionDialect) -> Option<&'a str> {
         let predicate = idx.predicate.as_deref()?;
         match self {

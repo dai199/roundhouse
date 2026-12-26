@@ -438,6 +438,9 @@ fn emit_views(
         // the module so `Inflector.pluralize(...)` resolves.
         out.push_str("from app import inflector as Inflector\n");
     }
+    if body.contains("Roundhouse.RhDateTime") {
+        out.push_str("from app.rh_datetime import Roundhouse\n");
+    }
     if body.contains("JsonBuilder.") {
         // Same Mode::Module aliasing for the jbuilder views' encoder.
         out.push_str("from app import json_builder as JsonBuilder\n");

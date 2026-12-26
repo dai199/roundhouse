@@ -2487,6 +2487,8 @@ class Workflow(unittest.TestCase):
         self.assertIn(restore, self.job("plan"))
         merge = self.job("spinel-timings")
         self.assertIn(restore, merge)
+        # A roll's lanes ran on the candidate: their seconds are not the pinned revision's.
+        self.assertIn(" && inputs.spinel_baseline == '' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && ", merge.split("\n    if: ")[1].split("\n")[0])
         self.assertIn("          key: ${{ env.SPINEL_TIMINGS_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}\n", merge)
         self.assertEqual(len(re.findall(r"key: spinel-timings-", workflow)), 0)
 

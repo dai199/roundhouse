@@ -24,6 +24,7 @@
 //! follow-on slices once their forcing fixtures are exercised.
 
 mod predicates;
+pub mod app_helpers;
 mod extra_params;
 mod walker;
 pub(crate) mod form_wrapper;
@@ -1078,6 +1079,11 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
     let mut ivar_params: Vec<String> =
         closure_ivars.iter().filter(|iv| is_action_view || **iv != arg_name).cloned().collect();
 
+    // Not a local handed to it: a layout's `flash` is the controller's.
+    if is_layout {
+        ivar_params.push("flash".to_string());
+    }
+
     // Nullable-for-predicates: the `nil`-default extras (notice/alert) PLUS
     // any Untyped param. `present?`/`blank?` are defined to handle nil
     // (Rails: `nil.present?` == false), so an Untyped ivar the controller
@@ -1342,6 +1348,23 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
         temp_seq: std::rc::Rc::new(std::cell::Cell::new(0)),
     };
 
+    if let Some(helper) = app.helper_views.get(&view.name) {
+        return app_helpers::helper_class(helper, module_id, &ctx);
+    }
+
+    // Not left a bare call: past this lowering `flash` is the request's, and a route helper's name the route.
+    let mut rewritten = rewritten;
+    crate::lower::controller_to_library::util::map_expr_mut(&mut rewritten, &|e| {
+        let ExprNode::Send { method, .. } = &*e.node else { return None };
+        let name = method.as_str();
+        if !(name == "flash" || name.ends_with("_path") || name.ends_with("_url")) || !ctx.reads_local(e) {
+            return None;
+        }
+        let mut read = Expr::new(e.span, ExprNode::Var { id: VarId(0), name: method.clone() });
+        read.ty = e.ty.clone();
+        Some(read)
+    });
+
     // A partial that receives a form builder as a local re-derives the
     // binding at compile time (`partial_form_bindings`): seed the
     // FormBuilderBinding so `f.*` calls inline exactly as in the
@@ -1351,7 +1374,6 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
     // for a persisted record, POST otherwise — same derivation the
     // inline form_with makes; `f.submit`'s default text branches on
     // it).
-    let mut rewritten = rewritten;
     let mut prelude: Vec<Expr> = Vec::new();
     let mut bound_form_info: Option<(String, String, Symbol, bool, String)> = None;
     if let Some(binding) = form_binding {
@@ -1612,10 +1634,14 @@ fn build_library_class(view: &View, lx: &ViewLowerCtx, type_body: bool) -> Libra
         type_method_body(&mut method);
     }
 
+    view_module(module_id, method)
+}
+
+fn view_module(name: ClassId, method: MethodDef) -> LibraryClass {
     LibraryClass {
         is_module: true,
         methods: vec![method],
-        ..LibraryClass::new(module_id)
+        ..LibraryClass::new(name)
     }
 }
 
@@ -8467,6 +8493,10 @@ impl HtmlSafeMarks {
                     c.shadows.extend(names);
                 }
             }
+        }
+        for (view, method) in &app.helper_views {
+            let module = view_module_id(split_view_name(view.as_str()).0);
+            classes.entry(module.0.as_str().to_string()).or_default().defines.insert((method.name.as_str().to_string(), true));
         }
         HtmlSafeMarks {
             classes,

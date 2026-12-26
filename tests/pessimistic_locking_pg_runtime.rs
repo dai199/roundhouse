@@ -281,3 +281,84 @@ fn skip_locked_on_a_held_row_raises_record_not_found_on_postgresql() {
     assert_eq!(native, SKIP_EXPECTED, "native");
     assert_eq!(emitted, native, "emitted");
 }
+
+/// The forms around the lock: outside a transaction, a clause refused while another transaction holds the row, and a
+/// record with unsaved changes, which Rails refuses to reload over.
+const FORMS_PROBE: &str = r##"class LockFormsProbe
+  def self.outcome
+    yield
+  rescue => e
+    "#{e.class}: #{e.message.lines.first.strip}"
+  end
+
+  def self.lines
+    out = []
+    article = Article.create!(title: "a", revision: 1)
+    Article.where(id: article.id).update_all(title: "b")
+    out << "outside: #{outcome { article.lock!.title }}"
+    out << "answers self: #{article.lock!.equal?(article)}"
+    article.title = "edited"
+    out << "unsaved lock!: #{outcome { article.lock!.title }} title=#{article.title}"
+    out << "unsaved with_lock: #{outcome { article.with_lock { article.title } }} title=#{article.title}"
+    out << "unsaved lock!(false): #{outcome { article.lock!(false).title }}"
+    article.revision = 9
+    out << "two: #{outcome { article.lock!.title }}"
+    article.reload
+    out << "reloaded: #{outcome { article.with_lock { article.title } }}"
+    article.title = "c"
+    article.title = "b"
+    out << "put back: #{outcome { article.lock!.title }}"
+    article.update!(title: "saved")
+    out << "saved: #{outcome { article.lock!.title }}"
+    out << "new: #{outcome { Article.new(title: "n").lock!.title }}"
+    out + held(article)
+  end
+
+  def self.held(article)
+    locked = Queue.new
+    done = Queue.new
+    holder = Thread.new do
+      Db.with_connection do
+        Article.find(article.id).with_lock do
+          locked << true
+          done.pop
+        end
+      end
+    end
+    locked.pop
+    out = ["nowait held: #{Db.with_connection { outcome { Article.transaction { article.lock!("FOR UPDATE NOWAIT").title } } }.split(":").first(3).join}"]
+    out << "relation nowait held: #{Db.with_connection { outcome { Article.transaction { Article.lock("FOR UPDATE NOWAIT").find(article.id).title } } }.split(":").first(3).join}"
+    done << true
+    holder.join
+    out
+  end
+end
+"##;
+
+const FORMS_EXPECTED: [&str; 12] = [
+    "outside: b",
+    "answers self: true",
+    r#"unsaved lock!: RuntimeError: Locking a record with unpersisted changes is not supported. Use `save` to persist the changes, or `reload` to discard them explicitly. Changed attributes: "title". title=edited"#,
+    r#"unsaved with_lock: RuntimeError: Locking a record with unpersisted changes is not supported. Use `save` to persist the changes, or `reload` to discard them explicitly. Changed attributes: "title". title=edited"#,
+    r#"unsaved lock!(false): RuntimeError: Locking a record with unpersisted changes is not supported. Use `save` to persist the changes, or `reload` to discard them explicitly. Changed attributes: "title"."#,
+    r#"two: RuntimeError: Locking a record with unpersisted changes is not supported. Use `save` to persist the changes, or `reload` to discard them explicitly. Changed attributes: "title", "revision"."#,
+    "reloaded: b",
+    "put back: b",
+    "saved: saved",
+    "new: n",
+    "nowait held: ActiveRecordLockWaitTimeout",
+    "relation nowait held: ActiveRecordLockWaitTimeout",
+];
+
+#[test]
+fn lock_forms_answer_as_rails_does_on_postgresql() {
+    let mut files = files("app/models/lock_forms_probe.rb", FORMS_PROBE);
+    files.push(("native_prelude.rb", NATIVE_PRELUDE));
+    let Some((native, emitted)) =
+        probe("row-lock-forms", &files, "rh_spec_row_lock_forms", "LockFormsProbe", "app/models/lock_forms_probe")
+    else {
+        return;
+    };
+    assert_eq!(native, FORMS_EXPECTED, "native");
+    assert_eq!(emitted, native, "emitted");
+}

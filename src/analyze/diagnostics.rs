@@ -2053,6 +2053,7 @@ pub fn diagnose_with_coverage(app: &App) -> (Vec<Diagnostic>, PreloadCoverage) {
     out.extend(forwarding);
     out.extend(private_calls);
     out.extend(filter_targets);
+    out.extend(super::unresolved_mixins::diagnose(app));
     out.extend(preload_diags);
     unshipped_gem_helpers(app, &mut out);
     let refused_gem_sites: crate::det::HashSet<_> = out.iter().filter_map(|diagnostic| {

@@ -6,6 +6,7 @@ module SidekiqEnvelope
   ERROR_MESSAGE_LIMIT: Integer
 
   def self.klass: (untyped env) -> String
+  def self.hooked_class: (untyped env) -> String
   def self.jid: (untyped env) -> String
   def self.queue: (untyped env) -> String
   def self.active_job?: (untyped env) -> bool

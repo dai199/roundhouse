@@ -53,15 +53,14 @@ pub struct ModelUniqueKeys {
     pub returning: Vec<String>,
 }
 
-/// A schema key's columns and normalized SQLite predicate. The existing
-/// service-call guard tests partial predicates only on existing rows.
+/// The columns of a schema key that covers every row of its table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UniqueKey {
     pub columns: Vec<Symbol>,
-    pub predicate: Option<String>,
 }
 
 const CHECK_BATCH_REFUSAL: &str = "a CHECK constraint requires an atomic batch";
+const PARTIAL_INDEX_REFUSAL: &str = "a partial unique index requires the database's own conflict handling";
 
 /// Read the unique keys off the schema, keyed by model.
 pub fn build_unique_keys(app: &crate::App) -> UniqueKeys {
@@ -75,7 +74,9 @@ pub fn build_unique_keys(app: &crate::App) -> UniqueKeys {
         } else {
             None
         };
-        let insert_all_refusal = refusal.filter(|_| !crate::analyze::source_class_method(app, &m.name, "insert_all"));
+        // Not a guard on the predicate: whether the index covers the new row is known only once its defaults and casts are applied.
+        let partial = table.indexes.iter().any(|i| i.unique && i.predicate.is_some());
+        let insert_all_refusal = refusal.or(partial.then_some(PARTIAL_INDEX_REFUSAL)).filter(|_| !crate::analyze::source_class_method(app, &m.name, "insert_all"));
         let insert_all_bang_refusal = refusal.filter(|_| !crate::analyze::source_class_method(app, &m.name, "insert_all!"));
         let not_null = |name: &Symbol| {
             table.columns.iter().any(|c| &c.name == name && c.refuses_null())
@@ -83,14 +84,9 @@ pub fn build_unique_keys(app: &crate::App) -> UniqueKeys {
         let mut keys: Vec<UniqueKey> = table
             .indexes
             .iter()
-            .filter(|i| i.unique && i.expression.is_none() && !i.columns.is_empty())
+            .filter(|i| i.unique && i.expression.is_none() && i.predicate.is_none() && !i.columns.is_empty())
             .filter(|i| i.columns.iter().all(not_null))
-            .map(|i| UniqueKey {
-                columns: i.columns.clone(),
-                predicate: crate::emit::shared::schema_sql::Dialect::Sqlite
-                    .index_predicate(table, i, app.schema.expression_dialect)
-                    .map(str::to_string),
-            })
+            .map(|i| UniqueKey { columns: i.columns.clone() })
             .collect();
         // The primary key conflicts too: a row that supplies its key
         // (`insert_all([{ id: 910, … }])`) writes it, and Rails skips one
@@ -101,8 +97,8 @@ pub fn build_unique_keys(app: &crate::App) -> UniqueKeys {
             table.primary_key_columns.clone()
         };
         let primary_names: Vec<String> = primary.iter().map(|c| c.as_str().to_string()).collect();
-        if !primary.is_empty() && !keys.iter().any(|k| k.columns == primary && k.predicate.is_none()) {
-            keys.push(UniqueKey { columns: primary, predicate: None });
+        if !primary.is_empty() && !keys.iter().any(|k| k.columns == primary) {
+            keys.push(UniqueKey { columns: primary });
         }
         let returning: Vec<String> = match &m.primary_key {
             Some(key) => vec![key.as_str().to_string()],
@@ -5522,8 +5518,8 @@ fn inserted_rows_result(span: crate::span::Span, m: &ClassId, rows: Expr, column
 /// ```
 ///
 /// One `unless` per unique key, OR'd, so a table with two unique
-/// indexes skips a row conflicting on either. A partial predicate is tested
-/// only on the existing row, preserving this path's existing limitation.
+/// indexes skips a row conflicting on either. A table with a partial unique
+/// index never gets here (`PARTIAL_INDEX_REFUSAL`).
 /// A model with no usable unique key (none
 /// declared, or every one of them nullable — see [`UniqueKeys`]) keeps
 /// the bare save: there is nothing to conflict on that this can read.
@@ -5540,8 +5536,7 @@ fn guard_on_unique_keys(
     let Some(keys) = ctx.unique_keys.get(model) else { return save };
     let mut cond: Option<Expr> = None;
     for key in &keys.columns {
-        // `<Model>.where(col: __attrs[:col], …).exists?`, with a partial
-        // index's predicate as a second `where`.
+        // `<Model>.where(col: __attrs[:col], …).exists?`
         let entries = key
             .columns
             .iter()
@@ -5563,7 +5558,7 @@ fn guard_on_unique_keys(
                 (k, v)
             })
             .collect::<Vec<_>>();
-        let mut where_call = syn(
+        let where_call = syn(
             span,
             ExprNode::Send {
                 recv: Some(relation_new(span, model)),
@@ -5573,21 +5568,6 @@ fn guard_on_unique_keys(
                 parenthesized: true,
             },
         );
-        if let Some(predicate) = &key.predicate {
-            where_call = syn(
-                span,
-                ExprNode::Send {
-                    recv: Some(where_call),
-                    method: Symbol::from("where"),
-                    args: vec![syn(
-                        span,
-                        ExprNode::Lit { value: Literal::Str { value: predicate.clone() } },
-                    )],
-                    block: None,
-                    parenthesized: true,
-                },
-            );
-        }
         let mut exists = syn(
             span,
             ExprNode::Send {
@@ -7243,10 +7223,10 @@ fn rewrite_send_to_one(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Optio
                     let refusal = ctx.unique_keys.get(&m).and_then(|keys| {
                         if method.as_str() == "insert_all" { keys.insert_all_refusal } else { keys.insert_all_bang_refusal }
                     });
-                    // CHECK-only tables keep `insert_all!` for the runtime's single INSERT
-                    // on Ruby, JRuby, and Spinel; Futamura's inner Ruby lowering keeps main's refusal.
-                    if method.as_str() == "insert_all!"
-                        && refusal == Some(CHECK_BATCH_REFUSAL)
+                    // CHECK-only tables keep `insert_all!`, and tables with a partial unique index
+                    // `insert_all`, for the runtime's single INSERT on Ruby, JRuby, and Spinel;
+                    // Futamura's inner Ruby lowering refuses them.
+                    if refusal == Some(if method.as_str() == "insert_all!" { CHECK_BATCH_REFUSAL } else { PARTIAL_INDEX_REFUSAL })
                         && !crate::emit::ruby::expr::in_futamura_box()
                     {
                         *expr = put(span, Some(r), method, args, block, parenthesized);

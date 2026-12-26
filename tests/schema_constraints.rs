@@ -730,42 +730,37 @@ fn partial_column_bulk_app() -> emit_and_run::Overlay {
         .write("app/services/member_importer.rb", &format!("class MemberImporter\n def self.run; Member.insert_all({rows}); end\n def self.run_bang; Member.insert_all!({rows}); end\nend\n"))
 }
 
-const PARTIAL_COLUMN_BASELINE: &str = r#"
+const PARTIAL_COLUMN_CONTRACT: &str = r#"
 Member.import_members
-raise 'service guard behavior changed' unless Member.count == 1
+raise 'the row outside the index was skipped' unless Member.count == 2
 Member.delete_all
 Member.import_bang
 raise 'service bang behavior changed' unless Member.count == 2
 Member.delete_all
 Member.imported
-raise 'a column guard was added to the scope body' unless Member.count == 2
+raise 'the scope body skipped the row outside the index' unless Member.count == 2
 Member.delete_all
 Member.imported_bang
 raise 'scope bang behavior changed' unless Member.count == 2
 Member.delete_all
-failed = false
-begin
-  Member.duplicates
-rescue StandardError
-  failed = true
-end
-raise 'scope duplicate behavior changed' unless failed && Member.count == 1
-puts 'partial column paths retain main behavior'
+Member.duplicates
+raise 'the scope body kept a duplicate' unless Member.count == 1
+puts 'partial column paths match Rails'
 "#;
 
 #[test]
-fn partial_column_bulk_paths_keep_main_behavior() {
+fn partial_column_bulk_paths_match_rails() {
     for target in [roundhouse::project::BuildTarget::Ruby, roundhouse::project::BuildTarget::Spinel] {
         let (_, errors) = partial_column_bulk_app().emit(target);
         assert!(errors.is_empty(), "{errors:?}");
     }
-    partial_column_bulk_app().run_ruby(PARTIAL_COLUMN_BASELINE).assert_passes();
+    partial_column_bulk_app().run_ruby(PARTIAL_COLUMN_CONTRACT).assert_passes();
 }
 
 #[test]
 #[ignore = "requires the Spinel toolchain"]
-fn native_partial_column_bulk_paths_keep_main_behavior() {
-    partial_column_bulk_app().run_spinel_with_db(PARTIAL_COLUMN_BASELINE).assert_passes();
+fn native_partial_column_bulk_paths_match_rails() {
+    partial_column_bulk_app().run_spinel_with_db(PARTIAL_COLUMN_CONTRACT).assert_passes();
 }
 
 #[test]

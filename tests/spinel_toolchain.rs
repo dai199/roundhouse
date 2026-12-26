@@ -267,6 +267,10 @@ mod core_ext_calendar;
 mod core_ext_calls_app;
 #[path = "spinel_toolchain/core_ext_calls.rs"]
 mod core_ext_calls;
+#[path = "support/belongs_to_builders_app.rs"]
+mod belongs_to_builders_app;
+#[path = "spinel_toolchain/belongs_to_builders.rs"]
+mod belongs_to_builders;
 #[path = "support/guarded_calls_app.rs"]
 mod guarded_calls_app;
 #[path = "spinel_toolchain/guarded_calls.rs"]
@@ -365,6 +369,10 @@ mod condition_forms;
 mod collection_writes_app;
 #[path = "spinel_toolchain/collection_writes.rs"]
 mod collection_writes;
+#[path = "support/message_translations_app.rs"]
+mod message_translations_app;
+#[path = "spinel_toolchain/message_translations.rs"]
+mod message_translations;
 #[path = "support/has_one_replace_app.rs"]
 mod has_one_replace_app;
 #[path = "spinel_toolchain/has_one_replace.rs"]
@@ -871,6 +879,10 @@ mod library_concern_included_include;
 mod concern_define_loop_contract;
 #[path = "spinel_toolchain/concern_define_loop.rs"]
 mod concern_define_loop;
+#[path = "support/serializable_resource_scope_app.rs"]
+mod serializable_resource_scope_app;
+#[path = "spinel_toolchain/serializable_resource_scope.rs"]
+mod serializable_resource_scope;
 #[path = "support/active_model_serializer.rs"]
 mod active_model_serializer_app;
 #[path = "spinel_toolchain/active_model_serializer.rs"]
@@ -1600,6 +1612,10 @@ mod delegate_block;
 mod as_json_only_list_app;
 #[path = "spinel_toolchain/as_json_only_list.rs"]
 mod as_json_only_list;
+#[path = "support/forbid_raw_params_app.rs"]
+mod forbid_raw_params_app;
+#[path = "spinel_toolchain/forbid_raw_params.rs"]
+mod forbid_raw_params;
 #[path = "support/rescue_from_env_guard_app.rs"]
 mod rescue_from_env_guard_app;
 #[path = "spinel_toolchain/rescue_from_env_guard.rs"]
@@ -1610,6 +1626,10 @@ mod url_options_hash_local_app;
 mod url_options_hash_local;
 #[path = "support/as_json_keyword_call_app.rs"]
 mod as_json_keyword_call_app;
+#[path = "support/date_input_app.rs"]
+mod date_input_app;
+#[path = "spinel_toolchain/date_input.rs"]
+mod date_input;
 #[path = "support/render_json_options_app.rs"]
 mod render_json_options_app;
 #[path = "spinel_toolchain/render_json_options.rs"]
@@ -1823,3 +1843,23 @@ mod action_rendered_partial;
 mod attachment_find_by_id_app;
 #[path = "spinel_toolchain/attachment_find_by_id.rs"]
 mod attachment_find_by_id;
+#[path = "support/listed_sends_app.rs"]
+mod listed_sends_app;
+#[path = "spinel_toolchain/listed_sends.rs"]
+mod listed_sends;
+#[path = "support/response_values_app.rs"]
+mod response_values_app;
+#[path = "spinel_toolchain/response_values.rs"]
+mod response_values;
+#[path = "support/insert_all_partial_index_app.rs"]
+mod insert_all_partial_index_app;
+#[path = "spinel_toolchain/insert_all_partial_index.rs"]
+mod insert_all_partial_index;
+#[path = "support/concurrent_mutable_struct_app.rs"]
+mod concurrent_mutable_struct_app;
+#[path = "spinel_toolchain/concurrent_mutable_struct.rs"]
+mod concurrent_mutable_struct;
+#[path = "support/gem_binding_app.rs"]
+mod gem_binding_app;
+#[path = "spinel_toolchain/gem_binding.rs"]
+mod gem_binding;

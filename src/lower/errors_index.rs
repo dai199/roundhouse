@@ -654,6 +654,51 @@ pub(super) fn as_model_errors_json(value: &Expr) -> Option<Expr> {
     as_errors_json(value)
 }
 
+/// Each model's `errors` that `to_json` writes: the value itself, or one in a Hash or Array literal it is given.
+pub(super) fn project_model_errors(value: &mut Expr) {
+    if let Some(json) = as_model_errors_json(value) {
+        *value = json;
+        return;
+    }
+    let mut projected = false;
+    let mut each = |v: &mut Expr| {
+        let before = v.clone();
+        project_model_errors(v);
+        projected |= *v != before;
+    };
+    match &mut *value.node {
+        ExprNode::Hash { entries, .. } => entries.iter_mut().for_each(|(_, v)| each(v)),
+        ExprNode::Array { elements, .. } => elements.iter_mut().for_each(each),
+        _ => {}
+    }
+    // JSON names every key by a String, and no strict target has a Hash with keys of two types.
+    if projected
+        && let ExprNode::Hash { entries, .. } = &mut *value.node
+        && entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Int { .. } }))
+        && entries.iter().all(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Int { .. } | Literal::Str { .. } | Literal::Sym { .. } }))
+    {
+        for (key, _) in entries.iter_mut() {
+            let ExprNode::Lit { value } = &mut *key.node else { continue };
+            let name = match value {
+                Literal::Int { value } => value.to_string(),
+                Literal::Sym { value } => value.to_string(),
+                _ => continue,
+            };
+            *value = Literal::Str { value: name };
+            key.ty = Some(Ty::Str);
+        }
+        value.ty = Some(Ty::Hash { key: Ty::Str.into(), value: Ty::Untyped.into() });
+    }
+    // Its values were typed with the list `errors` was; its keys are what they were.
+    if projected {
+        value.ty = match value.ty.take() {
+            Some(Ty::Hash { key, .. }) => Some(Ty::Hash { key, value: Ty::Untyped.into() }),
+            Some(Ty::Array { .. }) => Some(Ty::Array { elem: Ty::Untyped.into() }),
+            other => other,
+        };
+    }
+}
+
 /// `<owner>.errors_json` for an `errors` read, or `errors.messages`: what Rails writes of either as JSON.
 fn as_errors_json(value: &Expr) -> Option<Expr> {
     let reader = match &*value.node {

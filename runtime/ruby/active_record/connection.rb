@@ -939,6 +939,13 @@ module ActiveRecord
       {}
     end
 
+    def self._no_raw_params?(value)
+      if value.is_a?(Hash) && !value.empty? && !Rails.application.action_controller_permit_all_parameters
+        raise ActiveModel::ForbiddenAttributesError
+      end
+      value.nil?
+    end
+
     # A model with a decimal column answers its BigDecimal instead.
     def self._decimal_value(_column, value)
       value.to_f
@@ -1616,6 +1623,10 @@ module ActiveRecord
     def _lock_row(lock)
       return nil unless Db.adapter_name == "postgresql"
       return nil unless persisted?
+      # Not in `lock!`: SQLite's reload drops the edits, as it always has.
+      if has_changes_to_save?
+        raise "Locking a record with unpersisted changes is not supported. Use `save` to persist the changes, or `reload` to discard them explicitly. Changed attributes: #{changed.inspect.delete("[]")}."
+      end
       return nil if lock == false
       clause = lock.is_a?(String) ? lock : "FOR UPDATE"
       key = ActiveRecord.adapter.quote_column_name(self.class.primary_key.to_s)
