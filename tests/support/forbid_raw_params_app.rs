@@ -14,7 +14,10 @@ const ROUTES: &str = r####"  root "articles#index"
   get "/fetched", to: "tags#fetched"
   get "/conditions", to: "tags#conditions"
   get "/permitted", to: "tags#permitted"
-  get "/all_permitted", to: "tags#all_permitted"
+  get "/all_permitted", to: "bangs#all_permitted"
+  get "/marked", to: "bangs#marked"
+  get "/returned", to: "tags#returned"
+  get "/copied", to: "tags#copied"
   get "/expected", to: "tags#expected"
   get "/missing", to: "tags#missing"
   get "/no_value", to: "tags#no_value"
@@ -58,10 +61,6 @@ const CONTROLLER: &str = r####"class TagsController < ApplicationController
     show_tag(Tag.new(params.require(:tag).permit(:name)))
   end
 
-  def all_permitted
-    show_tag(Tag.new(params.require(:tag).permit!))
-  end
-
   def expected
     show_tag(Tag.new(params.expect(tag: [:name])))
   end
@@ -86,7 +85,23 @@ const CONTROLLER: &str = r####"class TagsController < ApplicationController
     show_tag(Tag.new(name: params[:tag][:name]))
   end
 
+  def returned
+    show_tag(Tag.new(own_or_raw))
+  end
+
+  def copied
+    attrs = params[:tag]
+    attrs = params.require(:tag).permit(:name) if attrs
+    copy = attrs
+    show_tag(Tag.new(copy))
+  end
+
   private
+
+  def own_or_raw
+    return { name: "own" } if params[:q]
+    params[:tag]
+  end
 
   def show_tag(tag)
     render plain: "#{tag.name}-#{tag.secret}"
@@ -100,6 +115,19 @@ const CONTROLLER: &str = r####"class TagsController < ApplicationController
     attrs = params[:tag]
     attrs = params.require(:tag).permit(:name) unless attrs.nil?
     attrs
+  end
+end
+"####;
+
+/// `permit!` marks the object itself, so what it was called on is permitted wherever it is read again.
+const BANGS: &str = r####"class BangsController < ApplicationController
+  def all_permitted
+    render plain: Tag.new(params.require(:tag).permit!).secret
+  end
+
+  def marked
+    params.permit!
+    render plain: Tag.new(params[:tag]).secret
   end
 end
 "####;
@@ -160,7 +188,22 @@ class TagsControllerTest < ActionDispatch::IntegrationTest
 
   test "all_permitted" do
     get "/all_permitted?tag[name]=a&tag[secret]=EVIL&q=secret+%3D+%27kept%27"
-    assert_equal "a-EVIL", response.body
+    assert_equal "EVIL", response.body
+  end
+
+  test "marked" do
+    get "/marked?tag[name]=a&tag[secret]=EVIL&q=secret+%3D+%27kept%27"
+    assert_equal "EVIL", response.body
+  end
+
+  test "returned" do
+    get "/returned?tag[name]=a&tag[secret]=EVIL&q=secret+%3D+%27kept%27"
+    assert_equal "own-", response.body
+  end
+
+  test "copied" do
+    get "/copied?tag[name]=a&tag[secret]=EVIL&q=secret+%3D+%27kept%27"
+    assert_equal "a-", response.body
   end
 
   test "expected" do
@@ -205,5 +248,6 @@ pub fn app() -> emit_and_run::Overlay {
         .edit("config/routes.rb", "  root \"articles#index\"\n", ROUTES)
         .write("app/models/tag.rb", "class Tag < ApplicationRecord\nend\n")
         .write("app/controllers/tags_controller.rb", CONTROLLER)
+        .write("app/controllers/bangs_controller.rb", BANGS)
         .write(TEST, CASES)
 }

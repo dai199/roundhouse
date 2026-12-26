@@ -3,7 +3,8 @@
 //! unpermitted ones with `ActiveModel::ForbiddenAttributesError`, so the call that hands them over does.
 
 use crate::app::App;
-use crate::det::HashSet;
+use crate::det::{HashMap, HashSet};
+use crate::dialect::{Controller, ControllerBodyItem};
 use crate::expr::{Expr, ExprNode, LValue, Literal};
 use crate::ident::{ClassId, Symbol};
 use crate::ty::Ty;
@@ -23,22 +24,70 @@ pub fn apply_forbid_raw_params(app: &mut App) {
     if permits_all {
         return;
     }
-    // Not a model with an `initialize` of its own: what its `new` takes is the app's to say.
-    let models: HashSet<ClassId> = app.models.iter()
-        .filter(|m| app.schema.tables.contains_key(&m.table.0) && !m.methods().any(|d| d.name.as_str() == "initialize"))
-        .map(|m| m.name.clone())
-        .collect();
+    let mut models = Models::default();
+    for m in app.models.iter().filter(|m| app.schema.tables.contains_key(&m.table.0)) {
+        // Not to its `new`: what an `initialize` of its own takes is the app's to say.
+        if m.methods().any(|d| d.name.as_str() == "initialize") {
+            models.initialize.insert(m.name.clone());
+        }
+        models.all.insert(m.name.clone());
+    }
+    let parents: HashSet<ClassId> = app.controllers.iter().filter_map(|c| c.parent.clone()).collect();
+    let bodies = |c: &Controller| {
+        let mut out: Vec<Expr> = c.actions().map(|a| a.body.clone()).collect();
+        out.extend(c.body.iter().filter_map(|item| match item {
+            ControllerBodyItem::Unknown { expr, .. } => Some(expr.clone()),
+            _ => None,
+        }));
+        out
+    };
+    // Not where a `permit!` stands: it marks the object itself, which any later read of the params may answer.
+    let own: HashSet<ClassId> = app.controllers.iter().filter(|c| bodies(c).iter().any(permits_in_place)).map(|c| c.name.clone()).collect();
+    if own.iter().any(|name| parents.contains(name)) || app.library_classes.iter().any(|lc| lc.methods.iter().any(|m| permits_in_place(&m.body))) {
+        return;
+    }
+    // Not a helper two classes define: the one that runs may be the other's.
+    let mut defined: HashMap<Symbol, usize> = HashMap::default();
+    for name in app.controllers.iter().flat_map(|c| c.actions().map(|a| &a.name)).chain(app.library_classes.iter().flat_map(|lc| lc.methods.iter().map(|m| &m.name))) {
+        *defined.entry(name.clone()).or_default() += 1;
+    }
+    if defined.contains_key(&Symbol::from("params")) {
+        return;
+    }
     let none = HashSet::default();
-    for controller in &mut app.controllers {
+    for controller in app.controllers.iter_mut().filter(|c| !own.contains(&c.name)) {
         let helpers: HashSet<Symbol> = controller.actions()
-            .filter(|a| a.params.fields.is_empty() && is_raw(tail(&a.body), &none, &none))
+            .filter(|a| a.params.fields.is_empty() && defined.get(&a.name) == Some(&1) && !has(&a.body, &|e| matches!(&*e.node, ExprNode::Return { .. })))
+            .filter(|a| is_raw(tail(&a.body), &none, &none))
             .map(|a| a.name.clone())
             .collect();
         for action in controller.actions_mut() {
-            let locals = raw_locals(&action.body, &helpers);
+            let mut locals = raw_locals(&action.body, &helpers);
+            // Not a parameter the body assigns as well: the caller's value may be the one it holds.
+            let given = action.params.fields.keys().chain(action.opt_params.iter().map(|(n, _)| n)).chain(action.kw_params.iter().map(|(n, _)| n));
+            given.for_each(|name| {
+                locals.remove(name);
+            });
             rewrite(&mut action.body, &models, &helpers, &locals);
         }
     }
+}
+
+#[derive(Default)]
+struct Models {
+    all: HashSet<ClassId>,
+    /// Those of them with an `initialize` of their own.
+    initialize: HashSet<ClassId>,
+}
+
+fn has(e: &Expr, is: &impl Fn(&Expr) -> bool) -> bool {
+    let mut found = is(e);
+    e.node.for_each_child(&mut |c| found = found || has(c, is));
+    found
+}
+
+fn permits_in_place(e: &Expr) -> bool {
+    has(e, &|e| matches!(&*e.node, ExprNode::Send { method, .. } if method.as_str() == "permit!"))
 }
 
 fn sets_permit_all(e: &Expr) -> bool {
@@ -59,7 +108,6 @@ fn tail(e: &Expr) -> &Expr {
 fn is_raw(e: &Expr, helpers: &HashSet<Symbol>, locals: &HashSet<Symbol>) -> bool {
     match &*e.node {
         ExprNode::Var { name, .. } => locals.contains(name),
-        ExprNode::Ivar { name } => name.as_str() == "params",
         ExprNode::Send { recv: None, method, args, block: None, .. } if args.is_empty() => {
             method.as_str() == "params" || helpers.contains(method)
         }
@@ -81,48 +129,51 @@ fn is_raw(e: &Expr, helpers: &HashSet<Symbol>, locals: &HashSet<Symbol>) -> bool
     }
 }
 
-/// The locals each of whose assignments is raw: one also assigned a permitted Hash may hold that.
+/// The locals each of whose assignments is raw: one also assigned a permitted Hash may hold that, and so may its copy.
 fn raw_locals(body: &Expr, helpers: &HashSet<Symbol>) -> HashSet<Symbol> {
-    fn visit(e: &Expr, helpers: &HashSet<Symbol>, raw: &mut HashSet<Symbol>, other: &mut HashSet<Symbol>) {
-        let assigned = |target: &LValue| match target {
-            LValue::Var { name, .. } => Some(name.clone()),
-            _ => None,
+    fn visit<'a>(e: &'a Expr, given: &mut Vec<(&'a Symbol, Option<&'a Expr>)>) {
+        let mut assigned = |target: &'a LValue, value| {
+            if let LValue::Var { name, .. } = target {
+                given.push((name, value));
+            }
         };
         match &*e.node {
-            ExprNode::Assign { target, value } => {
-                if let Some(name) = assigned(target) {
-                    if is_raw(value, helpers, raw) { raw.insert(name) } else { other.insert(name) };
-                }
-            }
-            ExprNode::OpAssign { target, .. } => other.extend(assigned(target)),
-            ExprNode::MultiAssign { targets, .. } => other.extend(targets.iter().filter_map(assigned)),
+            ExprNode::Assign { target, value } => assigned(target, Some(value)),
+            ExprNode::OpAssign { target, .. } => assigned(target, None),
+            ExprNode::MultiAssign { targets, .. } => targets.iter().for_each(|t| assigned(t, None)),
             // Not the outer local of the same name.
-            ExprNode::Lambda { params, .. } => other.extend(params.iter().cloned()),
-            // `permit!` marks the object itself, which the local still names.
-            ExprNode::Send { recv: Some(r), method, .. } if method.as_str() == "permit!" => {
-                if let ExprNode::Var { name, .. } = &*r.node {
-                    other.insert(name.clone());
-                }
-            }
+            ExprNode::Lambda { params, .. } => given.extend(params.iter().map(|p| (p, None))),
             _ => {}
         }
-        e.node.for_each_child(&mut |c| visit(c, helpers, raw, other));
+        e.node.for_each_child(&mut |c| visit(c, given));
     }
-    let (mut raw, mut other) = (HashSet::default(), HashSet::default());
-    visit(body, helpers, &mut raw, &mut other);
-    raw.retain(|name| !other.contains(name));
-    raw
+    let mut given = Vec::new();
+    visit(body, &mut given);
+    let mut raw: HashSet<Symbol> = given.iter().map(|(name, _)| (*name).clone()).collect();
+    loop {
+        let other: Vec<Symbol> = given.iter()
+            .filter(|(name, value)| raw.contains(*name) && !value.is_some_and(|v| is_raw(v, helpers, &raw)))
+            .map(|(name, _)| (*name).clone())
+            .collect();
+        if other.is_empty() {
+            return raw;
+        }
+        other.iter().for_each(|name| {
+            raw.remove(name);
+        });
+    }
 }
 
-fn rewrite(e: &mut Expr, models: &HashSet<ClassId>, helpers: &HashSet<Symbol>, locals: &HashSet<Symbol>) {
+fn rewrite(e: &mut Expr, models: &Models, helpers: &HashSet<Symbol>, locals: &HashSet<Symbol>) {
     e.node.for_each_child_mut(&mut |c| rewrite(c, models, helpers, locals));
     let empty_for_nil = match &*e.node {
         ExprNode::Send { recv: Some(r), method, args, .. } if matches!(args.as_slice(), [arg] if is_raw(arg, helpers, locals)) => {
             let name = method.as_str();
             // Not on a receiver of no known class: a Hash has an `update` too. Only a record answers `assign_attributes`.
-            let record = takes_attributes(r, models) || (r.ty.as_ref().is_none_or(|t| matches!(t, Ty::Untyped | Ty::Var { .. })) && matches!(name, "assign_attributes" | "attributes="));
+            let record = takes_attributes(r, &models.all) || (r.ty.as_ref().is_none_or(|t| matches!(t, Ty::Untyped | Ty::Var { .. })) && matches!(name, "assign_attributes" | "attributes="));
             match name {
                 _ if !record => return,
+                "new" | "build" | "create" | "create!" if takes_attributes(r, &models.initialize) => return,
                 // Not nil's: Rails builds an empty record from it, and refuses it in an `update`.
                 "new" | "build" | "create" | "create!" => true,
                 _ if WRITES.contains(&name) || CONDITIONS.contains(&name) => false,
