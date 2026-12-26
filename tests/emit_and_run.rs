@@ -427,6 +427,10 @@ mod class_param_or_assign;
 mod forwarded_block_reach;
 #[path = "emit_and_run/superclass_respond_to.rs"]
 mod superclass_respond_to;
+#[path = "support/route_files_as_drawn_app.rs"]
+mod route_files_as_drawn_app;
+#[path = "emit_and_run/route_files_as_drawn.rs"]
+mod route_files_as_drawn;
 #[path = "emit_and_run/unresolved_param_rbs.rs"]
 mod unresolved_param_rbs;
 #[path = "emit_and_run/declared_sig_rbs.rs"]

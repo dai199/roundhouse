@@ -573,6 +573,10 @@ mod multipart_file_parts;
 mod default_format_dispatch;
 #[path = "spinel_toolchain/route_default_format.rs"]
 mod route_default_format;
+#[path = "support/route_files_as_drawn_app.rs"]
+mod route_files_as_drawn_app;
+#[path = "spinel_toolchain/route_files_as_drawn.rs"]
+mod route_files_as_drawn;
 #[path = "support/route_files.rs"]
 mod route_files_contract;
 #[path = "spinel_toolchain/route_files.rs"]

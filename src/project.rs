@@ -21153,6 +21153,7 @@ mod tests {
         app.current_attribute_classes =
             vec![crate::ident::ClassId(crate::ident::Symbol::from("Current"))];
         app.routes.entries.push(crate::dialect::RouteSpec::Root {
+            span: crate::span::Span::synthetic(),
             target: "articles#index".to_string(),
             as_name: None,
             constraints: Default::default(),
@@ -21210,7 +21211,7 @@ mod tests {
             .collect::<Vec<_>>()
         };
         let mut app = App::new();
-        app.routes.entries.push(crate::dialect::RouteSpec::Explicit { defaults: indexmap::IndexMap::new(),
+        app.routes.entries.push(crate::dialect::RouteSpec::Explicit { span: crate::span::Span::synthetic(), defaults: indexmap::IndexMap::new(),
             method: crate::dialect::HttpMethod::Get,
             path: "/widgets".to_string(),
             controller: crate::ident::ClassId(crate::ident::Symbol::from("WidgetsController")),
@@ -21235,6 +21236,7 @@ mod tests {
 
         // With a root the table keeps it, first.
         app.routes.entries.push(crate::dialect::RouteSpec::Root {
+            span: crate::span::Span::synthetic(),
             target: "widgets#index".to_string(),
             as_name: None,
             constraints: Default::default(),
@@ -21251,7 +21253,7 @@ mod tests {
     #[test]
     fn controller_paths_land_only_in_the_routes_file() {
         let mut app = App::new();
-        app.routes.entries.push(crate::dialect::RouteSpec::Explicit { defaults: indexmap::IndexMap::new(),
+        app.routes.entries.push(crate::dialect::RouteSpec::Explicit { span: crate::span::Span::synthetic(), defaults: indexmap::IndexMap::new(),
             method: crate::dialect::HttpMethod::Get,
             path: "/admin/posts".to_string(),
             controller: crate::ident::ClassId(crate::ident::Symbol::from("Admin::PostsController")),
