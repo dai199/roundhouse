@@ -25227,3 +25227,7 @@ mod unresolved_mixins;
 mod response_values_app;
 #[path = "emit_and_run/response_values.rs"]
 mod response_values;
+#[path = "support/insert_all_partial_index_app.rs"]
+mod insert_all_partial_index_app;
+#[path = "emit_and_run/insert_all_partial_index.rs"]
+mod insert_all_partial_index;

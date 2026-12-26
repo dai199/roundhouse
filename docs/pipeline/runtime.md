@@ -951,12 +951,11 @@ same read-then-write shape `increment!` below already carries, and under
 single-threaded dispatch the window it opens is not observable. A unique
 index over a NULLABLE column is skipped when building the guard:
 `where(col: nil)` asks whether a row holds SQL NULL, which is a
-different question, and in SQLite such rows never conflict anyway. A
-partial unique index (`where:`) adds its predicate to the check,
-`.where("(revoked_at IS NULL)")`, so only a row the index covers counts
-as a conflict. The check reads the existing row, not the new one, so a
-new row the predicate does not cover is still skipped when a covered row
-shares its key; Rails inserts it.
+different question, and in SQLite such rows never conflict anyway. On a
+table with a partial unique index (`where:`) `insert_all` is not inlined:
+whether the index covers the new row depends on its defaults and casts,
+so the call reaches the runtime's single `INSERT … ON CONFLICT DO
+NOTHING` below and the database decides.
 
 **`insert_all!` has no guard.** A duplicate raises, as Rails'
 `RecordNotUnique` does. Its value is Rails': an `ActiveRecord::Result`
@@ -965,7 +964,8 @@ out, SQLite's default), whose `rows` are Arrays of values. Only a
 literal column list lowers; anything else declines.
 
 **The other forms are one statement.** A call the lowering declines
-(`insert_all(rows, unique_by: …)`, `insert(attrs)`, `insert!(attrs)`,
+(`insert_all(rows)` on a table with a partial unique index,
+`insert_all(rows, unique_by: …)`, `insert(attrs)`, `insert!(attrs)`,
 `insert_all!` with `returning:` SQL or `record_timestamps:`) reaches
 `connection.rb`'s Ruby-family `insert_all` family: one multi-row
 `INSERT`, `ON CONFLICT … DO NOTHING` for the skipping forms (on the

@@ -1827,3 +1827,7 @@ mod listed_sends;
 mod response_values_app;
 #[path = "spinel_toolchain/response_values.rs"]
 mod response_values;
+#[path = "support/insert_all_partial_index_app.rs"]
+mod insert_all_partial_index_app;
+#[path = "spinel_toolchain/insert_all_partial_index.rs"]
+mod insert_all_partial_index;
