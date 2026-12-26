@@ -212,22 +212,11 @@ fn lift_fresh_builtin_extends(app: &mut App) {
             continue;
         }
         app.library_classes.push(LibraryClass {
-            name: ClassId(Symbol::from(name.as_str())),
-            is_module: false,
             parent: Some(ClassId(Symbol::from(base.as_str()))),
             parent_span: site,
             includes: vec![ClassId(Symbol::from(module.as_str()))],
             include_spans: vec![site],
-            include_statements: Vec::new(),
-            ran: Vec::new(),
-            methods: Vec::new(),
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(Symbol::from(name.as_str())))
         });
     }
 }
@@ -1743,22 +1732,9 @@ fn hoist_anonymous_modules(
             continue;
         }
         inner.push(LibraryClass {
-            name: id,
             is_module: true,
-            parent: None,
-            parent_span: Span::synthetic(),
-            includes: Vec::new(),
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods: defs,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(id)
         });
         modules.insert(name.clone());
         let constant = Expr::new(
@@ -1910,22 +1886,10 @@ fn hoist_anonymous_classes(
             }
             if anchored && !defs.is_empty() {
                 inner.push(LibraryClass {
-                    name: id,
-                    is_module: false,
                     parent,
                     parent_span,
-                    includes: Vec::new(),
-                    include_spans: Vec::new(),
-                    include_statements: Vec::new(),
-                    ran: Vec::new(),
                     methods: defs,
-                    nullable_columns: Vec::new(),
-                    unopened_name_segments: Vec::new(),
-                    origin: None,
-                    constants: Vec::new(),
-                    conditional_definitions: Vec::new(),
-                    unknown_calls: Vec::new(),
-                    class_ivar_initializers: Vec::new(),
+                    ..LibraryClass::new(id)
                 });
                 classes.insert(name.clone());
                 *expr = Expr::new(

@@ -469,22 +469,10 @@ pub(super) fn emit_library_class_decls(app: &App) -> Vec<EmittedFile> {
                     crate::lower::model_to_library::build_methods(m, &app.models, &app.schema, &Default::default())
                 });
                 LibraryClass {
-                    name: m.name.clone(),
-                    is_module: false,
                     parent: m.parent.clone(),
-                    parent_span: Default::default(),
                     includes: crate::analyze::model_includes(m),
-                    include_spans: Vec::new(),
-                    include_statements: Vec::new(),
-                    ran: Vec::new(),
                     methods,
-                    nullable_columns: Default::default(),
-                    origin: None,
-                    constants: Vec::new(),
-                    conditional_definitions: Vec::new(),
-                    unknown_calls: Vec::new(),
-                    class_ivar_initializers: Vec::new(),
-                    unopened_name_segments: Default::default(),
+                    ..LibraryClass::new(m.name.clone())
                 }
             })
             .collect();
@@ -14968,22 +14956,9 @@ fn synthesize_module_lc(
         })
         .collect();
     LibraryClass {
-        name: module_id,
         is_module: true,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(module_id)
     }
 }
 

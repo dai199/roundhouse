@@ -302,20 +302,14 @@ pub fn class_eval_openings(source: &[u8], file: &str) -> IngestResult<Vec<ClassE
         };
         let (bare_constants, rooted_constants) = constant_reads(&statements.as_node());
         let opening = LibraryClass {
-            name: owner,
-            is_module: false,
-            parent: None,
-            parent_span: Span::synthetic(),
             includes,
             include_spans, include_statements, ran,
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
             constants,
             conditional_definitions,
             unknown_calls,
             class_ivar_initializers: class_initializers,
+            ..LibraryClass::new(owner)
         };
         out.push(ClassEvalOpening { start: node.location().start_offset() as u32, phase, opening, bare_constants, rooted_constants });
     }
@@ -1224,20 +1218,14 @@ fn data_block_classes(
             walk_decl_body_with_visibility(block.body(), &name, file, DeclBodyMode::Instance, &visibility)?;
         debug_assert!(includes.is_empty() && constants.is_empty() && unknown_calls.is_empty());
         out.push(LibraryClass {
-            name,
-            is_module: false,
-            parent: None,
-            parent_span: Span::synthetic(),
             includes,
             include_spans, include_statements, ran,
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
             constants,
             conditional_definitions,
             unknown_calls,
             class_ivar_initializers: class_initializers,
+            ..LibraryClass::new(name)
         });
     }
     Ok(out)
@@ -1358,15 +1346,9 @@ fn data_class(statement: &ruby_prism::Node<'_>, scope: Option<&ClassId>, file: &
         }
     }
     Ok(Some(LibraryClass {
-        name: owner,
-        is_module: false,
-        parent: None,
-        parent_span: Span::synthetic(),
         includes,
         include_spans, include_statements, ran,
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
         origin: Some(crate::dialect::LibraryClassOrigin::DataDefine {
             members,
             span: super::util::node_span(&call.as_node(), file),
@@ -1377,6 +1359,7 @@ fn data_class(statement: &ruby_prism::Node<'_>, scope: Option<&ClassId>, file: &
         conditional_definitions,
         unknown_calls,
         class_ivar_initializers: class_initializers,
+        ..LibraryClass::new(owner)
     }))
 }
 
@@ -1970,8 +1953,6 @@ pub(super) fn library_class_and_struct_base(
     class_initializers.extend(take_class_ivar_initializers(&mut unknown_calls));
     Ok((
         LibraryClass {
-            name: owner,
-            is_module: false,
             parent,
             // Generated bases replace the source superclass expression;
             // keep the source span only when the Const parent survived.
@@ -1983,13 +1964,11 @@ pub(super) fn library_class_and_struct_base(
             includes,
             include_spans, include_statements, ran,
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
             constants,
             conditional_definitions,
             unknown_calls,
             class_ivar_initializers: class_initializers,
+            ..LibraryClass::new(owner)
         },
         base,
     ))
@@ -2958,22 +2937,9 @@ fn struct_class(
 
 fn struct_library_class(base: ClassId, methods: Vec<MethodDef>, origin: crate::dialect::LibraryClassOrigin) -> LibraryClass {
     LibraryClass {
-        name: base,
-        is_module: false,
-        parent: None,
-        parent_span: Span::synthetic(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
         origin: Some(origin),
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(base)
     }
 }
 
@@ -3505,20 +3471,15 @@ pub(super) fn library_class_from_module_node_with_scope(
     let mut methods = methods;
     drop_followed_autoload_registrations(module, &mut methods);
     Ok(LibraryClass {
-        name: owner,
         is_module: true,
-        parent: None,
-        parent_span: Span::synthetic(),
         includes,
         include_spans, include_statements, ran,
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
         constants,
         conditional_definitions,
         unknown_calls,
         class_ivar_initializers: class_initializers,
+        ..LibraryClass::new(owner)
     })
 }
 
@@ -10759,22 +10720,8 @@ fn file_constants_holder(file: &str, constants: &[(Symbol, Expr)]) -> LibraryCla
     let mapped = crate::naming::camelize(stem);
     let name = constants.iter().find(|(name, _)| name.as_str() == mapped).unwrap_or(&constants[0]).0.clone();
     LibraryClass {
-        name: ClassId(name),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
-        methods: Vec::new(),
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
         origin: Some(crate::dialect::LibraryClassOrigin::FileConstants),
-        constants: Vec::new(),
-        conditional_definitions: Vec::new(),
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
+        ..LibraryClass::new(ClassId(name))
     }
 }
 

@@ -322,22 +322,9 @@ fn expand_nested(
                 unknown_calls.insert(0, t.clone());
             }
             created.push(LibraryClass {
-                name: crate::ident::ClassId(Symbol::from(full.as_str())),
-                is_module: false,
                 parent: Some(crate::ident::ClassId(Symbol::from("Dry::Struct"))),
-                parent_span: crate::span::Span::synthetic(),
-                includes: Vec::new(),
-                include_spans: Vec::new(),
-                include_statements: Vec::new(),
-                ran: Vec::new(),
-                methods: Vec::new(),
-                nullable_columns: Vec::new(),
-                unopened_name_segments: Vec::new(),
-                origin: None,
-                constants: Vec::new(),
-                conditional_definitions: Vec::new(),
                 unknown_calls,
-                class_ivar_initializers: Vec::new(),
+                ..LibraryClass::new(crate::ident::ClassId(Symbol::from(full.as_str())))
             });
             let span = call.span;
             let class_ref = Expr::new(

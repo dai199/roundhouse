@@ -1412,22 +1412,10 @@ fn carry_boot_mixin(app: &mut App, statement: &Expr) -> bool {
             }
             let count = mixins.len();
             app.library_classes.push(crate::dialect::LibraryClass {
-                name,
-                is_module: false,
-                parent: None,
                 parent_span: statement.span,
                 includes: mixins,
                 include_spans: vec![statement.span; count],
-                include_statements: Vec::new(),
-                ran: Vec::new(),
-                methods: Vec::new(),
-                nullable_columns: Vec::new(),
-                unopened_name_segments: Vec::new(),
-                origin: None,
-                constants: Vec::new(),
-                conditional_definitions: Vec::new(),
-                unknown_calls: Vec::new(),
-                class_ivar_initializers: Vec::new(),
+                ..crate::dialect::LibraryClass::new(name)
             });
         }
     }

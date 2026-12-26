@@ -705,22 +705,13 @@ pub(crate) fn lower_controllers_with_arel_views_assocs_routes_and_relation_slots
         apply_alias_methods(controller, &mut methods);
         apply_undef_methods(controller, &mut methods);
         let mut lc = LibraryClass {
-            name: controller.name.clone(),
-            is_module: false,
             parent: controller.parent.clone(),
             parent_span: controller.parent_span,
-            includes: Vec::new(),
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
             constants: collect_class_constants(controller),
-            conditional_definitions: Vec::new(),
             unknown_calls: collect_delegate_calls(controller),
             class_ivar_initializers: collect_class_ivar_initializers(controller),
+            ..LibraryClass::new(controller.name.clone())
         };
         let forwarders = crate::ingest::delegate::expand_delegates_in_class(&mut lc);
         lc.methods.extend(forwarders);
@@ -793,22 +784,13 @@ pub fn lower_controller_to_library_class(controller: &Controller) -> LibraryClas
     apply_alias_methods(controller, &mut methods);
     apply_undef_methods(controller, &mut methods);
     let mut lc = LibraryClass {
-        name: controller.name.clone(),
-        is_module: false,
         parent: controller.parent.clone(),
         parent_span: controller.parent_span,
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods,
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
         constants: collect_class_constants(controller),
-        conditional_definitions: Vec::new(),
         unknown_calls: collect_delegate_calls(controller),
         class_ivar_initializers: collect_class_ivar_initializers(controller),
+        ..LibraryClass::new(controller.name.clone())
     };
     let forwarders = crate::ingest::delegate::expand_delegates_in_class(&mut lc);
     lc.methods.extend(forwarders);

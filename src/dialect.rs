@@ -1433,6 +1433,30 @@ pub struct LibraryClass {
 }
 
 impl LibraryClass {
+    /// An empty class called `name`. A literal names the fields it sets and
+    /// ends with `..LibraryClass::new(name)`, so that adding or removing a
+    /// field does not edit the places that leave it empty.
+    pub fn new(name: ClassId) -> Self {
+        Self {
+            name,
+            is_module: false,
+            parent: None,
+            parent_span: Span::synthetic(),
+            includes: Vec::new(),
+            include_spans: Vec::new(),
+            include_statements: Vec::new(),
+            ran: Vec::new(),
+            methods: Vec::new(),
+            class_ivar_initializers: Vec::new(),
+            nullable_columns: Vec::new(),
+            unopened_name_segments: Vec::new(),
+            origin: None,
+            constants: Vec::new(),
+            conditional_definitions: Vec::new(),
+            unknown_calls: Vec::new(),
+        }
+    }
+
     /// The first of this opening's spans that points at a source, which
     /// says the file it was read from. A method's name comes before its
     /// body: an `attr_reader`'s reader has a synthesized body but the name

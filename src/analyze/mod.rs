@@ -11989,22 +11989,10 @@ mod source_method_index_tests {
             mutates_self: false,
         };
         let class = |name: &str, parent: Option<&str>, includes: &[&str], methods: Vec<MethodDef>| LibraryClass {
-            name: id(name),
-            is_module: false,
             parent: parent.map(id),
-            parent_span: Default::default(),
             includes: includes.iter().map(|i| id(i)).collect(),
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(id(name))
         };
         use MethodReceiver::{Class, Instance};
         app.library_classes.extend([
@@ -14964,22 +14952,10 @@ mod concern_method_snapshot_tests {
 
     pub(super) fn module(name: &str, includes: &[&str], methods: Vec<MethodDef>) -> LibraryClass {
         LibraryClass {
-            name: ClassId(Symbol::from(name)),
             is_module: true,
-            parent: None,
-            parent_span: Span::synthetic(),
             includes: includes.iter().map(|n| ClassId(Symbol::from(*n))).collect(),
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
-            unknown_calls: Vec::new(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(ClassId(Symbol::from(name)))
         }
     }
 

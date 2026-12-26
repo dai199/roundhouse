@@ -313,22 +313,8 @@ mod tests {
         let mut app = App::new();
         for c in channels {
             app.library_classes.push(crate::dialect::LibraryClass {
-                name: ClassId(Symbol::from(*c)),
-                is_module: false,
                 parent: Some(ClassId(Symbol::from("ApplicationCable::Channel"))),
-                parent_span: Default::default(),
-                includes: Vec::new(),
-                include_spans: Vec::new(),
-                include_statements: Vec::new(),
-                ran: Vec::new(),
-                methods: Vec::new(),
-                nullable_columns: Vec::new(),
-                unopened_name_segments: Vec::new(),
-                origin: None,
-                constants: Vec::new(),
-                conditional_definitions: Vec::new(),
-                unknown_calls: Vec::new(),
-                class_ivar_initializers: Vec::new(),
+                ..crate::dialect::LibraryClass::new(ClassId(Symbol::from(*c)))
             });
         }
         app.test_modules.push(tm);

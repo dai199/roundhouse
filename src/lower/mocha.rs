@@ -1708,22 +1708,9 @@ fn guard_answer_slots(app: &mut App, slots: &BTreeMap<(String, String, bool), An
         block_param: None,
     };
     app.library_classes.push(crate::dialect::LibraryClass {
-        name: ClassId(Symbol::from(SLOTS_CLASS)),
-        is_module: false,
-        parent: None,
-        parent_span: Default::default(),
-        includes: Vec::new(),
-        include_spans: Vec::new(),
-        include_statements: Vec::new(),
-        ran: Vec::new(),
         methods: vec![clear],
-        nullable_columns: Vec::new(),
-        unopened_name_segments: Vec::new(),
-        origin: None,
         constants,
-        unknown_calls: Vec::new(),
-        class_ivar_initializers: Vec::new(),
-        conditional_definitions: Vec::new(),
+        ..crate::dialect::LibraryClass::new(ClassId(Symbol::from(SLOTS_CLASS)))
     });
 }
 

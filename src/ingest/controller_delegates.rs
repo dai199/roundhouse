@@ -30,22 +30,11 @@ pub(super) fn expand(app: &mut App) {
             })
             .collect();
         let mut lc = LibraryClass {
-            name: controller.name.clone(),
-            is_module: false,
             parent: controller.parent.clone(),
             parent_span: controller.parent_span,
-            includes: Vec::new(),
-            include_spans: Vec::new(),
-            include_statements: Vec::new(),
-            ran: Vec::new(),
             methods,
-            nullable_columns: Vec::new(),
-            unopened_name_segments: Vec::new(),
-            origin: None,
-            constants: Vec::new(),
-            conditional_definitions: Vec::new(),
             unknown_calls: delegates.clone(),
-            class_ivar_initializers: Vec::new(),
+            ..LibraryClass::new(controller.name.clone())
         };
         let forwarders = super::delegate::expand_delegates(
             &lc.name,
