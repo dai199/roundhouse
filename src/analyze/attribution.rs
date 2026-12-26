@@ -886,10 +886,9 @@ mod tests {
         }
         app.models.push(model);
         let gaps = vec![IngestError::Unsupported { file: "app/models/owner.rb".to_string(), message: "gap".to_string() }];
-        let recv_ty = Ty::Class { id: ClassId(Symbol::from("Owner")), args: vec![].into() };
-        let mut diags = vec![diag(DiagnosticKind::SendDispatchFailed { method: Symbol::from("missing"), recv_ty }, Severity::Error, FileId(9))];
-        attribute_ingest_gaps(&mut diags, &app, &gaps);
-        assert_eq!(diags[0].severity, Severity::Info, "{}", diags[0].message);
+        // Not the severity of a call on it: the gap file declares the class, which answers for a receiver by itself.
+        let tainted = AttributionCtx::build(&app, &gaps).tainted_classes;
+        assert_eq!(tainted.get(&ClassId(Symbol::from("Owner"))).copied(), Some("app/models/owner.rb"));
     }
 
     #[test]
