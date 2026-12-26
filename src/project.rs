@@ -2949,6 +2949,23 @@ fn report_optimistic_locking(app: &App, target: BuildTarget) {
     }
 }
 
+/// Not the emitted calls alone: the store is YAML text, and no strict target's runtime reads or writes it (#1265).
+fn report_typed_store(app: &App, target: BuildTarget) {
+    if matches!(target, BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel | BuildTarget::Blog | BuildTarget::Roda | BuildTarget::Futamura) {
+        return;
+    }
+    for model in &app.models {
+        for (span, column) in crate::lower::typed_store::declarations(model) {
+            emit::diagnostics::report_unsupported(
+                span,
+                target.as_str(),
+                "typed_store",
+                format!("the store on `{column}` is YAML text, which the {} runtime does not read or write", target.as_str()),
+            );
+        }
+    }
+}
+
 /// The S3 client on a target whose tree has none.
 fn report_aws_s3(app: &App, target: BuildTarget) {
     if matches!(target, BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel) {
@@ -4985,6 +5002,7 @@ fn target_files_inner(
     report_activerecord_import(app, target);
     report_paperclip(app, target);
     report_aws_s3(app, target);
+    report_typed_store(app, target);
     report_controller_layouts(app, target);
     // Snapshot the optional measurement override at the target boundary. The
     // lowerers receive a value; they never consult process-global environment.
