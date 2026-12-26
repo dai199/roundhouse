@@ -32,7 +32,8 @@ const BOOK: &str = r##"class Book < ApplicationRecord
 
   belongs_to :author
   belongs_to :editor, class_name: "Author", optional: false
-  belongs_to :printer, class_name: "Author", required: true
+  NEEDED = true
+  belongs_to :printer, class_name: "Author", required: NEEDED, optional: true
 
   def self.missing(attributes)
     book = new(attributes)

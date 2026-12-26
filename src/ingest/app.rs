@@ -19496,6 +19496,7 @@ pub(super) fn load_defaults_version(line: &str) -> Option<f64> {
     let version: String = rest
         .trim()
         .trim_start_matches('(')
+        .trim_start()
         .trim_matches(|c| c == '"' || c == '\'')
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.')
@@ -20350,8 +20351,9 @@ fn read_framework_default<V: Vfs + ?Sized>(vfs: &V, dir: &Path, key: &str, since
             && has_application
             && line.starts_with("config.load_defaults")
         {
-            // `config.load_defaults Rails::VERSION::STRING.to_f`: worked out at boot, and a current one.
-            let v = load_defaults_version(line).unwrap_or(f64::INFINITY);
+            // `config.load_defaults Rails::VERSION::STRING.to_f` is a current one. Another that is worked out at boot is not known.
+            let current = || line.contains("Rails::VERSION").then_some(f64::INFINITY);
+            let Some(v) = load_defaults_version(line).or_else(current) else { continue };
             // Not `on = v >= since`: older defaults never assign the setting, so an explicit one ahead of them stands.
             if v >= since {
                 on = true;
