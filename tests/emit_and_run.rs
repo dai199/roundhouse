@@ -25153,6 +25153,10 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "emit_and_run/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/insert_all_values_app.rs"]
+mod insert_all_values_app;
+#[path = "emit_and_run/insert_all_values.rs"]
+mod insert_all_values;
 #[path = "emit_and_run/superclass_conflicts.rs"]
 mod superclass_conflicts;
 #[path = "support/association_scope_times_app.rs"]

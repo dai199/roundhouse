@@ -1759,6 +1759,10 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "spinel_toolchain/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/insert_all_values_app.rs"]
+mod insert_all_values_app;
+#[path = "spinel_toolchain/insert_all_values.rs"]
+mod insert_all_values;
 #[path = "support/association_scope_times_app.rs"]
 mod association_scope_times_app;
 #[path = "spinel_toolchain/association_scope_times.rs"]
