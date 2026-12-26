@@ -335,15 +335,14 @@ fn keep_initializer_defined(
     };
     let gem_declared: HashMap<String, bool> =
         app.library_classes.iter().filter(|c| from_gem(c)).map(|c| (c.name.0.as_str().to_string(), c.is_module)).collect();
-    // The names a gem's class or module defines in itself or in a gem
-    // superclass or included module: their constants and nested classes,
-    // the gem's or an initializer reopen's. A block reading one of them
-    // bare reads the top level's in Ruby, which the kept opening, looking
-    // through its ancestors, would not.
+    // The names a gem's class or module defines in itself or in a
+    // superclass or module mixed into it: their constants and nested
+    // classes, the gem's, the app's or an initializer reopen's. A block
+    // reading one of them bare reads the top level's in Ruby, which the
+    // kept opening, looking through its ancestors, would not.
     let gem_owns_itself = |owner: &str, name: &str| {
         let nested = format!("{owner}::{name}");
-        let reopens = candidates.iter().filter(|c| gem_declared.contains_key(c.name.0.as_str()));
-        app.library_classes.iter().filter(|c| from_gem(c)).chain(reopens).any(|c| {
+        app.library_classes.iter().chain(&candidates).any(|c| {
             (c.name.0.as_str() == owner && c.constants.iter().any(|(n, _)| n.as_str() == name))
                 || c.name.0.as_str() == nested
         })
@@ -364,7 +363,9 @@ fn keep_initializer_defined(
             if gem_owns_itself(&current, name) {
                 return true;
             }
-            for opening in app.library_classes.iter().filter(|c| from_gem(c) && c.name.0.as_str() == current) {
+            let mixins = app.module_mixins.iter().filter(|m| m.target.as_str().trim_start_matches("::") == current);
+            pending.extend(mixins.map(|m| m.module.as_str().trim_start_matches("::").to_string()));
+            for opening in app.library_classes.iter().chain(&candidates).filter(|c| c.name.0.as_str() == current) {
                 for ancestor in opening.parent.iter().chain(&opening.includes) {
                     // A bare ancestor is looked up from the opening's namespaces outward.
                     let written = ancestor.0.as_str().trim_start_matches("::");
@@ -480,6 +481,12 @@ fn keep_initializer_defined(
     }
     app.library_classes.extend(eligible.into_iter().zip(kept).filter(|(_, kept)| *kept).map(|(lc, _)| lc));
     taken
+}
+
+/// The constants the `lib/` files of the gems compiled from source define.
+fn source_gem_constants<V: Vfs + ?Sized>(vfs: &V, gems: &[super::source_gems::SourceGem]) -> crate::det::HashSet<String> {
+    let files: Vec<PathBuf> = gems.iter().flat_map(|gem| read_rb_files(vfs, &gem.mount.join("lib")).unwrap_or_default()).collect();
+    super::gem_shadowed_files::defined_constants(vfs, &files)
 }
 
 /// The top-level modules and classes an initializer opens by a bare or rooted name (`module SiteSettings`,
@@ -2685,6 +2692,7 @@ end
     let mut initializer_defined: Vec<LibraryClass> = Vec::new();
     // The modules an initializer defines and mixes in, kept as they are read.
     let mut initializer_mixed_in: Vec<LibraryClass> = Vec::new();
+    let gem_defined: OnceCell<crate::det::HashSet<String>> = OnceCell::new();
     // An initializer's top-level (or `to_prepare`) `Const.class_eval do … end` of `def`s,
     // by the statement it is (path, start): kept or left on the ledger
     // with `initializer_defined` (see `keep_initializer_defined`).
@@ -2740,7 +2748,8 @@ end
                 // was dropped with the guard. Only the mixed-in names
                 // are kept here; the rest wait in `initializer_defined`
                 // for the referenced-by-app test below.
-                if let Ok(classes) = ingest_library_classes(&bytes, &path_str) {
+                let in_gem = |name: &str| gem_defined.get_or_init(|| source_gem_constants(vfs, &source_gems)).contains(name);
+                if let Ok(classes) = super::library_class::ingest_initializer_classes(&bytes, &path_str, &in_gem) {
                     for lc in classes {
                         if mixins.iter().any(|m| m.module.as_str() == lc.name.0.as_str()) {
                             initializer_mixed_in.push(lc.clone());

@@ -168,6 +168,33 @@ fn class_reader_exprs(class: &LibraryClass) -> Vec<&Expr> {
     out
 }
 
+/// The `file_constants` that `class` reads while its body runs, by a name
+/// it does not define itself, and those their values read.
+pub(super) fn read_at_load(class: &LibraryClass, file_constants: &[(Symbol, Expr)]) -> HashSet<Symbol> {
+    fn bare(expr: &Expr, out: &mut Vec<Symbol>) {
+        match &*expr.node {
+            ExprNode::Lambda { .. } => return,
+            ExprNode::Const { path } => out.extend(path.iter().find(|segment| !segment.as_str().is_empty()).cloned()),
+            _ => {}
+        }
+        expr.node.for_each_child(&mut |child| bare(child, out));
+    }
+    let mut pending = Vec::new();
+    for expr in class.constants.iter().map(|(_, value)| value).chain(&class.class_ivar_initializers).chain(&class.unknown_calls) {
+        bare(expr, &mut pending);
+    }
+    pending.retain(|name| !class.constants.iter().any(|(own, _)| own == name));
+    let mut out = HashSet::default();
+    while let Some(name) = pending.pop() {
+        if let Some((_, value)) = file_constants.iter().find(|(written, _)| *written == name)
+            && out.insert(name)
+        {
+            bare(value, &mut pending);
+        }
+    }
+    out
+}
+
 fn is_rooted_path(path: &[Symbol]) -> bool {
     path.first().is_some_and(|segment| segment.as_str().is_empty())
 }

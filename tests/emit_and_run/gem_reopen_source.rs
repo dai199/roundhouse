@@ -421,6 +421,40 @@ fn a_class_eval_reading_a_constant_an_initializer_reopen_defines_is_left_reporte
     assert!(warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
 }
 
+/// An initializer's top-level constant stays at the top level: the gem's
+/// class it reopens beside it has only the constants its body writes.
+#[test]
+fn an_initializers_top_level_constant_is_not_the_reopened_classs() {
+    contract::listed(contract::top_level_constants_app()).run_ruby(contract::TOP_LEVEL_CONSTANTS_ASSERTIONS).assert_passes();
+    let source = shelf_box(contract::top_level_constants_app());
+    assert_eq!(source.matches("TokenSource = ").count(), 1, "{source}");
+    assert!(!source.contains("TOKEN = "), "{source}");
+}
+
+#[test]
+fn an_initializers_top_level_constant_is_read_from_its_other_classes() {
+    contract::listed(contract::top_level_constant_read_beside_app()).run_ruby(contract::TRANSITIVE_ASSERTIONS).assert_passes();
+}
+
+/// A constant the class has from a module an initializer mixes into it is
+/// the class's own for a block too, so the block stays reported.
+#[test]
+fn a_class_eval_reading_a_constant_of_a_mixed_in_module_is_left_reported() {
+    for app in contract::class_eval_mixed_in_constant_apps() {
+        let source = shelf_box(app);
+        assert!(!source.contains("local_tag"), "{source}");
+    }
+    for app in contract::class_eval_mixed_in_constant_apps() {
+        let warned: Vec<String> = app
+            .ingest_diagnostics()
+            .into_iter()
+            .filter(|d| matches!(d.kind, roundhouse::diagnostic::DiagnosticKind::UnconsumedInitializer { .. }))
+            .map(|d| d.message)
+            .collect();
+        assert!(warned.iter().any(|m| m.contains("Shelf::Box.class_eval")), "{warned:#?}");
+    }
+}
+
 /// A block whose method reads a class variable is not taken: Ruby looks
 /// `@@configured` up in the block's lexical scope, the top level, and the
 /// opening would read the gem class's. It stays reported.
