@@ -239,6 +239,10 @@ mod framework_surface_rest;
 mod rails_cache_entries_app;
 #[path = "emit_and_run/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/autosave_order_app.rs"]
+mod autosave_order_app;
+#[path = "emit_and_run/autosave_order.rs"]
+mod autosave_order;
 #[path = "support/time_zone_readers_app.rs"]
 mod time_zone_readers_app;
 #[path = "emit_and_run/time_zone_readers.rs"]
@@ -309,6 +313,10 @@ mod record_reads_per_row;
 mod sanitize_sql_cruby;
 #[path = "emit_and_run/errors_created_on_first_read.rs"]
 mod errors_created_on_first_read;
+#[path = "support/enum_dirty.rs"]
+mod enum_dirty_contract;
+#[path = "emit_and_run/enum_dirty.rs"]
+mod enum_dirty;
 #[path = "support/dirty_will_change.rs"]
 mod dirty_will_change_contract;
 #[path = "emit_and_run/dirty_will_change.rs"]
@@ -23813,6 +23821,10 @@ mod has_one_writer;
 mod seed_helpers;
 #[path = "emit_and_run/has_one_attribute.rs"]
 mod has_one_attribute;
+#[path = "support/guarded_calls_app.rs"]
+mod guarded_calls_app;
+#[path = "emit_and_run/guarded_calls.rs"]
+mod guarded_calls;
 #[path = "emit_and_run/has_one_validate.rs"]
 mod has_one_validate;
 #[path = "emit_and_run/has_many_target.rs"]
