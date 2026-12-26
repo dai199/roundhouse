@@ -4566,7 +4566,7 @@ impl<'a> BodyTyper<'a> {
                         },
                         None => None,
                     }
-                    .is_some_and(|id| self.classes.get(&id).is_some_and(|c| c.table.is_some()))
+                    .is_some_and(|id| self.classes.get(&id).is_some_and(|c| c.table.is_some() || c.includes.iter().any(|m| m.0.as_str().starts_with("ActiveModel::"))))
                 {
                     return Ty::Str;
                 }
