@@ -19043,9 +19043,7 @@ fn lexically_qualified(name: &str, scopes: &[&str], app: &App, classes: &[Librar
         .rev()
         .map(|i| scopes[..i].join("::"))
         .any(|scope| declares_constant_path(&format!("{scope}::{first}"), app, classes));
-    // Ruby's own too: a shadowed one is written `::ArgumentError`, whose `::` ingest does not keep.
-    let core = || crate::gems::is_core_constant(&name.split("::").collect::<Vec<_>>());
-    if !shadowed || !(declares_constant_path(name, app, classes) || core()) {
+    if !shadowed || !declares_constant_path(name, app, classes) {
         return name.to_string();
     }
     format!("::{name}")

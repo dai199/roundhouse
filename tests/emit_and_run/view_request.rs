@@ -65,3 +65,12 @@ fn a_templates_local_named_request_is_not_refused() {
         .emit(BuildTarget::Rust);
     assert!(!errors.iter().any(|e| e.contains("request in a view")), "{errors:?}");
 }
+
+/// A partial's own name is a local only where a render gives it an object.
+#[test]
+fn a_partial_named_request_reads_the_request() {
+    let (_, errors) = index_with("<%= render \"articles/request\" %>")
+        .write("app/views/articles/_request.html.erb", "<p><%= request.path %></p>\n")
+        .emit(BuildTarget::Rust);
+    assert!(errors.iter().any(|e| e.contains("request in a view")), "{errors:?}");
+}

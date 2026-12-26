@@ -86,6 +86,13 @@ pub(super) fn resolve(app: &mut App, sources: &[SourceFile], resolver: &ConstRes
             {
                 *parent = sibling;
             }
+            // Not every rooted name: only one the emitted `module Shelf` would read as its own is told from `Shelf`'s by it.
+            if !declared.contains(parent.0.as_str())
+                && class.name.0.as_str().rsplit_once("::").is_some_and(|(namespace, _)| declared.contains(&format!("{namespace}::{}", parent.0.as_str())))
+                && names.rooted(class.parent_span)
+            {
+                *parent = ClassId(Symbol::from(format!("::{}", parent.0.as_str())));
+            }
         }
     }
     for model in &mut app.models {
@@ -316,6 +323,10 @@ impl Names<'_> {
         }
     }
 
+    fn rooted(&self, span: Span) -> bool {
+        self.source(span).and_then(|source| source.get(span.start as usize..)).is_some_and(|written| written.starts_with("::"))
+    }
+
     /// `Settings` in `module Shelf; class Config < Settings`, for a `Settings = Struct.new(…)` of `Shelf`: a constant to
     /// Rubydex, which answers only a class or a module.
     fn sibling_struct(&self, owner: &ClassId, parent: &ClassId, span: Span, structs: &crate::det::HashSet<String>) -> Option<ClassId> {
@@ -325,11 +336,10 @@ impl Names<'_> {
             return None;
         }
         // Not `class Shelf::Config < Settings`, whose superclass Ruby looks up outside `Shelf`.
-        let source = self.source(span)?;
-        if source.get(span.start as usize..)?.starts_with("::") {
+        if self.rooted(span) {
             return None;
         }
-        let before = source.get(..span.start as usize)?.trim_end().strip_suffix('<')?.trim_end().strip_suffix(leaf)?;
+        let before = self.source(span)?.get(..span.start as usize)?.trim_end().strip_suffix('<')?.trim_end().strip_suffix(leaf)?;
         before.ends_with(char::is_whitespace).then(|| ClassId(Symbol::from(name)))
     }
 

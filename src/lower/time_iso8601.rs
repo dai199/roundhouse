@@ -44,7 +44,9 @@ pub fn lower_for_target(app: &App, target: BuildTarget) -> Option<(App, Vec<Diag
         return Some((app.clone(), refused.collect()));
     }
     let mut app = app.clone();
+    // Not from 0: a name the app itself uses would shadow the receiver in the binding's own value.
     let mut next = 0usize;
+    crate::lower::for_each_emit_body_ref(&app, &mut |body| next = next.max(after_own(body)));
     crate::lower::for_each_emit_body(&mut app, &mut |body| rewrite(body, &mut next));
     Some((app, Vec::new()))
 }
@@ -65,6 +67,15 @@ fn collect(e: &Expr, out: &mut Vec<crate::span::Span>) {
         out.push(e.span);
     }
     e.node.for_each_child(&mut |c| collect(c, out));
+}
+
+fn after_own(e: &Expr) -> usize {
+    let mut next = match &*e.node {
+        ExprNode::Var { name, .. } => name.as_str().strip_prefix("rh_iso8601_").and_then(|n| n.parse::<usize>().ok()).map_or(0, |n| n.saturating_add(1)),
+        _ => 0,
+    };
+    e.node.for_each_child(&mut |c| next = next.max(after_own(c)));
+    next
 }
 
 fn rewrite(e: &mut Expr, next: &mut usize) {
