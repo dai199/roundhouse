@@ -25129,3 +25129,7 @@ mod hook_alias_over_accessor_app;
 mod hook_alias_over_reader;
 #[path = "emit_and_run/hook_alias_over_writer.rs"]
 mod hook_alias_over_writer;
+#[path = "support/undecided_owner_query_app.rs"]
+mod undecided_owner_query_app;
+#[path = "emit_and_run/undecided_owner_query.rs"]
+mod undecided_owner_query;

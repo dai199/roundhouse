@@ -3714,12 +3714,14 @@ pub fn mentions_assoc_constructor(expr: &Expr, assocs: &AssocRegistry) -> bool {
             // N+1 on the benchmark app. Doing it right means teaching the
             // seed to reuse a loaded cache, which is its own commit.
             // `<<` too, onto a has_many a model holds (`__push_<name>`).
-            if matches!(method.as_str(), "build" | "create" | "create!") || method.as_str() == "<<" {
+            // `new` where several models declare the name: one of them is picked at run time (`dispatch_undecided_owner`).
+            if matches!(method.as_str(), "build" | "new" | "create" | "create!") || method.as_str() == "<<" {
                 if let ExprNode::Send { method: aname, args, .. } = &*r.node {
                     let named = if method.as_str() == "<<" {
                         assocs.is_held_name(aname)
                     } else {
                         assocs.is_has_many_name(aname)
+                            && (method.as_str() != "new" || assocs.has_many_by_name(aname).is_none())
                             || (method.as_str() == "build" && assocs.through_built.iter().any(|(_, n)| n == aname))
                     };
                     if args.is_empty() && named {
@@ -3831,6 +3833,88 @@ pub fn mentions_relation_argument(expr: &Expr, params: &crate::analyze::relation
     found
 }
 
+/// Whether a call on an association read asks the database something the reader's Array does not answer.
+fn queries_association(method: &Symbol, args: &[Expr], block: Option<&Expr>, assocs: &AssocRegistry) -> bool {
+    // `where` joins on the same test the note above states, not
+    // by analogy: `Array` answers no `where` either, so the site
+    // is a NoMethodError today and a query after. It is the one
+    // member of the family that is a CHAIN method rather than a
+    // terminal, so it is admitted beside the terminal check
+    // instead of through it — with no block. Bare, it opens
+    // `owner.items.where.not(…)`.
+    // …and every other chain method an Array does not answer.
+    // Current lobsters pages its inbox with
+    // `@user.notifications.offset(n).limit(25).order(…)`; with
+    // only `where` admitted, a chain that STARTS elsewhere was
+    // left on the has_many reader's Array and died on `offset`.
+    // `select` stays out: Array answers it (with a block), so
+    // the site could mean either.
+    let is_where = (method.as_str() == "where" && block.is_none())
+        || (block.is_none()
+            && matches!(
+                method.as_str(),
+                "offset" | "limit" | "order" | "reorder" | "joins" | "left_outer_joins"
+                    | "left_joins" | "includes" | "preload" | "eager_load" | "references" | "group"
+                    | "having" | "merge" | "unscope"
+                    // Array's `load` is private (Kernel#load), so
+                    // `post.comments.load` is a NoMethodError on the
+                    // reader's Array too.
+                    | "load" | "load_async" | "reset" | "from" | "extract_associated"
+            ) && (args.is_empty() || !matches!(method.as_str(), "load" | "load_async" | "reset")))
+        // `owner.items.all`: Array answers no `all` either.
+        || (method.as_str() == "all" && args.is_empty() && block.is_none())
+        // Nor a scope a gem defines as the class loads (aasm's per-state scope).
+        || assocs.runtime_scopes.iter().any(|(_, name)| name == method);
+    // `owner.items.update(attrs)` alone in a method body is the
+    // proxy's bulk update over the records the association holds
+    // (`rewrite_send` lowers it to the generated
+    // `__<name>_update`). Array answers no one-Hash `update`, so
+    // the site is a NoMethodError today and a call after. Only
+    // this exact shape — one Hash argument, no block — is
+    // admitted; which associations the model actually holds is
+    // the rewriter's check, as it is for every gate here.
+    let is_held_update = method.as_str() == "update"
+        && block.is_none()
+        && matches!(args, [a] if matches!(&*a.node, ExprNode::Hash { .. }));
+    // Not a bare `count`: the loaded Array answers that the same, where `count(column)` is the Array's own `count(obj)`.
+    let counts_column = method.as_str() == "count" && args.len() == 1 && block.is_none();
+    is_where || is_held_update || counts_column || method.as_str().starts_with("find_by_") && block.is_none()
+        || is_relation_terminal(method.as_str(), args, block)
+            && matches!(
+                method.as_str(),
+                "find"
+                    | "sum"
+                    | "sum_integer"
+                    | "find_by"
+                    | "find_by!"
+                    | "find_sole_by"
+                    | "destroy_by"
+                    | "delete_by"
+                    | "destroy_all"
+                    | "delete_all"
+                    | "update_all"
+                    | "find_each"
+                    | "find_in_batches"
+                    | "touch_all"
+                    | "to_sql"
+                    | "in_batches"
+                    | "maximum"
+                    | "minimum"
+                    // Array answers neither: acts_as_follower's `follows.find_or_create_by(…)`
+                    | "find_or_create_by"
+                    | "find_or_create_by!"
+                    | "find_or_initialize_by"
+                    | "create_or_find_by"
+                    | "create_or_find_by!"
+                    // Array answers none of these either: `review_destinations.exists?`
+                    // inside a callback with no other scope chain was left on the
+                    // reader's Array and raised NoMethodError.
+                    | "exists?"
+                    | "pluck"
+                    | "ids"
+            )
+}
+
 pub fn mentions_assoc_lookup(expr: &Expr, assocs: &AssocRegistry) -> bool {
     let mut found = false;
     fn walk(e: &Expr, assocs: &AssocRegistry, found: &mut bool) {
@@ -3838,84 +3922,7 @@ pub fn mentions_assoc_lookup(expr: &Expr, assocs: &AssocRegistry) -> bool {
             return;
         }
         if let ExprNode::Send { recv: Some(r), method, args, block, .. } = &*e.node {
-            // `where` joins on the same test the note above states, not
-            // by analogy: `Array` answers no `where` either, so the site
-            // is a NoMethodError today and a query after. It is the one
-            // member of the family that is a CHAIN method rather than a
-            // terminal, so it is admitted beside the terminal check
-            // instead of through it — with no block. Bare, it opens
-            // `owner.items.where.not(…)`.
-            // …and every other chain method an Array does not answer.
-            // Current lobsters pages its inbox with
-            // `@user.notifications.offset(n).limit(25).order(…)`; with
-            // only `where` admitted, a chain that STARTS elsewhere was
-            // left on the has_many reader's Array and died on `offset`.
-            // `select` stays out: Array answers it (with a block), so
-            // the site could mean either.
-            let is_where = (method.as_str() == "where" && block.is_none())
-                || (block.is_none()
-                    && matches!(
-                        method.as_str(),
-                        "offset" | "limit" | "order" | "reorder" | "joins" | "left_outer_joins"
-                            | "left_joins" | "includes" | "preload" | "eager_load" | "references" | "group"
-                            | "having" | "merge" | "unscope"
-                            // Array's `load` is private (Kernel#load), so
-                            // `post.comments.load` is a NoMethodError on the
-                            // reader's Array too.
-                            | "load" | "load_async" | "reset" | "from" | "extract_associated"
-                    ) && (args.is_empty() || !matches!(method.as_str(), "load" | "load_async" | "reset")))
-                // `owner.items.all`: Array answers no `all` either.
-                || (method.as_str() == "all" && args.is_empty() && block.is_none())
-                // Nor a scope a gem defines as the class loads (aasm's per-state scope).
-                || assocs.runtime_scopes.iter().any(|(_, name)| name == method);
-            // `owner.items.update(attrs)` alone in a method body is the
-            // proxy's bulk update over the records the association holds
-            // (`rewrite_send` lowers it to the generated
-            // `__<name>_update`). Array answers no one-Hash `update`, so
-            // the site is a NoMethodError today and a call after. Only
-            // this exact shape — one Hash argument, no block — is
-            // admitted; which associations the model actually holds is
-            // the rewriter's check, as it is for every gate here.
-            let is_held_update = method.as_str() == "update"
-                && block.is_none()
-                && matches!(args.as_slice(), [a] if matches!(&*a.node, ExprNode::Hash { .. }));
-            // Not a bare `count`: the loaded Array answers that the same, where `count(column)` is the Array's own `count(obj)`.
-            let counts_column = method.as_str() == "count" && args.len() == 1 && block.is_none();
-            if is_where || is_held_update || counts_column || method.as_str().starts_with("find_by_") && block.is_none()
-                || is_relation_terminal(method.as_str(), args, block.as_ref())
-                    && matches!(
-                        method.as_str(),
-                        "find"
-                            | "sum"
-                            | "sum_integer"
-                            | "find_by"
-                            | "find_by!"
-                            | "find_sole_by"
-                            | "destroy_by"
-                            | "delete_by"
-                            | "destroy_all"
-                            | "delete_all"
-                            | "update_all"
-                            | "find_each"
-                            | "find_in_batches"
-                            | "touch_all"
-                            | "to_sql"
-                            | "in_batches"
-                            | "maximum"
-                            | "minimum"
-                            // Array answers neither: acts_as_follower's `follows.find_or_create_by(…)`
-                            | "find_or_create_by"
-                            | "find_or_create_by!"
-                            | "find_or_initialize_by"
-                            | "create_or_find_by"
-                            | "create_or_find_by!"
-                            // Array answers none of these either: `review_destinations.exists?`
-                            // inside a callback with no other scope chain was left on the
-                            // reader's Array and raised NoMethodError.
-                            | "exists?"
-                            | "pluck"
-                            | "ids"
-                    )
+            if queries_association(method, args, block.as_ref(), assocs)
             {
                 if let ExprNode::Send { method: aname, args: aargs, block: None, .. } = &*r.node {
                     if aargs.is_empty() && assocs.is_has_many_name(aname) {
@@ -5006,7 +5013,98 @@ fn seedable_assoc_read(ctx: &Ctx, value: &Expr, span: crate::span::Span) -> Opti
         }
         _ => None,
     };
-    resolved
+    resolved.or_else(|| undecided_owners(ctx, owner, aname).map(|(target, _)| target))
+}
+
+/// The models an owner may be when neither its type nor its name says which one's `aname` a read is, for a has_many each
+/// keys differently on one target: `(target, declaring models)`, a subclass ahead of its parent (#2692).
+fn undecided_owners(ctx: &Ctx, owner: &Expr, aname: &Symbol) -> Option<(ClassId, Vec<ClassId>)> {
+    let assocs = ctx.assocs;
+    if !ctx.owner_objects || !(matches!(&*owner.node, ExprNode::Ivar { .. } | ExprNode::Var { .. }) || owner_reads_once(owner)) {
+        return None;
+    }
+    let mut classes: Vec<ClassId> = match assocs.owner_models(owner, aname) {
+        Some(models) => models.into_iter().map(|m| assocs.declaring_class(m, aname).cloned()).collect::<Option<_>>()?,
+        None if assocs.owner_has_non_model_type(owner, aname) || assocs.declaring_class_by_name(owner, aname).is_some() => return None,
+        None => assocs.has_many_fk.keys().filter(|(_, name)| name == aname).map(|(class, _)| class.clone()).collect(),
+    };
+    let depth = |class: &ClassId| std::iter::successors(Some(class), |c| assocs.model_parents.get(*c)).take(assocs.model_parents.len() + 1).count();
+    classes.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| a.0.as_str().cmp(b.0.as_str())));
+    classes.dedup();
+    let target = assocs.has_many_fk(classes.first()?, aname)?.0.clone();
+    let one_target = classes.iter().all(|class| assocs.has_many_fk(class, aname).is_some_and(|(t, _)| *t == target));
+    (classes.len() > 1 && one_target).then_some((target, classes))
+}
+
+/// `current.votes.where(…)` on an owner that may be a Round or a Player: `case current` picks whose `votes` it is, each
+/// arm rewritten as that model's, since a reader's Array answers no query (#2692). An owner that is neither keeps the call.
+fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Option<ClassId>> {
+    let ExprNode::Send { recv: Some(read), method, args, block, .. } = &*expr.node else { return None };
+    let aliased = match &*read.node {
+        ExprNode::Var { name, .. } => locals.assoc.get(&alias_key(name, false)),
+        ExprNode::Ivar { name } => locals.assoc.get(&alias_key(name, true)),
+        _ => None,
+    };
+    // Its own copy: each arm's rewrite may write `locals`.
+    let read = aliased.map_or(read, |(_, read)| read).clone();
+    let ExprNode::Send { recv: Some(owner), method: aname, args: none, block: None, .. } = &*read.node else { return None };
+    let builds = matches!(method.as_str(), "build" | "new" | "create" | "create!");
+    if !none.is_empty() || !ctx.assocs.is_has_many_name(aname) {
+        return None;
+    }
+    let (target, classes) = undecided_owners(ctx, owner, aname)?;
+    if !builds && !ctx.scope_of(&target, method) && !is_relation_chain_method(method.as_str()) && !queries_association(method, args, block.as_ref(), ctx.assocs) {
+        return None;
+    }
+    // `select { … }`: the Array's own.
+    if method.as_str() == "select" && block.is_some() {
+        return None;
+    }
+    let is_integer = |ty: &crate::ty::Ty| match ty {
+        crate::ty::Ty::Union { variants } => variants.iter().any(|v| *v == crate::ty::Ty::Int) && variants.iter().all(|v| matches!(v, crate::ty::Ty::Int | crate::ty::Ty::Nil)),
+        ty => *ty == crate::ty::Ty::Int,
+    };
+    let integer_sum = matches!(args.as_slice(), [arg] if matches!(&*arg.node, ExprNode::Lit { value: Literal::Sym { value } }
+        if ctx.assocs.finder_classes.get(&target).is_some_and(|class| class.attributes.fields.get(value).is_some_and(is_integer))));
+    let mut answered: Vec<Option<ClassId>> = Vec::new();
+    let mut arms: Vec<crate::expr::Arm> = Vec::new();
+    for class in classes {
+        let mut owner = owner.clone();
+        owner.ty = Some(crate::ty::Ty::Class { id: class.clone(), args: vec![].into() });
+        let mut typed = read.clone();
+        if let ExprNode::Send { recv, .. } = &mut *typed.node {
+            *recv = Some(owner);
+        }
+        let mut body = expr.clone();
+        if let ExprNode::Send { recv, method, .. } = &mut *body.node {
+            *recv = Some(typed.clone());
+            if method.as_str() == "new" {
+                *method = Symbol::from("build");
+            }
+            // As `lower::sum_symbol` spells it where the relation's model is known.
+            if method.as_str() == "sum" && integer_sum {
+                *method = Symbol::from("sum_integer");
+            }
+        }
+        let model = rewrite_send_to_one(&mut body, ctx, locals);
+        // A scoped or through association the seed cannot reproduce stays with the reader, as when its owner is known.
+        let unseeded = matches!(&*body.node, ExprNode::Send { recv: Some(recv), .. } if *recv.node == *typed.node);
+        if unseeded {
+            continue;
+        }
+        answered.push(model);
+        arms.push(crate::expr::Arm { pattern: crate::expr::Pattern::Expr { expr: const_expr(expr.span, &class) }, guard: None, body });
+    }
+    if arms.is_empty() {
+        return None;
+    }
+    let scrutinee = owner.clone();
+    let mut other = expr.clone();
+    rewrite_send_to_one(&mut other, ctx, locals);
+    arms.push(crate::expr::Arm { pattern: crate::expr::Pattern::Wildcard, guard: None, body: other });
+    *expr.node = ExprNode::Case { scrutinee, arms };
+    let first = answered[0].clone();
+    Some(first.filter(|model| answered.iter().all(|other| other.as_ref() == Some(model))))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6752,6 +6850,13 @@ fn is_unscoped_root(method: &Symbol, args: &[Expr], block: Option<&Expr>) -> boo
 }
 
 fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<ClassId> {
+    match dispatch_undecided_owner(expr, ctx, locals) {
+        Some(model) => model,
+        None => rewrite_send_to_one(expr, ctx, locals),
+    }
+}
+
+fn rewrite_send_to_one(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<ClassId> {
     let span = expr.span;
     let classes = &ctx.assocs.finder_classes;
     let reads_from = crate::lower::arel::from_source(expr, classes, |from| {
