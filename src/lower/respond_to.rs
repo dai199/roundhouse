@@ -372,9 +372,10 @@ fn record_base_methods() -> &'static crate::det::HashSet<Symbol> {
     static NAMES: std::sync::OnceLock<crate::det::HashSet<Symbol>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
         let mut names = crate::det::HashSet::default();
+        // In angle brackets, so that neither takes a place among the app's sources, which are counted by then.
         for (file, source) in [
-            ("runtime/ruby/active_record/base.rb", include_str!("../../runtime/ruby/active_record/base.rb")),
-            ("runtime/ruby/active_record/connection.rb", include_str!("../../runtime/ruby/active_record/connection.rb")),
+            ("<runtime/ruby/active_record/base.rb>", include_str!("../../runtime/ruby/active_record/base.rb")),
+            ("<runtime/ruby/active_record/connection.rb>", include_str!("../../runtime/ruby/active_record/connection.rb")),
         ] {
             let classes = crate::ingest::ingest_library_classes(source.as_bytes(), file).expect("framework Base ingests");
             for class in classes.iter().filter(|c| c.name.0.as_str() == "ActiveRecord::Base") {
