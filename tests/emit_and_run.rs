@@ -239,6 +239,10 @@ mod framework_surface_rest;
 mod rails_cache_entries_app;
 #[path = "emit_and_run/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/autosave_order_app.rs"]
+mod autosave_order_app;
+#[path = "emit_and_run/autosave_order.rs"]
+mod autosave_order;
 #[path = "support/time_zone_readers_app.rs"]
 mod time_zone_readers_app;
 #[path = "emit_and_run/time_zone_readers.rs"]
@@ -313,6 +317,10 @@ mod record_reads_per_row;
 mod sanitize_sql_cruby;
 #[path = "emit_and_run/errors_created_on_first_read.rs"]
 mod errors_created_on_first_read;
+#[path = "support/enum_dirty.rs"]
+mod enum_dirty_contract;
+#[path = "emit_and_run/enum_dirty.rs"]
+mod enum_dirty;
 #[path = "support/dirty_will_change.rs"]
 mod dirty_will_change_contract;
 #[path = "emit_and_run/dirty_will_change.rs"]
@@ -870,6 +878,8 @@ mod action_mailer_smtp_app;
 mod after_commit_on_list;
 #[path = "support/after_commit_on_list_app.rs"]
 mod after_commit_on_list_app;
+#[path = "emit_and_run/decimal_column_values.rs"]
+mod decimal_column_values;
 #[path = "emit_and_run/decimal_scale.rs"]
 mod decimal_scale;
 #[path = "support/decimal_scale_app.rs"]
