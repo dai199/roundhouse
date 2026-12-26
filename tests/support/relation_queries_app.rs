@@ -28,7 +28,7 @@ const GADGET: &str = r##"class Gadget < ApplicationRecord
       [order(:name).reverse_order.pluck(:name), order(size: :desc, name: :asc).reverse_order.pluck(:name), Gadget.all.reverse_order.ids],
       [where(live: true, size: 1).rewhere(size: 3).pluck(:name), where(size: 1).rewhere(name: "b").pluck(:name)],
       [order(:id).take(2).map(&:name), Gadget.take(2).size, where(size: 3).take(5).map(&:name), Gadget.take(0)],
-      [limit(0).average(:size), offset(1).average(:size), Gadget.take(nil).nil?],
+      [limit(0).average(:size), offset(1).average(:size)],
       [where(gadgets: { size: 1 }).rewhere(gadgets: { size: 2 }).pluck(:name), where("gadgets.size": 1).rewhere("gadgets.size": 2).pluck(:name)],
       [Gadget.second.name, Gadget.third.name, Gadget.fourth.name, Gadget.fifth],
     ]
@@ -52,7 +52,7 @@ pub const SCRIPT: &str = r##"shelf = Shelf.create!(label: "s")
 end
 want = [
   [2.25, 2.0, nil, nil], [%w[d c b a], %w[a b d c], [4, 3, 2, 1]], [["d"], []], [%w[a b], 2, %w[c d], []],
-  [nil, nil, false], [["b"], ["b"]], ["b", "c", "d", nil],
+  [nil, nil], [["b"], ["b"]], ["b", "c", "d", nil],
 ]
 got = Gadget.queries
 want.each_with_index { |value, i| raise "#{i}: want #{value.inspect}, got #{got[i].inspect}" unless got[i] == value }

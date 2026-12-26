@@ -1032,14 +1032,9 @@ module ActiveRecord
 
     # Rails' `rewhere`: these conditions in place of the ones on the same columns.
     def rewhere(conditions)
-      columns = []
-      conditions.each do |name, value|
-        if value.is_a?(Hash)
-          value.each_key { |column| columns << column.to_s }
-        else
-          columns << name.to_s.split(".").last.to_s
-        end
-      end
+      columns = conditions.keys.map { |name| name.to_s }
+      # A nested or qualified name is recorded by its column; a Range's condition, by none.
+      Relation.new(@model).where(conditions).where_columns.each { |names| columns.concat(names) }
       unscope(where: columns).where(conditions)
     end
 
