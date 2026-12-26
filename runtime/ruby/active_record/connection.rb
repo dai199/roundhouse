@@ -885,7 +885,7 @@ module ActiveRecord
         value = read_attribute(name)
         return value unless value.is_a?(String) && self.class.schema_columns.include?(key)
         # The slot holds a temporal column's stored text.
-        cast = ActiveRecord::Relation.new(self.class).cast_schema_value(value, key)
+        cast = ActiveRecord::Relation.new(self.class)._attribute_value(value, key)
         return self.class.schema_time_columns.include?(key) ? ActiveSupport.present_db(cast) : cast
       end
       unloaded = @__unloaded_columns

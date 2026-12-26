@@ -3765,6 +3765,13 @@ module ActiveRecord
       end
       value
     end
+    private :cast_schema_value
+
+    # `_read_attribute`'s, of a slot's stored text.
+    def _attribute_value(value, column)
+      cast_schema_value(value, column)
+    end
+
     # Not `ActiveSupport.parse_db_date`: Spinel has it only with the Date package, which redefines this; a date-free app has no date column.
     def cast_schema_date(value)
       value
