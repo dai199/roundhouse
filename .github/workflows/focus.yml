@@ -1,0 +1,52 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["base ltooff", "ltooff base"]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_SPLIT_DEBUGINFO: "off"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - run: |
+          export RUSTC_WORKSPACE_WRAPPER="$PWD/scripts/ci-rustc-test-opt0"
+          for w in ${{ matrix.order }}; do
+            export CARGO_TARGET_DIR="$PWD/target/$w"
+            [ $w = ltooff ] && export CARGO_PROFILE_TEST_LTO=off || unset CARGO_PROFILE_TEST_LTO
+            cargo build --locked --profile test --bin roundhouse 2>&1 | tail -1
+            touch src/lib.rs
+            a=$(awk '/^cpu /{print $2+$3+$4}' /proc/stat); t=$(date +%s)
+            cargo build --locked --profile test --bin roundhouse > log.txt 2>&1 || { tail -30 log.txt; exit 1; }
+            echo "MEASURE $w wall $(( $(date +%s) - t )) s cpu $(( ($(awk '/^cpu /{print $2+$3+$4}' /proc/stat) - a) / 100 )) s, binary $(stat -c %s $CARGO_TARGET_DIR/debug/roundhouse)"
+            ls $CARGO_TARGET_DIR/debug
+          done
+          tar -xzf focus-blog.tar.gz -C fixtures; mkdir -p fixtures/real-blog/log fixtures/real-blog/tmp fixtures/real-blog/storage
+          for t in ruby spinel rust; do for w in base ltooff; do
+            rm -rf /tmp/o; target/$w/debug/roundhouse --target $t fixtures/real-blog -o /tmp/o > /tmp/l.txt 2>&1 || { echo "MEASURE FAILED $w $t"; tail -5 /tmp/l.txt; exit 1; }
+            mv /tmp/o /tmp/o-$w-$t
+          done
+          diff -r /tmp/o-base-$t /tmp/o-ltooff-$t > /tmp/d.txt && echo "MEASURE $t same output, $(find /tmp/o-base-$t -type f | wc -l) files" || { echo "MEASURE $t DIFFERS"; head -5 /tmp/d.txt; }
+          done
+          for r in 1 2 3 4 5; do for t in ruby spinel rust; do for w in base ltooff; do
+            rm -rf /tmp/o; echo "RUN $w $t $( { /usr/bin/time -f '%U' target/$w/debug/roundhouse --target $t fixtures/real-blog -o /tmp/o > /dev/null 2>/tmp/e.txt; } ; tail -1 /tmp/e.txt)"
+          done; done; done > runs.txt
+          python3 -c "
+          import collections
+          r=collections.defaultdict(list)
+          for l in open('runs.txt'):
+              _,w,t,x=l.split(); r[t,w].append(float(x))
+          for t in ('ruby','spinel','rust'):
+              m=lambda w: sorted(r[t,w])[2]
+              print('MEASURE', t, 'user s', m('base'), '->', m('ltooff'), f'{100*(m(\"ltooff\")/m(\"base\")-1):+.1f}%')"
+          grep -m1 "model name" /proc/cpuinfo; nproc
