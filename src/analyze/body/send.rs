@@ -2191,6 +2191,14 @@ impl<'a> BodyTyper<'a> {
         {
             return crate::lower::attached::found_attachment_ty();
         }
+        // Not untyped for a `map` of an unknown list to Hashes: `create(rows)` of it answers records, not one.
+        if method.as_str() == "map"
+            && args.is_empty()
+            && matches!(recv_ty, Some(Ty::Untyped | Ty::Var { .. }))
+            && let Some(row @ Ty::Hash { .. }) = block_ret
+        {
+            return Ty::Array { elem: std::sync::Arc::new(row.clone()) };
+        }
         // A typed Promise answers its value, and `then` a Promise of the
         // block's value (`analyze::promise`).
         if let Some(value) = recv_ty.and_then(crate::analyze::promise::value_of) {
@@ -3634,7 +3642,7 @@ impl<'a> BodyTyper<'a> {
             }
             Some(Ty::Array { elem }) => {
                 let elem: &Ty = elem;
-                if is_model_relation_elem(elem) && array_find(method, args, block_ret) {
+                if is_model_relation_elem(elem) && (array_find(method, args, block_ret) || creates_rows(method, args)) {
                     return Ty::Array { elem: std::sync::Arc::new(elem.clone()) };
                 }
                 // A relation delegates scope/builder calls to its element

@@ -1813,6 +1813,8 @@ fn map_builtin_method(recv: &str, method: &str, ty: Option<&Ty>, args_s: &[Strin
         // Collection/string ops → Python builtins, gated to the builtin
         // type so user methods of the same name aren't shadowed.
         "length" | "size" if no_args && is_seq => format!("len({recv})"),
+        "first" if no_args && is_array => format!("next(iter({recv}), None)"),
+        "last" if no_args && is_array => format!("next(reversed({recv}), None)"),
         // `empty?` on a builtin collection/string → `len(x) == 0`. Gated
         // to seq types so Flash#empty?/Session#empty? (user methods) keep
         // their own definitions.

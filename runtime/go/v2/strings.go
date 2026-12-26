@@ -97,6 +97,15 @@ func RhIndex[T comparable](xs []T, x T) interface{} {
 	return nil
 }
 
+// RhFirst is Ruby's `ary.first`, with RhLast's answer for an empty array.
+func RhFirst[T any](xs []T) T {
+	var zero T
+	if len(xs) == 0 {
+		return zero
+	}
+	return xs[0]
+}
+
 // RhLast is Ruby's `ary.last`; an empty array answers the zero value
 // that stands for nil.
 func RhLast[T any](xs []T) T {

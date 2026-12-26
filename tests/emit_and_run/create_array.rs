@@ -97,3 +97,16 @@ fn create_of_an_array_creates_one_record_per_hash_on_spinel() {
     run.assert_passes();
     assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
 }
+
+/// A `has_many`'s `create` takes the rows too, also where they are mapped from a list of no known type.
+#[test]
+fn an_association_creates_a_record_per_hash() {
+    emit_and_run::real_blog()
+        .edit(
+            "app/models/article.rb",
+            "class Article < ApplicationRecord\n",
+            "class Article < ApplicationRecord\n  def add_all(names)\n    rows = names.map { |name| { commenter: name, body: name } }\n    made = comments.create(rows)\n    made.filter_map(&:body)\n  end\n\n  def add_one\n    comments.create!([{ commenter: \"c\", body: \"z\" }]).map { |c| [c.body, c.article_id == id] }\n  end\n\n",
+        )
+        .run_ruby("a = Article.create!(title: \"Hello\", body: \"A body long enough.\")\ngot = [a.add_all([\"x\", \"y\"]), a.add_one, a.comments.count]\nraise got.inspect unless got == [[\"x\", \"y\"], [[\"z\", true]], 3]\n")
+        .assert_passes();
+}

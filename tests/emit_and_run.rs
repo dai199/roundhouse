@@ -24957,6 +24957,10 @@ mod delegate_block;
 mod as_json_only_list_app;
 #[path = "emit_and_run/as_json_only_list.rs"]
 mod as_json_only_list;
+#[path = "support/params_symbol_keys_app.rs"]
+mod params_symbol_keys_app;
+#[path = "emit_and_run/params_symbol_keys.rs"]
+mod params_symbol_keys;
 #[path = "support/forbid_raw_params_app.rs"]
 mod forbid_raw_params_app;
 #[path = "emit_and_run/forbid_raw_params.rs"]

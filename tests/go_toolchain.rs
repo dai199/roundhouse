@@ -23,6 +23,9 @@ mod emit_and_run;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/safe_navigation_app.rs"]
+#[allow(dead_code)]
+mod safe_navigation_app;
 #[path = "support/record_time_iso8601_app.rs"]
 #[allow(dead_code)]
 mod record_time_iso8601_app;
@@ -1519,4 +1522,21 @@ fn real_blog_app_helpers_render() {
 #[ignore]
 fn real_blog_record_time_iso8601_renders() {
     assert_content_tag_test_passes(record_time_iso8601_app::app());
+}
+
+/// #938: `&.` on a receiver that is no plain read answers as Rails 8.1.4 does (`safe_navigation_app`).
+#[test]
+#[ignore]
+fn real_blog_safe_navigation_runs() {
+    let (emitted, errors) = safe_navigation_app::app().emit(roundhouse::project::BuildTarget::Go);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_go_passes("safe navigation", &emitted);
+    let output = Command::new("go")
+        .args(["test", "-count=1", "-v", "-run", "SafeNavigation", "./app/v2/"])
+        .current_dir(&*emitted)
+        .output()
+        .expect("run go test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let passed = stdout.matches("--- PASS: ").count();
+    assert!(output.status.success() && passed == 2, "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
 }

@@ -406,12 +406,24 @@ pub(super) fn string_interp_fmt_and_args(parts: &[InterpPart]) -> (String, Vec<S
                     _ if expr_recv_is_value(expr) => {
                         args.push(format!("({arg}).ruby_to_s()"));
                     }
+                    // Not every optional: one the typer calls nilable may be held as the bare value.
+                    Some(ty) if super::util::is_option_ty(ty) && is_held_as_option(expr) => {
+                        args.push(format!("{arg}.map(|v| v.to_string()).unwrap_or_default()"));
+                    }
                     _ => args.push(arg),
                 }
             }
         }
     }
     (fmt, args)
+}
+
+pub(super) fn is_held_as_option(expr: &Expr) -> bool {
+    match &*expr.node {
+        ExprNode::Let { name, .. } => name.as_str().starts_with(crate::expr::SAFE_NAV_TEMP),
+        ExprNode::Var { name, .. } => super::local_var_ty(name.as_str()).as_ref().is_some_and(super::util::is_option_ty),
+        _ => false,
+    }
 }
 
 /// Returns `true` when `expr` is an index/send into a recv whose

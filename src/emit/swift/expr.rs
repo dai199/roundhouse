@@ -1679,7 +1679,7 @@ fn emit_array(elements: &[Expr], e: &Expr) -> String {
 }
 
 fn emit_string_interp(parts: &[InterpPart]) -> String {
-    let mut out = String::from("\"");
+    let mut out = String::new();
     for part in parts {
         match part {
             InterpPart::Text { value } => out.push_str(&escape_str(value)),
@@ -1707,8 +1707,8 @@ fn emit_string_interp(parts: &[InterpPart]) -> String {
             }
         }
     }
-    out.push('"');
-    out
+    // Not one line's quotes around a closure: Swift ends such a literal at the first line break.
+    if out.contains('\n') { format!("\"\"\"\n{out}\n\"\"\"") } else { format!("\"{out}\"") }
 }
 
 fn emit_bool_op(op: BoolOpKind, left: &Expr, right: &Expr, e: &Expr) -> String {
@@ -2074,7 +2074,7 @@ pub(super) fn emit_stmts(exprs: &[Expr], returning: bool) -> String {
         // guard-let fusion: Assign(Var x, v) followed by
         // `if x.nil? { <terminal> }` (empty else).
         if i + 1 < exprs.len() {
-            if let Some(fused) = try_guard_let(&exprs[i], &exprs[i + 1], returning && i + 2 == exprs.len()) {
+            if let Some(fused) = try_guard_let(&exprs[i], &exprs[i + 1], &exprs[i + 2..], returning && i + 2 == exprs.len()) {
                 lines.push(fused);
                 i += 2;
                 continue;
@@ -2258,7 +2258,11 @@ fn optional_value(value: &Expr) -> String {
     }
 }
 
-fn try_guard_let(assign: &Expr, guard: &Expr, returning: bool) -> Option<String> {
+fn reads_local(e: &Expr, local: &str) -> bool {
+    matches!(&*e.node, ExprNode::Var { name, .. } if camel(name.as_str()) == local) || children(e).into_iter().any(|c| reads_local(c, local))
+}
+
+fn try_guard_let(assign: &Expr, guard: &Expr, rest: &[Expr], returning: bool) -> Option<String> {
     let ExprNode::Assign { target: LValue::Var { name, .. }, value } = &*assign.node else {
         return None;
     };
@@ -2303,17 +2307,23 @@ fn try_guard_let(assign: &Expr, guard: &Expr, returning: bool) -> Option<String>
         DECLARED.with(|d| {
             d.borrow_mut().insert(n.clone());
         });
-        let val = optional_value(value);
+        let mut val = optional_value(value);
+        // Not the binding alone for a local read past it: its scope ends there, and a property of the name would answer.
+        let mut held = String::new();
+        if reads_local(then_branch, &n) || rest.iter().any(|e| reads_local(e, &n)) {
+            held = format!("let {n} = {val}\n");
+            val = n.clone();
+        }
         // Not the bare value in a method's tail: a Swift `if` of statements answers nothing.
         let branch = |b: &Expr| indent(&if returning { wrap_return(b) } else { emit_expr(b) });
         let some_body = branch(else_branch);
         if then_empty {
             let missing = if returning && RETURNS_VALUE.with(|r| *r.borrow()) { "\nreturn nil" } else { "" };
-            return Some(format!("if let {n} = {val} {{\n{some_body}\n}}{missing}"));
+            return Some(format!("{held}if let {n} = {val} {{\n{some_body}\n}}{missing}"));
         }
         let nil_body = branch(then_branch);
         return Some(format!(
-            "if let {n} = {val} {{\n{some_body}\n}} else {{\n{nil_body}\n}}"
+            "{held}if let {n} = {val} {{\n{some_body}\n}} else {{\n{nil_body}\n}}"
         ));
     }
     None
