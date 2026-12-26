@@ -22,6 +22,21 @@ fn app() -> emit_and_run::Overlay {
   SWATCHES.concat(%w[rust sand].map { |n| Swatch.new(n) })
   DEFAULT = SWATCHES.first
   NAMES = SWATCHES.map(&:name).freeze
+
+  TALLY = { seen: 1 }
+  TALLY[:teal] ||= 1
+  TALLY[:teal] ||= 5
+  TALLY[:seen] += 1
+  TALLY[:seen] &&= TALLY[:seen] * 10
+  TALLY[:gone] &&= 1
+end
+"##)
+        .write("app/services/register.rb", r##"class Register
+  def self.first_key = "rust"
+
+  SEEN = {}
+  SEEN[first_key] ||= 1
+  SEEN[first_key] += 2
 end
 "##)
         .write("app/models/probe.rb", r##"module Probe
@@ -34,6 +49,9 @@ end
     check("statements on a constant", Palette::SWATCHES.map(&:name) == %w[teal rust sand])
     check("constant from the class", Palette::DEFAULT.name == "teal")
     check("derived constant", Palette::NAMES == %w[teal rust sand] && Palette::NAMES.frozen?)
+    # Ruby: {seen: 20, teal: 1}, {"rust" => 3}
+    check("compound writes on a module's constant", Palette::TALLY == { seen: 20, teal: 1 })
+    check("compound writes on a class's constant", Register::SEEN == { "rust" => 3 })
   end
 end
 "##)

@@ -33,7 +33,7 @@
 //! as the class loads. The rest stay dropped and reported by name.
 //!
 //! A call on a constant the body assigns (`SWATCHES.push(Swatch.new("teal"))`,
-//! `NAMES << "x"`), without a block and with arguments held to the same
+//! `NAMES << "x"`, `CACHE[key] ||= 0`), without a block and with arguments held to the same
 //! rule, is plain Ruby every Ruby-family tree runs, Spinel's too: it is
 //! marked [`crate::expr::CONSTANT_STATEMENT`] instead, and written back
 //! among the constants, in source order.
@@ -372,9 +372,14 @@ impl Check<'_> {
     /// `SWATCHES.push(Swatch.new("teal"))`: a block-free call on a constant
     /// this body assigns, whose arguments make only answered calls.
     fn constant_call(&self, expr: &Expr) -> bool {
-        let ExprNode::Send { recv: Some(r), args, block: None, .. } = &*expr.node else { return false };
-        matches!(&*r.node, ExprNode::Const { .. })
-            && self.inert(r)
+        let (receiver, args): (&Expr, Vec<&Expr>) = match &*expr.node {
+            ExprNode::Send { recv: Some(r), args, block: None, .. } => (r, args.iter().collect()),
+            // `CACHE[key] ||= 0` reads and writes through the constant, as `CACHE[key] = 0` does.
+            ExprNode::OpAssign { target: LValue::Index { recv, index }, value, .. } => (recv, vec![index, value]),
+            _ => return false,
+        };
+        matches!(&*receiver.node, ExprNode::Const { .. })
+            && self.inert(receiver)
             && args.iter().all(|a| self.walk(a) && binds_its_locals(a, &mut Vec::new()))
     }
 

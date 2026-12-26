@@ -4937,6 +4937,18 @@ fn walk_decl_body_hosted<'pr>(
             }
             continue;
         }
+        // `CACHE[key] ||= 0`, `+=`, `&&=`: a compound write through `[]`,
+        // captured like `CACHE[key] = 0` (a call to `[]=`) rather than
+        // dropped without a word.
+        if stmt.as_index_or_write_node().is_some()
+            || stmt.as_index_and_write_node().is_some()
+            || stmt.as_index_operator_write_node().is_some()
+        {
+            if let Ok(e) = ingest_expr(&stmt, file) {
+                out.unknown_calls.push(e);
+            }
+            continue;
+        }
         // `@@helpers << Devise::Controllers::Helpers`: not a call the replay rules carry, which dropped it without a word; it is the initializer's next step.
         if stmt.as_call_node().is_some_and(|call| call.receiver().is_some_and(|r| r.as_class_variable_read_node().is_some()) && call.block().is_none()) {
             let mutation = ingest_expr(&stmt, file)?;

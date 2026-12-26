@@ -109,7 +109,7 @@ fn a_class_body_value_is_set_for_a_reader_the_body_does_not_call() {
         let rbs = store(body);
         assert!(declares(&rbs, "def self.value: () -> Integer"), "{body}{rbs}");
     }
-    for body in ["  EARLY = Store.value\n", "  EARLY = self.value\n", "  EARLY = -> { value }.call\n", "  EARLY = [1].map { value }\n", "  CALLBACK = -> { value }\n  EARLY = CALLBACK.call\n", "  @callback = proc { value }\n  EARLY = @callback.()\n", "  ALIAS = self\n  EARLY = ALIAS.value\n", "  CACHE = {}\n  CACHE[value] = 0\n"] {
+    for body in ["  EARLY = Store.value\n", "  EARLY = self.value\n", "  EARLY = -> { value }.call\n", "  EARLY = [1].map { value }\n", "  CALLBACK = -> { value }\n  EARLY = CALLBACK.call\n", "  @callback = proc { value }\n  EARLY = @callback.()\n", "  ALIAS = self\n  EARLY = ALIAS.value\n", "  CACHE = {}\n  CACHE[value] = 0\n", "  CACHE = {}\n  CACHE[value] ||= 0\n"] {
         let rbs = store(body);
         assert!(declares(&rbs, "def self.value: () -> Integer?"), "{body}{rbs}");
     }
