@@ -1576,6 +1576,9 @@ fn catalog_answers_relation(method: &Symbol) -> Option<bool> {
 /// where association knowledge lives).
 #[derive(Default)]
 pub struct AssocRegistry {
+    /// The target's Relation can write a Range from its two ends as it runs (`bounds_as_they_run`): the Ruby family's.
+    /// Here, as every body is rewritten with the registry, and one that is given its relation knows no more of its target.
+    pub(crate) runtime_ranges: bool,
     finder_classes: HashMap<ClassId, crate::analyze::ClassInfo>,
     /// (model, scope) a gem's code defines as the class loads (aasm's per-state scope, `analyze::aasm_surface`): a
     /// chain hop on the model's relation, which the runtime's `scope` gives the relation too.
@@ -5438,14 +5441,14 @@ fn range_condition_fragment(
     let table = ctx.assocs.table_for(model);
     // Not bare: a column named like a keyword (`order`) is a syntax error unquoted, and the Hash form the runtime renders quotes it.
     let col = format!("\"{table}\".\"{key}\"");
-    if ctx.owner_objects
+    if ctx.assocs.runtime_ranges
         && let Some(sql) = bounds_as_they_run(model, &col, v)
     {
         return Some((sql, Vec::new()));
     }
     let mut binds: Vec<Expr> = Vec::new();
     let sql = match &*v.node {
-        ExprNode::Range { .. } => range_clause(&col, v, &mut binds, ctx.owner_objects)?,
+        ExprNode::Range { .. } => range_clause(&col, v, &mut binds, ctx.assocs.runtime_ranges)?,
         // `where(connected_at: [ nil, ...CONNECTION_TTL.ago ])` — an
         // ARRAY of alternatives, which Rails ORs together, splitting
         // `nil` out as `IS NULL`. The runtime's `column_predicate`
@@ -5465,7 +5468,7 @@ fn range_condition_fragment(
                     ExprNode::Lit { value: Literal::Nil } => {
                         arms.push(format!("{col} IS NULL"));
                     }
-                    ExprNode::Range { .. } => arms.push(range_clause(&col, el, &mut binds, ctx.owner_objects)?),
+                    ExprNode::Range { .. } => arms.push(range_clause(&col, el, &mut binds, ctx.assocs.runtime_ranges)?),
                     _ => return None,
                 }
             }
