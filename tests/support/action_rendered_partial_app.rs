@@ -48,6 +48,11 @@ const SPECIALS: &str = r##"class SpecialsController < PreviewsController
     @heading = "own"
     render partial: "only", locals: { n: 3 }
   end
+
+  def placed
+    @heading = "placed"
+    render "_only", layout: false, locals: { n: 4 }
+  end
 end
 "##;
 
@@ -58,9 +63,10 @@ const ROUTES: &str = r##"  get "/previews/whole", to: "previews#whole"
   get "/previews/helper", to: "previews#helper"
   get "/previews/bare", to: "previews#bare"
   get "/specials/own", to: "specials#own"
+  get "/specials/placed", to: "specials#placed"
 "##;
 
-pub const PAGES: [(&str, &str); 7] = [
+pub const PAGES: [(&str, &str); 8] = [
     ("/previews/whole", "<h2>whole</h2>"),
     ("/previews/string", "<h2>string</h2>"),
     ("/previews/json", r#"{"html":"<h2>json</h2>\n"}"#),
@@ -69,6 +75,7 @@ pub const PAGES: [(&str, &str); 7] = [
     ("/previews/bare", "<u>bare 2</u>"),
     // `only` is in the parent controller's directory.
     ("/specials/own", "<s>own 3</s>"),
+    ("/specials/placed", "<s>placed 4</s>"),
 ];
 
 pub fn app() -> emit_and_run::Overlay {

@@ -10,6 +10,7 @@ const ROUTES: &str = r#"Rails.application.routes.draw do
     get :all, on: :collection, to: "pages#show"
     resources :posts, only: [:index, :show] do
       member { get :preview, to: "pages#show" }
+      member { scope(path: "extra") { get :trial, to: "pages#show" } }
       resource :cover, only: :show do
         get :big, on: :member, to: "pages#show"
       end
@@ -41,6 +42,9 @@ const ROUTES: &str = r#"Rails.application.routes.draw do
   get "docs//status", to: "pages#seen"
   get "café/", to: "pages#seen"
   get "pct%20x", to: "pages#seen"
+
+  # The blog's views link to these.
+  resources(:articles) { resources :comments, only: [:create, :destroy] }
 end
 "#;
 
@@ -63,6 +67,7 @@ want = {
   "/shelves/1/peek" => "show id=1", "/shelves/all" => "show", "/shelves/1/posts" => "index shelf_id=1",
   "/posts/7" => "show id=7", "/shelves/1/posts/7" => "404",
   "/posts/7/preview" => "show id=7", "/shelves/1/posts/7/preview" => "404",
+  "/posts/7/extra/trial" => "show id=7", "/extra/posts/7/extra/trial" => "404",
   "/posts/7/cover" => "show post_id=7", "/posts/7/cover/big" => "show post_id=7",
   "/posts/7/notes" => "index post_id=7", "/posts/7/notes/3" => "show id=3,post_id=7", "/notes/3" => "404",
   "/shelves/1/back/tags" => "index shelf_id=1", "/back/tags/2" => "show id=2", "/shelves/1/back/tags/2" => "404",

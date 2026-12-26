@@ -172,8 +172,10 @@ fn rewrite_inline_transformation(e: &mut Expr) {
 pub(crate) fn finds_attachment_by_id(recv_ty: &Ty, method: &Symbol, args: &[Expr], has_block: bool) -> bool {
     method.as_str() == "find"
         && !has_block
+        // Not a union with anything else: a relation's own `find` takes the id as it is.
+        && matches!(recv_ty.peel_nilable(), Ty::Class { .. })
         && ty_is_attached_many(recv_ty)
-        && matches!(args, [id] if !matches!(&*id.node, ExprNode::Splat { .. } | ExprNode::KeywordSplat { .. } | ExprNode::Hash { .. })
+        && matches!(args, [id] if !matches!(&*id.node, ExprNode::Lambda { .. } | ExprNode::Splat { .. } | ExprNode::KeywordSplat { .. } | ExprNode::Hash { .. })
             && !matches!(id.ty, Some(Ty::Array { .. })))
 }
 

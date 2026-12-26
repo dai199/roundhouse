@@ -27,6 +27,7 @@ end
 
 pub const ENTRY: &str = "class Entry < ActiveRecord::Base\n  enum :status, { draft: 0, live: 1 }\nend\n";
 pub const PARCEL: &str = "class Parcel < ActiveRecord::Base\n  default_scope { where(tenant_id: 7) }\nend\n";
+pub const CRATE: &str = "class Crate < ActiveRecord::Base\n  self.table_name = \"parcels\"\n  self.inheritance_column = nil\nend\n";
 pub const SPECIAL: &str = "class SpecialParcel < Parcel\nend\n";
 
 pub const SERVICE: &str = r##"class BulkValues
@@ -57,6 +58,7 @@ pub const SERVICE: &str = r##"class BulkValues
     lines << line("over the row", Parcel.insert_all!([{ label: "a", tenant_id: 9 }], returning: [:tenant_id]))
     lines << line("sti", SpecialParcel.insert_all!([{ label: "a" }], returning: [:type, :tenant_id]))
     lines << line("base", Parcel.insert_all!([{ label: "a" }], returning: [:type]))
+    lines << line("plain type", Crate.where(type: "box").insert_all!([{ label: "a" }], returning: [:type]))
     lines << line("relation", Parcel.where(tenant_id: 8).insert_all!([{ label: "x" }], returning: [:tenant_id]))
     lines << line("over label", Parcel.where(label: "q").insert_all!([{ label: "x" }], returning: [:label]))
     lines << line("one", Entry.where(qty: 8).insert!({ label: "x" }, returning: [:qty, :label]))
@@ -90,6 +92,7 @@ default scope: ["tenant_id"] [[7]]
 over the row: ["tenant_id"] [[7]]
 sti: ["type", "tenant_id"] [["SpecialParcel", 7]]
 base: ["type"] [[nil]]
+plain type: ["type"] [["box"]]
 relation: ["tenant_id"] [[8]]
 over label: ["label"] [["q"]]
 one: ["qty", "label"] [[8, "x"]]
@@ -107,5 +110,6 @@ pub fn app() -> emit_and_run::Overlay {
         .write("app/models/entry.rb", ENTRY)
         .write("app/models/parcel.rb", PARCEL)
         .write("app/models/special_parcel.rb", SPECIAL)
+        .write("app/models/crate.rb", CRATE)
         .write("app/services/bulk_values.rb", SERVICE)
 }

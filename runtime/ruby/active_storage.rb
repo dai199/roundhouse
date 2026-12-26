@@ -909,6 +909,8 @@ module ActiveStorage
     # a foreign key onto this one, and a thumbnail whose original is
     # gone is a file nothing can reach.
     def purge
+      # Not left to the foreign key alone: it speaks after the variants another record still shows are gone.
+      return nil if _attached?
       VariantWithRecord.purge_records_of(@id)
       # The poster goes with its video — Rails' `has_one_attached
       # :preview_image` cascades the same way.
@@ -922,6 +924,11 @@ module ActiveStorage
       nil
     rescue ActiveRecord::InvalidForeignKey
       nil
+    end
+
+    def _attached?
+      sql = "SELECT a.id FROM active_storage_attachments a WHERE a.blob_id = " + @id.to_s + " LIMIT 1"
+      ActiveRecord.adapter.select_rows(sql).length > 0
     end
 
     # Rails' `blob.variant(transformations)`: the blob under a

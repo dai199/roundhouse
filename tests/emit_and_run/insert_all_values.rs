@@ -26,8 +26,8 @@ RailsOracle.activate("activerecord", sqlite3: ">= 2.9")
 require "active_record"
 ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: ":memory:")
 ActiveRecord::Schema.verbose = false
-{}{}{}{}{}{}"#,
-        contract::SCHEMA, contract::ENTRY, contract::PARCEL, contract::SPECIAL, contract::SERVICE, contract::DRIVER,
+{}{}{}{}{}{}{}"#,
+        contract::SCHEMA, contract::ENTRY, contract::PARCEL, contract::SPECIAL, contract::CRATE, contract::SERVICE, contract::DRIVER,
     );
     let Some(out) = prerequisite::output_of(std::process::Command::new("ruby").args(["-e", &script])) else {
         return;

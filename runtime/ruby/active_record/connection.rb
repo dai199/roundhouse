@@ -1719,7 +1719,7 @@ module ActiveRecord
         one = {}
         one["type"] = name.to_s if sti
         row.each { |column, value| one[column.to_s] = value }
-        scope.each { |column, value| one[column.to_s] = value unless column == :type }
+        scope.each { |column, value| one[column.to_s] = value unless sti && column == :type }
         keyed.push(one)
       end
       cols = keyed[0].keys
@@ -1754,7 +1754,18 @@ module ActiveRecord
     end
 
     def self._quoted_columns(names)
-      names.map { |name| ActiveRecord.adapter.quote_column_name(name.to_s) }.join(", ")
+      _quoted_names(names).join(", ")
+    end
+
+    # Not `names.map { … }`: Spinel compiles a block here twice and takes the adapter's String for another kind in one of them.
+    def self._quoted_names(names)
+      quoted = []
+      i = 0
+      while i < names.length
+        quoted.push(ActiveRecord.adapter.quote_column_name(names[i].to_s))
+        i += 1
+      end
+      quoted
     end
 
     # The created/updated columns Rails 8.1's `record_timestamps` stamps
@@ -1822,7 +1833,7 @@ module ActiveRecord
         # assign, and `DO UPDATE SET` with an empty list is a syntax
         # error. Rails degrades to a no-op insert here too.
         unless updatable.length == 0
-          quoted = updatable.map { |c| ActiveRecord.adapter.quote_column_name(c) }
+          quoted = _quoted_names(updatable)
           unchanged = quoted.map { |c| _same_value_sql("#{table_name}.#{c}", "excluded.#{c}") }.join(" AND ")
           touches = [:updated_at, :updated_on].select { |c| stamps.include?(c) }.map do |c|
             "#{c} = (CASE WHEN (#{unchanged}) THEN #{table_name}.#{c} ELSE #{now} END)"

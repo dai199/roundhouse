@@ -330,6 +330,17 @@ pub(super) fn collect_action_render_partials(expr: &Expr, bare_names: bool, out:
                 ExprNode::Send { recv: None, method, args, .. } if method.as_str() == "turbo_stream" && args.is_empty()
             ),
         };
+        // `render "_card"`: looked up as `partial: "card"` is.
+        if renders
+            && recv.is_none()
+            && let Some(first) = args.first()
+            && let ExprNode::Lit { value: Literal::Str { value } } = &*first.node
+            && value.rsplit('/').next().is_some_and(|name| name.starts_with('_'))
+            && (bare_names || value.contains('/'))
+        {
+            let (dir, name) = value.rsplit_once('/').map_or(("", value.as_str()), |(_, name)| (&value[..value.len() - name.len()], name));
+            out.push(format!("{dir}{}", &name[1..]));
+        }
         for arg in args.iter().filter(|_| renders) {
             let ExprNode::Hash { entries, .. } = &*arg.node else { continue };
             let Some(ExprNode::Lit { value: Literal::Str { value } }) = option(entries, "partial").map(|v| &*v.node) else {

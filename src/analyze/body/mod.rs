@@ -6527,7 +6527,7 @@ fn multiassign_type_target_ty(rhs: &Option<Ty>, index: usize) -> Option<Ty> {
         // Destructuring a relation materializes it — each scalar
         // target gets the element model, same as `Array<of>`.
         Some(Ty::Relation { of }) => Some(Ty::Class { id: of.clone(), args: vec![].into() }),
-        Some(Ty::Tuple { elems }) => elems.get(index).cloned(),
+        Some(Ty::Tuple { elems }) => Some(elems.get(index).cloned().unwrap_or(Ty::Nil)),
         Some(Ty::Untyped) => Some(Ty::Untyped),
         // Not splatted: a value with no `to_ary` goes whole to the first target, and the rest read nil.
         Some(ty @ (Ty::Str | Ty::Sym | Ty::Int | Ty::Float | Ty::Bool | Ty::Nil | Ty::Hash { .. })) => {

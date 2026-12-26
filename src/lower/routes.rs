@@ -1458,7 +1458,8 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
                 } else {
                     child.inner_path = prefix_path(&ctx.inner_path, &segment);
                 }
-                if *nest || !ctx.nested_level {
+                // Nor a scope in a `member`: its path is written after the resource's.
+                if child.within.is_nested() && (*nest || !ctx.nested_level) {
                     child.shallow_path = prefix_path(&child.shallow_path, &segment);
                 }
             }

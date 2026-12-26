@@ -56,6 +56,8 @@ fn nil_right_operand_error(op: &str, lhs: &Ty, rhs: &Ty) -> Option<(&'static str
     match op {
         "<" | ">" | "<=" | ">=" => Some(("ArgumentError", format!("comparison of {class} with nil failed"))),
         "+" if class == "String" => Some(("TypeError", "no implicit conversion of nil into String".to_string())),
+        // Not a Float `%`: Rust's takes the dividend's sign, where Ruby's takes the divisor's.
+        "%" if class == "Float" => None,
         "+" | "-" | "*" | "/" | "%" if class != "String" => Some(("TypeError", format!("nil can't be coerced into {class}"))),
         _ => None,
     }

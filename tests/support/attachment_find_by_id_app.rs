@@ -76,6 +76,20 @@ raise "purged" unless kept.photos.blobs.map { |blob| blob.filename.to_s } == ["a
 raise "purged twice" unless kept.missing(ids[1]) == "missing"
 rows = ActiveRecord.adapter.select_rows("SELECT filename FROM active_storage_blobs ORDER BY id")
 raise rows.inspect unless rows.map { |row| row["filename"].to_s } == ["a.png", "c.png", "z.png"]
+shared = kept.photos.attachments[0].blob.id
+ActiveRecord.adapter.execute_ddl("INSERT INTO active_storage_attachments (name, record_type, record_id, blob_id, created_at) VALUES ('photos', 'Widget', #{other.id}, #{shared}, '2026-01-01')")
+ActiveRecord.adapter.execute_ddl("INSERT INTO active_storage_variant_records (id, blob_id, variation_digest) VALUES (70, #{shared}, 'd')")
+thumb = ids[2]
+image = ActiveRecord.adapter.select_rows("SELECT blob_id FROM active_storage_attachments WHERE id = #{thumb}")[0]["blob_id"].to_i
+ActiveRecord.adapter.execute_ddl("UPDATE active_storage_attachments SET name = 'image', record_type = 'ActiveStorage::VariantRecord', record_id = 70 WHERE id = #{thumb}")
+raise "no image" if image == 0
+left = lambda { ActiveRecord.adapter.select_rows("SELECT id FROM active_storage_variant_records").length }
+kept.drop_photo(kept.photos.attachments[0].id)
+raise "a shared blob's variants" unless left.call == 1
+again = Widget.find(other.id)
+raise "a shared blob" unless again.photos.blobs.map { |blob| blob.filename.to_s } == ["z.png", "a.png"]
+again.drop_photo(again.photos.attachments[1].id)
+raise "the last one's variants" unless left.call == 0
 "##;
 
 pub fn app() -> emit_and_run::Overlay {

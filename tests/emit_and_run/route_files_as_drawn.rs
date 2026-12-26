@@ -95,8 +95,8 @@ fn a_shallow_path_is_refused_only_beside_a_shallow_route() {
         let (_tree, errors) = emit_and_run::real_blog()
             .edit("config/routes.rb", "  root \"articles#index\"\n", &format!("  root \"articles#index\"\n  scope shallow_path: \"s\" do\n    {resources}\n  end\n"))
             .emit(BuildTarget::Ruby);
-        errors.into_iter().filter(|e| e.contains("shallow_path")).count()
+        errors
     };
-    assert_eq!(errors("resources(:racks, only: [], shallow: true) { resources :bins, only: :show }"), 1);
-    assert_eq!(errors("resources(:racks, only: []) { resources :bins, only: :show }"), 0);
+    assert_eq!(errors("resources(:racks, only: [], shallow: true) { resources :bins, only: :show }").iter().filter(|e| e.contains("shallow_path")).count(), 1);
+    assert_eq!(errors("resources(:racks, only: []) { resources :bins, only: :show }").iter().filter(|e| e.contains("shallow_path")).count(), 0);
 }
