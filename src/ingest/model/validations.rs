@@ -561,7 +561,7 @@ fn translated_message(value: &Node<'_>, class_consts: &super::ClassConsts) -> Op
     let call = value.as_call_node()?;
     let of_i18n = call.receiver().and_then(|r| r.as_constant_read_node()).is_some_and(|c| c.name().as_slice() == b"I18n");
     // Not an app's own `I18n`, which may answer anything.
-    if !of_i18n || !class_consts.resolves_at_top_level("I18n") || !matches!(call.name().as_slice(), b"t" | b"translate") || call.block().is_some() {
+    if !of_i18n || class_consts.app_defines("I18n") || !matches!(call.name().as_slice(), b"t" | b"translate") || call.block().is_some() {
         return None;
     }
     let args: Vec<Node<'_>> = call.arguments()?.arguments().iter().collect();

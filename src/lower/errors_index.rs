@@ -671,6 +671,24 @@ pub(super) fn project_model_errors(value: &mut Expr) {
         ExprNode::Array { elements, .. } => elements.iter_mut().for_each(each),
         _ => {}
     }
+    // JSON names every key by a String, and no strict target has a Hash with keys of two types.
+    if projected
+        && let ExprNode::Hash { entries, .. } = &mut *value.node
+        && entries.iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Int { .. } }))
+        && entries.iter().all(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Int { .. } | Literal::Str { .. } | Literal::Sym { .. } }))
+    {
+        for (key, _) in entries.iter_mut() {
+            let ExprNode::Lit { value } = &mut *key.node else { continue };
+            let name = match value {
+                Literal::Int { value } => value.to_string(),
+                Literal::Sym { value } => value.to_string(),
+                _ => continue,
+            };
+            *value = Literal::Str { value: name };
+            key.ty = Some(Ty::Str);
+        }
+        value.ty = Some(Ty::Hash { key: Ty::Str.into(), value: Ty::Untyped.into() });
+    }
     // Its values were typed with the list `errors` was; its keys are what they were.
     if projected {
         value.ty = match value.ty.take() {

@@ -11,7 +11,7 @@ pub(super) fn write_messages(app: &mut App) {
     for item in app.models.iter_mut().flat_map(|m| &mut m.body) {
         let ModelBodyItem::Validation { validation, span, .. } = item else { continue };
         let Some(key) = validation.message_translation.take() else { continue };
-        let text = match text_of(&catalog, &key) {
+        let text = match text_of(&catalog, &key, matches!(validation.rules.as_slice(), [ValidationRule::Length { .. }])) {
             Ok(text) => text,
             Err(why) => {
                 let mut gap = crate::diagnostic::Diagnostic::unsupported(
@@ -33,7 +33,7 @@ pub(super) fn write_messages(app: &mut App) {
 }
 
 /// What `I18n.t(key)` answers as the class loads, in the default locale and then its fallbacks.
-fn text_of(catalog: &Catalog, key: &str) -> Result<String, String> {
+fn text_of(catalog: &Catalog, key: &str, length: bool) -> Result<String, String> {
     // As I18n splits it: an empty part names nothing.
     let key = key.split('.').filter(|part| !part.is_empty()).collect::<Vec<_>>().join(".");
     let call = Translate { key, ..Default::default() };
@@ -51,7 +51,7 @@ fn text_of(catalog: &Catalog, key: &str) -> Result<String, String> {
     }
     let text = text.ok_or("has no locale to be read in")?;
     // What the rule fills in; another name would stay as it is written, as an unread option does.
-    let filled = |name: &str| matches!(name, "value" | "attribute" | "model");
+    let filled = |name: &str| matches!(name, "value" | "attribute" | "model") || (length && name == "count");
     let known = crate::i18n::pieces(&text).is_ok_and(|p| p.iter().all(|p| !matches!(p, crate::i18n::Piece::Name(n) if !filled(n))));
     if known { Ok(text) } else { Err("names a value the rule does not fill in".to_string()) }
 }

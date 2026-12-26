@@ -4957,6 +4957,11 @@ impl ClassConsts {
     /// or class, its own body defines nothing by that name, and no app
     /// class or module defines it either (which covers every app
     /// superclass and included module, however deep).
+    /// The app defines a `name` that code in this body, a concern's `included do` included, could mean by it.
+    pub(super) fn app_defines(&self, name: &str) -> bool {
+        self.defined_names.contains(name) || self.app_nested_names.contains(name)
+    }
+
     pub(super) fn resolves_at_top_level(&self, first: &str) -> bool {
         self.top_level && !self.defined_names.contains(first) && !self.app_nested_names.contains(first)
     }

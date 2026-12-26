@@ -7,9 +7,9 @@ fn errors_are_written_and_a_password_cleared_as_rails_does() {
     assert!(run.stdout.contains("account passed"), "{}", run.stdout);
 }
 
-/// Typing the Hash by its first key wrote a Go map of Integers around the String key.
+/// A Go map has keys of one type, and JSON names them all by a String.
 #[test]
-fn a_hash_of_errors_keeps_the_type_of_all_its_keys() {
+fn a_hash_of_errors_with_keys_of_two_types_is_written() {
     let mixed = r##"class Mixed
   include ActiveModel::Model
   attr_accessor :name
@@ -25,7 +25,7 @@ end
     let (tree, _) = app().write("app/models/mixed.rb", mixed).emit(roundhouse::project::BuildTarget::Go);
     let go = walk(&tree).into_iter().find(|text| text.contains("\"one\"")).expect("the Go of Mixed.written");
     let line = go.lines().find(|l| l.contains("\"one\"")).unwrap();
-    assert!(!line.contains("map[int64]"), "{line}");
+    assert!(line.contains(r#"map[string]interface{}{"1": "one", "errors": "#), "{line}");
 
     let script = "raise Mixed.written unless Mixed.written == \"{\\\"1\\\":\\\"one\\\",\\\"errors\\\":{\\\"name\\\":[\\\"can't be blank\\\"]}}\"\n";
     app().write("app/models/mixed.rb", mixed).run_ruby(script).assert_passes();
