@@ -1,0 +1,38 @@
+"employee_id".humanize(keep_id_suffix: true)
+"employee_id".humanize(keep_id_suffix: true, capitalize: false)
+"employee_salary".humanize(capitalize: false)
+"author_id".titleize(keep_id_suffix: true)
+"AuthorId".titleize(keep_id_suffix: true)
+"author_name".titleize(keep_id_suffix: true)
+"a b".parameterize(separator: "_")
+"  A--b  c ".parameterize(separator: "_")
+"^très_Jolie-- ".parameterize(separator: ".")
+"Donald E. Knuth".parameterize(preserve_case: true)
+"Donald E. Knuth!!".parameterize(preserve_case: true, separator: "_")
+"Foo Bar".parameterize(separator: "")
+"a  b".parameterize(separator: "--")
+"a.b..c".parameterize(separator: ".")
+"Ärger é".parameterize(separator: "_")
+{ a: 1 }.with_defaults(b: 2)
+{ a: 1 }.with_defaults(a: 2, b: 3)
+{ a: 1 }.with_defaults({ c: 1 }).keys.sort
+"david's_code".titleize
+"david's_code".titleize(keep_id_suffix: true)
+"_id".titleize(keep_id_suffix: true)
+"x_id_id".titleize(keep_id_suffix: true)
+"a (b)_c".titleize
+"fred’s_id".titleize(keep_id_suffix: true)
+"élan_vital".titleize
+"déjà_vu".titleize
+"日本a b".titleize
+"a—b".titleize
+"HTMLParser_id".titleize(keep_id_suffix: true)
+"a---b".parameterize(separator: "--")
+"a-- --b".parameterize(separator: "--")
+"\\&\\&".parameterize(separator: "\\&")
+"a b!c".parameterize(separator: "\\&")
+"A b".parameterize(separator: "X")
+"a b".parameterize(separator: "-", separator: "_")
+"a..b c".parameterize(separator: ".")
+(h = { a: 1 }; h.with_defaults(h = { a: 2 }))
+(n = 0; { a: (n = n + 1) }.with_defaults(b: (n = n + 1)))
