@@ -560,6 +560,34 @@ fn push_schema_uuid_query_columns(methods: &mut Vec<MethodDef>, model: &Model, t
     push_schema_symbol_list(methods, &model.name, "schema_uuid_query_columns", table, keep);
 }
 
+/// `Model.model_name`, with each form of the name written in.
+pub(super) fn model_name_method(model: &Model) -> MethodDef {
+    let owner = &model.name;
+    let args = crate::lower::active_model_name::runtime_name_args(owner.0.as_str(), model.i18n.model_human_name());
+    let mut class = Expr::new(crate::span::Span::synthetic(), ExprNode::Const { path: vec![Symbol::from("ActiveModel"), Symbol::from("Name")] });
+    class.decisions |= crate::expr::GENERATED_CONST_REF;
+    let name_ty = Ty::Class { id: ClassId(Symbol::from("ActiveModel::Name")), args: vec![].into() };
+    let mut body = Expr::new(crate::span::Span::synthetic(), ExprNode::Send { recv: Some(class), method: Symbol::from("new"), args, block: None, parenthesized: true });
+    body.ty = Some(name_ty.clone());
+    MethodDef {
+        visibility: crate::dialect::MethodVisibility::Public,
+        unsupported_formals: None,
+        has_anonymous_block: false,
+        name_span: crate::span::Span::synthetic(),
+        name: Symbol::from("model_name"),
+        receiver: MethodReceiver::Class,
+        params: Vec::new(),
+        body,
+        signature: Some(fn_sig(vec![], name_ty)),
+        effects: EffectSet::default(),
+        enclosing_class: Some(owner.0.clone()),
+        kind: AccessorKind::Method,
+        is_async: false,
+        mutates_self: false,
+        block_param: None,
+    }
+}
+
 pub(super) fn push_schema_methods(
     methods: &mut Vec<MethodDef>,
     model: &Model,
@@ -806,29 +834,7 @@ pub(super) fn push_schema_methods(
     if runtime_relation == super::RuntimeRelation::Present
         && !model.methods().any(|m| m.receiver == MethodReceiver::Class && m.name.as_str() == "model_name")
     {
-        let args = crate::lower::active_model_name::runtime_name_args(owner.0.as_str(), model.i18n.model_human_name());
-        let mut class = Expr::new(crate::span::Span::synthetic(), ExprNode::Const { path: vec![Symbol::from("ActiveModel"), Symbol::from("Name")] });
-        class.decisions |= crate::expr::GENERATED_CONST_REF;
-        let name_ty = Ty::Class { id: ClassId(Symbol::from("ActiveModel::Name")), args: vec![].into() };
-        let mut body = Expr::new(crate::span::Span::synthetic(), ExprNode::Send { recv: Some(class), method: Symbol::from("new"), args, block: None, parenthesized: true });
-        body.ty = Some(name_ty.clone());
-        methods.push(MethodDef {
-            visibility: crate::dialect::MethodVisibility::Public,
-            unsupported_formals: None,
-            has_anonymous_block: false,
-            name_span: crate::span::Span::synthetic(),
-            name: Symbol::from("model_name"),
-            receiver: MethodReceiver::Class,
-            params: Vec::new(),
-            body,
-            signature: Some(fn_sig(vec![], name_ty)),
-            effects: EffectSet::default(),
-            enclosing_class: Some(owner.0.clone()),
-            kind: AccessorKind::Method,
-            is_async: false,
-            mutates_self: false,
-            block_param: None,
-        });
+        methods.push(model_name_method(model));
     }
 
     // Custom keys keep their existing declarations. Only a plain,

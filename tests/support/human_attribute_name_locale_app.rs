@@ -3,11 +3,12 @@
 
 use super::emit_and_run;
 
-const LOCALE: &str = "en:\n  activerecord:\n    attributes:\n      widget:\n        title: 'Issue'\n        body: 'Normal name'\nfr:\n  attributes:\n    title: 'Titre'\n    profile:\n      name: 'Nom'\n";
+const LOCALE: &str = "en:\n  activerecord:\n    attributes:\n      widget:\n        title: 'Issue'\n        body: 'Normal name'\n  activemodel:\n    attributes:\n      signup:\n        email: 'Mail'\nfr:\n  activemodel:\n    attributes:\n      signup:\n        email: 'Courriel'\n  attributes:\n    title: 'Titre'\n    profile:\n      name: 'Nom'\n";
 
 fn base() -> emit_and_run::Overlay {
     emit_and_run::empty_app()
         .write("app/models/widget.rb", "class Widget < ApplicationRecord\nend\n")
+        .write("app/models/signup.rb", "class Signup\n  include ActiveModel::Model\n\n  attr_accessor :email, :zip_code\nend\n")
         .write("db/schema.rb", "ActiveRecord::Schema.define do\n  create_table \"widgets\", force: :cascade do |t|\n    t.string \"title\"\n    t.string \"body\"\n  end\nend\n")
         .write("config/locales/en.yml", LOCALE)
 }
@@ -37,7 +38,13 @@ check "default", Widget.human_attribute_name("zip_code", default: "Z"), "Z"
 check "named, with a default", Widget.human_attribute_name(body, default: "Z"), "Normal name"
 check "a false default", Widget.human_attribute_name("zip_code", default: false), "Zip code"
 check "unnamed", Widget.human_attribute_name("zip_code"), "Zip code"
+email = [:email].first
+zip = [:zip_code].first
+check "a form object", [Signup.human_attribute_name(:email), Signup.human_attribute_name(email)], ["Mail", "Mail"]
+check "a form object in fr", Signup.human_attribute_name(email, locale: :fr), "Courriel"
+check "a form object, unnamed", [Signup.human_attribute_name(zip), Signup.human_attribute_name(zip, default: "Z")], ["Zip code", "Z"]
 I18n.locale = :fr
+check "a form object under fr", [Signup.human_attribute_name(:email), Signup.human_attribute_name(email)], ["Courriel", "Courriel"]
 check "literal under fr", Widget.human_attribute_name(:title), "Titre"
 check "body under fr", Widget.human_attribute_name(body), "Body"
 check "en under fr", Widget.human_attribute_name(body, locale: :en), "Normal name"

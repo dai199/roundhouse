@@ -263,6 +263,10 @@ mod core_ext_calendar;
 mod core_ext_calls_app;
 #[path = "spinel_toolchain/core_ext_calls.rs"]
 mod core_ext_calls;
+#[path = "support/guarded_calls_app.rs"]
+mod guarded_calls_app;
+#[path = "spinel_toolchain/guarded_calls.rs"]
+mod guarded_calls;
 #[path = "support/grouped_collection_select_app.rs"]
 mod grouped_collection_select_app;
 #[path = "spinel_toolchain/grouped_collection_select.rs"]
@@ -345,6 +349,10 @@ mod select_pairs_required_app;
 mod rails_cache_entries_app;
 #[path = "spinel_toolchain/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/autosave_order_app.rs"]
+mod autosave_order_app;
+#[path = "spinel_toolchain/autosave_order.rs"]
+mod autosave_order;
 #[path = "support/time_zone_readers_app.rs"]
 mod time_zone_readers_app;
 #[path = "spinel_toolchain/time_zone_readers.rs"]

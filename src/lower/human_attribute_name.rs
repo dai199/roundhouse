@@ -2,8 +2,8 @@
 //! the model's stamped i18n (`crate::i18n`): its locale's attribute name,
 //! else the humanized attribute.
 //!
-//! Only a literal attribute on a receiver that names an Active Record
-//! model folds, and only that shape is typed; a dynamic attribute keeps
+//! Only a literal attribute on a receiver that names a model, a form
+//! object with no table included, folds, and only that shape is typed; a dynamic attribute keeps
 //! analyze's error, since no runtime carries the locale table.
 //! Hook bodies, test bodies and views all reach it (form headers and
 //! table columns call it from templates).
@@ -23,7 +23,7 @@ pub fn apply_human_attribute_name_lowering(app: &mut App, target: BuildTarget) {
     let models: HashMap<ClassId, ModelI18n> = app
         .models
         .iter()
-        .filter(|m| m.i18n.scope != "activemodel" && !index.class_method(&m.name, "human_attribute_name"))
+        .filter(|m| !index.class_method(&m.name, "human_attribute_name"))
         .map(|m| (m.name.clone(), m.i18n.clone()))
         .collect();
     let by_locale = ruby_family.then(|| app.i18n.clone());

@@ -20162,7 +20162,11 @@ fn apply_dynamic_human_attribute_name(lcs: &mut [LibraryClass], app: &App) {
                 src.push_str("    end\n");
             }
         }
-        src.push_str("  end\n  super\nend\n");
+        // Not `super` in a form object, which has no Active Record above it.
+        src.push_str(match model.i18n.scope.as_str() {
+            "activemodel" => "  end\n  fallback = options[:default]\n  return fallback.to_s if fallback\n  ActiveSupport.humanize(key.tr(\".\", \"_\"))\nend\n",
+            _ => "  end\n  super\nend\n",
+        });
         let Ok(mut methods) = crate::runtime_src::parse_methods(&src) else { continue };
         for m in &mut methods {
             m.receiver = MethodReceiver::Class;
