@@ -1,0 +1,171 @@
+Author.count
+Author.where(active: true).order(:name).pluck(:name)
+Author.where(age: nil).pluck(:name)
+Author.where.not(age: nil).order(age: :desc).pluck(:name)
+Author.where.not(name: ["Ann", "Bob"]).pluck(:name)
+Author.where(name: ["Ann", nil]).pluck(:name)
+Author.where(age: 30..40).order(:id).pluck(:id)
+Author.where(age: 31..).pluck(:id)
+Author.where(age: ...40).pluck(:id)
+Author.where("age > ? AND name LIKE ?", 20, "A%").pluck(:id)
+Author.where("age > :n", n: 35).pluck(:id)
+Author.active.older(10).pluck(:name)
+Author.where(age: 30).or(Author.where(age: 40)).order(:id).pluck(:id)
+Author.order(:age).first.name
+Author.order(age: :desc, name: :asc).pluck(:name)
+Author.order("name DESC").limit(2).pluck(:name)
+Author.order(:name).offset(1).limit(1).pluck(:name)
+Author.order(:name).reverse_order.pluck(:name)
+Author.order(:name).reorder(:id).pluck(:id)
+Author.first.name
+Author.last.name
+Author.first(2).map(&:name)
+Author.last(2).map(&:name)
+Author.second.name
+Author.take(2).size
+Author.find(1).name
+Author.find([2, 1]).map(&:id)
+Author.find(99)
+Author.find([1, 99])
+Author.find_by(name: "Bob").id
+Author.find_by(name: "No")
+Author.find_by!(name: "No")
+Author.find_by_name("Bob").id
+Author.exists?
+Author.exists?(1)
+Author.exists?(name: "No")
+Author.where(name: "No").any?
+Author.where(name: "Ann").none?
+Author.many?
+Author.where(id: 1).one?
+Author.where(id: 9).empty?
+Author.none.count
+Author.pluck(:id, :name)
+Author.order(:id).pick(:name)
+Author.ids
+Author.sum(:age)
+Author.average(:age)
+Author.minimum(:age)
+Author.maximum(:name)
+Author.count(:age)
+Author.distinct.count(:active)
+Book.sum(:price)
+Book.average(:pages)
+Book.group(:status).count
+Book.group(:author_id).sum(:pages)
+Book.group(:author_id).having("COUNT(*) > 1").count
+Book.group(:status).maximum(:pages)
+Book.where(author_id: 1).group(:author_id).average(:pages)
+Book.joins(:author).where(authors: { name: "Ann" }).order(:id).pluck(:title)
+Book.joins(:reviews).distinct.order(:id).pluck(:id)
+Book.left_joins(:reviews).where(reviews: { id: nil }).order(:id).pluck(:id)
+Book.includes(:author).order(:id).map { |b| b.author&.name }
+Book.where.missing(:reviews).order(:id).ids
+Book.where.associated(:author).order(:id).ids
+Book.select(:id, :title).order(:id).first.attributes
+Book.select("pages * 2 AS twice").order(:id).first.twice
+Book.long.pluck(:id)
+Book.out.order(:id).ids
+Book.not_draft.order(:id).ids
+Book.statuses
+Book.where(status: :out).order(:id).ids
+Book.where(status: "gone").ids
+Book.find(1).status
+Book.find(1).out?
+Book.find(4).price
+Book.find(1).price.to_s
+Book.find(1).out_on
+Author.find(1).books.order(:id).pluck(:title)
+Author.find(1).books.count
+Author.find(1).books.size
+Author.find(1).books.sum(:pages)
+Author.find(1).reviews.order(:id).pluck(:stars)
+Author.find(1).books.where(pages: 200..).first.title
+Author.find(1).book_ids
+Author.find(1).books.exists?(title: "One")
+Author.find(1).books.include?(Book.find(3))
+Author.find(1).books.find_by(title: "Two").id
+Author.find(1).books.build(title: "X").author_id
+Author.find(3).books.to_a
+Author.find(1).attributes.except("created_at", "updated_at")
+Author.find(1).created_at
+Author.new.attributes
+Author.new(name: "Z").new_record?
+Author.new.valid?
+(a = Author.new; a.save; a.errors.full_messages)
+Author.create(name: "").persisted?
+Author.create!(name: "")
+(a = Author.find(1); a.name = "Q"; [a.changed?, a.changes, a.name_was, a.name_changed?])
+(a = Author.find(1); a.name = "Ann"; a.changed?)
+(a = Author.find(1); a.age = "41"; [a.age, a.changes])
+(a = Author.find(1); a.name = "Q"; a.restore_attributes; a.name)
+(a = Author.find(1); a.name = "Q"; a.reload.name)
+(a = Author.find(1); a[:name] = "W"; [a["name"], a[:name]])
+(a = Author.create!(name: "Tmp"); r = [a.update(name: "Tmp2"), a.previous_changes.key?("name"), a.saved_change_to_name, a.saved_changes?]; a.destroy; r)
+(a = Author.create!(name: "Tmp"); b = a.destroy; [b.destroyed?, b.frozen?, Author.exists?(a.id)])
+(a = Author.create!(name: "Tmp"); begin; a.toggle!(:active); a.reload.active; ensure; a.delete; end)
+(a = Author.create!(name: "Tmp", age: 1); a.increment!(:age, 2); r = a.reload.age; a.delete; r)
+(a = Author.create!(name: "Tmp"); a.update_columns(name: "U"); r = a.reload.name; a.delete; r)
+(a = Author.create!(name: "Tmp"); n = Author.where(id: a.id).update_all(age: 9); r = [n, a.reload.age]; a.delete; r)
+(a = Author.create!(name: "Tmp"); [Author.where(id: a.id).delete_all, Author.where(name: "Tmp").count])
+(a = Author.find_or_create_by(name: "Ann"); [a.id, Author.count])
+(a = Author.find_or_initialize_by(name: "New"); [a.new_record?, a.name])
+(a = Author.create_with(age: 5).find_or_create_by(name: "Tmp"); r = a.age; a.delete; r)
+(Author.transaction { Author.create!(name: "Tx"); raise ActiveRecord::Rollback }; Author.where(name: "Tx").count)
+(Author.insert({ name: "Ins" }); r = Author.where(name: "Ins").count; Author.where(name: "Ins").delete_all; r)
+(Author.insert_all([{ name: "I1" }, { name: "I2" }]); r = Author.where("name LIKE 'I%'").count; Author.where("name LIKE 'I%'").delete_all; r)
+(Author.upsert({ id: 1, name: "Ann" }); Author.find(1).age)
+Author.find_each.map(&:id)
+Author.in_batches(of: 2).map { |r| r.ids }
+Author.order(:id).each_with_index.map { |a, i| [i, a.id] }
+Author.all.to_a.size
+Author.all.map(&:id).sort
+Author.all.index_by(&:id).keys
+Author.where(id: 1).to_sql
+Author.order(:name).limit(1).to_sql
+Author.where(id: 1) == [Author.find(1)]
+Author.find(1) == Author.find(1)
+Author.find(1).eql?(Author.find(2))
+[Author.find(1), Author.find(1)].uniq.size
+Author.find(1).hash == Author.find(1).hash
+Author.find(1).to_param
+Author.find(1).cache_key
+Author.find(1).as_json(only: %i[id name])
+Author.find(1).to_json(only: [:id])
+Author.find(1).slice(:id, :name)
+Author.find(1).values_at(:id, :name)
+Author.find(1).inspect
+Author.new(name: "a").dup.name
+Author.column_names
+Author.table_name
+Author.primary_key
+Author.attribute_names.size
+Author.human_attribute_name(:name)
+Author.where(name: "Ann").first_or_initialize.id
+Author.where(id: [1, 2]).where(name: "Ann").ids
+Author.where(id: 1).merge(Author.where(active: true)).ids
+Author.where(id: 1).rewhere(id: 2).ids
+Author.where(id: 1).unscope(:where).count
+Author.where(id: 1).extending(Module.new).size
+Author.from(Author.where(active: true), :authors).count
+Author.where(id: Book.select(:author_id)).order(:id).ids
+Author.joins(:books).group("authors.name").count
+Author.joins(books: :reviews).distinct.ids
+Author.includes(:books).where(books: { title: "One" }).references(:books).ids
+Author.preload(:books).order(:id).map { |a| a.books.size }
+Author.eager_load(:books).order(:id).map { |a| a.books.map(&:id).sort }
+Author.new(nope: 1)
+Author.find(1).nope
+Book.new(status: :zip)
+Book.find(1).reviews.average(:stars)
+Book.maximum(:out_on)
+Book.where(out_on: Date.new(2026, 1, 1)..).ids
+Book.where("price > ?", 5).order(:id).ids
+Book.order(Arel.sql("LENGTH(title), id")).pluck(:id)
+Book.order(price: :desc).pluck(:price)
+Book.pluck(:price).compact.sum
+Book.in_order_of(:id, [3, 1]).ids
+Book.excluding(Book.find(1)).order(:id).ids
+Book.sole
+Author.where(id: 1).sole.name
+Author.where(id: 1).find_sole_by(name: "Ann").id

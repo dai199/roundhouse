@@ -1,0 +1,1 @@
+MsItem.delete_all

@@ -1,0 +1,54 @@
+<% content_for :s1, @article.title %><%= content_for(:s1) || "Maybe" %>
+<%= content_for(:s2) || "a <b> & c" %>
+<%= content_for(:s3) || @article.title %>
+<% content_for :s4 do %><b><%= @article.title %></b><% end %><%= content_for(:s4) || "x" %>
+<% content_for :s5, "/a?b=1&c=2" %><a href="<%= content_for(:s5) || "/" %>">x</a>
+<% content_for :s6, "/a?b=1&c=2" %><%= link_to "x", content_for(:s6) || "/" %>
+<% content_for :s7, "/a?b=1&c=2" %><%= link_to "x", "/y", title: content_for(:s7) || "/" %>
+<% content_for :s8, "/a?b=1&c=2" %><%= tag.a "x", href: content_for(:s8) || "/z?a&b" %>
+<%= tag.a "x", href: content_for(:s9) || "/z?a&b" %>
+<%= content_for :s10, @article.title %>|<%= yield :s10 %>
+<%= provide :s11, "Help <b>" %>|<%= yield :s11 %>
+<% provide(:s12) { @article.title } %><%= yield :s12 %>
+<% provide(:s13) do %><i><%= @article.title %></i><% end %><%= yield(:s13) %>
+<% content_for :s14, link_to("a&b", "/x?a&b") %><%= yield :s14 %>
+<% content_for :s15, raw("<b>") + @article.title %><%= yield :s15 %>
+<% content_for :s16, "<b>x</b>".html_safe %><%= yield :s16 %>
+<% content_for :s17, @article.title.present? ? tag.b(@article.title) : "<none>" %><%= yield :s17 %>
+<% content_for :s18, (@article.title if true) %><%= yield :s18 %>
+<% content_for :s19, 5 %><%= yield :s19 %>
+<% content_for :s20, nil %>[<%= yield :s20 %>]
+<% content_for :s21, @article.title %><% content_for :s21, raw("<hr>") %><% content_for(:s21) { "<" } %><%= yield :s21 %>
+<% content_for :s22, truncate(@article.title, length: 6) %><%= yield :s22 %>
+<% content_for :s23, t("no.x_html", default: "a") %><%= yield :s23 %>
+<% content_for :s24, simple_format(@article.title) %><%= yield :s24 %>
+<% content_for :s25, @article.title %><title><%= [content_for(:s25), "Site"].compact.join(" - ") %></title>
+<% content_for :s26, "x" %><%= content_for(:s26) == "x" ? "eq" : "ne" %>
+<% content_for :s27, @article.title %><meta content="<%= yield :s27 %>">
+<% content_for :s28, @article.title %><%= tag.meta content: content_for(:s28) %>
+<% content_for :s29, @article.title %><%= content_for(:s29).presence || "none" %>
+<% content_for :s30, "a\n<" %><%= yield(:s30) + "<" %>
+<% content_for :s31, @article.title %><%= content_tag :h1, content_for(:s31) %>
+<% content_for :s32, @article.title %><%= content_tag :h1, content_for(:s32) || "d" %>
+<% content_for :s33, @article.title %><%= content_tag(:h1) { yield :s33 } %>
+<% content_for :s34, @article.title %><%= "#{content_for(:s34)} - x" %>
+<% content_for(:s35) { concat "<" } %><%= yield :s35 %>
+<% content_for "og-title", @article.title %><%= content_for "og-title" %>
+<% content_for "og title" do %><i><%= @article.title %></i><% end %><%= yield "og title" %>
+<% content_for(:s38) { @article.title.upcase } %><%= yield :s38 %>
+<% x = link_to("a&b", "/x") %><% content_for :s39, x %><%= yield :s39 %>
+<% x = @article.title %><% content_for :s40, x %><%= yield :s40 %>
+<% content_for :s41, @article.title %><%= h(content_for(:s41)) %>
+<% content_for :s42, "a" %><% content_for :s42, @article.title, flush: true %><%= yield :s42 %>
+<% content_for :s43, @article.title %><%= content_for(:s43).to_s.upcase %>
+<% content_for :s44, @article.title %><%= truncate(content_for(:s44), length: 100) %>
+<% content_for :s45, @article.title %><%= link_to content_for(:s45), "/a" %>
+<% content_for :s46, @article.title %><%= strip_tags(content_for(:s46)) %>
+<%= (content_for(:t1) || @article.title).presence %>
+<%= tag.meta content: (content_for(:t2) || @article.title).presence %>
+<%= content_for(:t3) || nil || "Fall <" %>
+<% content_for :t4, @article.title %><%= tag.meta content: content_for(:none) || content_for(:t4) %>
+<% content_for :t5 do %>a<% content_for :t5, @article.title %>b<% end %><%= yield :t5 %>
+<%= link_to((content_for(:t6) || @article.title).presence, "/a") %>
+<%= content_for(:t7) || (@article.title.presence || "x") %>
+<%= content_for(:t8) || raw("<hr>") %>
