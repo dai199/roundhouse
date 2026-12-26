@@ -221,6 +221,19 @@ impl<'a> Helpers<'a> {
     }
 }
 
+pub(crate) fn bare_reads(app: &App, name: &str) -> Vec<(Span, bool)> {
+    let mut out = Vec::new();
+    for (view, scope) in app.views.iter().zip(view_scopes(app)) {
+        let unreachable = app.unreachable_views.contains(&view.name);
+        calls(&view.body, &scope, &mut |e, called| {
+            if called.as_str() == name {
+                out.push((e.span, unreachable));
+            }
+        });
+    }
+    out
+}
+
 fn view_scopes(app: &App) -> Vec<HashSet<Symbol>> {
     let known_models: Vec<String> = app.models.iter().map(|m| m.name.0.as_str().to_string()).collect();
     let stems = PartialStems::of(&app.views);

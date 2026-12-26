@@ -1867,6 +1867,35 @@ fn report_current_page_calls(app: &App, target: BuildTarget) {
     }
 }
 
+// Not Roda: its templates run in the app, which has a `request`.
+fn report_view_request_reads(app: &App, target: BuildTarget) {
+    if matches!(
+        target,
+        BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel | BuildTarget::Futamura | BuildTarget::Roda
+    ) || app.helper_method_index.contains_key(&crate::ident::Symbol::from("request"))
+    {
+        return;
+    }
+    // Not `current_page?`'s own reads, which `report_current_page_calls` names by the call the app wrote.
+    let named: crate::det::HashSet<crate::span::Span> =
+        crate::ingest::current_page::rewritten_calls(app).into_iter().map(|(span, _)| span).collect();
+    for (span, unreachable) in crate::lower::view_to_library::app_helpers::bare_reads(app, "request") {
+        if named.contains(&span) {
+            continue;
+        }
+        let mut d = crate::diagnostic::Diagnostic::unsupported(
+            span,
+            Some(crate::ident::Symbol::from(target.as_str())),
+            "request in a view",
+            "this target's views are not given the request; read it in the controller and assign what the template shows",
+        );
+        if unreachable {
+            d.severity = crate::diagnostic::Severity::Warning;
+        }
+        emit::diagnostics::push(d);
+    }
+}
+
 /// `time_tag`'s `datetime` is the time's `iso8601`, which Rails 8.1.4
 /// writes without a fraction and with `Z` for UTC (`2026-11-01T09:30:15Z`).
 /// Measured on a datetime column through each target's own test runner,
@@ -4943,6 +4972,7 @@ fn target_files_inner(
     report_seed_helpers(app, target);
     report_block_render_partials(app, target);
     report_current_page_calls(app, target);
+    report_view_request_reads(app, target);
     report_time_tag_calls(app, target);
     report_unemitted_library_classes(app, target);
     report_relation_class_calls(app, target);
