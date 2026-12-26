@@ -26,6 +26,11 @@ pub use runtime_method::emit_method;
 
 pub(crate) use ctx::EmitCtx;
 
+// Not `library::emit_module` itself: it needs an emit context, which a test outside the crate cannot make.
+pub fn emit_runtime_module(methods: &[crate::dialect::MethodDef]) -> Result<String, String> {
+    expr::with_emit_ctx(EmitCtx::default(), || library::emit_module(methods))
+}
+
 /// Degrade a failed library-class / module emit into a collected
 /// `Unsupported` diagnostic plus a `compile_error!` stub, instead of
 /// `panic!`-ing the whole transpile (issue #28). The rest of the crate
