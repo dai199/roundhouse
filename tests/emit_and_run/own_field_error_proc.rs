@@ -66,6 +66,7 @@ fn a_proc_that_reads_more_than_the_tag_stays_an_error() {
         "html_tag = html_tag.sub(\"<\", \"<\")\n  html_tag",
         // An html-safe buffer escapes what is added to it.
         "html_tag.insert(5, \" class='bad'\").html_safe",
+        "(kept = html_tag).insert(0, \"<br>\").html_safe",
         "(html_tag + \"<br>\").html_safe",
         // Rails writes nothing for nil.
         "html_tag.html_safe if html_tag.include?(\"input\")",
@@ -77,6 +78,9 @@ fn a_proc_that_reads_more_than_the_tag_stays_an_error() {
         let (_emitted, errors) = with_proc("config/initializers/field_error_proc.rb", &source).emit(BuildTarget::Ruby);
         assert!(errors.iter().any(|e| e.contains("field_error_proc")), "{body}: {errors:?}");
     }
+    let twice = "ActionView::Base.field_error_proc = proc { |tag, _| tag }; if Rails.env.production?; ActionView::Base.field_error_proc = proc { |tag, _| \"<b>#{tag}</b>\".html_safe }; end\n";
+    let (_emitted, errors) = with_proc("config/initializers/field_error_proc.rb", twice).emit(BuildTarget::Ruby);
+    assert!(errors.iter().any(|e| e.contains("field_error_proc")), "two writes on a line: {errors:?}");
     let environment = "Rails.application.configure do\n  config.action_view.field_error_proc = Proc.new { |html_tag, _| html_tag }\nend\n";
     let (_emitted, errors) = with_proc("config/environments/test.rb", environment).emit(BuildTarget::Ruby);
     assert!(errors.iter().any(|e| e.contains("field_error_proc")), "{errors:?}");

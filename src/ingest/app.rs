@@ -142,6 +142,10 @@ pub(super) fn apply_inflect_send(
     }
     let mut words = Vec::new();
     args.iter().for_each(|a| strings(a, &mut words));
+    // Rails takes a word given a rule off its uncountables, till a later `uncountable` names it again.
+    if matches!(method.as_str(), "irregular" | "plural" | "singular") {
+        out.uncountable.retain(|word| !words.contains(word));
+    }
     match method.as_str() {
         "irregular" if words.len() == 2 => {
             out.irregular.push((words[0].clone(), words[1].clone()));
@@ -8766,7 +8770,14 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             for name in hook_methods.get(module).into_iter().flatten().map(|def| &def.name) {
                 let defines = |item: &ControllerBodyItem| match item {
                     ControllerBodyItem::Action { action, .. } => action.name == *name,
-                    ControllerBodyItem::Unknown { expr, .. } => alias_symbols(expr).is_some_and(|(to, _)| to == *name) || call_defines(expr, name),
+                    ControllerBodyItem::Unknown { expr, .. } => match alias_symbols(expr) {
+                        Some((to, _)) => to == *name,
+                        // Not `call_defines` for a `delegate`: it takes a `prefix:` as naming any method.
+                        None if matches!(&*expr.node, crate::expr::ExprNode::Send { method, .. } if method.as_str() == "delegate") => {
+                            super::delegate::declarations::declares_forwarder(expr, name.as_str())
+                        }
+                        None => call_defines(expr, name),
+                    },
                     _ => false,
                 };
                 if hook_copies.contains(name) || !controller.body[..at].iter().any(defines) {
@@ -9119,7 +9130,7 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                         for name in attr_names(expr) {
                             rebound.remove(&name);
                             replaced_defs.remove(&name);
-                            let replaced = replaced_readers.get(&index).and_then(|names| names.iter().find(|(n, _)| *n == name));
+                            let replaced = replaced_readers.get(&index).and_then(|names| names.iter().filter(|(n, _)| *n == name).min_by_key(|(_, at)| *at));
                             if let Some(&(_, replaced_at)) = replaced {
                                 let attr = Symbol::from(name.as_str().trim_end_matches('='));
                                 let synth = if attr == name { super::library_class::synth_attr_reader } else { super::library_class::synth_attr_writer };

@@ -43,6 +43,19 @@ pub fn app() -> emit_and_run::Overlay {
     current.votes.sum(:share)
   end
 
+  def heavy_shares(current)
+    current.votes.where("weight > 1").order(:id).sum(:share)
+  end
+
+  def handed
+    @hands = (@hands || 0) + 1
+    @hands.odd? ? Round.first : Player.last
+  end
+
+  def handed_weights
+    handed.votes.where("weight > 0").pluck(:weight)
+  end
+
   def draft(current)
     vote = current.votes.new(weight: 9)
     [vote.round_id, vote.player_id, vote.weight]
@@ -103,6 +116,10 @@ got = [room.total(round), room.total(player)]
 raise "total #{got.inspect}" unless got.inspect == "[4, 6]"
 got = [room.shares(round), room.shares(player)].map { |sum| [sum.class.name, sum.to_s] }
 raise "shares #{got.inspect}" unless got == [["BigDecimal", "0.3"], ["BigDecimal", "0.1"]]
+got = [room.heavy_shares(round), room.heavy_shares(captain)].map { |sum| [sum.class.name, sum.to_s] }
+raise "heavy shares #{got.inspect}" unless got == [["BigDecimal", "0.2"], ["BigDecimal", "0.2"]]
+got = room.handed_weights
+raise "handed #{got.inspect}" unless got == [1, 3]
 got = [room.draft(round), room.draft(player)]
 raise "draft #{got.inspect}" unless got == [[1, nil, 9], [nil, 2, 9]]
 room.cast(round, 7)

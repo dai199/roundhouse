@@ -7,7 +7,7 @@ pub fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .write(
             "config/initializers/inflections.rb",
-            "ActiveSupport::Inflector.inflections(:en) do |inflect|\n  inflect.irregular \"gizmo\", \"gizmoz\"\n  inflect.irregular \"cow\", \"kine\"\n  inflect.irregular \"fish\", \"fishes\"\n  inflect.uncountable \"box\", \"Staff\"\n  inflect.plural \"quota\", \"quotae\"\nend\n",
+            "ActiveSupport::Inflector.inflections(:en) do |inflect|\n  inflect.irregular \"gizmo\", \"gizmoz\"\n  inflect.irregular \"cow\", \"kine\"\n  inflect.irregular \"fish\", \"fishes\"\n  inflect.uncountable \"box\", \"Staff\"\n  inflect.plural \"quota\", \"quotae\"\n  inflect.uncountable \"widgit\"\n  inflect.irregular \"widgit\", \"widgitz\"\n  inflect.plural \"lamb\", \"series\"\nend\n",
         )
         .write("app/views/articles/show.html.erb", "<%= pluralize(2, @article.title) %>|<%= pluralize(1, @article.title) %>|<%= pluralize(2, \"fish\") %>|<%= pluralize(2, \"sheep\") %>")
 }
@@ -17,7 +17,7 @@ pub const SCRIPT: &str = r##"{
   "cow" => "kine", "Cow" => "Kine", "COW" => "Kine", "kine" => "kine", "brown cow" => "brown kine",
   "fish" => "fishes", "big fish" => "big fishes", "sheep" => "sheep", "box" => "box", "my_box" => "my_boxes",
   "a box" => "a box", "Staff" => "Staff", "quota" => "quotae", "quotas" => "quotaes", "person" => "people",
-  "category" => "categories", "status" => "statuses",
+  "category" => "categories", "widgit" => "widgitz", "lamb" => "series", "status" => "statuses",
 }.each do |word, plural|
   got = Views::Articles.show(Article.new(title: word))
   raise "#{word}: #{got}" unless got == "2 #{plural}|1 #{word}|2 fishes|2 sheep"

@@ -9733,11 +9733,13 @@ fn block_exits(e: &Expr, yielded: &mut Vec<Ty>, drop_false: bool) -> bool {
     }
 }
 
-pub(super) fn class_object_boolop_ty(left: &Expr, op: crate::expr::BoolOpKind, right: &Expr) -> Option<Ty> {
+pub(super) fn class_object_boolop_ty(left: &Expr, op: crate::expr::BoolOpKind, surface: crate::expr::BoolOpSurface, right: &Expr) -> Option<Ty> {
     use crate::expr::BoolOpKind::{And, Or};
     let lt = super::Analyzer::class_object_expr_ty(left)?;
+    // `a&.b` stops at `nil` alone.
+    let safe = crate::expr::is_safe_navigation(op, surface, left);
     let falsy = matches!(lt, Ty::Nil)
-        || matches!(&*left.node, ExprNode::Lit { value: Literal::Bool { value: false } });
+        || !safe && matches!(&*left.node, ExprNode::Lit { value: Literal::Bool { value: false } });
     let truthy = never_falsy(&lt)
         || matches!(&*left.node, ExprNode::Lit { value: Literal::Bool { value: true } });
     let right = || super::Analyzer::class_object_expr_ty(right);
@@ -9747,7 +9749,7 @@ pub(super) fn class_object_boolop_ty(left: &Expr, op: crate::expr::BoolOpKind, r
         Or if falsy => right()?,
         And if truthy => right()?,
         Or => union_of(narrowing::remove_nil(&lt), right()?),
-        And => match falsy_part(&lt) {
+        And => match (if safe { without_false(&lt) } else { Some(lt) }).as_ref().and_then(falsy_part) {
             Some(f) => union_of(f, right()?),
             None => right()?,
         },

@@ -1210,7 +1210,7 @@ fn emit_safe_nav(left: &Expr, right: &Expr) -> Option<String> {
         return None;
     }
     // Not infix: an operator is `a&.[](0)` after `&.`.
-    let args = args.iter().map(emit_expr).collect::<Vec<_>>().join(", ");
+    let args = args.iter().map(emit_keyword_forward_arg).collect::<Vec<_>>().join(", ");
     Some(if args.is_empty() { format!("{receiver}&.{name}") } else { format!("{receiver}&.{name}({args})") })
 }
 

@@ -152,6 +152,10 @@ impl Loads {
                 pending.extend(super::app::read_rb_files(vfs, &entry).unwrap_or_default());
             }
         }
+        let rackup = dir.join("config.ru");
+        if vfs.exists(&rackup) {
+            pending.push(rackup);
+        }
         let mut seen: HashSet<PathBuf> = pending.iter().cloned().collect();
         let mut required = Some(HashSet::default());
         while let Some(file) = pending.pop() {
@@ -210,7 +214,9 @@ impl Scan<'_> {
             return;
         }
         let kernel = node.receiver().is_none_or(|r| {
-            r.as_constant_read_node().is_some_and(|c| constant_id_str(&c.name()) == "Kernel")
+            r.as_self_node().is_some()
+                || r.as_constant_read_node().is_some_and(|c| constant_id_str(&c.name()) == "Kernel")
+                || r.as_constant_path_node().is_some_and(|c| c.parent().is_none() && c.name().is_some_and(|name| constant_id_str(&name) == "Kernel"))
         });
         if !matches!(name, "require" | "require_relative" | "require_dependency" | "load" | "autoload") {
             return;
@@ -257,6 +263,13 @@ impl<'pr> Visit<'pr> for Scan<'_> {
     fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
         self.call(node);
         ruby_prism::visit_call_node(self, node);
+    }
+
+    // `$LOAD_PATH.unshift …`: a `require` then finds files this scan does not look for.
+    fn visit_global_variable_read_node(&mut self, node: &ruby_prism::GlobalVariableReadNode<'pr>) {
+        if matches!(node.name().as_slice(), b"$LOAD_PATH" | b"$:" | b"$-I") {
+            self.unknown = true;
+        }
     }
 
     // Not calls alone: `Dir[…].each(&method(:require))` loads files too.

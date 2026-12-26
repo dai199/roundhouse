@@ -5043,6 +5043,48 @@ fn undecided_owners(ctx: &Ctx, owner: &Expr, aname: &Symbol) -> Option<(ClassId,
     (classes.len() > 1 && one_target).then_some((target, classes))
 }
 
+fn starts_in_a_case(relation: &Expr) -> bool {
+    match &*relation.node {
+        ExprNode::Case { .. } => true,
+        ExprNode::Send { recv: Some(recv), .. } => starts_in_a_case(recv),
+        _ => false,
+    }
+}
+
+/// `expr` as it was written, on the owner as the `case` reads it.
+fn unread(expr: &Expr, read: &Expr, owner: &Expr, is_alias: bool) -> Expr {
+    let mut out = expr.clone();
+    if !is_alias && let ExprNode::Send { recv, .. } = &mut *out.node {
+        let mut read = read.clone();
+        if let ExprNode::Send { recv, .. } = &mut *read.node {
+            *recv = Some(owner.clone());
+        }
+        *recv = Some(read);
+    }
+    out
+}
+
+/// `sum(:column)` on `model` as `lower::sum_symbol` spells it where the relation's model is known.
+fn typed_sum(ctx: &Ctx, model: &ClassId, method: &Symbol, args: &[Expr]) -> Option<&'static str> {
+    let is_integer = |ty: &crate::ty::Ty| match ty {
+        crate::ty::Ty::Union { variants } => variants.iter().any(|v| *v == crate::ty::Ty::Int) && variants.iter().all(|v| matches!(v, crate::ty::Ty::Int | crate::ty::Ty::Nil)),
+        ty => *ty == crate::ty::Ty::Int,
+    };
+    let [arg] = args else { return None };
+    let ExprNode::Lit { value: Literal::Sym { value: column } } = &*arg.node else { return None };
+    if method.as_str() != "sum" {
+        return None;
+    }
+    match ctx.assocs.decimal_columns.get(&(model.clone(), column.clone())) {
+        Some(Some(0)) => Some("sum_integer"),
+        Some(_) => Some("sum_decimal"),
+        None => {
+            let ty = ctx.assocs.finder_classes.get(model).and_then(|class| class.attributes.fields.get(column));
+            ty.is_some_and(is_integer).then_some("sum_integer")
+        }
+    }
+}
+
 /// `current.votes.where(…)` on an owner that may be a Round or a Player: `case current` picks whose `votes` it is, each
 /// arm rewritten as that model's, since a reader's Array answers no query (#2692). An owner that is neither keeps the call.
 fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Option<ClassId>> {
@@ -5067,25 +5109,15 @@ fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> 
     if method.as_str() == "select" && block.is_some() {
         return None;
     }
-    let is_integer = |ty: &crate::ty::Ty| match ty {
-        crate::ty::Ty::Union { variants } => variants.iter().any(|v| *v == crate::ty::Ty::Int) && variants.iter().all(|v| matches!(v, crate::ty::Ty::Int | crate::ty::Ty::Nil)),
-        ty => *ty == crate::ty::Ty::Int,
+    let typed_sum = typed_sum(ctx, &target, method, args);
+    // Read once: a method's second answer may be another record.
+    let bound = matches!(&*owner.node, ExprNode::Send { .. }).then(|| Symbol::from(format!("__rh_owner_{}", expr.span.start)));
+    let owner = &match &bound {
+        Some(name) => Expr { ty: owner.ty.clone(), ..syn(owner.span, ExprNode::Var { id: crate::ident::VarId(0), name: name.clone() }) },
+        None => owner.clone(),
     };
-    // As `lower::sum_symbol` spells it where the relation's model is known.
-    let typed_sum = match args.as_slice() {
-        [arg] if method.as_str() == "sum" => match &*arg.node {
-            ExprNode::Lit { value: Literal::Sym { value } } => match ctx.assocs.decimal_columns.get(&(target.clone(), value.clone())) {
-                Some(Some(0)) => Some("sum_integer"),
-                Some(_) => Some("sum_decimal"),
-                None => {
-                    let ty = ctx.assocs.finder_classes.get(&target).and_then(|class| class.attributes.fields.get(value));
-                    ty.is_some_and(is_integer).then_some("sum_integer")
-                }
-            },
-            _ => None,
-        },
-        _ => None,
-    };
+    let is_alias = aliased.is_some();
+    let given = owner;
     let mut answered: Vec<Option<ClassId>> = Vec::new();
     let mut arms: Vec<crate::expr::Arm> = Vec::new();
     for class in classes {
@@ -5109,16 +5141,24 @@ fn dispatch_undecided_owner(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> 
         // A scoped or through association the seed cannot reproduce stays with the reader, as when its owner is known.
         let unseeded = matches!(&*body.node, ExprNode::Send { recv: Some(recv), .. } if *recv.node == *typed.node);
         if unseeded {
+            // Not left out: a later arm would take it for its parent, whose association is another.
+            arms.push(crate::expr::Arm { pattern: crate::expr::Pattern::Expr { expr: const_expr(expr.span, &class) }, guard: None, body: unread(expr, &read, given, is_alias) });
             continue;
         }
         answered.push(model);
         arms.push(crate::expr::Arm { pattern: crate::expr::Pattern::Expr { expr: const_expr(expr.span, &class) }, guard: None, body });
     }
-    if arms.is_empty() {
+    if answered.is_empty() {
         return None;
     }
-    let scrutinee = owner.clone();
-    let mut other = expr.clone();
+    let mut other = unread(expr, &read, owner, is_alias);
+    let scrutinee = match bound {
+        Some(name) => {
+            let ExprNode::Send { recv: Some(call), .. } = &*read.node else { return None };
+            Expr { ty: call.ty.clone(), ..syn(call.span, ExprNode::Assign { target: crate::expr::LValue::Var { id: crate::ident::VarId(0), name }, value: call.clone() }) }
+        }
+        None => owner.clone(),
+    };
     rewrite_send_to_one(&mut other, ctx, locals);
     arms.push(crate::expr::Arm { pattern: crate::expr::Pattern::Wildcard, guard: None, body: other });
     *expr.node = ExprNode::Case { scrutinee, arms };
@@ -8180,6 +8220,11 @@ fn rewrite_send_to_one(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Optio
                     *expr = lowered;
                     return None;
                 }
+                // The chain an owner of no known type started (`dispatch_undecided_owner`) has its model only here.
+                let method = match typed_sum(ctx, &mr, &method, &args).filter(|_| block.is_none() && starts_in_a_case(&r)) {
+                    Some(name) => Symbol::from(name),
+                    None => method,
+                };
                 *expr = put(span, Some(r), method, args, block, parenthesized);
                 return None;
             }

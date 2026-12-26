@@ -460,6 +460,12 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
     if matches!(recv.ty.as_ref(), Some(Ty::Class { id, .. }) if id.0.as_str() == "Range") {
         return decline(expr, "a Range's formats are not lowered");
     }
+    // Nor what no time is: such a class answers `to_fs` with a method of its own.
+    if matches!(recv.ty.as_ref().map(Ty::peel_nilable), Some(Ty::Class { id, .. })
+        if !matches!(id.0.as_str().trim_start_matches("::"), "Time" | "Date" | "DateTime" | "ActiveSupport::TimeWithZone" | "Object"))
+    {
+        return;
+    }
     let recv = recv.clone();
     let span = expr.span;
     let bare = args.is_empty();

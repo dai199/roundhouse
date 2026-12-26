@@ -1306,7 +1306,7 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("respond_to");
     lower_stdlib_regexp_consts(app);
     ran!("stdlib_regexp_consts");
-    safe_nav_false::apply(app);
+    safe_nav_false::apply(app, target);
     ran!("safe_nav_false");
     condition_assign::apply(app, target);
     ran!("condition_assign");

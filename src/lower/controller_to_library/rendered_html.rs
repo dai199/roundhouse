@@ -40,13 +40,14 @@ impl Locals {
     }
 }
 
-/// `answers`: whether the body's own value is read (a method's, not an action's).
-pub(super) fn settle(body: &Expr, answers: bool) -> Option<Expr> {
+/// `answers`: whether the body's own value is read (a method's, not an action's). `formals`: its parameters, which hold
+/// what a caller gave until they are written.
+pub(super) fn settle(body: &Expr, answers: bool, formals: &[Symbol]) -> Option<Expr> {
     if !names_one(body) {
         return None;
     }
     let mut out = body.clone();
-    let mut locals = Locals::default();
+    let mut locals = Locals { mixed: formals.iter().cloned().collect(), ..Default::default() };
     let whole = if answers { Use::Unknown } else { Use::Dropped };
     walk(&mut out, whole, &mut locals, false);
     walk(&mut out, whole, &mut locals, true);
@@ -133,6 +134,7 @@ fn marked(value: Expr) -> Expr {
 
 fn walk(e: &mut Expr, used: Use, locals: &mut Locals, rewrite: bool) {
     if let Some(text) = rendered(e) {
+        assigned_in(e, &mut locals.mixed);
         if rewrite && used != Use::Unknown {
             *e = if used == Use::Markup { marked(text) } else { text };
         }
@@ -156,6 +158,7 @@ fn walk(e: &mut Expr, used: Use, locals: &mut Locals, rewrite: bool) {
             let name = name.clone();
             match rendered(value) {
                 Some(text) => {
+                    assigned_in(value, &mut locals.mixed);
                     locals.held.insert(name.clone());
                     if used != Use::Dropped {
                         locals.seen.insert(name.clone());
@@ -226,8 +229,24 @@ fn walk(e: &mut Expr, used: Use, locals: &mut Locals, rewrite: bool) {
     }
 }
 
+/// Every local written inside `e`, whose own value is not read as a rendered string's.
+fn assigned_in(e: &Expr, out: &mut HashSet<Symbol>) {
+    if let ExprNode::Assign { target: LValue::Var { name, .. }, .. } = &*e.node {
+        out.insert(name.clone());
+    }
+    written(&e.node, out);
+    e.node.for_each_child(&mut |c| assigned_in(c, out));
+}
+
 /// The locals `node` itself binds some other way than `name = …`.
 fn written(node: &ExprNode, out: &mut HashSet<Symbol>) {
+    let mut matched = Vec::new();
+    match node {
+        ExprNode::CaseMatch { arms, .. } => arms.iter().for_each(|arm| arm.pattern.bound_names(&mut matched)),
+        ExprNode::MatchPredicate { pattern, .. } | ExprNode::MatchRequired { pattern, .. } => pattern.bound_names(&mut matched),
+        _ => {}
+    }
+    out.extend(matched);
     let mut target = |t: &LValue| {
         if let LValue::Var { name, .. } = t {
             out.insert(name.clone());

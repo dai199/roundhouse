@@ -176,8 +176,9 @@ pub(super) fn rewrite_render_to_views(
     // directory has none (`partial: "flash"` in `VotesController` finds
     // `application/_flash`).
     ancestor_modules: &[String],
+    formals: &[Symbol],
 ) -> Expr {
-    let settled = super::rendered_html::settle(expr, !is_action);
+    let settled = super::rendered_html::settle(expr, !is_action, formals);
     let expr = settled.as_ref().unwrap_or(expr);
     // A controller with no Views module of its own (ApplicationController)
     // still renders: `allow_browser`'s fallback is `render template:

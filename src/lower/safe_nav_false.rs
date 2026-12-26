@@ -1,17 +1,19 @@
 //! Not at ingest: the passes before this one match `a&.b` as `a && a.b`, which differs on a `false` receiver alone (#620).
 
 use crate::app::App;
+use crate::build_target::BuildTarget;
 use crate::expr::{BoolOpKind, BoolOpSurface, Expr, ExprNode, LValue, Literal, is_safe_navigation};
 use crate::ident::Symbol;
 use crate::span::Span;
 use crate::ty::Ty;
 
-pub(super) fn apply(app: &mut App) {
-    super::for_each_emit_body(app, &mut rewrite);
+pub(super) fn apply(app: &mut App, target: BuildTarget) {
+    let ruby_family = matches!(target, BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel);
+    super::for_each_emit_body(app, &mut |e| rewrite(e, ruby_family));
 }
 
-fn rewrite(e: &mut Expr) {
-    e.node.for_each_child_mut(&mut rewrite);
+fn rewrite(e: &mut Expr, ruby_family: bool) {
+    e.node.for_each_child_mut(&mut |c| rewrite(c, ruby_family));
     if let ExprNode::If { cond, .. } | ExprNode::While { cond, .. } = &mut *e.node {
         as_test(cond);
     }
@@ -24,15 +26,18 @@ fn rewrite(e: &mut Expr) {
         *surface = BoolOpSurface::Symbol;
         return;
     }
-    if !admits(left.ty.as_ref(), &|ty| matches!(ty, Ty::Nil | Ty::Untyped | Ty::Var { .. })) && let Some(call) = unguarded(left, right) {
+    if !admits(left.ty.as_ref(), &may_be_nil) && let Some(call) = unguarded(left, right) {
         *e = call;
         return;
     }
     let (left, right) = (left.clone(), right.clone());
     // Not at the receiver's span: `emit::futamura` reads a receiver's type by its span.
+    let literal_nil = Expr { ty: Some(Ty::Nil), ..Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Nil }) };
+    // Not `a.nil?` where a class can answer it for itself (a null object), and `&.` does not ask.
+    let (recv, method, args) = if ruby_family { (literal_nil, "==", vec![left]) } else { (left, "nil?", vec![]) };
     let mut cond = Expr::new(
         Span::synthetic(),
-        ExprNode::Send { recv: Some(left), method: Symbol::from("nil?"), args: vec![], block: None, parenthesized: false },
+        ExprNode::Send { recv: Some(recv), method: Symbol::from(method), args, block: None, parenthesized: false },
     );
     cond.ty = Some(Ty::Bool);
     let mut nil = Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Nil });
@@ -40,10 +45,23 @@ fn rewrite(e: &mut Expr) {
     *e.node = ExprNode::If { cond, then_branch: nil, else_branch: right };
 }
 
+fn may_be_nil(ty: &Ty) -> bool {
+    match ty {
+        Ty::Nil | Ty::Untyped | Ty::Var { .. } => true,
+        // The classes nil is one of.
+        Ty::Class { id, .. } => matches!(id.0.as_str(), "Object" | "BasicObject" | "Kernel" | "NilClass"),
+        _ => false,
+    }
+}
+
 // Not `if (a.nil? ? nil : a.b)`: the strict targets have no conditional to test.
 fn as_test(cond: &mut Expr) {
     let ExprNode::If { cond: is_nil, then_branch, else_branch } = &*cond.node else { return };
-    let guards = matches!(&*is_nil.node, ExprNode::Send { recv: Some(_), method, args, .. } if method.as_str() == "nil?" && args.is_empty());
+    let guards = match &*is_nil.node {
+        ExprNode::Send { recv: Some(_), method, args, .. } if args.is_empty() => method.as_str() == "nil?",
+        ExprNode::Send { recv: Some(recv), method, .. } => method.as_str() == "==" && matches!(&*recv.node, ExprNode::Lit { value: Literal::Nil }),
+        _ => false,
+    };
     if !guards || !matches!(&*then_branch.node, ExprNode::Lit { value: Literal::Nil }) {
         return;
     }

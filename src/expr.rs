@@ -728,7 +728,7 @@ pub fn is_safe_navigation(op: BoolOpKind, surface: BoolOpSurface, left: &Expr) -
     op == BoolOpKind::And
         && (surface == BoolOpSurface::SafeNav
             || matches!(&*left.node, ExprNode::Assign { target: LValue::Var { name, .. }, .. }
-                if name.as_str().starts_with(SAFE_NAV_TEMP)))
+                if name.as_str().strip_prefix(SAFE_NAV_TEMP).is_some_and(|at| !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit()))))
 }
 
 /// Piece of an interpolated string. Ingested from Prism's

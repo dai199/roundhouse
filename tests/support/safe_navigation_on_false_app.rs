@@ -74,10 +74,24 @@ end
     end
   end
 
+  def written
+    (__safe_nav_flag = @value) && __safe_nav_flag.to_s
+  end
+
   def held
     word = @value&.to_s
     word = "gone" if word.nil?
     word
+  end
+end
+"##)
+        .write("app/models/nobody.rb", r##"class Nobody
+  def nil?
+    true
+  end
+
+  def to_s
+    "nobody"
   end
 end
 "##)
@@ -112,6 +126,9 @@ end
     check("nil operator", Tally.new(nil).same.nil?)
     check("nil block", Tally.new(nil).mapped.nil?)
     check("nil ivar", Tally.new(nil).held == "gone")
+    # Rails: "nobody", since `&.` does not ask `nil?`, and false
+    check("an object that says it is nil", Tally.new(Nobody.new).word == "nobody")
+    check("a written && on a local so named", Tally.new(false).written == false)
     # Rails: ["value", "arg"] and ["value"]
     tally = Tally.new(false)
     tally.same

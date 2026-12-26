@@ -77,12 +77,23 @@ fn assigned_proc(source: &str) -> Option<String> {
     find(&parsed.node(), &mut found);
     let [value] = found.as_slice() else { return None };
     // Not a second write the walk above passed over: under a condition, it may be the one Rails is left with.
-    if source.lines().filter(|line| super::app::assigns_field_error_proc(line)).count() != 1 {
+    let mut writes = Writes(0);
+    ruby_prism::Visit::visit(&mut writes, &parsed.node());
+    if writes.0 != 1 || source.lines().filter(|line| super::app::assigns_field_error_proc(line)).count() != 1 {
         return None;
     }
     let range = value.location().start_offset()..value.location().end_offset();
     let blank = |text: &str| text.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }).collect::<String>();
     Some(format!("{}{}", blank(&source[..range.start]), &source[range]))
+}
+
+struct Writes(usize);
+
+impl<'pr> ruby_prism::Visit<'pr> for Writes {
+    fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
+        self.0 += usize::from(node.name().as_slice() == b"field_error_proc=");
+        ruby_prism::visit_call_node(self, node);
+    }
 }
 
 /// The proc's first parameter and its body, when it reads no other.
@@ -139,6 +150,9 @@ fn is_markup(e: &Expr, names: &HashSet<Symbol>, every: bool) -> bool {
         ExprNode::If { then_branch, else_branch, .. } => is(then_branch) || is(else_branch),
         ExprNode::BoolOp { left, right, .. } if !every => is(left) || is(right),
         ExprNode::Seq { exprs } => exprs.last().is_some_and(is),
+        ExprNode::Assign { value, .. } => is(value),
+        ExprNode::Case { arms, .. } if every => arms.iter().any(|arm| matches!(arm.pattern, Pattern::Wildcard)) && arms.iter().all(|arm| is(&arm.body)),
+        ExprNode::Case { arms, .. } => arms.iter().any(|arm| is(&arm.body)),
         _ => false,
     }
 }

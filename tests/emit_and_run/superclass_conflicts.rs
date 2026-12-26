@@ -47,6 +47,26 @@ fn a_file_required_from_a_required_file_is_loaded() {
     assert!(run.stdout.contains("Imaging::LegacyProcessor legacy true"), "{}", run.stdout);
 }
 
+/// `config.ru` runs too, and a loader is the same called on `self` or on `::Kernel`.
+#[test]
+fn every_way_an_app_loads_a_file_is_read() {
+    for requires in ["self.require_relative \"../lib/imaging/fast_thumbnail\"\n", "::Kernel.require_relative \"../lib/imaging/fast_thumbnail\"\n"] {
+        let errors = app("", requires).check_errors();
+        assert!(errors.is_empty(), "{requires}: {errors:#?}");
+    }
+    let errors = app("", "")
+        .write("config.ru", "require_relative \"lib/imaging/fast_thumbnail\"\nrequire_relative \"config/environment\"\nrun Rails.application\n")
+        .check_errors();
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+/// A changed load path decides which file a `require` finds.
+#[test]
+fn a_changed_load_path_leaves_the_conflict_an_error() {
+    let errors = app("", &format!("$LOAD_PATH.unshift File.expand_path(\"../lib/a\", __dir__)\n{FAST}")).check_errors();
+    assert!(errors.iter().any(|e| e.contains("declared with two superclasses")), "{errors:#?}");
+}
+
 /// Where both load, or the app's Ruby does not say which does, the class is refused: the tree would not load.
 #[test]
 fn a_conflict_between_files_that_may_both_load_is_an_error() {

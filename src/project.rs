@@ -8535,6 +8535,12 @@ fn apply_app_inflections(files: &mut [(String, String)]) {
     for (rule, replacement) in own.plural.iter().rev() {
         lines.push(format!("return s.sub({}, {}) if s.include?({})", lit(rule), lit(replacement), lit(rule)));
     }
+    // Not left to the method this returns to, which has them uncountable.
+    for word in crate::naming::default_uncountables().iter().filter(|word| crate::naming::app_made_countable(word)) {
+        if let Some(added) = crate::naming::pluralize(word).strip_prefix(word) {
+            lines.push(format!("return s + {} if pluralize_ends_word?(d, {})", lit(added), lit(word)));
+        }
+    }
     let body: String = lines.iter().map(|line| format!("    {line}\n")).collect();
     let generated = format!("{HEAD}  def self.pluralize_by_app(s, d)\n{body}    nil\n  end\n{TAIL}");
     for (_, content) in files.iter_mut().filter(|(path, _)| path.ends_with("runtime/inflector_ext.rb")) {
