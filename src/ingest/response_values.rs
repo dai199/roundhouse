@@ -222,12 +222,15 @@ fn redirect_status(args: &[Expr]) -> Option<i64> {
         match &*arg.node {
             ExprNode::Hash { entries, .. } => {
                 for (key, value) in entries {
-                    match (&*key.node, &*value.node) {
-                        (ExprNode::Lit { value: Literal::Sym { value: key } }, _) if key.as_str() != "status" => {}
-                        (_, ExprNode::Lit { value: Literal::Int { value } }) => code = *value,
-                        (_, ExprNode::Lit { value: Literal::Sym { value } }) => {
-                            code = i64::from(crate::lower::status_literal::status_sym_code(value.as_str())?);
-                        }
+                    match &*key.node {
+                        ExprNode::Lit { value: Literal::Sym { value: key } } if key.as_str() == "status" => match &*value.node {
+                            ExprNode::Lit { value: Literal::Int { value } } => code = *value,
+                            ExprNode::Lit { value: Literal::Sym { value } } => {
+                                code = i64::from(crate::lower::status_literal::status_sym_code(value.as_str())?);
+                            }
+                            _ => return None,
+                        },
+                        ExprNode::Lit { .. } => {}
                         _ => return None,
                     }
                 }

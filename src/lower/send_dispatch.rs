@@ -1213,7 +1213,11 @@ fn rewrite(
                         // Not `in_place` alone: a String element a block inside keeps (`@run = -> { "#{status}" }`) can change after the walk.
                         let kept = outlives && read_in_block(body, &param);
                         let in_place = strings && (kept || read_besides_interpolation(body, &param));
-                        inner.push(IterBinding { name: &param, elems: &elems, in_place, by_class: class_tested(body, &param) });
+                        let by_class = class_tested(body, &param);
+                        // Not a constant's list of both kinds: which of them reach a `send` under a class test is not known here.
+                        if !(by_class && strings && matches!(&*r.node, ExprNode::Const { .. })) {
+                            inner.push(IterBinding { name: &param, elems: &elems, in_place, by_class });
+                        }
                     }
                     rewrite(body, var_sets, lists, providers, origins, &inner, registry, diags);
                     rewrite(r, var_sets, lists, providers, origins, bindings, registry, diags);
@@ -1273,7 +1277,7 @@ fn rewrite(
         *e.node = ExprNode::Case { scrutinee: target.clone(), arms };
         return;
     }
-    if !is_send_method(method.as_str()) || args.is_empty() {
+    if !is_send_method(method.as_str()) || args.is_empty() || sends_by_its_own(registry, lists.owner, recv, method) {
         return;
     }
     let (target, rest) = args.split_first().expect("non-empty checked above");
@@ -1629,6 +1633,17 @@ pub(crate) fn builtin_class(ty: &Ty) -> Option<&'static str> {
 /// `class_side`: the receiver is the class itself (a constant), whose `send` is a singleton one or an extension's.
 fn defines_own_send(registry: &HashMap<ClassId, ClassInfo>, class: &ClassId, class_side: bool) -> bool {
     defines_own(registry, class, "send", class_side)
+}
+
+fn sends_by_its_own(registry: &HashMap<ClassId, ClassInfo>, owner: Option<&ClassId>, recv: &Option<Expr>, method: &Symbol) -> bool {
+    let class = match recv {
+        Some(r) if !matches!(&*r.node, ExprNode::SelfRef) => recv_class(recv),
+        _ => owner.cloned(),
+    };
+    class.is_some_and(|class| {
+        defines_own(registry, &class, method.as_str(), false)
+            || registry.get(&class).is_some_and(|info| info.class_methods.contains_key(method))
+    })
 }
 
 /// Whether `class` (or what it inherits or includes, short of Object and Kernel) defines its own `name`.

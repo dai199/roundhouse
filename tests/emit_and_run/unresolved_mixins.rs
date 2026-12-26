@@ -39,3 +39,18 @@ fn a_mixin_of_a_module_something_has_is_not_reported() {
     );
     assert!(warnings.is_empty(), "{warnings:#?}");
 }
+
+/// A rooted name is the top level's alone, whichever way it is rooted.
+#[test]
+fn a_rooted_mixin_is_looked_up_at_the_top_level() {
+    let app = || {
+        emit_and_run::real_blog()
+            .write("app/lib/top_fmt.rb", "module TopFmt\n  def top = \"top\"\nend\n")
+            .write("app/lib/meter/near_fmt.rb", "class Meter\n  module NearFmt\n    def near = \"near\"\n  end\nend\n")
+            .write("app/lib/meter.rb", "class Meter\n  extend ::TopFmt\n  extend ::NearFmt\nend\n")
+            .write("app/lib/scale.rb", "class Scale\n  extend Object::TopFmt\nend\n")
+    };
+    let warnings = missing(app());
+    assert!(matches!(warnings.as_slice(), [w] if w.starts_with("`extend ::NearFmt` in `Meter`")), "{warnings:#?}");
+    app().run_ruby("raise \"rooted\" unless [Meter.top, Scale.top] == [\"top\", \"top\"]\n").assert_passes();
+}

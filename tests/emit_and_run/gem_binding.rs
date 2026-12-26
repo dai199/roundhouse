@@ -52,3 +52,10 @@ fn an_apps_own_binding_method_is_left_alone() {
     let report = std::fs::read_to_string(dir.join("app/models/widget_report.rb")).expect("widget_report.rb");
     assert!(report.contains("#{binding}"), "{report}");
 }
+
+/// An initializer runs as the program loads, too.
+#[test]
+fn a_binding_an_initializer_makes_is_an_error() {
+    let (_, errors) = contract::app().write("config/initializers/names.rb", "NAMES = binding.local_variables.size\nputs binding.local_variables.size\n").emit(BuildTarget::Spinel);
+    assert!(!errors.is_empty() && errors.iter().all(|e| e.contains("runs as the program loads")), "{errors:#?}");
+}

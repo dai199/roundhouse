@@ -20,7 +20,7 @@ pub(super) fn diagnose(app: &App) -> Vec<Diagnostic> {
         }
         args.iter()
             .filter_map(|arg| match &*arg.node {
-                ExprNode::Const { path } => Some(path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>()),
+                ExprNode::Const { path } => Some(path.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
                 _ => None,
             })
             .filter(|path| !known(app, class, path))
@@ -62,6 +62,8 @@ pub(super) fn diagnose(app: &App) -> Vec<Diagnostic> {
 }
 
 fn known(app: &App, class: &str, path: &[&str]) -> bool {
+    let rooted = matches!(path.first(), Some(&"" | &"Object"));
+    let path = &path[usize::from(rooted)..];
     let Some(root) = path.first() else { return true };
     let name = path.join("::");
     if RAILS.contains(root) || *root == "T" || crate::gems::is_stdlib_namespace(root) || crate::gems::is_core_constant(path)
@@ -73,7 +75,7 @@ fn known(app: &App, class: &str, path: &[&str]) -> bool {
         return true;
     }
     let mut names = vec![name.clone()];
-    let mut scope = Some(class);
+    let mut scope = Some(class).filter(|_| !rooted);
     while let Some(at) = scope {
         names.push(format!("{at}::{name}"));
         scope = at.rsplit_once("::").map(|(outer, _)| outer);

@@ -917,6 +917,12 @@ const GEM_INSTANCE_METHODS: &[&str] = &[
     "object_cache_key",
     "links",
     "meta",
+    "success?",
+    "to_h",
+    "to_hash",
+    "serializer_class",
+    "attributes_hash",
+    "associations_hash",
 ];
 
 /// The first receiverless call to a gem-supplied method the class doesn't
@@ -956,6 +962,10 @@ impl<'pr> ruby_prism::Visit<'pr> for GemCalls<'_> {
             self.found = Some((name.to_string(), node.location().start_offset()));
         }
         ruby_prism::visit_call_node(self, node);
+    }
+    fn visit_instance_variable_read_node(&mut self, node: &ruby_prism::InstanceVariableReadNode<'pr>) {
+        self.reads.scope |= node.name().as_slice() == b"@scope";
+        self.reads.options |= node.name().as_slice() == b"@instance_options";
     }
     fn visit_super_node(&mut self, node: &ruby_prism::SuperNode<'pr>) {
         self.super_at.get_or_insert(node.location().start_offset());

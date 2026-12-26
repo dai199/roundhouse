@@ -50,3 +50,16 @@ fn a_redirect_value_not_known_here_is_reported() {
         .ingest_warnings();
     assert!(warnings.iter().any(|w| w.contains("the value of `redirect_to` is read here")), "{warnings:#?}");
 }
+
+/// A String key is a query parameter to `url_for`, not the status.
+#[test]
+fn a_redirect_reads_its_status_from_the_symbol_key_alone() {
+    let (emitted, errors) = emit_and_run::real_blog()
+        .write(
+            "app/controllers/notes_controller.rb",
+            "class NotesController < ApplicationController\n  def create\n    code = redirect_to(\"/\", \"page\" => 301)\n    logger.info(code.inspect)\n  end\nend\n",
+        )
+        .emit(BuildTarget::Ruby);
+    let notes = std::fs::read_to_string(emitted.join("app/controllers/notes_controller.rb")).expect("emitted controller");
+    assert!(errors.is_empty() && notes.contains("302"), "{errors:#?}\n{notes}");
+}

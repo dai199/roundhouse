@@ -140,3 +140,16 @@ end
         assert!(render.contains(".as_json_str()") && !render.contains("JsonRender.encode"), "{}", renders.join("\n"));
     }
 }
+
+/// The gem keeps the scope and the options in `@scope` and `@instance_options`, which an attribute may read itself.
+#[test]
+fn an_attribute_reads_the_gems_own_variables() {
+    emit_and_run::real_blog()
+        .write("app/serializers/article_serializer.rb", "class ArticleSerializer < ActiveModel::Serializer\n  attributes :id\n  attribute(:viewer) { @scope }\n  attribute(:named) { @instance_options[:scope_name] }\nend\n")
+        .write(
+            "app/models/article_card.rb",
+            "class ArticleCard\n  def initialize(article)\n    @article = article\n  end\n\n  def as_json\n    ActiveModelSerializers::SerializableResource.new(@article, serializer: ArticleSerializer, scope: \"ann\", scope_name: :current_user).as_json\n  end\nend\n",
+        )
+        .run_ruby("got = ArticleCard.new(Article.create!(title: \"Hello\", body: \"A body long enough.\")).as_json\nraise got.inspect unless got.values_at(:viewer, :named) == [\"ann\", :current_user]\n")
+        .assert_passes();
+}

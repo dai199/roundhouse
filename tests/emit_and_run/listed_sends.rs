@@ -81,3 +81,13 @@ fn a_list_that_may_change_stays_a_send() {
         .run_ruby("Grown.grow\nraise \"grown\" unless Grown.new.all == [1, 2]\nn = Narrow.new\nraise \"narrow\" unless [n.own, n.all] == [[2], [1, 2]]\n")
         .assert_passes();
 }
+
+/// A class's own `send` answers, and a constant's list of both kinds under a class test stays as written.
+#[test]
+fn a_send_the_app_defines_and_a_tested_list_of_both_kinds_stay_sends() {
+    emit_and_run::real_blog()
+        .write("app/lib/relay.rb", "class Relay\n  KEYS = %i[left right].freeze\n  def send(name) = \"custom #{name}\"\n  def left = \"L\"\n  def right = \"R\"\n  def all = KEYS.map { |k| send(k) }\nend\n")
+        .write("app/lib/both.rb", "class Both\n  KEYS = [:left, \"right\"].freeze\n  def left = 1\n  def right = 2\n  def all = KEYS.map { |k| k.is_a?(String) ? __send__(k) : __send__(k) }\nend\n")
+        .run_ruby("raise Relay.new.all.inspect unless Relay.new.all == [\"custom left\", \"custom right\"]\nraise Both.new.all.inspect unless Both.new.all == [1, 2]\n")
+        .assert_passes();
+}
