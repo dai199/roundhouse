@@ -25186,6 +25186,10 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "emit_and_run/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/autoload_setup_app.rs"]
+mod autoload_setup_app;
+#[path = "emit_and_run/autoload_setup.rs"]
+mod autoload_setup;
 #[path = "support/insert_all_values_app.rs"]
 mod insert_all_values_app;
 #[path = "emit_and_run/insert_all_values.rs"]

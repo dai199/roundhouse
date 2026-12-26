@@ -815,6 +815,13 @@ impl Lockfile {
         self.git_source_of(name).is_some()
     }
 
+    /// Is a locked gem named as `constant`'s first name is (`Devise`, `WebPush` of `web-push`)?
+    pub(crate) fn names_gem(&self, constant: &str) -> bool {
+        let plain = |name: &str| name.replace(['-', '_'], "").to_lowercase();
+        let root = plain(constant.split("::").next().unwrap_or(constant));
+        self.specs.iter().any(|(name, _)| plain(name) == root)
+    }
+
     pub fn version_of(&self, name: &str) -> Option<&str> {
         self.specs.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }

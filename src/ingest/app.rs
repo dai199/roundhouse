@@ -1007,12 +1007,15 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     // consults them, the autoload paths below included. A missing
     // initializer leaves Rails' defaults.
     crate::naming::install_app_inflections(ingest_inflections(vfs, dir));
-    // Before any pass reads the app: a file at the autoload path of a constant a source gem defines never loads.
-    let hidden_vfs = super::gem_shadowed_files::HiddenVfs {
-        inner: vfs,
-        hidden: super::gem_shadowed_files::shadowed(vfs, dir, &roots, &source_gems),
-    };
+    let autoload_setup = super::autoload_setup::read(vfs, dir, || source_gem_constants(vfs, &source_gems));
+    // Before any pass reads the app: a file at the autoload path of a constant a source gem defines never loads, nor an ignored one.
+    let autoload_roots = super::gem_shadowed_files::autoload_roots(vfs, dir, &roots, &source_gems, &autoload_setup);
+    let mut hidden = super::gem_shadowed_files::shadowed(vfs, dir, &autoload_roots, &source_gems, &autoload_setup);
+    hidden.extend(autoload_setup.hidden(vfs, dir, &autoload_roots));
+    let hidden_vfs = super::gem_shadowed_files::HiddenVfs { inner: vfs, hidden };
     let vfs = &hidden_vfs;
+    let implicit_namespaces = autoload_setup.check_names(vfs, dir, &autoload_roots);
+    let pushed_roots = autoload_setup.support_roots(&roots);
     let lib_ignores: Vec<String> = vfs
         .read(&dir.join("config/application.rb"))
         .ok()
@@ -1034,6 +1037,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             &roots,
             &additional_test_paths,
             &lib_ignores,
+            &pushed_roots,
         )
     };
     let mut app = App::new();
@@ -1328,7 +1332,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     // package under `lib/`, or in whatever the app adds to its
     // autoload paths. Collected before anything is classified, so a
     // model in either tree resolves against a base in either tree.
-    for sub in support_roots(vfs, dir, &roots, &path_gems, &lib_ignores) {
+    for sub in support_roots(vfs, dir, &roots, &path_gems, &lib_ignores, &pushed_roots) {
         let support_dir = dir.join(sub.as_str());
         if !vfs.is_dir(&support_dir) {
             continue;
@@ -1397,7 +1401,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             model_bases.record_concrete(&source, &entry.display().to_string());
         }
     }
-    for sub in support_roots(vfs, dir, &roots, &path_gems, &lib_ignores) {
+    for sub in support_roots(vfs, dir, &roots, &path_gems, &lib_ignores, &pushed_roots) {
         let support_dir = dir.join(sub.as_str());
         if !vfs.is_dir(&support_dir) {
             continue;
@@ -1571,7 +1575,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     let boot_required = boot_required_files(vfs, dir);
     let before_rails = required_before_rails(vfs, dir);
     let mut support_batches: Vec<(String, PathBuf, Vec<PathBuf>)> = Vec::new();
-    for sub in support_roots(vfs, dir, &roots, &path_gems, &lib_ignores) {
+    for sub in support_roots(vfs, dir, &roots, &path_gems, &lib_ignores, &pushed_roots) {
         let support_dir = dir.join(&sub);
         if !vfs.is_dir(&support_dir) {
             continue;
@@ -2759,6 +2763,16 @@ end
                         }
                     }
                 }
+                // `module Billing; end`, which the walk passes over. A gem's module of the name is the one reopened.
+                if let Ok(modules) = super::library_class::ingest_bare_modules(&bytes, &path_str, &|name| autoload_setup.names_under(name)) {
+                    let bare = |lc: &LibraryClass| {
+                        !in_gem(lc.name.0.as_str())
+                            && !app.gem_lock.as_ref().is_some_and(|lock| lock.names_gem(lc.name.0.as_str()))
+                            && !app.library_classes.iter().chain(&initializer_defined).any(|c| c.name == lc.name)
+                    };
+                    let modules: Vec<LibraryClass> = modules.into_iter().filter(bare).collect();
+                    initializer_defined.extend(modules);
+                }
                 if let Ok(openings) = super::library_class::class_eval_openings(&bytes, &path_str) {
                     let relative = super::sources::relative_path(&path_str);
                     class_eval_openings.extend(openings.into_iter().map(|opening| ((relative.clone(), opening.start), opening)));
@@ -3912,7 +3926,9 @@ end
         enum_input_files.iter().chain(boot_files.iter()).cloned().collect();
     enum_constants.validate_consumed_sources(&app, &sources, &observed)?;
     let gem_mounts: Vec<PathBuf> = source_gems.iter().map(|gem| gem.mount.clone()).collect();
-    let callback_constants = super::after_initialize::named_constants(&callbacks);
+    let mut callback_constants = super::after_initialize::named_constants(&callbacks);
+    callback_constants.extend(autoload_setup.pushed.iter().filter_map(|(_, namespace)| namespace.clone()));
+    initializer_defined.extend(implicit_namespaces.iter().map(|name| super::autoload_setup::implicit_module(name)));
     let class_evals_taken = keep_initializer_defined(&mut app, dir, &sources, &gem_mounts, initializer_defined, &initializer_mixed_in, class_eval_openings, &callback_constants);
     // `self.queue_adapter =` on ApplicationJob (see `App::queue_adapter`).
     apply_application_job_queue_adapter(&mut app);
@@ -3966,7 +3982,8 @@ end
         .map(|n| n.split("::").next().unwrap_or(n).to_string())
         .collect();
     let gem_lock = app.gem_lock.clone();
-    let mut boot_taken = super::boot_program::build(vfs, dir, &path_gems, &mut app, gem_lock.as_ref(), &app_namespaces, &rate_limit_store_values)?;
+    let mut boot_taken = super::boot_program::build(vfs, dir, &path_gems, &mut app, gem_lock.as_ref(), &app_namespaces, &rate_limit_store_values, &autoload_setup.taken)?;
+    boot_taken.extend(autoload_setup.taken);
     boot_taken.extend(super::engine_config::carry(&mut app, dir));
     boot_taken.extend(class_evals_taken);
     boot_taken.extend(stacked_application_uses.iter().map(|start| ("config/application.rb".to_string(), *start)));
@@ -4457,7 +4474,7 @@ end
     collect_source_gem_data(vfs, dir, auto_source_gems, &mut app);
     let mut require_roots: Vec<PathBuf> = roots.iter().map(|root| dir.join(root)).collect();
     require_roots.extend(
-        support_roots(vfs, dir, &roots, &path_gems, &lib_ignores)
+        support_roots(vfs, dir, &roots, &path_gems, &lib_ignores, &pushed_roots)
             .iter()
             .map(|root| dir.join(root)),
     );
@@ -14727,7 +14744,8 @@ fn rename_colliding_struct_bases(app: &mut App, initializer_defined: &[crate::di
 /// The support roots to walk for library classes: every `app/*`
 /// subdirectory that has no ingest pass of its own, plus `extras` and
 /// `lib`, each in-repository path gem's `lib/`, and the autoload or
-/// eager-load paths from `config/application.rb`. The app's ignore
+/// eager-load paths from `config/application.rb` and an initializer's
+/// `push_dir`. The app's ignore
 /// list removes roots. Paths are app-relative, deduplicated, and sorted.
 ///
 /// Rails autoloads *every* `app/*` subdirectory, so a fixed list was a
@@ -14748,6 +14766,7 @@ fn support_roots<V: Vfs + ?Sized>(
     roots: &[PathBuf],
     path_gems: &[PathBuf],
     lib_ignores: &[String],
+    pushed_roots: &[String],
 ) -> Vec<String> {
     // Directories under an app root that another pass already ingests
     // (models, controllers, views, helpers) or that hold no Ruby at all
@@ -14796,6 +14815,7 @@ fn support_roots<V: Vfs + ?Sized>(
     // the autoload paths; a root by that name is off the list for the
     // same reason its `lib/` namesake is skipped below.
     out.retain(|root| !lib_ignores.iter().any(|ignored| ignored == root));
+    out.extend_from_slice(pushed_roots);
     out.sort();
     out.dedup();
     out
@@ -15007,7 +15027,7 @@ pub(super) fn literal_rails_root_require(call: &ruby_prism::CallNode<'_>) -> Opt
 /// symbolic link. Files under already-walked or non-library roots (`app/`,
 /// non-ignored `lib/`, `config/`, `db/`, `test/`, `spec/`, `vendor/`) are left
 /// to the walks that handle them.
-fn required_ignored_lib_files<V: Vfs + ?Sized>(
+pub(super) fn required_ignored_lib_files<V: Vfs + ?Sized>(
     vfs: &V,
     dir: &Path,
     app_files: Vec<PathBuf>,
@@ -15580,6 +15600,7 @@ fn route_helper_sources<V: Vfs + ?Sized>(
     roots: &[PathBuf],
     additional_test_paths: &[PathBuf],
     lib_ignores: &[String],
+    pushed_roots: &[String],
 ) -> Vec<RouteHelperSource> {
     if engines.is_empty() {
         return Vec::new();
@@ -15593,7 +15614,7 @@ fn route_helper_sources<V: Vfs + ?Sized>(
         .flat_map(|root| ["models", "controllers", "helpers"].map(|layer| dir.join(root).join(layer)))
         .collect();
     roots_to_scan.extend(
-        support_roots(vfs, dir, roots, path_gems, lib_ignores)
+        support_roots(vfs, dir, roots, path_gems, lib_ignores, pushed_roots)
             .into_iter()
             .map(|root| dir.join(root)),
     );
@@ -16846,38 +16867,9 @@ fn resolve_route_glob<V: Vfs + ?Sized>(vfs: &V, dir: &Path, pattern: &str) -> In
             let linked: Vec<bool> = (0..rel.len())
                 .map(|i| i + 1 < rel.len() && vfs.is_symlink(&rel[..=i].iter().fold(base.clone(), |p, c| p.join(c))))
                 .collect();
-            glob_segments_match(rest, &rel.iter().map(String::as_str).collect::<Vec<_>>(), &linked)
+            super::path_glob::segments_match(rest, &rel.iter().map(String::as_str).collect::<Vec<_>>(), &linked)
         })
         .collect())
-}
-
-/// `**` spans any number of directories; `*` matches within one name. Not a name starting with `.` unless the
-/// pattern's own piece does, as `Dir[]` leaves dotfiles and dot-directories out of `*` and `**`.
-fn glob_segments_match(pattern: &[&str], path: &[&str], linked: &[bool]) -> bool {
-    let hidden = |name: &&str| name.starts_with('.');
-    match (pattern.first(), path.first()) {
-        (None, None) => true,
-        (Some(&"**"), _) => {
-            glob_segments_match(&pattern[1..], path, linked)
-                || (path.first().is_some_and(|n| !hidden(n))
-                    && !linked.first().copied().unwrap_or(false)
-                    && glob_segments_match(pattern, &path[1..], &linked[1..]))
-        }
-        (Some(p), Some(name)) => {
-            (!hidden(name) || p.starts_with('.'))
-                && glob_name_match(p.as_bytes(), name.as_bytes())
-                && glob_segments_match(&pattern[1..], &path[1..], &linked[1..])
-        }
-        _ => false,
-    }
-}
-
-fn glob_name_match(pattern: &[u8], name: &[u8]) -> bool {
-    match pattern.first() {
-        None => name.is_empty(),
-        Some(b'*') => (0..=name.len()).any(|i| glob_name_match(&pattern[1..], &name[i..])),
-        Some(c) => name.first() == Some(c) && glob_name_match(&pattern[1..], &name[1..]),
-    }
 }
 
 const AUTOLOAD_PATH_SETTINGS: &[&str] =

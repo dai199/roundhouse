@@ -659,6 +659,29 @@ fn has_marker_concern(root: &Node<'_>) -> bool {
         .any(|(scope, module)| is_marker_concern_module(scope, module))
 }
 
+/// The modules an initializer declares with an empty body (`module Billing; end`),
+/// and those holding only other declarations that `outer` asks for: such a
+/// body can as well reopen a module something else defines.
+pub(super) fn ingest_bare_modules(source: &[u8], file: &str, outer: &dyn Fn(&str) -> bool) -> IngestResult<Vec<LibraryClass>> {
+    let result = super::prism::parse_silent(source);
+    let root = result.node();
+    let mut out: Vec<LibraryClass> = Vec::new();
+    for (scope, module) in find_all_module_declarations_with_scope(&root) {
+        let declares_only = module.body().is_none_or(|body| {
+            flatten_statements(body).iter().all(|statement| statement.as_module_node().is_some() || statement.as_class_node().is_some())
+        });
+        if !declares_only {
+            continue;
+        }
+        let mut lc = library_class_from_module_node_with_scope(&module, &scope, file)?;
+        lc.parent_span = super::util::node_span(&module.constant_path(), file);
+        if (module.body().is_none() || outer(lc.name.0.as_str())) && !out.iter().any(|other| other.name == lc.name) {
+            out.push(lc);
+        }
+    }
+    Ok(out)
+}
+
 /// Marker `ActiveSupport::Concern` modules (`module Tag; extend ActiveSupport::Concern; end`)
 /// whose body has only `extend ActiveSupport::Concern` (no methods, constants,
 /// includes, or nested declarations). They carry no methods of their own, but
