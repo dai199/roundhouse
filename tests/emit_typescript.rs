@@ -202,6 +202,7 @@ fn optional_belongs_to_emits_ternary_guard() {
                 target: ClassId(Symbol::from("User")),
                 foreign_key: Symbol::from("author_id"),
                 optional: true,
+                optional_unwritten: false,
                 polymorphic: false,
                 polymorphic_targets: vec![],
                 default: None,

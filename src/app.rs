@@ -922,6 +922,9 @@ pub struct App {
     /// `helper_method_index`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub helper_modules: BTreeSet<ClassId>,
+    /// The helper method behind each view `lower::view_to_library::app_helpers` adds, which holds a value and not a page.
+    #[serde(skip)]
+    pub helper_views: std::collections::BTreeMap<Symbol, crate::dialect::MethodDef>,
     /// The class-side twin of `concern_spliced_actions`: concern methods
     /// `splice_concern_class_methods_into_includers` copied onto a model
     /// or library class, keyed includer → method → the source module.
@@ -1870,6 +1873,7 @@ impl App {
             helper_diagnostics: None,
             unknown_association_targets: Vec::new(),
             helper_modules: BTreeSet::new(),
+            helper_views: Default::default(),
             concern_spliced_class_methods: HashMap::default(),
             concern_class_side_spans: crate::det::HashSet::default(),
             concern_model_items: HashMap::default(),

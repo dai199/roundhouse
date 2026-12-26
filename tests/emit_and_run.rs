@@ -153,6 +153,14 @@ mod singleton_url_options;
 mod layout_controller_name_app;
 #[path = "emit_and_run/layout_controller_name.rs"]
 mod layout_controller_name;
+#[path = "emit_and_run/app_helpers.rs"]
+mod app_helpers;
+#[path = "support/app_helpers_app.rs"]
+mod app_helpers_app;
+#[path = "support/record_time_iso8601_app.rs"]
+mod record_time_iso8601_app;
+#[path = "emit_and_run/view_request.rs"]
+mod view_request;
 #[path = "emit_and_run/current_page.rs"]
 mod current_page;
 #[path = "emit_and_run/strict_json_render_escape.rs"]
@@ -255,10 +263,18 @@ mod collection_writes;
 mod message_translations_app;
 #[path = "emit_and_run/message_translations.rs"]
 mod message_translations;
+#[path = "support/attribute_present_app.rs"]
+mod attribute_present_app;
+#[path = "emit_and_run/attribute_present.rs"]
+mod attribute_present;
 #[path = "support/has_one_replace_app.rs"]
 mod has_one_replace_app;
 #[path = "emit_and_run/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/belongs_to_default_app.rs"]
+mod belongs_to_default_app;
+#[path = "emit_and_run/belongs_to_default.rs"]
+mod belongs_to_default;
 #[path = "support/account_errors_app.rs"]
 mod account_errors_app;
 #[path = "emit_and_run/account_errors.rs"]
@@ -24948,6 +24964,10 @@ mod url_options_hash_local_app;
 mod url_options_hash_local;
 #[path = "support/as_json_keyword_call_app.rs"]
 mod as_json_keyword_call_app;
+#[path = "support/date_input_app.rs"]
+mod date_input_app;
+#[path = "emit_and_run/date_input.rs"]
+mod date_input;
 #[path = "support/render_json_options_app.rs"]
 mod render_json_options_app;
 #[path = "emit_and_run/render_json_options.rs"]
@@ -25257,6 +25277,10 @@ mod response_values;
 mod insert_all_partial_index_app;
 #[path = "emit_and_run/insert_all_partial_index.rs"]
 mod insert_all_partial_index;
+#[path = "support/concurrent_mutable_struct_app.rs"]
+mod concurrent_mutable_struct_app;
+#[path = "emit_and_run/concurrent_mutable_struct.rs"]
+mod concurrent_mutable_struct;
 #[path = "support/gem_binding_app.rs"]
 mod gem_binding_app;
 #[path = "emit_and_run/gem_binding.rs"]

@@ -191,6 +191,7 @@ pub fn synthesize_record_model(app: &mut App) {
             foreign_key: Symbol::from("record_id"),
             foreign_key_explicit: false,
             optional: false,
+            optional_unwritten: false,
             polymorphic: true,
             polymorphic_targets: Vec::new(),
             default: None,

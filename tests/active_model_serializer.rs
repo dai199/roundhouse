@@ -606,3 +606,16 @@ fn an_attr_reader_current_user_is_the_scope() {
     assert!(rendered.contains("{ scope: current_user }") || rendered.contains("{ scope: self.current_user }"), "{rendered}");
     assert!(rendered.contains("def current_user\n    @current_user\n  end"), "{rendered}");
 }
+
+/// `success?` is the gem's on every serializer, however it is called.
+#[test]
+fn a_call_to_the_gems_success_reader_is_refused() {
+    for call in ["success?", "self.success?"] {
+        let serializer = format!("class ArticleSerializer < ActiveModel::Serializer\n  attributes :id\n  attribute(:ok) {{ {call} }}\nend\n");
+        survey::activate();
+        let result = ingest_app_from_tree(tree(&serializer, CONTROLLER));
+        let gaps = survey::drain();
+        result.expect("survey ingest recovers");
+        assert!(gaps.iter().any(|g| matches!(g, IngestError::Unsupported { message, .. } if message.contains("`success?` is the gem's"))), "{call}: {gaps:?}");
+    }
+}

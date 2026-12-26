@@ -524,6 +524,10 @@ pub enum Association {
         #[serde(default, skip_serializing_if = "is_false")]
         foreign_key_explicit: bool,
         optional: bool,
+        /// Written with neither `optional:` nor `required:`, so `optional` is the app's
+        /// `belongs_to_required_by_default` (`ingest::belongs_to_default`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        optional_unwritten: bool,
         /// `belongs_to :notifiable, polymorphic: true` — the target
         /// above is the assoc-name phantom; the real target set is
         /// resolved at ingest assembly from the inverse `as:` decls
