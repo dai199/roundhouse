@@ -5,6 +5,9 @@ module ActiveModel
     def initialize: (ActiveRecord::Base record, String attribute, ?String message) -> void
   end
 
+  class ForbiddenAttributesError < StandardError
+  end
+
   class MissingAttributeError < NoMethodError
   end
 end

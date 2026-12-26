@@ -11,13 +11,20 @@ fn boolean(value: &Node<'_>, source: &str) -> Result<String, String> {
         Ok(text(value, source))
     } else {
         Err(format!(
-            "JSON escaping setting `{}` is not a literal true or false",
+            "setting `{}` is not a literal true or false",
             text(value, source)
         ))
     }
 }
 
-const SETTINGS: [Setting; 3] = [
+const SETTINGS: [Setting; 4] = [
+    Setting {
+        section: "action_controller",
+        key: "permit_all_parameters",
+        method: "action_controller_permit_all_parameters",
+        default: "false",
+        read: boolean,
+    },
     Setting {
         section: "action_controller",
         key: "escape_json_responses",
@@ -55,12 +62,12 @@ pub(super) fn synthesize<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult<O
             section: setting.section,
             key: setting.key,
             method: setting.method,
-            default: if application_file || setting.key == "escape_html_entities_in_json" { "true" } else { "false" },
+            default: if setting.key == "permit_all_parameters" { setting.default } else if application_file || setting.key == "escape_html_entities_in_json" { "true" } else { "false" },
             read: setting.read,
         };
         if let Some(method) = synthesize_setting(vfs, dir, &effective)? {
             source.push_str(&method);
-        } else if application_file {
+        } else if application_file && setting.key != "permit_all_parameters" {
             source.push_str(&format!("def {}\n  true\nend\n", setting.method));
         }
     }

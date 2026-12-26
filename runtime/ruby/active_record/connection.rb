@@ -939,6 +939,13 @@ module ActiveRecord
       {}
     end
 
+    def self._no_raw_params?(value)
+      if value.is_a?(Hash) && !value.empty? && !Rails.application.action_controller_permit_all_parameters
+        raise ActiveModel::ForbiddenAttributesError
+      end
+      value.nil?
+    end
+
     # A model with a decimal column answers its BigDecimal instead.
     def self._decimal_value(_column, value)
       value.to_f
