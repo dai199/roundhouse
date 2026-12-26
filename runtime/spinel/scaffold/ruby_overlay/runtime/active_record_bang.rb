@@ -13,6 +13,30 @@ module ActiveModel
   end unless const_defined?(:ForbiddenAttributesError, false)
 end
 
+module ActiveSupport
+  # ActiveModel::Type::Decimal's cast, and its integer cast for scale 0; a nil scale is a bare `t.decimal`.
+  def self.cast_decimal_column(value, scale)
+    return cast_bigint(value) if scale == 0
+    number = case value
+    when ::BigDecimal, nil then value
+    # Not `BigDecimal(value, digits)`: 0 gives the digits the Float prints, as `Float#to_d` does.
+    when ::Float then value.finite? ? BigDecimal(value, 0) : BigDecimal(value.to_s)
+    when ::Integer then BigDecimal(value)
+    when true then BigDecimal(1)
+    when false then BigDecimal(0)
+    when ::String then value.match?(/\A[[:space:]]*\z/) ? nil : ::BigDecimal.interpret_loosely(value)
+    when ::Numeric then BigDecimal(value, 18)
+    else numeric_blank?(value) ? nil : ::BigDecimal.interpret_loosely(value.to_s)
+    end
+    number.nil? || scale.nil? || !number.finite? ? number : number.round(scale)
+  end
+
+  def self.numericality_at_scale(raw, value, scale)
+    number = numericality_number(raw, value)
+    number.is_a?(::Float) && number.finite? ? number.round(scale) : number
+  end
+end
+
 module ActiveRecord
   class Base
     EMPTY_SCHEMA_SYMBOLS = [].freeze
@@ -1043,6 +1067,10 @@ module ActiveRecord
     RH_VALID_SETTER_RE = /\A[A-Za-z_][A-Za-z0-9_]*=\z/.freeze
     RH_SEL_COMPILE_MUTEX = Mutex.new
 
+    def self._rh_slot_scale(ivar)
+      schema_decimal_scales[ivar.name.delete_prefix("@").to_sym]
+    end
+
     def self._rh_compile_selected_hydrator(col_ops, alias_ops, unloaded, declared_ops, missing_pk_ivar)
       RH_SEL_COMPILE_MUTEX.synchronize do
         count = @_rh_sel_compiled_count || 0
@@ -1102,6 +1130,8 @@ module ActiveRecord
             lines << "  __v = raw[#{idx}]; #{target} = __v.instance_of?(::Float) ? __v : ::Db._row_float(__v)\n"
           when :float_opt
             lines << "  __v = raw[#{idx}]; #{target} = (__v.nil? || __v.instance_of?(::Float)) ? __v : ::Db._row_float_opt(__v)\n"
+          when :decimal_opt
+            lines << "  #{target} = ::Db._row_decimal_opt(raw[#{idx}], #{_rh_slot_scale(op[2]).inspect})\n"
           when :binary
             lines << "  #{target} = ::Db._row_binary(raw[#{idx}])#{cow_dirty ? '; __coerced = true' : ''}\n"
           when :binary_opt
@@ -1212,6 +1242,8 @@ module ActiveRecord
           v.is_a?(::Float) ? v : ::Db._row_float(v)
         when :float_opt
           v.nil? || v.is_a?(::Float) ? v : ::Db._row_float_opt(v)
+        when :decimal_opt
+          ::Db._row_decimal_opt(v, _rh_slot_scale(op[2]))
         when :binary
           coerced = true
           ::Db._row_binary(v)

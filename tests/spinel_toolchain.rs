@@ -353,6 +353,10 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "spinel_toolchain/slot_text.rs"]
 mod slot_text;
+#[path = "support/active_model_validation_app.rs"]
+mod active_model_validation_app;
+#[path = "spinel_toolchain/active_model_validation.rs"]
+mod active_model_validation;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "spinel_toolchain/time_current_zone.rs"]

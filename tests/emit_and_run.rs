@@ -247,6 +247,10 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "emit_and_run/slot_text.rs"]
 mod slot_text;
+#[path = "support/active_model_validation_app.rs"]
+mod active_model_validation_app;
+#[path = "emit_and_run/active_model_validation.rs"]
+mod active_model_validation;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "emit_and_run/time_current_zone.rs"]
@@ -862,6 +866,8 @@ mod action_mailer_smtp_app;
 mod after_commit_on_list;
 #[path = "support/after_commit_on_list_app.rs"]
 mod after_commit_on_list_app;
+#[path = "emit_and_run/decimal_column_values.rs"]
+mod decimal_column_values;
 #[path = "emit_and_run/decimal_scale.rs"]
 mod decimal_scale;
 #[path = "support/decimal_scale_app.rs"]
