@@ -1228,6 +1228,7 @@ pub(super) fn ingest_model_body_items(
                             unless_cond: None,
                             message: None,
                             message_key: None,
+                            message_translation: None,
                         })
                         .collect()
                 } else {
@@ -1888,6 +1889,7 @@ pub(super) fn ingest_model_body_item(
                         unless_cond,
                         message: None,
                         message_key: None,
+                        message_translation: None,
                     },
                     leading_comments,
                     leading_blank_line: false,
@@ -2543,6 +2545,7 @@ pub(super) fn expand_enum_decl(
                         unless_cond,
                         message: None,
                         message_key: None,
+                        message_translation: None,
                     },
                     leading_comments: Vec::new(),
                     leading_blank_line: false,
@@ -4954,6 +4957,11 @@ impl ClassConsts {
     /// or class, its own body defines nothing by that name, and no app
     /// class or module defines it either (which covers every app
     /// superclass and included module, however deep).
+    /// The app defines a `name` that code in this body, a concern's `included do` included, could mean by it.
+    pub(super) fn app_defines(&self, name: &str) -> bool {
+        self.defined_names.contains(name) || self.app_nested_names.contains(name)
+    }
+
     pub(super) fn resolves_at_top_level(&self, first: &str) -> bool {
         self.top_level && !self.defined_names.contains(first) && !self.app_nested_names.contains(first)
     }
@@ -7000,6 +7008,7 @@ fn unrolled_validations(expr: &Expr) -> Option<Vec<crate::dialect::Validation>> 
                 unless_cond: unless_cond.clone(),
                 message: message.clone(),
                 message_key: None,
+                message_translation: None,
             })
             .collect(),
     )
