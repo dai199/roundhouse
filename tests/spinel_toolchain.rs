@@ -1699,6 +1699,10 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "spinel_toolchain/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/association_scope_times_app.rs"]
+mod association_scope_times_app;
+#[path = "spinel_toolchain/association_scope_times.rs"]
+mod association_scope_times;
 #[path = "support/safe_navigation_on_false_app.rs"]
 mod safe_navigation_on_false_app;
 #[path = "spinel_toolchain/safe_navigation_on_false.rs"]
