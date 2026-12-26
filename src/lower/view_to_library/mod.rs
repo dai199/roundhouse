@@ -6842,6 +6842,10 @@ fn view_assigned_or_bound_locals(expr: &Expr) -> Vec<String> {
                     push(p.as_str());
                 }
             }
+            // `rescue => e` beside the controller's `@e`, which would take the same name.
+            ExprNode::BeginRescue { rescues, .. } => {
+                rescues.iter().filter_map(|clause| clause.binding.as_ref()).for_each(|name| push(name.as_str()));
+            }
             _ => {}
         }
         e.node.for_each_child(&mut |c| walk(c, out));

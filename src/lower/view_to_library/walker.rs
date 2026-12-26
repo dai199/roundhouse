@@ -539,7 +539,8 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                 return vec![rewrite_helpers_in_expr(stmt, ctx)];
             }
             // `<% raise ArgumentError, "…" %>`: Rails raises as the page renders; dropped, the page rendered on.
-            if matches!(method.as_str(), "raise" | "fail") && !ctx.reads_local(stmt) {
+            // `<% throw :done %>` leaves its `catch` as well.
+            if matches!(method.as_str(), "raise" | "fail" | "throw") && !ctx.reads_local(stmt) {
                 return vec![rewrite_helpers_in_expr(stmt, ctx)];
             }
             vec![todo_io_append("unknown stmt", stmt.span)]
@@ -573,7 +574,9 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
         }
         // `<% next if … %>` inside an iteration's markup: control flow the block keeps, not output to append.
         // Not in an inlined block body: there it would leave whatever block or loop encloses the view's code instead.
-        ExprNode::Next { .. } | ExprNode::Break { .. } if ctx.in_kept_block => vec![stmt.clone()],
+        ExprNode::Next { .. } | ExprNode::Break { .. } | ExprNode::Redo if ctx.in_kept_block => vec![stmt.clone()],
+        // Only a `rescue` holds one, and that is kept wherever it stands.
+        ExprNode::Retry => vec![stmt.clone()],
         // `<% while cond %>…<% end %>` at the template level —
         // lobsters' users/tree.html.erb walks the invitation tree with
         // an explicit stack (`while subtree`, `ancestors << subtree`,
@@ -728,6 +731,51 @@ fn walk_stmt(stmt: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
                     parenthesized: *parenthesized,
                 },
             )]
+        }
+        // `<% begin %> … <% rescue Timeout::Error => e %> … <% end %>`: what the body wrote before it raised stays, as in Rails.
+        ExprNode::BeginRescue { body, rescues, else_branch, ensure, implicit } => {
+            let walked = |part: &Expr, ctx: &ViewCtx| {
+                let mut stmts = walk_body(part, ctx);
+                if stmts.len() == 1 { stmts.remove(0) } else { seq(stmts) }
+            };
+            let rescues = rescues
+                .iter()
+                .map(|clause| crate::expr::RescueClause {
+                    classes: clause.classes.clone(),
+                    binding: clause.binding.clone(),
+                    body: match &clause.binding {
+                        Some(name) => {
+                            let bound = ViewCtx { in_kept_block: ctx.in_kept_block, ..ctx.with_locals([name.as_str().to_string()]) };
+                            walked(&clause.body, &bound)
+                        }
+                        None => walked(&clause.body, ctx),
+                    },
+                })
+                .collect();
+            let node = ExprNode::BeginRescue {
+                body: walked(body, ctx),
+                rescues,
+                else_branch: else_branch.as_ref().map(|part| Box::new(walked(part, ctx))),
+                ensure: ensure.as_ref().map(|part| Box::new(walked(part, ctx))),
+                implicit: *implicit,
+            };
+            vec![Expr::new(stmt.span, node)]
+        }
+        // `<% loop do %> … <% break if … %> … <% end %>`, and the `catch` a `throw` inside leaves.
+        ExprNode::Send { recv: None, method, args, block: Some(block), parenthesized }
+            if matches!(method.as_str(), "loop" | "catch") && !ctx.app_helper_names.contains(method.as_str()) =>
+        {
+            let ExprNode::Lambda { params, body, .. } = &*block.node else {
+                return vec![todo_io_append("block shape", stmt.span)];
+            };
+            let kept = ViewCtx { in_kept_block: true, ..ctx.with_locals(params.iter().map(|p| p.as_str().to_string())) };
+            let mut lambda = block.clone();
+            if let ExprNode::Lambda { body: written, .. } = &mut *lambda.node {
+                *written = seq(walk_body(body, &kept));
+            }
+            let args = args.iter().map(|a| rewrite_helpers_in_expr(a, ctx)).collect();
+            let node = ExprNode::Send { recv: None, method: method.clone(), args, block: Some(lambda), parenthesized: *parenthesized };
+            vec![Expr::new(stmt.span, node)]
         }
         ExprNode::Raise { .. } => vec![stmt.clone()],
         // A bare literal — most often the synthesized `nil` arm `<% unless
