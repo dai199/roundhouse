@@ -60,6 +60,16 @@ fn every_way_an_app_loads_a_file_is_read() {
     assert!(errors.is_empty(), "{errors:#?}");
 }
 
+/// `load` runs the file it names, whatever its extension.
+#[test]
+fn a_loaded_file_keeps_its_extension() {
+    let errors = app("", FAST)
+        .write("config.ru", "load \"lib/boot.rake\"\n")
+        .write("lib/boot.rake", "require_relative \"imaging/thumbnail\"\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("declared with two superclasses")), "{errors:#?}");
+}
+
 /// A changed load path decides which file a `require` finds.
 #[test]
 fn a_changed_load_path_leaves_the_conflict_an_error() {
@@ -72,7 +82,11 @@ fn a_changed_load_path_leaves_the_conflict_an_error() {
 fn a_conflict_between_files_that_may_both_load_is_an_error() {
     let both = format!("{FAST}require_relative \"../lib/imaging/thumbnail\"\n");
     let glob = format!("{FAST}Dir[File.expand_path(\"../lib/imaging/*.rb\", __dir__)].each {{ |file| require file }}\n");
-    for (autoload, requires) in [("", both.as_str()), ("", glob.as_str()), (AUTOLOAD, FAST), ("    config.autoload_paths << Rails.root.join(\"lib\")\n", FAST)] {
+    for (autoload, requires) in [("", both.as_str()), ("", glob.as_str()), (AUTOLOAD, FAST),
+        ("    config.autoload_paths << Rails.root.join(\"lib\")\n", FAST),
+        ("    config.autoload_paths << Rails.root.join(\"config\", \"..\", \"lib\")\n", FAST),
+        ("    config.autoload_paths += [\"extras\", \"lib\"]\n", FAST),
+    ] {
         let errors = app(autoload, requires).check_errors();
         assert!(
             errors.iter().any(|e| {

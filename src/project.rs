@@ -1635,7 +1635,7 @@ fn report_counted_words(app: &App, target: BuildTarget) {
         };
         let one = match &*args[0].node {
             ExprNode::Lit { value: Literal::Int { value } } => *value == 1,
-            ExprNode::Lit { value: Literal::Str { value } } => value == "1",
+            ExprNode::Lit { value: Literal::Str { value } } => value == "1" || value.strip_prefix("1.").is_some_and(|zeros| !zeros.is_empty() && zeros.bytes().all(|b| b == b'0')),
             _ => false,
         };
         if given || takes_an_s || one {
@@ -8507,7 +8507,7 @@ fn apply_app_inflections(files: &mut [(String, String)]) {
     const HEAD: &str = "  # >>> generated: app-inflections\n";
     const TAIL: &str = "  # <<< generated: app-inflections\n";
     let own = crate::naming::app_inflections();
-    if own.irregular.is_empty() && own.uncountable.is_empty() && own.plural.is_empty() {
+    if own.irregular.is_empty() && own.uncountable.is_empty() && own.plural.is_empty() && own.singular.is_empty() {
         return;
     }
     let lit = crate::emit::ruby::expr::ruby_str_literal;

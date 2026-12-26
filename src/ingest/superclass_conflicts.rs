@@ -194,7 +194,8 @@ fn autoloads_lib(source: &[u8]) -> bool {
             return false;
         }
         let roots = super::app::extract_autoload_path_roots(line.as_bytes());
-        roots.is_empty() || roots.iter().any(|root| Path::new(root).components().next() == Some(Component::Normal("lib".as_ref())))
+        // Not its first segment as written: `config/../lib` is `lib`.
+        roots.is_empty() || roots.iter().any(|root| normalized(Path::new(""), root).is_none_or(|root| root.starts_with("lib") || root.as_os_str().is_empty()))
     })
 }
 
@@ -249,7 +250,8 @@ impl Scan<'_> {
                 self.unknown = true;
                 return;
             };
-            if target.extension().is_some_and(|e| e == "rb") {
+            // `load` runs the file it names, `lib/boot.rake` as it stands.
+            if name == "load" || target.extension().is_some_and(|e| e == "rb") {
                 self.targets.push(target);
             } else {
                 // Not `set_extension`, which reads `v1.2` as a stem and an extension.

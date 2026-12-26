@@ -1572,6 +1572,10 @@ fn renders_open_ended(e: &Expr) -> bool {
             let command = !parenthesized && !args.is_empty() && !bracketed && !infix && !prefix_not;
             assigns || command
         }
+        // `@a&.foo 1`, written back from its two halves.
+        ExprNode::BoolOp { surface: crate::expr::BoolOpSurface::SafeNav, left, right, .. } => {
+            renders_open_ended(right) && emit_safe_nav(left, right).is_some()
+        }
         _ => false,
     }
 }

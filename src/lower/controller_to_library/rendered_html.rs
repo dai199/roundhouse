@@ -24,6 +24,9 @@ enum Use {
     Unknown,
 }
 
+/// What a String answers of its characters, marked or not.
+const ASKS: &[&str] = &["present?", "blank?", "nil?", "empty?", "length", "size", "!"];
+
 #[derive(Default)]
 struct Locals {
     /// Assigned a rendered string.
@@ -149,7 +152,8 @@ fn walk(e: &mut Expr, used: Use, locals: &mut Locals, rewrite: bool) {
             if used == Use::Unknown {
                 locals.seen.insert(name.clone());
             }
-            if rewrite && used == Use::Markup && locals.holds_markup(name) {
+            // Not one something else has read: `held.gsub!(…)` leaves a buffer Rails escapes.
+            if rewrite && used == Use::Markup && locals.holds_markup(name) && !locals.seen.contains(name) {
                 let read = e.clone();
                 *e = marked(read);
             }
@@ -182,7 +186,9 @@ fn walk(e: &mut Expr, used: Use, locals: &mut Locals, rewrite: bool) {
             }
         }
         ExprNode::If { cond, then_branch, else_branch } => {
-            walk(cond, Use::Unknown, locals, rewrite);
+            // Not a read that could change it: `render html: held if held`.
+            let test = if matches!(&*cond.node, ExprNode::Var { .. }) { Use::Text } else { Use::Unknown };
+            walk(cond, test, locals, rewrite);
             walk(then_branch, used, locals, rewrite);
             walk(else_branch, used, locals, rewrite);
         }
@@ -221,6 +227,15 @@ fn walk(e: &mut Expr, used: Use, locals: &mut Locals, rewrite: bool) {
             if let Some(block) = block {
                 walk(block, Use::Unknown, locals, rewrite);
             }
+        }
+        ExprNode::Send { recv: Some(recv), method, args, block: None, .. } if args.is_empty() && ASKS.contains(&method.as_str()) => {
+            walk(recv, Use::Text, locals, rewrite);
+        }
+        // `held.present?`, as an earlier pass spells it.
+        ExprNode::Send { recv: Some(recv), method, args, block: None, .. }
+            if matches!(method.as_str(), "present?" | "blank?") && matches!(&*recv.node, ExprNode::Const { path } if path.last().is_some_and(|n| n.as_str() == "ActiveSupport")) =>
+        {
+            args.iter_mut().for_each(|arg| walk(arg, Use::Text, locals, rewrite));
         }
         node => {
             written(node, &mut locals.mixed);
