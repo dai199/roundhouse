@@ -1633,7 +1633,12 @@ fn report_counted_words(app: &App, target: BuildTarget) {
             ExprNode::Lit { value: Literal::Str { value } } => plural.is_none() || crate::naming::pluralize(value) == format!("{value}s"),
             _ => false,
         };
-        if given || takes_an_s {
+        let one = match &*args[0].node {
+            ExprNode::Lit { value: Literal::Int { value } } => *value == 1,
+            ExprNode::Lit { value: Literal::Str { value } } => value == "1",
+            _ => false,
+        };
+        if given || takes_an_s || one {
             return;
         }
         let mut d = crate::diagnostic::Diagnostic::unsupported(

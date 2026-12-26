@@ -56,7 +56,7 @@ fn a_strict_target_refuses_a_word_known_only_at_run_time() {
         let errors = page(text);
         assert!(errors.iter().any(|e| e.contains("pluralize not supported (rust)")), "{text}: {errors:?}");
     }
-    for text in ["<%= pluralize(2, \"category\") %>", "<%= pluralize(2, @article.title, \"things\") %>", "<%= pluralize(2, \"comment\", nil) %>"] {
+    for text in ["<%= pluralize(2, \"category\") %>", "<%= pluralize(2, @article.title, \"things\") %>", "<%= pluralize(2, \"comment\", nil) %>", "<%= pluralize(1, @article.title) %>"] {
         let errors = page(text);
         assert!(errors.is_empty(), "{text}: {errors:?}");
     }
