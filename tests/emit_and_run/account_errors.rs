@@ -22,7 +22,8 @@ fn a_hash_of_errors_with_keys_of_two_types_is_written() {
   end
 end
 "##;
-    let (tree, _) = app().write("app/models/mixed.rb", mixed).emit(roundhouse::project::BuildTarget::Go);
+    let (tree, errors) = app().write("app/models/mixed.rb", mixed).emit(roundhouse::project::BuildTarget::Go);
+    assert!(errors.is_empty(), "{errors:#?}");
     let go = walk(&tree).into_iter().find(|text| text.contains("\"one\"")).expect("the Go of Mixed.written");
     let line = go.lines().find(|l| l.contains("\"one\"")).unwrap();
     assert!(line.contains(r#"map[string]interface{}{"1": "one", "errors": "#), "{line}");
