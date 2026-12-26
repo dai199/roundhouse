@@ -280,8 +280,9 @@ impl<'a> AttributionCtx<'a> {
         for m in &app.models {
             let bodies: Vec<&Expr> = m
                 .methods()
-                // Not one roundhouse wrote for a declaration, whose span is that declaration's: a concern's, often.
-                .filter(|me| !me.name_span.is_synthetic())
+                // Not one roundhouse wrote for a declaration, whose span is that declaration's (a concern's, often) or of
+                // no source at all (file 0).
+                .filter(|me| !me.name_span.is_synthetic() && me.name_span.file != FileId(0))
                 .map(|me| &me.body)
                 .chain(m.scopes().map(|s| &s.body))
                 .collect();
@@ -879,16 +880,23 @@ mod tests {
         for path in ["app/models/owner.rb", "app/models/concerns/ownable.rb"] {
             app.sources.push(crate::span::SourceFile { path: path.to_string(), text: source.to_string() });
         }
-        for (at, item) in model.body.iter_mut().enumerate() {
-            let crate::dialect::ModelBodyItem::Method { method, .. } = item else { continue };
-            method.body.span = crate::span::Span { file: FileId(if at == 0 { 2 } else { 1 }), start: 0, end: 1 };
-            method.name_span = if at == 0 { crate::span::Span::synthetic() } else { method.body.span };
-        }
-        app.models.push(model);
         let gaps = vec![IngestError::Unsupported { file: "app/models/owner.rb".to_string(), message: "gap".to_string() }];
-        // Not the severity of a call on it: the gap file declares the class, which answers for a receiver by itself.
-        let tainted = AttributionCtx::build(&app, &gaps).tainted_classes;
-        assert_eq!(tainted.get(&ClassId(Symbol::from("Owner"))).copied(), Some("app/models/owner.rb"));
+        let own = crate::span::Span { file: FileId(1), start: 0, end: 1 };
+        // A has_one's hook at the concern's span, and `validate: true`'s, whose text no source holds.
+        let generated = [
+            (crate::span::Span { file: FileId(2), start: 0, end: 1 }, crate::span::Span::synthetic()),
+            (crate::span::Span { file: FileId(0), start: 4, end: 9 }, crate::span::Span { file: FileId(0), start: 4, end: 9 }),
+        ];
+        for (body, name) in generated {
+            for (at, item) in model.body.iter_mut().enumerate() {
+                let crate::dialect::ModelBodyItem::Method { method, .. } = item else { continue };
+                (method.body.span, method.name_span) = if at == 0 { (body, name) } else { (own, own) };
+            }
+            app.models = vec![model.clone()];
+            // Not the severity of a call on it: the gap file declares the class, which answers for a receiver by itself.
+            let tainted = AttributionCtx::build(&app, &gaps).tainted_classes;
+            assert_eq!(tainted.get(&ClassId(Symbol::from("Owner"))).copied(), Some("app/models/owner.rb"));
+        }
     }
 
     #[test]
