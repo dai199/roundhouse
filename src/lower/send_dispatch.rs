@@ -86,11 +86,13 @@ pub fn apply_send_static_dispatch(
     let defined = defined_method_name_counts(app);
     let mut diags = Vec::new();
     apply_pattern_name_dispatch(app, registry);
-    apply_param_selector_dispatch(app, &providers, registry, &mut diags);
-    super::for_each_hook_body(app, &mut |body| {
+    let lists = ListConstants::of(app);
+    apply_param_selector_dispatch(app, &providers, &lists, registry, &mut diags);
+    super::for_each_owned_hook_body(app, &mut |owner, body| {
         let elems = collect_var_element_sets(body);
         let origins = collect_provider_var_origins(body, &providers, &defined);
-        rewrite(body, &elems, &providers, &origins, &[], registry, &mut diags);
+        let lists = ScopedLists { lists: &lists, owner, registry };
+        rewrite(body, &elems, &lists, &providers, &origins, &[], registry, &mut diags);
     });
     diags
 }
@@ -116,6 +118,7 @@ pub fn apply_send_static_dispatch(
 fn apply_param_selector_dispatch(
     app: &mut App,
     providers: &HashProviders,
+    lists: &ListConstants,
     registry: &HashMap<ClassId, ClassInfo>,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -287,8 +290,9 @@ fn apply_param_selector_dispatch(
             return;
         }
         let bindings: Vec<IterBinding<'_>> =
-            owned.iter().map(|(n, e)| IterBinding { name: n, elems: e, in_place: false }).collect();
-        rewrite(&mut m.body, &HashMap::default(), providers, &HashMap::default(), &bindings, registry, diags);
+            owned.iter().map(|(n, e)| IterBinding { name: n, elems: e, in_place: false, by_class: false }).collect();
+        let lists = ScopedLists { lists, owner: Some(class), registry };
+        rewrite(&mut m.body, &HashMap::default(), &lists, providers, &HashMap::default(), &bindings, registry, diags);
     };
     for lc in &mut app.library_classes {
         for m in &mut lc.methods {
@@ -820,7 +824,8 @@ fn pattern_binds(pattern: &crate::expr::MatchPattern, name: &Symbol) -> bool {
 }
 
 /// True when `body` reads the local `name` other than as a piece of an
-/// interpolation, where a String is only read.
+/// interpolation or as the name a `send` calls, where a String is only
+/// read.
 fn read_besides_interpolation(body: &Expr, name: &Symbol) -> bool {
     let mut found = false;
     fn walk(e: &Expr, name: &Symbol, found: &mut bool) {
@@ -836,6 +841,14 @@ fn read_besides_interpolation(body: &Expr, name: &Symbol) -> bool {
                     {
                         walk(expr, name, found);
                     }
+                }
+            }
+            ExprNode::Send { recv, method, args, block, .. }
+                if is_send_method(method.as_str())
+                    && args.first().is_some_and(|a| matches!(&*a.node, ExprNode::Var { name: n, .. } if n == name)) =>
+            {
+                for e in recv.iter().chain(&args[1..]).chain(block) {
+                    walk(e, name, found);
                 }
             }
             _ => e.node.for_each_child(&mut |c| walk(c, name, found)),
@@ -1035,6 +1048,101 @@ struct IterBinding<'a> {
     /// it reads the parameter other than as an interpolated piece, so a
     /// name interpolated from it is not one the list spells.
     in_place: bool,
+    by_class: bool,
+}
+
+/// By full name; None for a name given a second value.
+struct ListConstants(HashMap<String, Option<Vec<Expr>>>);
+
+impl ListConstants {
+    fn of(app: &App) -> Self {
+        let mut found: HashMap<String, Option<Vec<Expr>>> = HashMap::default();
+        let mut add = |class: &ClassId, name: &Symbol, value: &Expr| {
+            // Not an unfrozen list: any code may add to it.
+            let elems = match (&*value.node, &*unwrap_freeze(value).node) {
+                (ExprNode::Send { .. }, ExprNode::Array { elements, .. }) => Some(elements.clone()),
+                _ => None,
+            };
+            found.entry(format!("{}::{name}", class.0)).and_modify(|seen| *seen = None).or_insert(elems);
+        };
+        let mut add_statement = |class: &ClassId, expr: &Expr| {
+            if let ExprNode::Assign { target: crate::expr::LValue::Const { path }, value } = &*expr.node
+                && let [name] = path.as_slice()
+            {
+                add(class, name, value);
+            }
+        };
+        for model in &app.models {
+            for item in &model.body {
+                if let ModelBodyItem::Unknown { expr, .. } = item {
+                    add_statement(&model.name, expr);
+                }
+            }
+        }
+        for controller in &app.controllers {
+            for item in &controller.body {
+                if let ControllerBodyItem::Unknown { expr, .. } = item {
+                    add_statement(&controller.name, expr);
+                }
+            }
+        }
+        for lc in &app.library_classes {
+            for (name, value) in &lc.constants {
+                add(&lc.name, name, value);
+            }
+        }
+        Self(found)
+    }
+}
+
+struct ScopedLists<'a> {
+    lists: &'a ListConstants,
+    owner: Option<&'a ClassId>,
+    registry: &'a HashMap<ClassId, ClassInfo>,
+}
+
+impl ScopedLists<'_> {
+    // Not the first found: with one of an outer class and one of an ancestor, which Ruby reads depends on how the class is written.
+    fn elements(&self, path: &[Symbol]) -> Option<&[Expr]> {
+        let written = constant_key(path);
+        let mut names = crate::det::HashSet::default();
+        names.insert(written.clone());
+        if let Some(owner) = self.owner.filter(|_| path.first().is_none_or(|s| !s.as_str().is_empty())) {
+            let mut scope = Some(owner.0.as_str());
+            while let Some(at) = scope {
+                names.insert(format!("{at}::{written}"));
+                scope = at.rsplit_once("::").map(|(outer, _)| outer);
+            }
+            let mut seen = crate::det::HashSet::default();
+            let mut stack = vec![owner];
+            while let Some(class) = stack.pop() {
+                let Some(info) = self.registry.get(class).filter(|_| seen.insert(class)) else { continue };
+                names.insert(format!("{}::{written}", class.0));
+                stack.extend(info.parent.iter().chain(&info.includes));
+            }
+        }
+        let mut found = names.iter().filter_map(|name| self.lists.0.get(name));
+        let elems = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        elems.as_deref()
+    }
+}
+
+fn class_tested(body: &Expr, name: &Symbol) -> bool {
+    let is = |e: &Expr| matches!(&*e.node, ExprNode::Var { name: n, .. } if n == name);
+    let mut found = match &*body.node {
+        ExprNode::Send { recv: Some(r), method, args, .. } => {
+            matches!(method.as_str(), "is_a?" | "kind_of?" | "instance_of?" | "respond_to?") && is(r)
+                || method.as_str() == "===" && args.iter().any(is)
+        }
+        ExprNode::Case { scrutinee, .. } | ExprNode::CaseMatch { scrutinee, .. } => is(scrutinee),
+        ExprNode::MatchPredicate { value, .. } => is(value),
+        _ => false,
+    };
+    body.node.for_each_child(&mut |c| found = found || class_tested(c, name));
+    found
 }
 
 /// A block parameter of any kind named `name` (positional, optional,
@@ -1056,6 +1164,7 @@ fn block_binds(
 fn rewrite(
     e: &mut Expr,
     var_sets: &HashMap<Symbol, Vec<Expr>>,
+    lists: &ScopedLists<'_>,
     providers: &HashProviders,
     origins: &HashMap<Symbol, (Symbol, Symbol)>,
     bindings: &[IterBinding<'_>],
@@ -1073,17 +1182,20 @@ fn rewrite(
         // holds it and that name's arm is never taken: harmless, since
         // the arm only adds a branch that doesn't run.
         let element = match method.as_str() {
-            "each" | "map" | "flat_map" if args.is_empty() => Some(0),
+            "each" | "map" | "flat_map" | "all?" | "any?" | "none?" if args.is_empty() => Some(0),
             "reduce" | "inject" if args.len() <= 1 => Some(1),
             _ => None,
         };
         if let Some(index) = element {
-            let literal_each = method.as_str() == "each" && matches!(&*r.node, ExprNode::Array { .. });
             let elems: Option<Vec<Expr>> = match &*r.node {
                 ExprNode::Array { elements, .. } => Some(elements.clone()),
                 ExprNode::Var { name, .. } => var_sets.get(name).cloned(),
+                ExprNode::Const { path } => lists.elements(path).map(<[Expr]>::to_vec),
                 _ => None,
             };
+            // A literal's `each` hands the literal back, and a constant's elements outlive every walk.
+            let outlives = matches!(&*r.node, ExprNode::Const { .. })
+                || method.as_str() == "each" && matches!(&*r.node, ExprNode::Array { .. });
             if let (Some(elems), ExprNode::Lambda { params, extra_params, rest_param, block_param, body, .. }) =
                 (elems, &mut *block.node)
             {
@@ -1092,22 +1204,25 @@ fn rewrite(
                     let mut inner: Vec<IterBinding<'_>> = Vec::new();
                     for b in bindings {
                         if !block_binds(params, extra_params, rest_param, block_param, b.name) {
-                            inner.push(IterBinding { name: b.name, elems: b.elems, in_place: b.in_place });
+                            inner.push(IterBinding { name: b.name, elems: b.elems, in_place: b.in_place, by_class: b.by_class });
                         }
                     }
                     // Not a parameter the block binds again: it may hold another value when it is read.
                     if !rebinds(body, &param) {
                         let strings = elems.iter().any(|el| matches!(&*el.node, ExprNode::Lit { value: Literal::Str { .. } }));
-                        // A literal's `each` hands the literal back, so a String element a block inside keeps
-                        // (`@run = -> { "#{status}" }`) can change after the walk. A list local's check is its own.
-                        let kept = literal_each && read_in_block(body, &param);
+                        // Not `in_place` alone: a String element a block inside keeps (`@run = -> { "#{status}" }`) can change after the walk.
+                        let kept = outlives && read_in_block(body, &param);
                         let in_place = strings && (kept || read_besides_interpolation(body, &param));
-                        inner.push(IterBinding { name: &param, elems: &elems, in_place });
+                        let by_class = class_tested(body, &param);
+                        // Not a constant's list of both kinds: which of them reach a `send` under a class test is not known here.
+                        if !(by_class && strings && matches!(&*r.node, ExprNode::Const { .. })) {
+                            inner.push(IterBinding { name: &param, elems: &elems, in_place, by_class });
+                        }
                     }
-                    rewrite(body, var_sets, providers, origins, &inner, registry, diags);
-                    rewrite(r, var_sets, providers, origins, bindings, registry, diags);
+                    rewrite(body, var_sets, lists, providers, origins, &inner, registry, diags);
+                    rewrite(r, var_sets, lists, providers, origins, bindings, registry, diags);
                     for a in args.iter_mut() {
-                        rewrite(a, var_sets, providers, origins, bindings, registry, diags);
+                        rewrite(a, var_sets, lists, providers, origins, bindings, registry, diags);
                     }
                     return;
                 }
@@ -1118,14 +1233,14 @@ fn rewrite(
         let survivors: Vec<IterBinding<'_>> = bindings
             .iter()
             .filter(|b| !block_binds(params, extra_params, rest_param, block_param, b.name))
-            .map(|b| IterBinding { name: b.name, elems: b.elems, in_place: b.in_place })
+            .map(|b| IterBinding { name: b.name, elems: b.elems, in_place: b.in_place, by_class: b.by_class })
             .collect();
-        rewrite(body, var_sets, providers, origins, &survivors, registry, diags);
+        rewrite(body, var_sets, lists, providers, origins, &survivors, registry, diags);
         return;
     }
 
     e.node.for_each_child_mut(&mut |c| {
-        rewrite(c, var_sets, providers, origins, bindings, registry, diags)
+        rewrite(c, var_sets, lists, providers, origins, bindings, registry, diags)
     });
 
     let ExprNode::Send { recv, method, args, block: None, .. } = &*e.node else {
@@ -1162,7 +1277,7 @@ fn rewrite(
         *e.node = ExprNode::Case { scrutinee: target.clone(), arms };
         return;
     }
-    if !is_send_method(method.as_str()) || args.is_empty() {
+    if !is_send_method(method.as_str()) || args.is_empty() || sends_by_its_own(registry, lists.owner, recv, method) {
         return;
     }
     let (target, rest) = args.split_first().expect("non-empty checked above");
@@ -1284,6 +1399,18 @@ fn enumerate_names(
         // non-Symbol literal or the set is unprovable.
         ExprNode::Var { name, .. } => {
             let b = bindings.iter().find(|b| b.name == name)?;
+            // Not the Symbols alone, as for a block that asks the class: `send` takes a String too.
+            if !b.by_class && b.elems.iter().any(|el| matches!(&*el.node, ExprNode::Lit { value: Literal::Str { .. } })) {
+                let names = b.elems.iter().map(|el| match &*el.node {
+                    ExprNode::Lit { value: Literal::Str { value } } if !b.in_place => Some(value.clone()),
+                    _ => None,
+                });
+                let mut unique = Vec::new();
+                for n in names.collect::<Option<Vec<_>>>()? {
+                    push_unique(&mut unique, n);
+                }
+                return Some(Dispatch { names: unique, string_scrutinee: true });
+            }
             let mut names = Vec::new();
             for el in b.elems {
                 match &*el.node {
@@ -1508,6 +1635,17 @@ fn defines_own_send(registry: &HashMap<ClassId, ClassInfo>, class: &ClassId, cla
     defines_own(registry, class, "send", class_side)
 }
 
+fn sends_by_its_own(registry: &HashMap<ClassId, ClassInfo>, owner: Option<&ClassId>, recv: &Option<Expr>, method: &Symbol) -> bool {
+    let class = match recv {
+        Some(r) if !matches!(&*r.node, ExprNode::SelfRef) => recv_class(recv),
+        _ => owner.cloned(),
+    };
+    class.is_some_and(|class| {
+        defines_own(registry, &class, method.as_str(), false)
+            || registry.get(&class).is_some_and(|info| info.class_methods.contains_key(method))
+    })
+}
+
 /// Whether `class` (or what it inherits or includes, short of Object and Kernel) defines its own `name`.
 pub(crate) fn defines_own(registry: &HashMap<ClassId, ClassInfo>, class: &ClassId, name: &str, class_side: bool) -> bool {
     let send = Symbol::from(name);
@@ -1590,10 +1728,9 @@ fn build_arms(
             } else {
                 Symbol::from(name.as_str())
             };
-            // `send` reaches a private method, which a call with a receiver does not.
-            let by_name = sent_by.as_str() != "public_send"
-                && recv.as_ref().is_some_and(|r| !matches!(&*r.node, ExprNode::SelfRef))
-                && may_be_private(registry, class.as_ref(), &called);
+            // Not the plain call where it differs on a private method: with a receiver it refuses one `send` reaches, on self it reaches one `public_send` refuses.
+            let on_self = recv.as_ref().is_none_or(|r| matches!(&*r.node, ExprNode::SelfRef));
+            let by_name = on_self == (sent_by.as_str() == "public_send") && may_be_private(registry, class.as_ref(), &called);
             let sym = || Expr { ty: Some(Ty::Sym), ..Expr::new(span, ExprNode::Lit { value: Literal::Sym { value: called.clone() } }) };
             let mut body = Expr::new(
                 span,

@@ -271,6 +271,8 @@ module JobRegistry
       true
     elsif job_class == "RecordJob"
       true
+    elsif job_class == "HookJob"
+      raise ArgumentError, "hook job " + ActiveJob::Arguments.str_at(args, 0)
     else
       false
     end
@@ -290,11 +292,13 @@ module JobRegistry
     out
   end
 
-  # What `sidekiq_native::retry_hooks_source` writes for HookWorker's two blocks.
+  # What `sidekiq_native::retry_hooks_source` writes for HookWorker's two blocks and HookJob's.
   def self.native_retry_in(worker, count, exception, msg)
     case worker
     when "HookWorker"
       SidekiqEnvelope.retry_in_choice(HookWorker.__sidekiq_retry_in(count, exception, msg))
+    when "HookJob"
+      SidekiqEnvelope.retry_in_choice(HookJob.__sidekiq_retry_in(count, exception, msg))
     else
       0
     end
@@ -306,6 +310,8 @@ module JobRegistry
     case worker
     when "HookWorker"
       HookWorker.__sidekiq_retries_exhausted(msg, exception) == :discard
+    when "HookJob"
+      HookJob.__sidekiq_retries_exhausted(msg, exception) == :discard
     else
       false
     end
@@ -384,6 +390,21 @@ class HookWorker
   end
 end
 
+# An ActiveJob job's blocks, found through the envelope's `wrapped`.
+class HookJob
+  NOTES = [""]
+
+  def self.__sidekiq_retry_in(count, exception, msg)
+    NOTES << "retry_in " + count.to_s + " " + exception.message + " " + msg["wrapped"].to_s
+    :kill
+  end
+
+  def self.__sidekiq_retries_exhausted(msg, exception)
+    NOTES << "exhausted " + msg["error_class"].to_s + " " + exception.message
+    :discard
+  end
+end
+
 def check(name, ok, detail)
   puts (ok ? "ok   " : "FAIL ") + name + (ok ? "" : " (" + detail + ")")
 end
@@ -428,6 +449,9 @@ HookWorker::NOTES.clear
 # retry: 3 asks `sidekiq_retry_in`, which discards; retry: 0 is exhausted at once and its block discards: neither writes.
 SidekiqRedis::SCRIPT.push("queue:low\t" + JSON.generate({ "retry" => 3, "queue" => "low", "class" => "HookWorker", "args" => [1], "jid" => "1111111111111111111111aa" }))
 SidekiqRedis::SCRIPT.push("queue:low\t" + JSON.generate({ "retry" => 0, "queue" => "low", "class" => "HookWorker", "args" => [2], "jid" => "1111111111111111111111bb" }))
+# An ActiveJob job's `sidekiq_retry_in` kills, so its exhausted block runs next and discards: no write either.
+HookJob::NOTES.clear
+SidekiqRedis::SCRIPT.push("queue:low\t" + JSON.generate({ "retry" => 3, "queue" => "low", "class" => "Sidekiq::ActiveJob::Wrapper", "wrapped" => "HookJob", "args" => [{ "job_class" => "HookJob", "arguments" => ["x"] }], "jid" => "1111111111111111111111cc" }))
 # A String where `id` is an Integer fails the job (dropped: retry false) and runs nothing.
 SidekiqRedis::SCRIPT.push("queue:low\t" + JSON.generate({ "retry" => false, "queue" => "low", "class" => "NativeWorker", "args" => ["9"], "jid" => "ffffffffffffffffffffffff" }))
 # Malformed envelopes fail their job, not the processor.
@@ -447,6 +471,7 @@ SidekiqWorker.supervise
 SidekiqWorker::THREADS.each { |t| t.join }
 check("all processors stopped", SidekiqWorker.running == 0, SidekiqWorker.running.to_s)
 check("retry hooks see the job as it will be written", HookWorker::NOTES == ["retry_in 0 hook 1 0", "exhausted ArgumentError hook 2"], HookWorker::NOTES.join(" / "))
+check("an ActiveJob job's hooks run through wrapped", HookJob::NOTES == ["retry_in 0 hook job x HookJob", "exhausted ArgumentError hook job x"], HookJob::NOTES.join(" / "))
 check("native jobs run with as many arguments as they carry", NativeWorker::RAN == ["7  0 dddd", "8 a,b 2 eeee"], NativeWorker::RAN.join(" / "))
 check("each job starts with an empty broadcast log", Broadcasts::STALE[0] == 0 && Broadcasts::SENT[0] > 1,
   Broadcasts::STALE[0].to_s + " of " + Broadcasts::SENT[0].to_s + " stale")

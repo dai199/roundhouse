@@ -1,4 +1,5 @@
-//! PostgreSQL: what a bulk insert writes and answers (#2460), on the Ruby target against native Rails.
+//! PostgreSQL: what a bulk insert writes and answers (#2460), and which rows a partial unique index skips (#1945), on
+//! the Ruby target against native Rails.
 //!
 //! Needs ROUNDHOUSE_PG_TEST_URL and the pg gem (tests/support/pg_probe.rs).
 #[path = "support/emit_and_run.rs"]
@@ -18,6 +19,15 @@ const STRUCTURE: &str = r#"CREATE TABLE entries (
 );
 
 CREATE UNIQUE INDEX idx_entries_sort ON entries USING btree ("sortKey");
+
+CREATE TABLE seats (
+    id bigserial NOT NULL,
+    code character varying,
+    live boolean DEFAULT true NOT NULL,
+    CONSTRAINT seats_pkey PRIMARY KEY (id)
+);
+
+CREATE UNIQUE INDEX idx_seats_live ON seats USING btree (code) WHERE live;
 "#;
 
 const DATABASE_YML: &str = r#"default: &default
@@ -47,12 +57,17 @@ const PROBE: &str = r##"class InsertAllValuesProbe
     out << "skipped: #{skipped.rows.inspect}"
     Entry.upsert_all([{ sortKey: "k", rank: 3, order: "second" }], unique_by: :sortKey)
     out << "upsert: #{Entry.find_by(rank: 3).order}"
+    Seat.create!(code: "x", live: true)
+    Seat.insert_all([{ code: "x", live: false }, { code: "x", live: false }])
+    Seat.insert_all([{ code: "x" }, { code: "y" }])
+    Seat.insert_all([{ code: "x", live: true }, { code: "y", live: false }, { code: nil, live: true }, { code: nil, live: true }])
+    out << "partial: #{Seat.order(:id).pluck(:code, :live).inspect}"
     out
   end
 end
 "##;
 
-const EXPECTED: [&str; 7] = [
+const EXPECTED: [&str; 8] = [
     r#"boolean: ["title", "published"] [["d", true], ["e", false]]"#,
     r#"cast: ["rank", "published"] [[6, true], [7, false], [nil, nil]]"#,
     "check: CheckViolation",
@@ -60,17 +75,19 @@ const EXPECTED: [&str; 7] = [
     r#"cased: ["sortKey"] [["k"]]"#,
     "skipped: []",
     "upsert: second",
+    r#"partial: [["x", true], ["x", false], ["x", false], ["y", true], ["y", false], [nil, true], [nil, true]]"#,
 ];
 
-const LOADS: [&str; 3] = ["app/models/application_record", "app/models/entry", "app/models/insert_all_values_probe"];
+const LOADS: [&str; 4] = ["app/models/application_record", "app/models/entry", "app/models/seat", "app/models/insert_all_values_probe"];
 
-const FILES: [(&str, &str); 7] = [
+const FILES: [(&str, &str); 8] = [
     ("roundhouse.yml", ""),
     ("config/database.yml", DATABASE_YML),
     ("config/routes.rb", "Rails.application.routes.draw do\nend\n"),
     ("db/structure.sql", STRUCTURE),
     ("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n"),
     ("app/models/entry.rb", "class Entry < ApplicationRecord\nend\n"),
+    ("app/models/seat.rb", "class Seat < ApplicationRecord\nend\n"),
     ("app/models/insert_all_values_probe.rb", PROBE),
 ];
 

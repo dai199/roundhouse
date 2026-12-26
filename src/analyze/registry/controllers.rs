@@ -183,6 +183,7 @@ pub(in crate::analyze) fn register(
         app_ctrl.class_methods.insert(Symbol::from("session"), Ty::Class { id: session_id, args: vec![].into() });
     }
     app_ctrl.class_methods.insert(Symbol::from("render"), Ty::Nil);
+    app_ctrl.class_methods.insert(Symbol::from("__rh_response_body"), Ty::Str);
     // Rails answers the rendered String and writes no response; the
     // lowerer turns the call into the bare `Views::…` call, which is
     // that String. Typing it lets the ivar an action stores it in reach

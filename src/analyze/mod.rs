@@ -69,6 +69,7 @@ pub mod open_classes;
 pub(crate) mod forwarding;
 mod private_calls;
 mod filter_targets;
+mod unresolved_mixins;
 pub mod graphql;
 mod harvest_return;
 mod fixpoint_bound;

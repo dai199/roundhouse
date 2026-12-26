@@ -871,6 +871,10 @@ mod library_concern_included_include;
 mod concern_define_loop_contract;
 #[path = "spinel_toolchain/concern_define_loop.rs"]
 mod concern_define_loop;
+#[path = "support/serializable_resource_scope_app.rs"]
+mod serializable_resource_scope_app;
+#[path = "spinel_toolchain/serializable_resource_scope.rs"]
+mod serializable_resource_scope;
 #[path = "support/active_model_serializer.rs"]
 mod active_model_serializer_app;
 #[path = "spinel_toolchain/active_model_serializer.rs"]
@@ -1827,3 +1831,19 @@ mod action_rendered_partial;
 mod attachment_find_by_id_app;
 #[path = "spinel_toolchain/attachment_find_by_id.rs"]
 mod attachment_find_by_id;
+#[path = "support/listed_sends_app.rs"]
+mod listed_sends_app;
+#[path = "spinel_toolchain/listed_sends.rs"]
+mod listed_sends;
+#[path = "support/response_values_app.rs"]
+mod response_values_app;
+#[path = "spinel_toolchain/response_values.rs"]
+mod response_values;
+#[path = "support/insert_all_partial_index_app.rs"]
+mod insert_all_partial_index_app;
+#[path = "spinel_toolchain/insert_all_partial_index.rs"]
+mod insert_all_partial_index;
+#[path = "support/gem_binding_app.rs"]
+mod gem_binding_app;
+#[path = "spinel_toolchain/gem_binding.rs"]
+mod gem_binding;

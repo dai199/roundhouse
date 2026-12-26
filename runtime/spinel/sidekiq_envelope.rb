@@ -40,6 +40,10 @@ module SidekiqEnvelope
     env["class"].to_s
   end
 
+  def self.hooked_class(env)
+    env["wrapped"].nil? ? klass(env) : env["wrapped"].to_s
+  end
+
   def self.jid(env)
     env["jid"].to_s
   end

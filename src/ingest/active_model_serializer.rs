@@ -27,7 +27,9 @@
 //! S.new(x).serializable_hash`, and `render json: xs, each_serializer: S`
 //! the list of them, so inference types `object` from a real call; with
 //! another serializer option (`adapter:`, `root:`, `scope:`, …) the render
-//! is left as it was, the reported residue.
+//! is left as it was, the reported residue. A
+//! `SerializableResource.new(x, serializer: S, scope: u).as_json` outside
+//! a render is rewritten the same way ([`rewrite_resources`]).
 //!
 //! The gem itself is never needed at run time: the class loses its
 //! `ActiveModel::Serializer` parent, and the class-body calls ingest
@@ -45,6 +47,8 @@ use crate::dialect::{LibraryClass, LibraryClassOrigin};
 use crate::expr::{Expr, ExprNode, Literal};
 use crate::ident::{ClassId, Symbol};
 use crate::span::{SourceFile, Span};
+
+use crate::lower::as_json_poro::ROOTED_HASH;
 
 use super::util::{constant_id_str, flatten_statements, symbol_value};
 use super::{IngestError, IngestResult};
@@ -72,6 +76,66 @@ struct Decl {
     fields: Vec<Field>,
     span: Span,
     reads: ScopeReads,
+    resource: ResourceReads,
+}
+
+#[derive(Clone, Default)]
+struct ResourceReads {
+    scope_name: Option<String>,
+    rooted: bool,
+}
+
+#[derive(Clone, Default)]
+struct ResourceOptions {
+    scope_name: Option<String>,
+    json: bool,
+}
+
+impl ResourceOptions {
+    fn take(&mut self, key: &str, name: Option<&str>) -> bool {
+        match (key, name) {
+            ("scope_name", Some(name)) => self.scope_name = Some(name.to_string()),
+            ("adapter", Some("attributes")) => {}
+            ("adapter", Some("json")) => self.json = true,
+            _ => return false,
+        }
+        true
+    }
+}
+
+struct Collected {
+    fields: Vec<Field>,
+    reads: ScopeReads,
+    methods: HashSet<String>,
+    bare: HashSet<String>,
+}
+
+impl Collected {
+    // Not per site: the lowered reader would answer at a site that gives no `scope_name:`, where the gem raises NameError.
+    fn resource_reads(&self, sites: &[(ResourceOptions, String)], rendered: bool) -> Result<ResourceReads, String> {
+        let mut out = ResourceReads::default();
+        for (options, at) in sites {
+            out.rooted |= options.json;
+            let name = options.scope_name.as_deref();
+            if self.reads.current_user && name != Some("current_user") {
+                return Err(at.clone());
+            }
+            let Some(name) = name.filter(|n| !self.methods.contains(*n)) else { continue };
+            // The attribute would read the scope, not the object's.
+            if self.fields.iter().any(|f| f.name == name) {
+                return Err(at.clone());
+            }
+            if name != "current_user" && self.bare.contains(name) && !GENERATED.contains(&name) && !GEM_INSTANCE_METHODS.contains(&name) {
+                out.scope_name = Some(name.to_string());
+            }
+        }
+        if out.scope_name.is_some()
+            && let Some((_, at)) = sites.iter().find(|(o, _)| rendered || o.scope_name != out.scope_name)
+        {
+            return Err(at.clone());
+        }
+        Ok(out)
+    }
 }
 
 /// Which of the gem's scope readers a serializer calls: `scope`, and
@@ -83,6 +147,7 @@ struct ScopeReads {
     current_user: bool,
     /// `self.scope = x`: the gem's writer.
     writes_scope: bool,
+    options: bool,
 }
 
 impl ScopeReads {
@@ -126,8 +191,9 @@ pub(super) fn lower_active_model_serializers(app: &mut crate::App, sources: &[So
     // that file's own findings.
     let mut used: HashMap<ClassId, String> = HashMap::default();
     // The `SerializableResource.new(x, serializer: S).as_json` sites the
-    // visit let through, per serializer, with the first one's place.
-    let mut resource_sites: HashMap<ClassId, (usize, String)> = HashMap::default();
+    // visit let through, per serializer, each with its place.
+    let mut resource_sites: HashMap<ClassId, Vec<(ResourceOptions, String)>> = HashMap::default();
+    let mut rendered: HashSet<ClassId> = HashSet::default();
     let known: HashSet<String> = app.library_classes.iter().map(|c| c.name.0.as_str().to_string()).collect();
     for source in sources {
         if !selected.iter().any(|id| source.text.contains(id.0.as_str().rsplit("::").next().unwrap_or(id.0.as_str()))) {
@@ -140,6 +206,7 @@ pub(super) fn lower_active_model_serializers(app: &mut crate::App, sources: &[So
             nesting: Vec::new(),
             found: HashMap::default(),
             resources: Vec::new(),
+            rendered: &mut rendered,
         };
         ruby_prism::Visit::visit(&mut uses, &parsed.node());
         let place = |offset: usize| {
@@ -151,9 +218,8 @@ pub(super) fn lower_active_model_serializers(app: &mut crate::App, sources: &[So
         for (id, offset) in uses.found {
             used.entry(id).or_insert_with(|| place(offset));
         }
-        for (id, offset) in uses.resources {
-            let entry = resource_sites.entry(id).or_insert_with(|| (0, place(offset)));
-            entry.0 += 1;
+        for (id, offset, options) in uses.resources {
+            resource_sites.entry(id).or_default().push((options, place(offset)));
         }
     }
     // A site the visit let through is the rewrite's only if the rewrite
@@ -162,12 +228,9 @@ pub(super) fn lower_active_model_serializers(app: &mut crate::App, sources: &[So
     // in the source is a use.
     let mut reached: HashMap<String, usize> = HashMap::default();
     for_each_rewritten_body(app, &mut |body| count_resources(body, &mut reached));
-    // Where each serializer is first read through a resource the rewrite
-    // takes: such a site passes no scope (below).
-    let resource_at: HashMap<ClassId, String> = resource_sites.iter().map(|(id, (_, at))| (id.clone(), at.clone())).collect();
-    for (id, (count, at)) in resource_sites {
-        if reached.get(id.0.as_str()).copied().unwrap_or(0) < count {
-            used.entry(id).or_insert(at);
+    for (id, sites) in &resource_sites {
+        if reached.get(id.0.as_str()).copied().unwrap_or(0) < sites.len() {
+            used.entry(id.clone()).or_insert_with(|| sites[0].1.clone());
         }
     }
     for source in sources {
@@ -195,22 +258,20 @@ pub(super) fn lower_active_model_serializers(app: &mut crate::App, sources: &[So
                 continue;
             }
             match collect_fields(&class, source) {
-                // A resource passes its serializer no scope unless it's
-                // given `scope:` (active_model_serializers 0.10.16), and
-                // defines no scope name, so a serializer that reads
-                // `current_user` raises NameError there: that use is the
-                // gem's.
-                Ok((_, reads)) if reads.current_user && resource_at.contains_key(&id) => {
-                    let at = &resource_at[&id];
-                    refused.insert(
-                        id,
-                        refuse(source, offset, &format!("used at {at} other than through `render json:`, which needs the gem's class")),
-                    );
-                }
-                Ok((fields, reads)) => {
-                    let span =
-                        Span { file: super::sources::file_id(&source.path), start: offset as u32, end: offset as u32 };
-                    decls.insert(id, Decl { fields, span, reads });
+                Ok(collected) => {
+                    let sites = resource_sites.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+                    match collected.resource_reads(sites, rendered.contains(&id)) {
+                        Err(at) => {
+                            let reason = format!("used at {at} other than through `render json:`, which needs the gem's class");
+                            refused.insert(id, refuse(source, offset, &reason));
+                        }
+                        Ok(resource) => {
+                            let span =
+                                Span { file: super::sources::file_id(&source.path), start: offset as u32, end: offset as u32 };
+                            let Collected { fields, reads, .. } = collected;
+                            decls.insert(id, Decl { fields, span, reads, resource });
+                        }
+                    }
                 }
                 Err(e) => {
                     refused.insert(id, e);
@@ -277,12 +338,11 @@ pub(super) fn lower_active_model_serializers(app: &mut crate::App, sources: &[So
             rewrite_renders(&mut action.body, &lowered);
         }
     }
-    // A resource passes no scope, so a serializer that reads only `scope`
-    // reads nil there, as `S.new(x)` does; one reading `current_user` was
-    // refused above.
-    let unscoped: HashSet<String> =
-        decls.iter().filter(|(_, d)| !d.reads.current_user).map(|(id, _)| id.0.as_str().to_string()).collect();
-    for_each_rewritten_body(app, &mut |body| rewrite_resources(body, &unscoped));
+    // A resource passes the scope it is given and no other, so a
+    // serializer that reads `scope` reads nil at one with none, as
+    // `S.new(x)` does.
+    let lowered: HashMap<String, ScopeReads> = decls.iter().map(|(id, d)| (id.0.as_str().to_string(), d.reads)).collect();
+    for_each_rewritten_body(app, &mut |body| rewrite_resources(body, &lowered));
     Ok(())
 }
 
@@ -321,9 +381,11 @@ pub(super) fn collect_classes<'pr>(
     }
 }
 
-fn collect_fields(class: &ruby_prism::ClassNode<'_>, source: &SourceFile) -> IngestResult<(Vec<Field>, ScopeReads)> {
+fn collect_fields(class: &ruby_prism::ClassNode<'_>, source: &SourceFile) -> IngestResult<Collected> {
     let mut fields: Vec<Field> = Vec::new();
-    let Some(body) = class.body() else { return Ok((fields, ScopeReads::default())) };
+    let Some(body) = class.body() else {
+        return Ok(Collected { fields, reads: ScopeReads::default(), methods: HashSet::default(), bare: HashSet::default() });
+    };
     let stmts = flatten_statements(body);
     // The serializer's own instance methods: an attribute of that name
     // reads the method, as `read_attribute_for_serialization` does.
@@ -352,7 +414,7 @@ fn collect_fields(class: &ruby_prism::ClassNode<'_>, source: &SourceFile) -> Ing
     // nothing to answer it once the class loses the gem's parent.
     // Read in the method bodies and the `attribute` blocks, not the
     // class-body DSL (`attributes :id` is the declaration).
-    let mut gem_calls = GemCalls { own: &methods, found: None, super_at: None, reads: ScopeReads::default() };
+    let mut gem_calls = GemCalls { own: &methods, found: None, super_at: None, reads: ScopeReads::default(), bare: HashSet::default() };
     for stmt in &stmts {
         if let Some(def) = stmt.as_def_node() {
             if let Some(body) = def.body() {
@@ -456,7 +518,8 @@ fn collect_fields(class: &ruby_prism::ClassNode<'_>, source: &SourceFile) -> Ing
             return Err(refuse(source, class.location().start_offset(), &format!("the key `{}` is declared twice", f.key)));
         }
     }
-    Ok((fields, gem_calls.reads))
+    let GemCalls { reads, bare, .. } = gem_calls;
+    Ok(Collected { fields, reads, methods, bare })
 }
 
 fn synthesize(class: &mut LibraryClass, decl: &Decl) -> IngestResult<()> {
@@ -465,7 +528,7 @@ fn synthesize(class: &mut LibraryClass, decl: &Decl) -> IngestResult<()> {
     // The gem's `scope` is an accessor it sets from the `scope:` option
     // when the serializer is built (`attr_accessor :scope`): a later write
     // to `instance_options[:scope]` leaves it, and `scope=` changes it.
-    let scoped = decl.reads.any() || decl.reads.writes_scope;
+    let scoped = decl.reads.any() || decl.reads.writes_scope || decl.resource.scope_name.is_some();
     let hold = if scoped { "\n    @scope = options[:scope]" } else { "" };
     src.push_str(&format!("  def initialize(object, options = {{}})\n    @object = object\n    @instance_options = options{hold}\n  end\n\n"));
     src.push_str("  def object\n    @object\n  end\n\n  def instance_options\n    @instance_options\n  end\n");
@@ -476,6 +539,9 @@ fn synthesize(class: &mut LibraryClass, decl: &Decl) -> IngestResult<()> {
     }
     if decl.reads.current_user {
         src.push_str("\n  def current_user\n    scope\n  end\n");
+    }
+    if let Some(name) = &decl.resource.scope_name {
+        src.push_str(&format!("\n  def {name}\n    scope\n  end\n"));
     }
     for f in &decl.fields {
         src.push_str(&format!("\n  def ams_{}\n    {}\n  end\n", f.name, f.value));
@@ -494,6 +560,9 @@ fn synthesize(class: &mut LibraryClass, decl: &Decl) -> IngestResult<()> {
         src.push_str(&format!("    h[:{key}] = ams_{}{}\n", f.name, guard(f)));
     }
     src.push_str("    h\n  end\n");
+    if decl.resource.rooted {
+        src.push_str(&format!("\n  def {ROOTED_HASH}\n    {{ object.class.model_name.to_s.underscore.to_sym => serializable_hash }}\n  end\n"));
+    }
     // as_json_str: the same object as JSON text.
     src.push_str("\n  def as_json_str\n    parts = []\n");
     for f in &decl.fields {
@@ -698,10 +767,18 @@ fn rewrite_renders_in(expr: &mut Expr, scope_of: &dyn Fn(&str) -> Option<Option<
 /// The gem's resource class: `SerializableResource.new(x, serializer: S)`.
 const RESOURCE: [&str; 2] = ["ActiveModelSerializers", "SerializableResource"];
 
+struct ResourceRead<'e> {
+    class: String,
+    serializer: &'e Expr,
+    value: &'e Expr,
+    entries: &'e [(Expr, Expr)],
+    options: ResourceOptions,
+}
+
 /// `ActiveModelSerializers::SerializableResource.new(x, serializer: S).as_json`,
-/// `serializer:` its only option and `as_json` given nothing: S's name
-/// without a leading `::` (the lowered class's), S as written, and x.
-fn resource_as_json(expr: &Expr) -> Option<(String, &Expr, &Expr)> {
+/// `as_json` given nothing, with any of `scope:`, a literal `scope_name:`
+/// and `adapter: :attributes` or `:json`.
+fn resource_as_json(expr: &Expr) -> Option<ResourceRead<'_>> {
     let ExprNode::Send { recv: Some(resource), method, args, block: None, .. } = &*expr.node else { return None };
     if method.as_str() != "as_json" || !args.is_empty() {
         return None;
@@ -714,43 +791,82 @@ fn resource_as_json(expr: &Expr) -> Option<(String, &Expr, &Expr)> {
     }
     let [value, options] = args.as_slice() else { return None };
     let ExprNode::Hash { entries, kwargs: true } = &*options.node else { return None };
-    let [(key, serializer)] = entries.as_slice() else { return None };
-    let ExprNode::Lit { value: Literal::Sym { value: key } } = &*key.node else { return None };
-    let ExprNode::Const { path } = &*serializer.node else { return None };
-    if key.as_str() != "serializer" {
-        return None;
+    let mut options = ResourceOptions::default();
+    let mut serializer = None;
+    let mut seen = HashSet::default();
+    for (key, v) in entries {
+        let key = option_key(key)?;
+        if !seen.insert(key) {
+            return None;
+        }
+        match key {
+            "serializer" => serializer = Some(v),
+            "scope" => {}
+            _ => {
+                let name = match &*v.node {
+                    ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str()),
+                    ExprNode::Lit { value: Literal::Str { value } } => Some(value.as_str()),
+                    _ => None,
+                };
+                if !options.take(key, name) {
+                    return None;
+                }
+            }
+        }
     }
-    Some((path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::"), serializer, value))
+    let serializer = serializer?;
+    let ExprNode::Const { path } = &*serializer.node else { return None };
+    let class = path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+    Some(ResourceRead { class, serializer, value, entries, options })
+}
+
+fn option_key(key: &Expr) -> Option<&str> {
+    match &*key.node {
+        ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str()),
+        _ => None,
+    }
 }
 
 /// The resource reads in `expr`, per serializer as written.
 fn count_resources(expr: &mut Expr, out: &mut HashMap<String, usize>) {
     expr.node.for_each_child_mut(&mut |c| count_resources(c, out));
-    if let Some((class, _, _)) = resource_as_json(expr) {
-        *out.entry(class).or_default() += 1;
+    if let Some(read) = resource_as_json(expr) {
+        *out.entry(read.class).or_default() += 1;
     }
 }
 
-/// `SerializableResource.new(x, serializer: S).as_json` →
-/// `S.new(x).serializable_hash`, for a lowered S. Under the attributes
-/// adapter the gem's `as_json` is the serializer's `serializable_hash`
-/// (active_model_serializers 0.10.16: the same Hash, values as read).
-fn rewrite_resources(expr: &mut Expr, lowered: &HashSet<String>) {
+/// `SerializableResource.new(x, serializer: S, scope: u).as_json` →
+/// `S.new(x, { scope: u }).serializable_hash`, for a lowered S. Under the
+/// attributes adapter the gem's `as_json` is the serializer's
+/// `serializable_hash` (active_model_serializers 0.10.16: the same Hash,
+/// values as read), and under the json adapter that Hash under its root.
+fn rewrite_resources(expr: &mut Expr, lowered: &HashMap<String, ScopeReads>) {
     expr.node.for_each_child_mut(&mut |c| rewrite_resources(c, lowered));
-    let Some((class, serializer, value)) = resource_as_json(expr) else { return };
-    if !lowered.contains(&class) {
-        return;
-    }
+    let Some(ResourceRead { class, serializer, value, entries, options }) = resource_as_json(expr) else { return };
+    let Some(reads) = lowered.get(&class) else { return };
     // S as written, a leading `::` kept: inside `module Api`,
     // `::ArticleSerializer` is the top-level class, not `Api::ArticleSerializer`.
     let ExprNode::Const { path } = &*serializer.node else { return };
     let class_expr = Expr::new(Span::synthetic(), ExprNode::Const { path: path.clone() });
-    let value = value.clone();
+    let mut args = vec![value.clone()];
     let span = expr.span;
+    let passed: Vec<(Expr, Expr)> = entries
+        .iter()
+        .filter(|(k, _)| match option_key(k) {
+            Some("scope") => true,
+            Some("scope_name") => reads.options,
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    if !passed.is_empty() {
+        args.push(Expr::new(span, ExprNode::Hash { entries: passed, kwargs: false }));
+    }
+    let answer = if options.json { ROOTED_HASH } else { "serializable_hash" };
     let send = |recv: Expr, m: &str, args: Vec<Expr>| {
         Expr::new(span, ExprNode::Send { recv: Some(recv), method: Symbol::from(m), args, block: None, parenthesized: true })
     };
-    *expr = send(send(class_expr, "new", vec![value]), "serializable_hash", vec![]);
+    *expr = send(send(class_expr, "new", args), answer, vec![]);
 }
 
 /// The bodies the resource rewrite walks: controller actions and class
@@ -801,6 +917,12 @@ const GEM_INSTANCE_METHODS: &[&str] = &[
     "object_cache_key",
     "links",
     "meta",
+    "success?",
+    "to_h",
+    "to_hash",
+    "serializer_class",
+    "attributes_hash",
+    "associations_hash",
 ];
 
 /// The first receiverless call to a gem-supplied method the class doesn't
@@ -812,6 +934,7 @@ struct GemCalls<'a> {
     super_at: Option<usize>,
     /// The scope readers called, which the lowering writes.
     reads: ScopeReads,
+    bare: HashSet<String>,
 }
 
 impl<'pr> ruby_prism::Visit<'pr> for GemCalls<'_> {
@@ -819,6 +942,10 @@ impl<'pr> ruby_prism::Visit<'pr> for GemCalls<'_> {
         let name = constant_id_str(&node.name());
         let on_self = node.receiver().is_none_or(|r| r.as_self_node().is_some());
         let plain = on_self && node.arguments().is_none() && node.block().is_none();
+        if plain {
+            self.bare.insert(name.to_string());
+            self.reads.options |= name == "instance_options";
+        }
         if on_self && name == "scope=" && !self.own.contains(name) {
             self.reads.writes_scope = true;
         } else if plain && !self.own.contains(name) && matches!(name, "scope" | "current_user") {
@@ -835,6 +962,10 @@ impl<'pr> ruby_prism::Visit<'pr> for GemCalls<'_> {
             self.found = Some((name.to_string(), node.location().start_offset()));
         }
         ruby_prism::visit_call_node(self, node);
+    }
+    fn visit_instance_variable_read_node(&mut self, node: &ruby_prism::InstanceVariableReadNode<'pr>) {
+        self.reads.scope |= node.name().as_slice() == b"@scope";
+        self.reads.options |= node.name().as_slice() == b"@instance_options";
     }
     fn visit_super_node(&mut self, node: &ruby_prism::SuperNode<'pr>) {
         self.super_at.get_or_insert(node.location().start_offset());
@@ -861,7 +992,8 @@ struct OtherUses<'a> {
     found: HashMap<ClassId, usize>,
     /// Each `SerializableResource.new(x, serializer: S).as_json` let
     /// through, with its offset: a use unless the rewrite reaches it.
-    resources: Vec<(ClassId, usize)>,
+    resources: Vec<(ClassId, usize, ResourceOptions)>,
+    rendered: &'a mut HashSet<ClassId>,
 }
 
 impl OtherUses<'_> {
@@ -952,15 +1084,15 @@ impl<'pr> ruby_prism::Visit<'pr> for OtherUses<'_> {
     }
     fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
         // `SerializableResource.new(x, serializer: S).as_json`, S written
-        // by its full name and its only option: the resource rewrite's
-        // (`rewrite_resources`). Only x is read.
-        if let Some((value, serializer)) = resource_as_json_call(node) {
+        // by its full name: the resource rewrite's (`rewrite_resources`).
+        // Only x and the scope are read.
+        if let Some((read, serializer, options)) = resource_as_json_call(node) {
             if self.rewritten(&serializer) {
                 let path = super::util::constant_path_of(&serializer).unwrap_or_default();
                 for id in self.named(&path, is_rooted(&serializer)) {
-                    self.resources.push((id, node.location().start_offset()));
+                    self.resources.push((id, node.location().start_offset(), options.clone()));
                 }
-                self.visit(&value);
+                read.iter().for_each(|value| self.visit(value));
                 return;
             }
         }
@@ -980,6 +1112,9 @@ impl<'pr> ruby_prism::Visit<'pr> for OtherUses<'_> {
                                 if matches!(key.as_deref(), Some("serializer" | "each_serializer"))
                                     && self.rewritten(&assoc.value())
                                 {
+                                    let path = super::util::constant_path_of(&assoc.value()).unwrap_or_default();
+                                    let ids = self.named(&path, is_rooted(&assoc.value()));
+                                    self.rendered.extend(ids);
                                     continue;
                                 }
                                 self.visit(&assoc.value());
@@ -1002,12 +1137,13 @@ impl<'pr> ruby_prism::Visit<'pr> for OtherUses<'_> {
     }
 }
 
-/// The source form of [`resource_as_json`]: the `new`'s first argument
-/// and the `serializer:` value, for `.as_json` with nothing given, no
-/// block and no safe navigation.
+/// The source form of [`resource_as_json`]: what it reads (the `new`'s
+/// first argument and a `scope:`), the `serializer:` value and the other
+/// options, for `.as_json` with nothing given, no block and no safe
+/// navigation.
 fn resource_as_json_call<'pr>(
     node: &ruby_prism::CallNode<'pr>,
-) -> Option<(ruby_prism::Node<'pr>, ruby_prism::Node<'pr>)> {
+) -> Option<(Vec<ruby_prism::Node<'pr>>, ruby_prism::Node<'pr>, ResourceOptions)> {
     if constant_id_str(&node.name()) != "as_json"
         || node.arguments().is_some()
         || node.block().is_some()
@@ -1026,13 +1162,30 @@ fn resource_as_json_call<'pr>(
     let mut args = resource.arguments()?.arguments().iter();
     let (Some(value), Some(options), None) = (args.next(), args.next(), args.next()) else { return None };
     let options = options.as_keyword_hash_node()?;
-    let entries: Vec<_> = options.elements().iter().collect();
-    let [entry] = entries.as_slice() else { return None };
-    let assoc = entry.as_assoc_node()?;
-    if super::util::symbol_value(&assoc.key()).as_deref() != Some("serializer") {
-        return None;
+    let mut read = vec![value];
+    let mut serializer = None;
+    let mut taken = ResourceOptions::default();
+    let mut seen = HashSet::default();
+    for entry in options.elements().iter() {
+        let assoc = entry.as_assoc_node()?;
+        let key = super::util::symbol_value(&assoc.key())?;
+        if !seen.insert(key.clone()) {
+            return None;
+        }
+        match key.as_str() {
+            "serializer" => serializer = Some(assoc.value()),
+            "scope" => read.push(assoc.value()),
+            other => {
+                let value = assoc.value();
+                let name = super::util::symbol_value(&value)
+                    .or_else(|| value.as_string_node().map(|s| String::from_utf8_lossy(s.unescaped()).into_owned()));
+                if !taken.take(other, name.as_deref()) {
+                    return None;
+                }
+            }
+        }
     }
-    Some((value, assoc.value()))
+    Some((read, serializer?, taken))
 }
 
 /// Whether a constant path is written from the top level (`::A::B`): its

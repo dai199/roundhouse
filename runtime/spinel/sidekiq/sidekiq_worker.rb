@@ -587,20 +587,21 @@ module SidekiqWorker
     begin
       payload = SidekiqEnvelope.aj_payload(env)
       jid = SidekiqEnvelope.jid(env)
-      outcome = Db.with_connection { ActiveJob.perform_parsed_from(payload, jid) }
+      outcome = Db.with_connection { ActiveJob.perform_popped(payload, jid) }
       if outcome == ActiveJob::PERFORM_RAN
         log("INFO", label + " done: " + elapsed(started) + " sec")
       elsif outcome == ActiveJob::PERFORM_RETRIED
         log("INFO", label + " retried by retry_on: " + elapsed(started) + " sec")
       elsif outcome == ActiveJob::PERFORM_DISCARDED
         log("INFO", label + " discarded: " + elapsed(started) + " sec")
-      elsif outcome == ActiveJob::PERFORM_UNKNOWN_CLASS
-        fail_job(env, raw, queue, label, "NameError", "uninitialized constant " + payload["job_class"].to_s, started)
       else
-        fail_job(env, raw, queue, label, ActiveJob.failure_class, ActiveJob.failure_message, started)
+        fail_job(env, raw, queue, label, "NameError", "uninitialized constant " + payload["job_class"].to_s, started)
       end
     rescue StandardError => e
-      fail_job(env, raw, queue, label, e.class.name, e.message, started)
+      fail_hooked(env, raw, queue, label, e, started)
+    rescue Exception => e
+      raise e if e.is_a?(SignalException) || e.is_a?(SystemExit)
+      fail_hooked(env, raw, queue, label, e, started)
     end
     nil
   end
@@ -622,22 +623,23 @@ module SidekiqWorker
         fail_job(env, raw, queue, label, "NameError", "uninitialized constant " + klass, started)
       end
     rescue StandardError => e
-      fail_native(env, raw, queue, label, e, started)
+      fail_hooked(env, raw, queue, label, e, started)
     rescue Exception => e
-      # Not a shutdown: JobRetry#global retries any other Exception, with no worker for the hooks.
+      # Not a shutdown: JobRetry#local retries any other Exception, hooks and all.
       raise e if e.is_a?(SignalException) || e.is_a?(SystemExit)
-      fail_job(env, raw, queue, label, e.class.name.to_s, e.message, started)
+      fail_hooked(env, raw, queue, label, e, started)
     end
     nil
   end
 
-  # `fail_job` for a native job, with its worker's `sidekiq_retry_in` and
-  # `sidekiq_retries_exhausted` hooks in the places `JobRetry` calls them:
-  # both see the job as it will be written, error fields and all.
-  def self.fail_native(env, raw, queue, label, e, started)
+  # `fail_job` for a job that raised, with its class's `sidekiq_retry_in`
+  # and `sidekiq_retries_exhausted` hooks in the places `JobRetry` calls
+  # them: both see the job as it will be written, error fields and all.
+  # An ActiveJob job's class is the one the envelope names as `wrapped`.
+  def self.fail_hooked(env, raw, queue, label, e, started)
     # Counted as `fail_job` counts it: the heartbeat's stats flush reads FAILED.
     LOCK.synchronize { FAILED[0] = FAILED[0] + 1 }
-    error_class = e.class.name.to_s
+    error_class = ActiveJob.failed_class(e)
     log("WARN", label + " fail: " + elapsed(started) + " sec: " + error_class + ": " + e.message)
     unless SidekiqEnvelope.retries?(env)
       log("INFO", label + " dropped: retry is off")
@@ -646,18 +648,18 @@ module SidekiqWorker
     now = now_ms
     count = SidekiqEnvelope.next_retry_count(env)
     failed = SidekiqEnvelope.with_error(raw, queue, error_class, e.message, now)
-    worker = SidekiqEnvelope.klass(env)
+    worker = SidekiqEnvelope.hooked_class(env)
     # One message through both hooks, as JobRetry passes its msg: what a hook changes is what gets written.
     msg = JSON.parse(failed)
     if SidekiqEnvelope.exhausted?(env, count, max_retries, now)
-      exhaust_native(worker, failed, msg, e, label)
+      exhaust(worker, failed, msg, e, label)
       return nil
     end
     choice = JobRegistry.native_retry_in(worker, count, e, msg)
     if choice == -1
       log("INFO", label + " discarded: sidekiq_retry_in")
     elsif choice == -2
-      exhaust_native(worker, failed, msg, e, label)
+      exhaust(worker, failed, msg, e, label)
     else
       delay = choice > 0 ? choice : count**4 + 15
       write_retry(Time.now.to_f + delay + rand(10 * (count + 1)), as_changed(failed, msg))
@@ -665,7 +667,7 @@ module SidekiqWorker
     nil
   end
 
-  def self.exhaust_native(worker, failed, msg, e, label)
+  def self.exhaust(worker, failed, msg, e, label)
     discarded = JobRegistry.native_retries_exhausted(worker, msg, e)
     if discarded || SidekiqEnvelope.discard_when_exhausted?(msg)
       log("INFO", label + " discarded: retries exhausted")

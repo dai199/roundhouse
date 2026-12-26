@@ -2887,7 +2887,11 @@ fn contains_terminal(body: &Expr) -> bool {
 /// SendKind render table expands it into per-format terminals.
 pub fn has_toplevel_terminal(body: &Expr) -> bool {
     match &*body.node {
-        ExprNode::Seq { exprs } => exprs.last().map_or(false, has_toplevel_terminal),
+        // Not the last alone: `ingest::response_values` writes the value read past the response call.
+        ExprNode::Seq { exprs } => match exprs.as_slice() {
+            [.., call, value] if value.span.is_synthetic() && is_response_terminal(call) => true,
+            _ => exprs.last().map_or(false, has_toplevel_terminal),
+        },
         ExprNode::Send { recv: None, method, block, .. }
             if method.as_str() == "respond_to" && block.is_some() => true,
         ExprNode::If { then_branch, else_branch, .. } => {

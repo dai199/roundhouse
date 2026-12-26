@@ -151,7 +151,7 @@ pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> 
     let mut folded: Vec<crate::span::Span> = Vec::new();
     let mut delayed: Vec<crate::span::Span> = Vec::new();
     let mut scheduled = SetFolds { in_process: !sidekiq, inline: inline_jobs, ..SetFolds::default() };
-    let mut native = super::sidekiq_native::NativeFolds::default();
+    let mut native = super::sidekiq_native::NativeFolds { drains, ..Default::default() };
     let mut refused_folds = super::sidekiq_native::NativeFolds::default();
     let native_models = super::sidekiq_native::native_models(app);
     super::for_each_hook_body(app, &mut |body| {
@@ -332,26 +332,10 @@ pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> 
                 ));
             }
         }
-        // Sidekiq reads an ActiveJob job's blocks through its wrapper (`delay_for`'s `msg["wrapped"]`), which the worker doesn't yet.
-        if sidekiq && !is_worker && adapters.get(lc.name.0.as_str()).and_then(|a| a.as_deref()).is_none_or(|a| a == "sidekiq") {
-            for call in &lc.unknown_calls {
-                if let ExprNode::Send { recv: None, method, .. } = &*call.node
-                    && matches!(method.as_str(), "sidekiq_retry_in" | "sidekiq_retries_exhausted")
-                {
-                    let mut d = crate::lower::residue_diagnostic(
-                        "job_class_side",
-                        "job-retry-block",
-                        call.span,
-                        "retry block not lowered",
-                        format!(
-                            "job_class_side: `{}` — an ActiveJob job's {} isn't called by Roundhouse's Sidekiq worker; its failed jobs would take Sidekiq's default handling",
-                            lc.name.0.as_str(),
-                            method.as_str()
-                        ),
-                    );
-                    d.severity = crate::diagnostic::Severity::Error;
-                    diags.push(d);
-                }
+        // An abstract job's too: its subclasses inherit them.
+        if sidekiq && !is_worker {
+            for call in super::sidekiq_native::take_retry_blocks(lc) {
+                diags.push(retry_block_error(lc.name.0.as_str(), call.span));
             }
         }
         let entries: &[&str] = if is_worker { &["perform_async"] } else { &["perform_later", "perform_now"] };
@@ -770,7 +754,7 @@ pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> 
                     extra.push(super::sidekiq_native::perform_async_with(async_));
                 }
                 if native.bulk.contains(lc.name.0.as_str()) && !class_side.contains("push_bulk_begin") {
-                    extra.extend(super::sidekiq_native::bulk_wrappers(async_));
+                    extra.extend(super::sidekiq_native::bulk_wrappers(async_, drains));
                 }
                 wrappers.extend(extra);
             }

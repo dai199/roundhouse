@@ -46,6 +46,8 @@ module SidekiqPush
   RECORDING = [false]
   RECORDED = [""]
 
+  CLIENT_BATCH = 1_000
+
   # One push held until COMMIT (`enqueue_after_commit`).
   class HeldPush
     def initialize(job_class, queue, at, aj_json)
@@ -128,7 +130,7 @@ module SidekiqPush
     if shape == 2 && open.length > 0
       batch = open[open.length - 1]
       batch.jobs.push(HeldNative.new(job_class, retry_json, queue, extra, args_json))
-      flush_batch(batch) if batch.jobs.length >= batch.limit
+      flush_batch(batch, CLIENT_BATCH) if batch.limit > 0 && batch.jobs.length >= batch.limit
       return nil
     end
     now = Time.now.to_f
@@ -204,16 +206,19 @@ module SidekiqPush
     end
   end
 
-  # A bulk push (`perform_bulk`, the sidekiq-bulk gem's `push_bulk`):
-  # its jobs are held and pushed `limit` at a time, as Sidekiq's
-  # `Client#push_bulk` pushes a batch: one `SADD queues` and one `LPUSH`
-  # of every envelope, which share one `created_at` and one
+  # A bulk push: its jobs are held and pushed in batches, each one
+  # `SADD queues` and one `LPUSH` of every envelope, which share one
   # `enqueued_at`, with `class` before `args`.
+  #
+  # The sidekiq-bulk gem's `push_bulk` hands `limit` jobs at a time to
+  # Sidekiq's `Client#push_bulk`, which pushes them 1,000 to a batch, all
+  # with one `created_at`. `perform_bulk` hands it every job at once, so
+  # its batch has no limit (0) and `bulk_all` pushes it.
   #
   # Each bulk push has its own batch on this thread's stack, so one
   # nested in another's block neither pushes nor closes the outer one.
-  # `bulk_begin` opens it; `bulk_end`, once the block has built every
-  # job, pushes what is left; `bulk_abort`, on every exit, closes it,
+  # `bulk_begin` opens it; `bulk_end` or `bulk_all`, once every job is
+  # built, pushes what is left; `bulk_abort`, on every exit, closes it,
   # dropping a slice the block raised in.
   class BulkBatch
     def initialize(limit)
@@ -247,8 +252,24 @@ module SidekiqPush
     open = bulks
     return [""].first(0) if open.length == 0
     batch = open[open.length - 1]
-    flush_batch(batch)
+    flush_batch(batch, CLIENT_BATCH)
     batch.jids
+  end
+
+  def self.bulk_all(size)
+    raise ArgumentError, "invalid slice size" if size <= 0
+    open = bulks
+    return [""].first(0) if open.length == 0
+    batch = open[open.length - 1]
+    flush_batch(batch, size)
+    batch.jids
+  end
+
+  def self.in_process_jid(shape)
+    jid = SecureRandom.hex(12)
+    open = bulks
+    open[open.length - 1].jids.push(jid) if shape == 2 && open.length > 0
+    jid
   end
 
   def self.bulk_abort
@@ -270,8 +291,8 @@ module SidekiqPush
     b
   end
 
-  # Push a batch's held jobs, emptying it.
-  def self.flush_batch(batch)
+  # Push a batch's held jobs, `size` at a time, emptying it.
+  def self.flush_batch(batch, size)
     held = batch.jobs
     if held.length == 0
       return nil
@@ -279,21 +300,26 @@ module SidekiqPush
     jobs = held.dup
     held.clear
     created = now_ms.to_s
-    enqueued = now_ms.to_s
     queue = jobs[0].queue + ""
-    envelopes = jobs.map do |j|
-      jid = SecureRandom.hex(12)
-      batch.jids.push(jid)
-      "{\"retry\":" + j.retry_json +
-        ",\"queue\":" + ActiveJob::Arguments.str(j.queue) +
-        j.extra +
-        ",\"class\":" + ActiveJob::Arguments.str(j.job_class) +
-        ",\"args\":" + j.args_json +
-        ",\"jid\":" + ActiveJob::Arguments.str(jid) +
-        ",\"created_at\":" + created +
-        ",\"enqueued_at\":" + enqueued + "}"
+    at = 0
+    while at < jobs.length
+      enqueued = now_ms.to_s
+      envelopes = jobs[at, size].map do |j|
+        jid = SecureRandom.hex(12)
+        batch.jids.push(jid)
+        "{\"retry\":" + j.retry_json +
+          ",\"queue\":" + ActiveJob::Arguments.str(j.queue) +
+          j.extra +
+          ",\"class\":" + ActiveJob::Arguments.str(j.job_class) +
+          ",\"args\":" + j.args_json +
+          ",\"jid\":" + ActiveJob::Arguments.str(jid) +
+          ",\"created_at\":" + created +
+          ",\"enqueued_at\":" + enqueued + "}"
+      end
+      push_many(queue, envelopes)
+      at += size
     end
-    push_many(queue, envelopes)
+    nil
   end
 
   def self.push_many(queue, jsons)

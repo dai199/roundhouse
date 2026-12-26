@@ -4513,6 +4513,8 @@ end
     let shipped = |feature: &str| locked_gem_libs.iter().any(|lib| vfs.exists(&lib.join(format!("{feature}.rb"))));
     let gem_texts: Vec<String> = source_gems.iter().flat_map(|gem| gem.texts(vfs)).collect();
     super::absence_guards::mark(&mut app, &source_gem_code, &shipped, &gem_texts);
+    // Not after analysis, which would type the value nil, nor before the splices, whose methods read them.
+    super::response_values::expand(&mut app);
     // After every pass that changes a controller's methods, the concern
     // splice and the class-body macros above all: the lowering clones
     // from the controller they leave.

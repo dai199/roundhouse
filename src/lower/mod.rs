@@ -225,6 +225,7 @@ pub mod oj;
 pub mod ruby_family_gems;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod gem_refusal;
+pub(crate) mod native_binding;
 pub mod constantize;
 pub mod rooted_constants;
 pub mod params_residue;
@@ -1243,6 +1244,9 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     params_permit::apply_keyed_calls_on_parameters(app);
     ran!("params_keyed_calls");
     diags.extend(as_json_poro::implicit_serializer_renders(app));
+    if !target.has_runtime_relation() {
+        diags.extend(as_json_poro::rooted_resources(app, target));
+    }
     as_json_poro::apply_as_json_synthesis(app, registry);
     ran!("as_json_poro");
     diags.extend(active_model_model::apply_active_model_model_synthesis(app));

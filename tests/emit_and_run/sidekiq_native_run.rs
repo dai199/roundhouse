@@ -88,6 +88,7 @@ const HOOK_WORKERS: &[(&str, &str)] = &[
     ("app/workers/retry_in_discard_worker.rb", "class RetryInDiscardWorker\n  include Sidekiq::Job\n  sidekiq_options retry: 5\n  sidekiq_retry_in { |count| :discard }\n\n  def perform(id)\n    raise StickyError, \"discard #{id}\"\n  end\nend\n"),
     ("app/workers/retry_in_nil_worker.rb", "class RetryInNilWorker\n  include Sidekiq::Job\n  sidekiq_options retry: 1\n  sidekiq_retry_in { |count| nil }\n\n  def perform(id)\n    raise StickyError, \"nil #{id}\"\n  end\nend\n"),
     ("app/workers/exhausted_worker.rb", "class ExhaustedWorker\n  include Sidekiq::Job\n  sidekiq_options retry: 1\n  sidekiq_retries_exhausted do |msg, exception|\n    RunNotes.note(\"exhausted\", \"#{msg[\"args\"].first} #{exception.class}: #{exception.message} \" \\\n      \"retry_count=#{msg[\"retry_count\"]} keys=#{msg.keys.join(\",\")}\")\n  end\n\n  def perform(id)\n    raise StickyError, \"exhausted #{id}\"\n  end\nend\n"),
+    ("app/workers/script_error_worker.rb", "class ScriptErrorWorker\n  include Sidekiq::Job\n  sidekiq_options retry: 5\n  sidekiq_retry_in do |count, exception|\n    RunNotes.note(\"script_error\", \"#{count} #{exception.class}\")\n    :discard\n  end\n\n  def perform(id)\n    raise NotImplementedError, \"script #{id}\"\n  end\nend\n"),
     ("app/workers/exhausted_not_dead_worker.rb", "class ExhaustedNotDeadWorker\n  include Sidekiq::Job\n  sidekiq_options retry: 0, dead: false\n  sidekiq_retries_exhausted do |msg, _ex|\n    RunNotes.note(\"exhausted_not_dead\", msg[\"args\"].first.to_s)\n  end\n\n  def perform(id)\n    raise StickyError, \"not dead #{id}\"\n  end\nend\n"),
 ];
 
@@ -99,17 +100,46 @@ const HOOK_SCENARIOS: &[(&str, &str, i64)] = &[
     ("retry_in_nil", "RetryInNilWorker", 1),
     ("exhausted", "ExhaustedWorker", 42),
     ("exhausted_not_dead", "ExhaustedNotDeadWorker", 43),
+    ("script_error", "ScriptErrorWorker", 47),
+];
+
+/// `tests/sidekiq_native/oracle_active_jobs.rb`'s jobs, as app code.
+const HOOK_JOBS: &[(&str, &str)] = &[
+    HOOK_WORKERS[0],
+    HOOK_WORKERS[1],
+    ("app/jobs/retry_in_job.rb", "class RetryInJob < ApplicationJob\n  sidekiq_options retry: 2\n  sidekiq_retry_in do |count|\n    (count**4) + 15 + (count * 10)\n  end\n\n  def perform(id)\n    RunNotes.note(\"job_retry_in\", id.to_s)\n    raise StickyError, \"retry_in #{id}\"\n  end\nend\n"),
+    ("app/jobs/retry_in_kill_job.rb", "class RetryInKillJob < ApplicationJob\n  sidekiq_options retry: 5\n  sidekiq_retry_in do |count, exception, msg|\n    RunNotes.note(\"job_retry_in_kill_block\", \"#{count} #{exception.class} #{msg[\"wrapped\"]} #{msg[\"args\"].first[\"arguments\"].inspect}\")\n    :kill\n  end\n  sidekiq_retries_exhausted do |msg, exception|\n    RunNotes.note(\"job_retry_in_kill_exhausted\", \"#{msg[\"class\"]} #{exception.message} retry_count=#{msg[\"retry_count\"]}\")\n  end\n\n  def perform(id)\n    raise StickyError, \"kill #{id}\"\n  end\nend\n"),
+    ("app/jobs/retry_in_discard_job.rb", "class RetryInDiscardJob < ApplicationJob\n  sidekiq_options retry: 5\n  sidekiq_retry_in { |count| :discard }\n\n  def perform(id)\n    raise StickyError, \"discard #{id}\"\n  end\nend\n"),
+    ("app/jobs/retry_in_nil_job.rb", "class RetryInNilJob < ApplicationJob\n  sidekiq_options retry: 1\n  sidekiq_retry_in { |count| nil }\n\n  def perform(id)\n    raise StickyError, \"nil #{id}\"\n  end\nend\n"),
+    ("app/jobs/exhausted_job.rb", "class ExhaustedJob < ApplicationJob\n  sidekiq_options retry: 1\n  sidekiq_retries_exhausted do |msg, exception|\n    RunNotes.note(\"job_exhausted\", \"#{msg[\"args\"].first[\"arguments\"].first} #{exception.class}: #{exception.message} \" \\\n      \"retry_count=#{msg[\"retry_count\"]} keys=#{msg.keys.join(\",\")}\")\n  end\n\n  def perform(id)\n    raise StickyError, \"exhausted #{id}\"\n  end\nend\n"),
+    ("app/jobs/exhausted_not_dead_job.rb", "class ExhaustedNotDeadJob < ApplicationJob\n  sidekiq_options retry: 0, dead: false\n  sidekiq_retries_exhausted do |msg, _ex|\n    RunNotes.note(\"job_exhausted_not_dead\", msg[\"args\"].first[\"job_class\"])\n  end\n\n  def perform(id)\n    raise StickyError, \"not dead #{id}\"\n  end\nend\n"),
+    ("app/jobs/hook_base_job.rb", "class HookBaseJob < ApplicationJob\n  sidekiq_options retry: 5\n  sidekiq_retry_in { |count| :kill }\n  sidekiq_retries_exhausted { |msg, _ex| RunNotes.note(\"job_inherited_base\", msg[\"wrapped\"]) }\nend\n"),
+    ("app/jobs/hook_child_job.rb", "class HookChildJob < HookBaseJob\n  sidekiq_retries_exhausted do |msg, _ex|\n    RunNotes.note(\"job_inherited_child\", msg[\"wrapped\"])\n    :discard\n  end\n\n  def perform(id)\n    raise StickyError, \"inherited #{id}\"\n  end\nend\n"),
+    ("app/jobs/hook_raises_job.rb", "class HookRaisesJob < ApplicationJob\n  sidekiq_options retry: 1\n  sidekiq_retry_in { |count| raise ArgumentError, \"retry_in block\" }\n  sidekiq_retries_exhausted { |msg, _ex| raise NotImplementedError, \"exhausted block\" }\n\n  def perform(id)\n    raise StickyError, \"raises #{id}\"\n  end\nend\n"),
+    ("app/jobs/script_error_job.rb", "class ScriptErrorJob < ApplicationJob\n  sidekiq_options retry: 5\n  sidekiq_retry_in do |count, exception|\n    RunNotes.note(\"job_script_error\", \"#{count} #{exception.class}\")\n    :discard\n  end\n\n  def perform(id)\n    raise NotImplementedError, \"script #{id}\"\n  end\nend\n"),
+];
+
+const JOB_SCENARIOS: &[(&str, &str, i64)] = &[
+    ("job_retry_in", "RetryInJob", 1),
+    ("job_retry_in_kill", "RetryInKillJob", 1),
+    ("job_retry_in_discard", "RetryInDiscardJob", 1),
+    ("job_retry_in_nil", "RetryInNilJob", 1),
+    ("job_exhausted", "ExhaustedJob", 42),
+    ("job_exhausted_not_dead", "ExhaustedNotDeadJob", 43),
+    ("job_inherited", "HookChildJob", 44),
+    ("job_hook_raises", "HookRaisesJob", 45),
+    ("job_script_error", "ScriptErrorJob", 46),
 ];
 
 /// Each scenario's job runs, and each retry record it writes runs again,
 /// as Sidekiq's poller would put it back, until it writes none. Prints
 /// `ran`, and one `write <set> <seconds from now> <keys> <record>` line
 /// per write, per scenario.
-fn hook_script() -> String {
+fn hook_script(scenarios: &[(&str, &str, i64)]) -> String {
     let mut s = String::from(
         "WRITES = [[\"\", \"\"]]\nWRITES.clear\nmodule SidekiqWorker\n  def self.write_retry(at, json)\n    WRITES << [\"retry \" + (at - Time.now.to_f).to_s, json]\n    nil\n  end\n\n  def self.write_dead(json)\n    WRITES << [\"dead 0\", json]\n    nil\n  end\nend\nActiveJob.register_drain\n",
     );
-    for (name, _, _) in HOOK_SCENARIOS {
+    for (name, _, _) in scenarios {
         s.push_str(&format!(
             "RunNotes::NOTES.clear\nWRITES.clear\nSidekiqPush.start_recording\nArticle.hook_{name}\nraw = SidekiqPush.recorded.find {{ |l| l.start_with?(\"lpush queue:default \") }}.sub(\"lpush queue:default \", \"\")\nSidekiqPush.stop_recording\n\
              runs = 0\nwhile !raw.nil? && runs < 5\n  SidekiqWorker.run(\"default\", raw)\n  runs += 1\n  last = WRITES.last\n  raw = !last.nil? && last[0].start_with?(\"retry \") && WRITES.length == runs ? last[1] : nil\nend\n\
@@ -127,14 +157,24 @@ fn hook_script() -> String {
 /// `count**4 + 15`), plus `rand(10 * (count + 1))`.
 #[test]
 fn retry_hooks_run_as_sidekiq_runs_them() {
+    check_hooks(HOOK_WORKERS, HOOK_SCENARIOS, "perform_async");
+}
+
+/// The same for an ActiveJob job's blocks, which Sidekiq reads through the envelope's `wrapped`.
+#[test]
+fn an_active_jobs_retry_hooks_run_as_sidekiq_runs_them() {
+    check_hooks(HOOK_JOBS, JOB_SCENARIOS, "perform_later");
+}
+
+fn check_hooks(classes: &[(&str, &str)], scenarios: &[(&str, &str, i64)], enqueue: &str) {
     let mut overlay = on_sidekiq(ARGS_WORKER, CALLS);
-    for (path, source) in HOOK_WORKERS {
+    for (path, source) in classes {
         overlay = overlay.write(path, source);
     }
     let sites: String =
-        HOOK_SCENARIOS.iter().map(|(name, worker, id)| format!("\n  def self.hook_{name}\n    {worker}.perform_async({id})\n  end\n")).collect();
+        scenarios.iter().map(|(name, class, id)| format!("\n  def self.hook_{name}\n    {class}.{enqueue}({id})\n  end\n")).collect();
     overlay = overlay.edit("app/models/article.rb", "  validates :title, presence: true\n", &format!("  validates :title, presence: true\n{sites}"));
-    let run = overlay.run_ruby(&hook_script());
+    let run = overlay.run_ruby(&hook_script(scenarios));
     run.assert_passes();
     assert!(run.stdout.contains("hooks done"), "{}", run.stdout);
     let oracle: serde_json::Value =
@@ -154,8 +194,9 @@ fn retry_hooks_run_as_sidekiq_runs_them() {
             got.get_mut(&current).unwrap().1.push((set.to_string(), secs.parse().unwrap(), keys.to_string(), count));
         }
     }
-    for scenario in oracle["scenarios"].as_array().unwrap().iter().filter(|s| s["name"] != "args") {
-        let name = scenario["name"].as_str().unwrap();
+    for (name, _, _) in scenarios {
+        let name = *name;
+        let scenario = oracle["scenarios"].as_array().unwrap().iter().find(|s| s["name"] == name).unwrap_or_else(|| panic!("{name}: not in the oracle"));
         let (ran, writes) = got.get(name).unwrap_or_else(|| panic!("{name} did not run: {}", run.stdout));
         // The oracle's `retry_in` note carries the jid, which this app's worker can't read yet.
         let want_ran: Vec<String> = scenario["ran"]
@@ -180,7 +221,7 @@ fn retry_hooks_run_as_sidekiq_runs_them() {
             if set != "retry" {
                 continue;
             }
-            let base = if name == "retry_in" { (count.pow(4) + 15 + count * 10) as f64 } else { (count.pow(4) + 15) as f64 };
+            let base = if name.trim_start_matches("job_") == "retry_in" { (count.pow(4) + 15 + count * 10) as f64 } else { (count.pow(4) + 15) as f64 };
             let jitter = (10 * (count + 1)) as f64;
             assert!(*secs > base - 1.0 && *secs < base + jitter + 1.0, "{name} retry {count} due in {secs}s, want {base} + rand({jitter})");
         }
@@ -206,16 +247,15 @@ fn a_native_job_reads_its_jid() {
     assert!(run.stdout.contains("jid read"), "{}", run.stdout);
 }
 
-/// An ActiveJob job's Sidekiq retry block is an error: Roundhouse's worker
-/// doesn't read it through the wrapper as Sidekiq does.
+/// So is an ActiveJob job's, which `perform_later` pushes the same way.
 #[test]
-fn an_active_job_retry_block_is_an_error() {
-    let job = "class HookJob < ApplicationJob\n  sidekiq_retry_in { |count| 10 }\n\n  def perform(id)\n    nil\n  end\nend\n";
+fn an_active_job_retry_block_that_cant_be_called_is_an_error() {
+    let job = "class HookJob < ApplicationJob\n  sidekiq_retry_in { |*counts| 10 }\n\n  def perform(id)\n    nil\n  end\nend\n";
     let (_, errors) = on_sidekiq(ARGS_WORKER, CALLS)
         .write("app/jobs/hook_job.rb", job)
         .edit("app/models/article.rb", "  validates :title, presence: true\n", "  validates :title, presence: true\n\n  def self.hook_job\n    HookJob.perform_later(1)\n  end\n")
         .emit(BuildTarget::Ruby);
-    assert!(errors.iter().any(|e| e.contains("isn't called by Roundhouse's Sidekiq worker")), "{errors:#?}");
+    assert!(errors.iter().any(|e| e.contains("takes no block Roundhouse can call")), "{errors:#?}");
 }
 
 /// A hook works on the message that is written, as `JobRetry` passes its

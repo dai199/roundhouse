@@ -4788,6 +4788,15 @@ fn target_files_inner(
         }
         None => app,
     };
+    // After the shake, so a gem's code the tree leaves out reports nothing.
+    let without_binding;
+    let app = match (target == BuildTarget::Spinel).then(|| crate::lower::native_binding::without_binding(app, target.as_str())).flatten() {
+        Some(rewritten) => {
+            without_binding = rewritten;
+            &without_binding
+        }
+        None => app,
+    };
     // The gems only the ruby family ships (Faraday, Retryable, JWT, ...) run
     // as the real gems on ruby and jruby; every other target refuses each
     // reference (`lower::ruby_family_gems`).

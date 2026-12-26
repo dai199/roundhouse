@@ -40,7 +40,7 @@ pub(crate) fn nil_is_the_only_miss(op: &str, lhs: &Ty, rhs: &Ty) -> bool {
 
 /// The error `lhs op nil` raises, for operands that fail only when one is
 /// nil; `None` where `rhs` is never nil.
-fn nil_right_operand_error(op: &str, lhs: &Ty, rhs: &Ty) -> Option<(&'static str, String)> {
+fn nil_right_operand_error(op: &str, lhs: &Ty, rhs: &Ty, divides_by_zero: bool) -> Option<(&'static str, String)> {
     let nilable = |t: &Ty| matches!(t, Ty::Union { variants } if variants.contains(&Ty::Nil));
     if !nilable(rhs) {
         return None;
@@ -58,6 +58,8 @@ fn nil_right_operand_error(op: &str, lhs: &Ty, rhs: &Ty) -> Option<(&'static str
         "+" if class == "String" => Some(("TypeError", "no implicit conversion of nil into String".to_string())),
         // Not a Float `%`: Rust's takes the dividend's sign, where Ruby's takes the divisor's.
         "%" if class == "Float" => None,
+        // Nor its `/` where the target raises for a zero divisor, which Ruby answers with Infinity.
+        "/" if class == "Float" && !divides_by_zero => None,
         "+" | "-" | "*" | "/" | "%" if class != "String" => Some(("TypeError", format!("nil can't be coerced into {class}"))),
         _ => None,
     }
@@ -85,21 +87,21 @@ pub fn lower_for_target(app: &crate::App, target: crate::build_target::BuildTarg
         return None;
     }
     let mut app = app.clone();
-    lower_nil_operands(&mut app);
+    lower_nil_operands(&mut app, !matches!(target, BuildTarget::Python | BuildTarget::Elixir));
     Some(app)
 }
 
-pub fn lower_nil_operands(app: &mut crate::App) {
+pub fn lower_nil_operands(app: &mut crate::App, divides_by_zero: bool) {
     let mut next = 0usize;
-    crate::lower::for_each_emit_body(app, &mut |body| rewrite(body, &mut next));
+    crate::lower::for_each_emit_body(app, &mut |body| rewrite(body, &mut next, divides_by_zero));
 }
 
-fn rewrite(e: &mut Expr, next: &mut usize) {
-    e.node.for_each_child_mut(&mut |c| rewrite(c, next));
+fn rewrite(e: &mut Expr, next: &mut usize, divides_by_zero: bool) {
+    e.node.for_each_child_mut(&mut |c| rewrite(c, next, divides_by_zero));
     let ExprNode::Send { recv: Some(lhs), method, args, block: None, .. } = &*e.node else { return };
     let [rhs] = args.as_slice() else { return };
     let (Some(lhs_ty), Some(rhs_ty)) = (lhs.ty.as_ref(), rhs.ty.as_ref()) else { return };
-    let right_error = nil_right_operand_error(method.as_str(), lhs_ty, rhs_ty);
+    let right_error = nil_right_operand_error(method.as_str(), lhs_ty, rhs_ty, divides_by_zero);
     if right_error.is_none() && !nil_is_the_only_miss(method.as_str(), lhs_ty, rhs_ty) {
         return;
     }
