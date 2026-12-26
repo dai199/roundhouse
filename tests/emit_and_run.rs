@@ -247,6 +247,10 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "emit_and_run/slot_text.rs"]
 mod slot_text;
+#[path = "support/relation_queries_app.rs"]
+mod relation_queries_app;
+#[path = "emit_and_run/relation_queries.rs"]
+mod relation_queries;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "emit_and_run/time_current_zone.rs"]

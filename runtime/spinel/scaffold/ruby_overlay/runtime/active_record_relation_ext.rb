@@ -974,6 +974,15 @@ module ActiveRecord
       rh_shared_sum(expr)
     end
 
+    alias_method :rh_shared_average, :average
+
+    # A decimal column's average is a BigDecimal, as the column's values are.
+    def average(expr)
+      value = rh_shared_average(expr)
+      return value if value.nil? || !defined?(BigDecimal) || !@model.schema_decimal_columns.include?(expr.to_s.to_sym)
+      BigDecimal(value, Float::DIG + 1)
+    end
+
     def sum_integer(expr)
       if @groups.length > 0
         return {} if @null

@@ -1701,7 +1701,7 @@ pub const AR_CATALOG: &[CatalogedMethod] = &[
         receiver: ReceiverContext::Relation,
         effect: EffectClass::DbRead,
         chain: ChainKind::Terminal,
-        return_kind: Some(ReturnKind::Int),
+        return_kind: None,
     },
     CatalogedMethod {
         name: "minimum",
@@ -2093,6 +2093,7 @@ pub(crate) fn counted_relation_terminal(
     let runtime = match name {
         "first" => "first_n",
         "last" => "last_n",
+        "take" => "take_n",
         _ => return None,
     };
     let class = lookup(name, ReceiverContext::Class)?;

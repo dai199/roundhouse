@@ -337,6 +337,10 @@ mod time_zone_readers;
 mod slot_text_app;
 #[path = "spinel_toolchain/slot_text.rs"]
 mod slot_text;
+#[path = "support/relation_queries_app.rs"]
+mod relation_queries_app;
+#[path = "spinel_toolchain/relation_queries.rs"]
+mod relation_queries;
 #[path = "support/time_current_zone_app.rs"]
 mod time_current_zone_app;
 #[path = "spinel_toolchain/time_current_zone.rs"]

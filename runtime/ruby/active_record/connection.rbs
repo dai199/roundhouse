@@ -282,6 +282,12 @@ module ActiveRecord
     def self.select: (*(String | Symbol) specs) -> Relation
     def self.sum: (String | Symbol expr) -> Float
     def self.sum_integer: (String | Symbol expr) -> Integer
+    def self.average: (String | Symbol expr) -> Float?
+    def self.second: () -> Base?
+    def self.third: () -> Base?
+    def self.fourth: () -> Base?
+    def self.fifth: () -> Base?
+    def self.take_n: (Integer n) -> Array[Base]
     def self.touch_all: (?Symbol? name) -> Integer
     def self.unscope: (?where: Symbol | String | Array[Symbol | String]?) -> Relation
     def self.update_all: (Hash[Symbol, untyped] | String | Array[untyped] updates) -> Integer
