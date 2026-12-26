@@ -1650,7 +1650,7 @@ module ActiveRecord
       specs = _rh_hydrate_specs
       coded = respond_to?(:schema_coded_columns) ? schema_coded_columns : nil
       api_cast = respond_to?(:schema_attribute_api_casting_names) ? schema_attribute_api_casting_names : nil
-      enums = respond_to?(:defined_enums) ? defined_enums : nil
+      enums = schema_enum_columns
       col_types = respond_to?(:schema_column_types) ? schema_column_types : nil
       out = {}
       schema_columns.each_with_index do |col_sym, idx|
@@ -1661,7 +1661,7 @@ module ActiveRecord
         next unless SCALAR_DIRTY_KINDS.key?(kind)
         next if coded && coded.include?(col_sym)
         next if api_cast && api_cast.include?(col_sym)
-        next if enums && enums.key?(col_str)
+        next if enums.include?(col_sym)
         if col_types
           ct = col_types[col_sym]
           next if ct == :json || ct == :jsonb || ct == :binary || ct == :decimal
