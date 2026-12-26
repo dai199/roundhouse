@@ -25127,3 +25127,5 @@ mod hook_def_over_own;
 mod hook_alias_over_accessor_app;
 #[path = "emit_and_run/hook_alias_over_reader.rs"]
 mod hook_alias_over_reader;
+#[path = "emit_and_run/hook_alias_over_writer.rs"]
+mod hook_alias_over_writer;

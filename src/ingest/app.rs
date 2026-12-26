@@ -8682,19 +8682,6 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                     methods.push(ControllerBodyItem::Unknown { expr: call.clone(), leading_comments: Vec::new(), leading_blank_line: false });
                     continue;
                 };
-                // The includer's writer of `to` that one of its aliases took before the `include` (`attr_writer
-                // :value`, `alias saved= value=`): the call is carried as it is on main, for lowering to resolve after
-                // the writers and the aliases, so `saved=` keeps the writer and `to` ends the hook's.
-                let aliased_writer = to.as_str().ends_with('=') && include_at(module).is_some_and(|at| {
-                    controller.body[..at].iter().enumerate().any(|(index, item)| {
-                        item_expr(item).is_some_and(|expr| attr_names(expr).contains(&to))
-                            && controller.body[index + 1..at].iter().any(|later| item_expr(later).and_then(alias_symbols).is_some_and(|(_, from)| from == to))
-                    })
-                });
-                if aliased_writer {
-                    methods.push(ControllerBodyItem::Unknown { expr: call.clone(), leading_comments: Vec::new(), leading_blank_line: false });
-                    continue;
-                }
                 let unsupported = |why: &str| {
                     survey::record(&IngestError::Unsupported {
                         file: controller.name.0.as_str().to_string(),
@@ -9124,13 +9111,15 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
             match item {
                 ControllerBodyItem::Unknown { expr, leading_comments, leading_blank_line } => {
                     let Some((to, written_from)) = alias_symbols(expr) else {
-                        // An alias of a reader that goes becomes that method, as one of a dropped `def` does.
-                        for name in attr_names(expr).into_iter().filter(|name| !name.as_str().ends_with('=')) {
+                        // An alias of a reader or writer that goes becomes that method, as one of a dropped `def` does.
+                        for name in attr_names(expr) {
                             rebound.remove(&name);
                             replaced_defs.remove(&name);
                             let replaced = replaced_readers.get(&index).and_then(|names| names.iter().find(|(n, _)| *n == name));
                             if let Some(&(_, replaced_at)) = replaced {
-                                let method = super::library_class::synth_attr_reader(&controller.name, &name, MethodReceiver::Instance);
+                                let attr = Symbol::from(name.as_str().trim_end_matches('='));
+                                let synth = if attr == name { super::library_class::synth_attr_reader } else { super::library_class::synth_attr_writer };
+                                let method = synth(&controller.name, &attr, MethodReceiver::Instance);
                                 let body = method.body.clone();
                                 replaced_defs.insert(name, (spliced_action(&method, body), replaced_at));
                             }
