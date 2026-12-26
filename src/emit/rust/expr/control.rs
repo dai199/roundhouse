@@ -152,6 +152,7 @@ pub(super) fn emit_if(cond: &Expr, then_branch: &Expr, else_branch: &Expr) -> St
             if tail_produces_option(then_branch) {
                 return format!("if {cond_s} {{ {then_wrapped} }} else {{ None }}");
             }
+            let then_wrapped = owned_literal(then_branch, then_wrapped);
             return format!("if {cond_s} {{ Some({then_wrapped}) }} else {{ None }}");
         }
         // Not the statement form when the branch answers an Option: the `if` is a value, and its absent arm is nil
@@ -172,6 +173,7 @@ pub(super) fn emit_if(cond: &Expr, then_branch: &Expr, else_branch: &Expr) -> St
             if tail_produces_option(else_branch) {
                 return format!("if !({cond_s}) {{ {else_wrapped} }} else {{ None }}");
             }
+            let else_wrapped = owned_literal(else_branch, else_wrapped);
             return format!("if !({cond_s}) {{ Some({else_wrapped}) }} else {{ None }}");
         }
         if answers_option_value(else_branch) {
@@ -192,9 +194,18 @@ pub(super) fn emit_if(cond: &Expr, then_branch: &Expr, else_branch: &Expr) -> St
             && (s.starts_with("format!(") || s.ends_with(".to_string()") || s.starts_with("String::")
                 || (matches!(&*e.node, ExprNode::If { .. }) && (s.contains("format!(") || s.contains(".to_string() }"))))
     };
+    // Not read off the IR, where an escape folded to a literal is still a call.
+    let is_folded = |s: &str| {
+        s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).is_some_and(|s| !s.replace("\\\\", "").replace("\\\"", "").contains('"'))
+    };
+    let is_owned = |s: &str| s.ends_with(".to_string()") || s.starts_with("format!(") || s.starts_with("ViewHelpers::raw(");
     let (then_s, else_s) = if is_str_lit(then_branch) && owned(else_branch, &else_s) {
         (format!("{then_s}.to_string()"), else_s)
     } else if is_str_lit(else_branch) && owned(then_branch, &then_s) {
+        (then_s, format!("{else_s}.to_string()"))
+    } else if is_folded(&then_s) && is_owned(&else_s) {
+        (format!("{then_s}.to_string()"), else_s)
+    } else if is_folded(&else_s) && is_owned(&then_s) {
         (then_s, format!("{else_s}.to_string()"))
     } else {
         (then_s, else_s)
@@ -629,6 +640,14 @@ fn answers_option_value(branch: &Expr) -> bool {
         _ => false,
     };
     value && branch.ty.as_ref().is_some_and(super::util::is_option_ty)
+}
+
+// Not left to the return coercion, which does not reach a literal under a `Some`.
+fn owned_literal(branch: &Expr, text: String) -> String {
+    match &*branch.node {
+        ExprNode::Lit { value: Literal::Str { .. } } if !text.ends_with(".to_string()") => format!("{text}.to_string()"),
+        _ => text,
+    }
 }
 
 fn try_emit_param_guard_unwrap(guard: &Expr) -> Option<(String, String)> {

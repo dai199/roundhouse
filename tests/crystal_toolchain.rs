@@ -29,6 +29,9 @@ mod record_slice_app;
 #[path = "support/ts_controller_ivars.rs"]
 #[allow(dead_code)]
 mod ts_controller_ivars;
+#[path = "support/app_helpers_app.rs"]
+#[allow(dead_code)]
+mod app_helpers_app;
 #[path = "support/content_tag_options.rs"]
 #[allow(dead_code)]
 mod content_tag_options;
@@ -767,4 +770,22 @@ fn class_lists_render() {
     for want in class_lists::RENDERS {
         assert!(stdout.contains(want), "expected {want} in\n{stdout}");
     }
+}
+
+/// #1681: an app helper called from a template and a layout renders as Rails
+/// 8.1.4 does (`app_helpers_app::RENDERS`).
+#[test]
+#[ignore]
+fn real_blog_app_helpers_render() {
+    let (emitted, errors) = app_helpers_app::app().emit(roundhouse::project::BuildTarget::Crystal);
+    assert!(errors.is_empty(), "{errors:?}");
+    shards_install(&emitted);
+    let output = Command::new("crystal")
+        .args(["spec", "--no-color", "spec/probes_controller_spec.cr"])
+        .current_dir(&emitted)
+        .env("CRYSTAL_CACHE_DIR", emitted.join(".crystal-cache"))
+        .output()
+        .expect("run crystal spec");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 examples, 0 failures, 0 errors"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
 }

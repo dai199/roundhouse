@@ -4856,6 +4856,15 @@ fn target_files_inner(
         }
         None => app,
     };
+    let with_helper_views;
+    let app = match crate::lower::view_to_library::app_helpers::lower_for_target(app, target) {
+        Some((lowered, refused)) => {
+            refused.into_iter().for_each(emit::diagnostics::push);
+            with_helper_views = lowered;
+            &with_helper_views
+        }
+        None => app,
+    };
     if !target.supports_generated_column_insert_returning() && target != BuildTarget::Blog {
         for table in app.schema.tables.values() {
             for column in &table.columns {

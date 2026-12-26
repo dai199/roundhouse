@@ -153,6 +153,10 @@ mod singleton_url_options;
 mod layout_controller_name_app;
 #[path = "emit_and_run/layout_controller_name.rs"]
 mod layout_controller_name;
+#[path = "emit_and_run/app_helpers.rs"]
+mod app_helpers;
+#[path = "support/app_helpers_app.rs"]
+mod app_helpers_app;
 #[path = "emit_and_run/current_page.rs"]
 mod current_page;
 #[path = "emit_and_run/strict_json_render_escape.rs"]
