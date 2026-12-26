@@ -50,7 +50,7 @@ use crate::det::HashMap;
 use crate::app::App;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Severity};
 use crate::dialect::{ModelBodyItem, Scope};
-use crate::expr::{Expr, ExprNode, LValue, Literal};
+use crate::expr::{Expr, ExprNode, LValue, Literal, OpAssignOp};
 use crate::ident::{ClassId, Symbol};
 use crate::span::Span;
 use crate::ty::Ty;
@@ -495,6 +495,79 @@ fn harvest_chain(
     }
 }
 
+/// Record what an assignment binds its names to; a name bound to
+/// anything untracked loses its earlier binding.
+fn bind_assignment(expr: &Expr, index: &ModelIndex, env: &mut HashMap<Symbol, ChainInfo>) {
+    fn name(target: &LValue) -> Option<&Symbol> {
+        match target {
+            LValue::Ivar { name } | LValue::Var { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+    let bind = |env: &mut HashMap<Symbol, ChainInfo>, target: &LValue, info: ChainInfo| {
+        let Some(name) = name(target) else { return };
+        match info {
+            ChainInfo::Known { .. } => {
+                env.insert(name.clone(), info);
+            }
+            ChainInfo::Opaque => {
+                env.remove(name);
+            }
+        }
+    };
+    match &*expr.node {
+        ExprNode::Assign { target, value } => {
+            let info = harvest_chain(value, index, env, 0);
+            bind(env, target, info);
+        }
+        ExprNode::OpAssign { target, op, value } => {
+            // A relation is truthy, so `||=` keeps the one there is.
+            if *op == OpAssignOp::OrOr && name(target).is_some_and(|n| env.contains_key(n)) {
+                return;
+            }
+            let info = match op {
+                OpAssignOp::OrOr | OpAssignOp::AndAnd => harvest_chain(value, index, env, 0),
+                _ => ChainInfo::Opaque,
+            };
+            bind(env, target, info);
+        }
+        ExprNode::MultiAssign { targets, value } => {
+            // Every element is read before any name is bound.
+            let infos: Vec<ChainInfo> =
+                (0..targets.len()).map(|i| harvest_element(value, i, index, env)).collect();
+            for (target, info) in targets.iter().zip(infos) {
+                bind(env, target, info);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Element `i` of a multiple assignment's right-hand side.
+fn harvest_element(
+    value: &Expr,
+    i: usize,
+    index: &ModelIndex,
+    env: &HashMap<Symbol, ChainInfo>,
+) -> ChainInfo {
+    let element = match &*value.node {
+        ExprNode::Array { elements, .. }
+            if !elements.iter().any(|e| matches!(&*e.node, ExprNode::Splat { .. })) =>
+        {
+            elements.get(i)
+        }
+        // `@pagy, @posts = pagy(scope)`: the typer gives the call a
+        // tuple only where it is the gem's, whose records are the scope's.
+        ExprNode::Send { recv: None, method, args, .. }
+            if i == 1 && method.as_str() == "pagy" && matches!(value.ty, Some(Ty::Tuple { .. })) =>
+        {
+            args.first()
+        }
+        _ => None,
+    };
+    element.map_or(ChainInfo::Opaque, |e| harvest_chain(e, index, env, 0))
+}
+
 /// The model class a recognized chain bottoms out at, for scope-name
 /// resolution. Mirrors `harvest_chain`'s link set; `None` when the
 /// base isn't a model class or typed association.
@@ -594,23 +667,9 @@ fn walk_body(
     cov: &mut PreloadCoverage,
 ) {
     match &*expr.node {
-        ExprNode::Assign { target, value } => {
-            walk_body(value, index, env, app, view, out, cov);
-            let name = match target {
-                LValue::Ivar { name } => Some(name),
-                LValue::Var { name, .. } => Some(name),
-                _ => None,
-            };
-            if let Some(name) = name {
-                match harvest_chain(value, index, env, 0) {
-                    info @ ChainInfo::Known { .. } => {
-                        env.insert(name.clone(), info);
-                    }
-                    ChainInfo::Opaque => {
-                        env.remove(name);
-                    }
-                }
-            }
+        ExprNode::Assign { .. } | ExprNode::OpAssign { .. } | ExprNode::MultiAssign { .. } => {
+            expr.node.for_each_child(&mut |c| walk_body(c, index, env, app, view, out, cov));
+            bind_assignment(expr, index, env);
         }
         ExprNode::Send { recv, method, block, args, .. } => {
             if let Some(r) = recv {
@@ -948,24 +1007,6 @@ fn controller_ivar_env(
 
 /// Ivar/local chain bindings from one body, in evaluation order.
 fn harvest_assignments(expr: &Expr, index: &ModelIndex, env: &mut HashMap<Symbol, ChainInfo>) {
-    if let ExprNode::Assign { target, value } = &*expr.node {
-        harvest_assignments(value, index, env);
-        let name = match target {
-            LValue::Ivar { name } => Some(name),
-            LValue::Var { name, .. } => Some(name),
-            _ => None,
-        };
-        if let Some(name) = name {
-            match harvest_chain(value, index, env, 0) {
-                info @ ChainInfo::Known { .. } => {
-                    env.insert(name.clone(), info);
-                }
-                ChainInfo::Opaque => {
-                    env.remove(name);
-                }
-            }
-        }
-        return;
-    }
     expr.node.for_each_child(&mut |c| harvest_assignments(c, index, env));
+    bind_assignment(expr, index, env);
 }

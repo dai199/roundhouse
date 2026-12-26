@@ -5440,12 +5440,11 @@ impl<'a> BodyTyper<'a> {
                     // in stmt i lets `render json: @stories` in stmt
                     // i+1 (or a nested `respond_to` block) resolve.
                     // Per-position typing via `multiassign_target_ty`;
-                    // targets with no usable RHS signal are left as-is.
+                    // a target with no usable RHS signal is unknown, not
+                    // what it held before.
                     if let ExprNode::MultiAssign { targets, value } = &*e.node {
                         for (i, target) in targets.iter().enumerate() {
-                            let Some(ty) = multiassign_target_ty(value, i) else {
-                                continue;
-                            };
+                            let ty = multiassign_target_ty(value, i).unwrap_or_else(unknown);
                             match target {
                                 LValue::Ivar { name } => {
                                     local_ctx.ivar_bindings.insert(name.clone(), ty);

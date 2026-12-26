@@ -4433,6 +4433,100 @@ fn missing_preload_stays_silent_when_preloaded_or_opaque() {
     assert_eq!(missing_preload_diags(&app), vec![], "opaque chain stays silent");
 }
 
+/// `Post has_many :comments`, `Comment belongs_to :user` and
+/// `has_many :likes`; views as given.
+fn post_preload_diags(index: &str, views: &[(&str, &str)]) -> Vec<(String, String)> {
+    let controller = format!(
+        "class PostsController < ApplicationController\n  def index\n    {index}\n  end\nend\n"
+    );
+    let mut files = vec![
+        ("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\nend\n"),
+        ("app/controllers/posts_controller.rb", controller.as_str()),
+        ("app/models/user.rb", "class User < ApplicationRecord\n  has_many :posts\n  has_many :comments\nend\n"),
+        ("app/models/post.rb", "class Post < ApplicationRecord\n  belongs_to :user\n  has_many :comments\nend\n"),
+        ("app/models/comment.rb", "class Comment < ApplicationRecord\n  belongs_to :post\n  belongs_to :user\n  has_many :likes\nend\n"),
+        ("app/models/like.rb", "class Like < ApplicationRecord\n  belongs_to :comment\n  belongs_to :user\nend\n"),
+        (
+            "db/schema.rb",
+            r#"ActiveRecord::Schema[8.1].define(version: 1) do
+  create_table "users", force: :cascade do |t|
+    t.string "name"
+  end
+  create_table "posts", force: :cascade do |t|
+    t.integer "user_id"
+  end
+  create_table "comments", force: :cascade do |t|
+    t.integer "post_id"
+    t.integer "user_id"
+  end
+  create_table "likes", force: :cascade do |t|
+    t.integer "comment_id"
+    t.integer "user_id"
+  end
+end
+"#,
+        ),
+    ];
+    files.extend_from_slice(views);
+    missing_preload_diags(&app_from_files(&files))
+}
+
+/// A name a multiple assignment binds no longer holds its earlier query.
+#[test]
+fn a_multiple_assignment_drops_the_earlier_query() {
+    let view = [("app/views/posts/index.html.erb", "<% @posts.each do |post| %><%= post.user.name %><% end %>\n")];
+    for rebound in [
+        "@pagy, @posts = pagy(@posts.includes(:user), limit: 20)",
+        "@posts, @pagy = paginate(@posts.includes(:user))",
+        "@x, @posts = 1, @posts.includes(:user)",
+        "@x, (@posts, @y) = paginate(@posts.includes(:user))",
+        "@posts &&= @posts.includes(:user)",
+    ] {
+        let diags = post_preload_diags(&format!("@posts = Post.all\n    {rebound}"), &view);
+        assert_eq!(diags, vec![], "{rebound}");
+    }
+    // The element is read before any name is bound, and one that is still a bare query is still an N+1.
+    for kept in [
+        "@posts, @other = @posts.order(:id), nil",
+        "@posts, @other = @posts, @posts.includes(:user)",
+        "@x, @y = paginate(@posts.includes(:user))",
+        "@posts ||= Post.includes(:user)",
+    ] {
+        let diags = post_preload_diags(&format!("@posts = Post.all\n    {kept}"), &view);
+        assert_eq!(diags.len(), 1, "{kept}: {diags:?}");
+        assert!(diags[0].1.contains("posts_controller.rb:3"), "{kept}: {diags:?}");
+    }
+
+    // The gem's own `pagy` answers the relation it was given.
+    let paged = |scope: &str| {
+        let files = [
+            view[0],
+            ("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\n  include Pagy::Method\nend\n"),
+            ("Gemfile.lock", "GEM\n  remote: https://rubygems.org/\n  specs:\n    pagy (43.6.2)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  pagy (~> 43.0)\n"),
+        ];
+        post_preload_diags(&format!("@posts = Post.all\n    @pagy, @posts = pagy({scope}, limit: 20)"), &files)
+    };
+    assert_eq!(paged("@posts.includes(:user)"), vec![]);
+    assert_eq!(paged("@posts").len(), 1);
+}
+
+/// Nor its earlier type: `name` read as the Integer it was, `upcase` was an error.
+#[test]
+fn a_multiple_assignment_of_an_unresolved_value_drops_the_earlier_type() {
+    for rebound in ["name, @rest = paginate(name)", "name = paginate(name)"] {
+        let controller = format!(
+            "class PagesController < ApplicationController\n  def index\n    name = 1\n    {rebound}\n    @shout = name.upcase\n  end\nend\n"
+        );
+        let app = app_from_files(&[
+            ("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\nend\n"),
+            ("app/controllers/pages_controller.rb", &controller),
+            ("db/schema.rb", "ActiveRecord::Schema[8.1].define(version: 1) do\nend\n"),
+        ]);
+        let errors: Vec<_> = diagnose(&app).into_iter().filter(|d| d.severity == roundhouse::diagnostic::Severity::Error).collect();
+        assert!(errors.is_empty(), "{rebound}: {errors:?}");
+    }
+}
+
 /// The Rails tutorial's shape: every collection is iterated by
 /// `render @collection`, never `.each`; the per-row read is an Active
 /// Storage attachment; and the one preloaded query lives in a model
