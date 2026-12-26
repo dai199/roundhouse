@@ -75,11 +75,11 @@ impl ConstSetNames {
     }
 
     /// Whether a class found through `scopes`, its own ancestors, may have been given the constant.
-    fn may_make_in(&self, segment: &str, scopes: &[String], extended: &dyn Fn(&str) -> bool) -> bool {
+    fn may_make_in(&self, segment: &str, scopes: &[String], extends: &Extends, up: &Ancestry) -> bool {
         self.made_on_a_receiver(segment)
             || self.on_self.iter().any(|(root, exact, shape)| {
                 shape_makes(*exact, shape, segment)
-                    && (root.is_empty() || extended(root) || scopes.iter().any(|s| s.split("::").next() == Some(root.as_str())))
+                    && (root.is_empty() || extends.reach(scopes, root, up) || scopes.iter().any(|s| s.split("::").next() == Some(root.as_str())))
             })
     }
 }
@@ -546,16 +546,7 @@ pub(super) fn mark(app: &mut App, source_gem: &SourceGemCode, shipped: &dyn Fn(&
     let nested_leaves: crate::det::HashSet<&str> = own.iter().filter_map(|o| Some(o.rsplit_once("::")?.1)).collect();
     let up = Ancestry::of(app, &own);
     // `Ancestry` holds no `extend`, which hands a class the gem's class methods as an `included` hook does.
-    let extending: Vec<String> = app
-        .sources
-        .iter()
-        .filter(|f| !is_source_gem_path(&f.path))
-        .flat_map(|f| f.text.lines())
-        .map(str::trim_start)
-        .filter(|line| !line.starts_with('#') && line.contains("extend"))
-        .map(str::to_string)
-        .collect();
-    let extended = |root: &str| extending.iter().any(|line| line.contains(root));
+    let extends = Extends::of(app);
     let not_found = |owner: &str, name: &str| {
         nested_leaves.contains(name)
             && !declared.contains(name)
@@ -564,7 +555,7 @@ pub(super) fn mark(app: &mut App, source_gem: &SourceGemCode, shipped: &dyn Fn(&
             && !crate::gems::is_core_constant(&[name])
             && !RAILS_BASE_EXCEPTIONS.contains(&name)
             && up.scopes(owner).is_some_and(|scopes| {
-                !const_set_names.may_make_in(name, &scopes, &extended) && scopes.iter().flat_map(|scope| owner_chain(scope)).all(|scope| {
+                !const_set_names.may_make_in(name, &scopes, &extends, &up) && scopes.iter().flat_map(|scope| owner_chain(scope)).all(|scope| {
                     let full = if scope.is_empty() { name.to_string() } else { format!("{scope}::{name}") };
                     !full_names.contains(&full) && !up.siblings.contains(&full)
                 })
@@ -588,6 +579,79 @@ const RAILS_BASE_EXCEPTIONS: &[&str] = &[
     "TooManyRecords",
     "UnsafeRedirectError",
 ];
+
+/// The modules each of the app's classes extends, as written.
+#[derive(Default)]
+struct Extends {
+    nesting: Vec<String>,
+    /// By the class; under the empty name, those of an `extend` on an object no constant names.
+    modules: crate::det::HashMap<String, crate::det::HashSet<String>>,
+}
+
+impl Extends {
+    fn of(app: &App) -> Self {
+        let mut out = Self::default();
+        for file in app.sources.iter().filter(|f| f.path.ends_with(".rb") && !is_source_gem_path(&f.path) && f.text.contains("extend")) {
+            out.nesting.clear();
+            ruby_prism::Visit::visit(&mut out, &super::prism::parse_silent(file.text.as_bytes()).node());
+        }
+        out
+    }
+
+    fn reach(&self, scopes: &[String], root: &str, up: &Ancestry) -> bool {
+        let under = |name: &str| name.split("::").next() == Some(root);
+        // The app's own module may have the gem's in turn.
+        let brings = |module: &String| {
+            module.is_empty()
+                || under(module)
+                || up.names.iter().filter(|n| *n == module || n.strip_suffix(module.as_str()).is_some_and(|rest| rest.ends_with("::"))).any(|n| {
+                    up.scopes(n).is_none_or(|scopes| scopes.iter().any(|s| under(s)))
+                })
+        };
+        let holds = |class: &str| self.modules.get(class).is_some_and(|modules| modules.iter().any(brings));
+        holds("") || scopes.iter().any(|scope| holds(scope))
+    }
+
+    fn within(&mut self, path: &ruby_prism::Node<'_>, visit: impl FnOnce(&mut Self)) {
+        let name = super::util::constant_path_of(path).unwrap_or_default().join("::");
+        let full = match self.nesting.last() {
+            Some(outer) => format!("{outer}::{name}"),
+            None => name,
+        };
+        self.nesting.push(full);
+        visit(self);
+        self.nesting.pop();
+    }
+}
+
+impl<'pr> ruby_prism::Visit<'pr> for Extends {
+    fn visit_class_node(&mut self, node: &ruby_prism::ClassNode<'pr>) {
+        self.within(&node.constant_path(), |v| ruby_prism::visit_class_node(v, node));
+    }
+    fn visit_module_node(&mut self, node: &ruby_prism::ModuleNode<'pr>) {
+        self.within(&node.constant_path(), |v| ruby_prism::visit_module_node(v, node));
+    }
+    fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
+        let method = super::util::constant_id_str(&node.name()).to_string();
+        let args: Vec<ruby_prism::Node<'_>> = node.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+        let sent = matches!(method.as_str(), "send" | "public_send" | "__send__")
+            && args.first().and_then(super::util::symbol_or_string_value).is_some_and(|name| name == "extend");
+        if method == "extend" || sent {
+            let class = match node.receiver() {
+                None => self.nesting.last().cloned().unwrap_or_default(),
+                Some(r) if r.as_self_node().is_some() => self.nesting.last().cloned().unwrap_or_default(),
+                // Relative to nothing here, so it is every class's: `Shop` in `module Admin` may be either.
+                Some(_) => String::new(),
+            };
+            for module in args.iter().skip(usize::from(sent)).filter(|m| m.as_self_node().is_none()) {
+                let written = super::util::constant_path_of(module).unwrap_or_default();
+                let written: Vec<String> = written.into_iter().filter(|s| !s.is_empty()).collect();
+                self.modules.entry(class.clone()).or_default().insert(written.join("::"));
+            }
+        }
+        ruby_prism::visit_call_node(self, node);
+    }
+}
 
 /// The parent and mixins each of the app's classes was written with.
 struct Ancestry {
