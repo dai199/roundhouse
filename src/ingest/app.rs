@@ -16642,7 +16642,7 @@ pub(super) fn extract_autoload_path_roots(source: &[u8]) -> Vec<String> {
             continue;
         }
         let t = t.split_once(" # ").map_or(t, |(code, _)| code);
-        roots.extend(t.split('"').skip(1).step_by(2).filter_map(app_relative_path).map(|root| root.to_string()));
+        roots.extend(t.replace('\'', "\"").split('"').skip(1).step_by(2).filter_map(app_relative_path).map(|root| root.to_string()));
     }
     roots
 }

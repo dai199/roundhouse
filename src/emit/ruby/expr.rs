@@ -1266,6 +1266,8 @@ fn emit_bool_op_operand(
 ) -> String {
     let s = emit_expr(child);
     match &*child.node {
+        // Not by precedence: `(a&.foo 1) || b` without them hands `1 || b` to `foo`.
+        ExprNode::BoolOp { surface: crate::expr::BoolOpSurface::SafeNav, .. } if renders_open_ended(child) => return format!("({s})"),
         ExprNode::BoolOp { op, surface, .. } => {
             let child_prec = bool_op_prec(*op, *surface);
             let parent_prec = bool_op_prec(parent_op, parent_surface);

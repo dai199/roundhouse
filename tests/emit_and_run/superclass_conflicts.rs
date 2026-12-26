@@ -86,6 +86,7 @@ fn a_conflict_between_files_that_may_both_load_is_an_error() {
         ("    config.autoload_paths << Rails.root.join(\"lib\")\n", FAST),
         ("    config.autoload_paths << Rails.root.join(\"config\", \"..\", \"lib\")\n", FAST),
         ("    config.autoload_paths += [\"extras\", \"lib\"]\n", FAST),
+        ("    config.autoload_paths += [\"extras\", 'lib']\n", FAST),
     ] {
         let errors = app(autoload, requires).check_errors();
         assert!(
