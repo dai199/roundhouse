@@ -150,7 +150,7 @@ fn fold_unanswered(e: &mut Expr, missing: &dyn Fn(&Symbol) -> bool) -> bool {
             matches!(args.as_slice(), [name] if matches!(&*name.node, ExprNode::Lit { value: Literal::Sym { value } } if missing(value)))
         }
         ExprNode::BoolOp { op: crate::expr::BoolOpKind::And, left, right, .. } => {
-            if !fold_unanswered(left, missing) {
+            if !fold_unanswered(left, missing) || names_a_local(right) {
                 fold_unanswered(right, missing);
                 return false;
             }
@@ -159,7 +159,7 @@ fn fold_unanswered(e: &mut Expr, missing: &dyn Fn(&Symbol) -> bool) -> bool {
             true
         }
         ExprNode::If { cond, then_branch, else_branch } => {
-            let never = fold_unanswered(cond, missing);
+            let never = fold_unanswered(cond, missing) && !names_a_local(then_branch);
             fold_unanswered(else_branch, missing);
             if never {
                 let other = std::mem::replace(else_branch, Expr::new(e.span, ExprNode::Seq { exprs: Vec::new() }));
@@ -169,6 +169,8 @@ fn fold_unanswered(e: &mut Expr, missing: &dyn Fn(&Symbol) -> bool) -> bool {
             }
             false
         }
+        // A block may run on another object (`instance_eval`), whose methods are not the model's.
+        ExprNode::Lambda { .. } => false,
         _ => {
             e.node.for_each_child_mut(&mut |c| {
                 fold_unanswered(c, missing);
@@ -176,6 +178,19 @@ fn fold_unanswered(e: &mut Expr, missing: &dyn Fn(&Symbol) -> bool) -> bool {
             false
         }
     }
+}
+
+/// Whether it assigns a local, which is one from there on though the assignment never runs.
+fn names_a_local(e: &Expr) -> bool {
+    use crate::expr::LValue;
+    let mut found = match &*e.node {
+        ExprNode::Assign { target: LValue::Var { .. }, .. } | ExprNode::OpAssign { target: LValue::Var { .. }, .. } => true,
+        ExprNode::MultiAssign { targets, .. } => targets.iter().any(|t| matches!(t, LValue::Var { .. })),
+        ExprNode::CaseMatch { .. } | ExprNode::MatchPredicate { .. } | ExprNode::MatchRequired { .. } => true,
+        _ => false,
+    };
+    e.node.for_each_child(&mut |c| found = found || names_a_local(c));
+    found
 }
 
 fn class_bindings(e: &Expr, out: &mut crate::det::HashSet<Symbol>) {

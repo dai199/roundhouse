@@ -17,6 +17,12 @@ module Syncs
 
   def sync_state = respond_to?(:inactive?) ? status : "none"
 
+  # A local the guard keeps from being set is one all the same, and a block may ask another object.
+  def sync_mark
+    respond_to?(:inactive?) && (mark = status)
+    "#{mark.inspect} #{"text".instance_eval { respond_to?(:upcase) ? upcase : "none" }}"
+  end
+
   def sync_note
     return "asleep" if self.respond_to?(:inactive?) && inactive?
     unless respond_to?(:rank_of)
