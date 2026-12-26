@@ -2306,6 +2306,7 @@ impl AssocRegistry {
     fn forget(&mut self, model: &ClassId, name: &Symbol) {
         let Self {
             finder_classes: _,
+            runtime_ranges: _,
             runtime_scopes: _,
             join_tails,
             unrenderable_join_scopes,
