@@ -763,7 +763,8 @@ module ActiveRecord
     def self.human_attribute_name(attr, options = {})
       attr_str = attr.to_s
       if defined?(::I18n) && ::I18n.respond_to?(:runtime_lookup) && ::I18n.respond_to?(:locale)
-        loc = ::I18n.respond_to?(:locale_name) ? ::I18n.locale_name(::I18n.locale) : ::I18n.locale.to_s
+        given = options.is_a?(Hash) ? options[:locale] : nil
+        loc = ::I18n.respond_to?(:locale_name) ? ::I18n.locale_name(given) : (given || ::I18n.locale).to_s
         scope = respond_to?(:i18n_scope) ? i18n_scope.to_s : "activerecord"
         klass = self
         while klass && klass != ActiveRecord::Base && klass != Object && klass != BasicObject
@@ -782,7 +783,7 @@ module ActiveRecord
         found = ::I18n.runtime_lookup(loc, "attributes.#{attr_str}", nil)
         return found.to_s unless found.nil?
       end
-      if options.is_a?(Hash) && options.key?(:default) && !options[:default].nil?
+      if options.is_a?(Hash) && options[:default]
         return options[:default].to_s
       end
       ActiveSupport.humanize(attr_str.tr(".", "_"))

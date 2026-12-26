@@ -3451,6 +3451,14 @@ impl<'a> BodyTyper<'a> {
                 if id.0.as_str() == "ActionView::Helpers::TagHelper::TagBuilder" {
                     return Ty::Str;
                 }
+                if id.0.as_str() == "Turbo::Streams::TagBuilder"
+                    && matches!(
+                        method.as_str().strip_suffix("_all").unwrap_or(method.as_str()),
+                        "remove" | "replace" | "before" | "after" | "update" | "append" | "prepend" | "action" | "refresh"
+                    )
+                {
+                    return Ty::Str;
+                }
 
                 // Base64 stdlib — `Base64.strict_encode64(JSON.generate(x))`
                 // appears in turbo_stream_from. All Base64 module-level
