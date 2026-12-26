@@ -888,6 +888,18 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     // leave here: the type checker and the IDE have seen them; no
     // lowering or emitter should.
     app.views.retain(|v| !v.analysis_only);
+    // Nor, on a target that compiles every file, a template no request reaches whose errors analysis made warnings (#1726).
+    if !matches!(
+        target,
+        crate::build_target::BuildTarget::Blog
+            | crate::build_target::BuildTarget::Futamura
+            | crate::build_target::BuildTarget::Ruby
+            | crate::build_target::BuildTarget::Jruby
+            | crate::build_target::BuildTarget::Spinel
+    ) {
+        let unreachable = &app.unreachable_views;
+        app.views.retain(|v| !unreachable.contains(&v.name) || !crate::analyze::has_errors(&v.body));
+    }
     // Likewise the methods `ingest::graphql_ruby` gave graphql-ruby
     // classes so inference could type their fields.
     for gql in &app.graphql_types {
