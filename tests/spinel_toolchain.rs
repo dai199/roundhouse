@@ -329,6 +329,10 @@ mod select_pairs_required_app;
 mod rails_cache_entries_app;
 #[path = "spinel_toolchain/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/habtm_app.rs"]
+mod habtm_app;
+#[path = "spinel_toolchain/habtm.rs"]
+mod habtm;
 #[path = "support/collection_writes_app.rs"]
 mod collection_writes_app;
 #[path = "spinel_toolchain/collection_writes.rs"]

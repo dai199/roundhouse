@@ -388,6 +388,8 @@ pub(super) fn push_association_methods(
                                     src_fk,
                                     thr_as.as_ref(),
                                     source_type,
+                                    // No `id`: the rows cannot be destroyed one by one.
+                                    models.iter().find(|m| &m.name == join_class).is_some_and(|m| !m.attributes.fields.is_empty() && !m.attributes.fields.contains_key(&Symbol::from("id")) && m.primary_key.is_none()),
                                 ));
                                 super::markers::fold_into_or_push(
                                     methods,
@@ -2670,6 +2672,7 @@ fn synth_through_sync(
     src_fk: &Symbol,
     owner_as: Option<&Symbol>,
     source_type: Option<(&Symbol, &ClassId, &Symbol)>,
+    keyless: bool,
 ) -> MethodDef {
     use crate::ident::VarId;
 
@@ -2738,16 +2741,20 @@ fn synth_through_sync(
             block_style: crate::expr::BlockStyle::Brace,
         },
     );
-    let delete_all = Expr::new(
-        Span::synthetic(),
-        ExprNode::Send {
-            recv: Some(where_call),
-            method: Symbol::from("each"),
-            args: vec![],
-            block: Some(delete_block),
-            parenthesized: false,
-        },
-    );
+    let delete_all = if keyless {
+        send(where_call, "delete_all", vec![])
+    } else {
+        Expr::new(
+            Span::synthetic(),
+            ExprNode::Send {
+                recv: Some(where_call),
+                method: Symbol::from("each"),
+                args: vec![],
+                block: Some(delete_block),
+                parenthesized: false,
+            },
+        )
+    };
 
     // @tags_cache.each { |__target| __join = Join.new; __join.<owner_fk> = @id;
     //                    __join.<src_fk> = __target.id; __join.save }

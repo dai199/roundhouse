@@ -239,6 +239,10 @@ mod framework_surface_rest;
 mod rails_cache_entries_app;
 #[path = "emit_and_run/rails_cache_entries.rs"]
 mod rails_cache_entries;
+#[path = "support/habtm_app.rs"]
+mod habtm_app;
+#[path = "emit_and_run/habtm.rs"]
+mod habtm;
 #[path = "support/collection_writes_app.rs"]
 mod collection_writes_app;
 #[path = "emit_and_run/collection_writes.rs"]
