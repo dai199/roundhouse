@@ -3814,7 +3814,8 @@ fn synth_index_read(spec: &ParamsSpec) -> MethodDef {
                 Pattern::Lit { value: Literal::Sym { value: field.clone() } }
             };
             let ivar = expr(ExprNode::Ivar { name: slot_name(field) }, Some(field_ty(spec, field)));
-            let body = if spec.preserve_nil_index {
+            // Not the slot alone, which is "" for a key the request left out: a model asks `[]` before it takes its default.
+            let body = if spec.preserve_nil_index || spec.ruby_values {
                 expr(
                     ExprNode::If {
                         cond: expr(ExprNode::Ivar { name: provided_field(field) }, Some(Ty::Bool)),
