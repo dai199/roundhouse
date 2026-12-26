@@ -31,6 +31,7 @@ pub mod params;
 mod params_values;
 mod params_sources;
 mod permit_splat;
+mod rendered_html;
 mod typed_update;
 pub(crate) mod respond_with;
 pub mod params_wrapper;

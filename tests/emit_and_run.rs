@@ -17558,8 +17558,12 @@ mod to_json_escapes;
 mod string_to_d;
 #[path = "emit_and_run/helper_text_methods.rs"]
 mod helper_text_methods;
+#[path = "support/render_to_string_html_app.rs"]
+mod render_to_string_html_app;
 #[path = "support/app_plurals_app.rs"]
 mod app_plurals_app;
+#[path = "emit_and_run/render_to_string_html.rs"]
+mod render_to_string_html;
 #[path = "emit_and_run/pluralize_words.rs"]
 mod pluralize_words;
 #[path = "emit_and_run/javascript_include_tag_extname.rs"]

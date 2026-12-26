@@ -1,0 +1,36 @@
+//! #2661, over `support/render_to_string_html_app.rs`.
+
+use super::emit_and_run;
+use super::render_to_string_html_app::{app, ANSWERS};
+
+#[test]
+fn render_to_string_html_answers_its_string() {
+    let run = app().run_ruby(&format!(
+        r##"{ANSWERS}.each do |action, status, text|
+  got = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/gadgets/#{{action}}", "QUERY_STRING" => "", "HTTP_HOST" => "localhost", "rack.input" => StringIO.new(""))
+  raise "#{{action}}: #{{got.inspect}}" unless got[0] == status && got[2].join == text
+end
+puts "render_to_string html passed"
+"##
+    ));
+    run.assert_passes();
+    assert!(run.stdout.contains("render_to_string html passed"), "{}", run.stdout);
+}
+
+/// Where the html-safe mark could tell, or the value may carry one no type says, the call stays an error.
+#[test]
+fn render_to_string_html_is_refused_where_its_mark_could_tell() {
+    for body in [
+        "@held = render_to_string(html: \"<\")\n    render plain: @held",
+        "held = render_to_string(html: \"<\")\n    render plain: held + \"<\"",
+        "held = render_to_string(html: \"<\")\n    held = \"<\" if params[:q]\n    render html: held",
+        "held = render_to_string(html: helpers.tag.b(\"x\"))\n    render plain: held",
+        "held = render_to_string(html: \"<\", status: 418)\n    render plain: held",
+    ] {
+        let (_emitted, errors) = emit_and_run::real_blog()
+            .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/gadgets/one\" => \"gadgets#one\"\n")
+            .write("app/controllers/gadgets_controller.rb", &format!("class GadgetsController < ApplicationController\n  def one\n    {body}\n  end\nend\n"))
+            .emit(roundhouse::project::BuildTarget::Ruby);
+        assert!(errors.iter().any(|e| e.contains("render_to_string html:")), "{body}: {errors:?}");
+    }
+}

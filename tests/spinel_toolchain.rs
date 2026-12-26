@@ -1581,8 +1581,12 @@ mod jbuilder_blocks_and_values;
 mod time_tag_text_app;
 #[path = "support/truncate_html_safe_app.rs"]
 mod truncate_html_safe_app;
+#[path = "support/render_to_string_html_app.rs"]
+mod render_to_string_html_app;
 #[path = "support/app_plurals_app.rs"]
 mod app_plurals_app;
+#[path = "spinel_toolchain/render_to_string_html.rs"]
+mod render_to_string_html;
 #[path = "spinel_toolchain/app_plurals.rs"]
 mod app_plurals;
 #[path = "spinel_toolchain/view_text_values.rs"]
