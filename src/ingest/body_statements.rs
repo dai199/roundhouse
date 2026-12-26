@@ -185,7 +185,9 @@ fn binds_its_locals(expr: &Expr, bound: &mut Vec<String>) -> bool {
             let depth = bound.len();
             bound.extend(params.iter().chain(rest_param).chain(block_param).map(|p| p.as_str().to_string()));
             bound.extend(extra_params.iter().map(|p| p.name.as_str().to_string()));
-            let ok = binds_its_locals(body, bound);
+            // A default is evaluated as the lambda is called: `->(k = seed)` reads the body's local.
+            let ok = extra_params.iter().filter_map(|p| p.default.as_ref()).all(|d| binds_its_locals(d, bound))
+                && binds_its_locals(body, bound);
             bound.truncate(depth);
             ok
         }
@@ -457,7 +459,9 @@ impl Check<'_> {
                     && DEFINES_FROM_BLOCK.contains(&method.as_str());
                 method_body || block.as_ref().is_none_or(|b| self.walk(b))
             }
-            ExprNode::Lambda { body, .. } => self.walk(body),
+            ExprNode::Lambda { extra_params, body, .. } => {
+                extra_params.iter().filter_map(|p| p.default.as_ref()).all(|d| self.walk(d)) && self.walk(body)
+            }
             _ => {
                 let mut ok = true;
                 expr.node.for_each_child(&mut |child| {

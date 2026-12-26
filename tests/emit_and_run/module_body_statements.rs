@@ -115,3 +115,14 @@ fn a_constant_call_reading_a_body_local_is_not_written_back() {
     let text = std::fs::read_to_string(tree.join("app/models/palette.rb")).unwrap();
     assert!(!text.contains("ITEMS.push(color)") && text.contains("ITEMS.concat("), "{text}");
 }
+
+/// A lambda's parameter default is read when it is called, so one reading a body local keeps the write from being
+/// written back, as a read in the lambda's body does. One reading only the lambda's own parameters does not.
+#[test]
+fn a_lambda_default_reading_a_body_local_is_not_written_back() {
+    let (tree, _errors) = emit_and_run::empty_app()
+        .write("app/models/palette.rb", "module Palette\n  seed = :teal\n  ITEMS = {}\n  ITEMS[(->(key = seed) { key }).call] ||= 1\n  ITEMS[(->(key: seed) { key }).call] = 2\n  ITEMS.store((->(key = seed) { key }).call, 3)\n  ITEMS[(->(a, b = a) { b }).call(:own)] ||= 4\nend\n")
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    let text = std::fs::read_to_string(tree.join("app/models/palette.rb")).unwrap();
+    assert!(!text.contains("seed") && text.contains("||= 4"), "{text}");
+}

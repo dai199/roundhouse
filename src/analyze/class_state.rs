@@ -78,7 +78,11 @@ pub(crate) struct Owner<'a> {
 impl Owner<'_> {
     /// Whether a call on the constant `path` can be a call on this class.
     fn may_be(&self, path: &[Symbol]) -> bool {
-        names(path, self.name) || path.last().is_some_and(|last| self.constants.contains(last))
+        // `Other::ALIAS` is another class's constant, whatever this body calls its own.
+        names(path, self.name)
+            || path.split_last().is_some_and(|(last, scope)| {
+                self.constants.contains(last) && (scope.iter().all(|s| s.as_str().is_empty()) || names(scope, self.name))
+            })
     }
 }
 
