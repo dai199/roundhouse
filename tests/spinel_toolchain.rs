@@ -1642,6 +1642,10 @@ mod url_options_hash_local_app;
 mod url_options_hash_local;
 #[path = "support/as_json_keyword_call_app.rs"]
 mod as_json_keyword_call_app;
+#[path = "support/date_input_app.rs"]
+mod date_input_app;
+#[path = "spinel_toolchain/date_input.rs"]
+mod date_input;
 #[path = "support/render_json_options_app.rs"]
 mod render_json_options_app;
 #[path = "spinel_toolchain/render_json_options.rs"]
@@ -1867,6 +1871,10 @@ mod response_values;
 mod insert_all_partial_index_app;
 #[path = "spinel_toolchain/insert_all_partial_index.rs"]
 mod insert_all_partial_index;
+#[path = "support/concurrent_mutable_struct_app.rs"]
+mod concurrent_mutable_struct_app;
+#[path = "spinel_toolchain/concurrent_mutable_struct.rs"]
+mod concurrent_mutable_struct;
 #[path = "support/gem_binding_app.rs"]
 mod gem_binding_app;
 #[path = "spinel_toolchain/gem_binding.rs"]
