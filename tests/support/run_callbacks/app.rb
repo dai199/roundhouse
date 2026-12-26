@@ -55,6 +55,7 @@ class Runner
       told { [item.run_callbacks(:validation) { item.note("B"); false }, item.taken] },
       told { [item.run_callbacks(:save) { item.note("B"); nil }, item.taken] },
       told { item.halt = true; [item.run_callbacks(:save) { item.note("B"); 1 }, item.taken] },
+      told { [catch(:abort) { item.run_callbacks(:save) { item.note("B"); throw :abort, "thrown" } }, item.taken] },
       told { [special.run_callbacks(:save) { true }, special.taken] },
       told { [item, special].each { |i| i.run_callbacks(:save) { true } }.map(&:taken) },
       told { [item.persisted?, Item.count] },

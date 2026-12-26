@@ -1,8 +1,8 @@
 # Writes `rails.txt`: what Rails answers for the same models. With `--check`, compares the two instead.
 require_relative "../rails_oracle"
 if ARGV == ["--check"] && !RailsOracle.available?("activerecord", sqlite3: ">= 2.9")
-  puts "skipped: #{RailsOracle.label} is not installed"
-  exit
+  puts "#{RailsOracle.label} is not installed"
+  exit 77
 end
 RailsOracle.activate("activerecord", sqlite3: ">= 2.9")
 require "active_support/all"

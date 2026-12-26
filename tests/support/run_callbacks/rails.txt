@@ -10,6 +10,7 @@
 [false, "bv B av"]
 [nil, "bs B as"]
 [false, "bs"]
+[false, "bs"]
 [true, "bs! as!"]
 ["bs", "bs! as!"]
 [false, 1]
