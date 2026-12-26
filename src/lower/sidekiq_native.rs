@@ -2109,7 +2109,7 @@ fn next_to_return(e: &mut Expr) {
     e.node.for_each_child_mut(&mut next_to_return);
 }
 
-/// The worker's own or nearest ancestor's `name` hook, as Sidekiq's
+/// The worker's or job's own or nearest ancestor's `name` hook, as Sidekiq's
 /// `sidekiq_retry_in_block` is inherited.
 fn retry_hook(app: &App, worker: &str, name: &str) -> Option<String> {
     let by_name = |n: &str| app.library_classes.iter().find(|lc| lc.name.0.as_str() == n);
@@ -2125,23 +2125,26 @@ fn retry_hook(app: &App, worker: &str, name: &str) -> Option<String> {
 }
 
 /// `JobRegistry.native_retry_in(worker, count, exception, msg)` and
-/// `native_retries_exhausted(worker, msg, exception)`: the worker's hook,
+/// `native_retries_exhausted(worker, msg, exception)`: the hook of the
+/// worker, or of the ActiveJob job the envelope names as `wrapped`,
 /// or Sidekiq's default (0, the default delay; false, to the morgue). A
 /// hook that raises falls back to the default, as `JobRetry` rescues it.
 pub fn retry_hooks_source(app: &App, plans: &[NativePlan]) -> String {
     let mut retry_in = String::new();
     let mut exhausted = String::new();
-    for plan in plans.iter().filter(|p| p.is_payload() && unreadable(p).is_none()) {
-        if let Some(owner) = retry_hook(app, &plan.worker, RETRY_IN) {
+    let workers = plans.iter().filter(|p| p.is_payload() && unreadable(p).is_none()).map(|p| p.worker.as_str());
+    let jobs = app.job_plans.iter().filter(|p| p.is_payload()).map(|p| p.job.as_str());
+    for class in workers.chain(jobs) {
+        if let Some(owner) = retry_hook(app, class, RETRY_IN) {
             retry_in.push_str(&format!(
                 "    when {}\n      SidekiqEnvelope.retry_in_choice({owner}.{RETRY_IN}(count, exception, msg))\n",
-                ruby_str(&plan.worker)
+                ruby_str(class)
             ));
         }
-        if let Some(owner) = retry_hook(app, &plan.worker, RETRIES_EXHAUSTED) {
+        if let Some(owner) = retry_hook(app, class, RETRIES_EXHAUSTED) {
             exhausted.push_str(&format!(
                 "    when {}\n      {owner}.{RETRIES_EXHAUSTED}(msg, exception) == :discard\n",
-                ruby_str(&plan.worker)
+                ruby_str(class)
             ));
         }
     }

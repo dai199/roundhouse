@@ -2072,7 +2072,11 @@ evaluate, at run time) gets no wrapper, and each call to its
   error goes on to Sidekiq's rules. A handler with a block, a computed
   option or an exception class the tree doesn't define is an error
   (`job-handler-unsupported`) at its call; `after_discard` is dropped
-  with a warning. A heartbeat thread writes what a Sidekiq 8.1.7
+  with a warning. A job's `sidekiq_retry_in` and
+  `sidekiq_retries_exhausted` blocks, its own or inherited, run where
+  Sidekiq runs them: a native worker's by its class, an ActiveJob job's by
+  the envelope's `wrapped`. A block with a rest, keyword or block
+  parameter is an error. A heartbeat thread writes what a Sidekiq 8.1.7
   process writes every 10 seconds, so the Web UI's Busy page and
   `Sidekiq::ProcessSet` list the worker: the processed and failed
   counts (`stat:processed`, `stat:failed`, per day too), its running

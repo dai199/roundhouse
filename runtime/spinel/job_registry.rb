@@ -306,6 +306,19 @@ module ActiveJob
   # FAILED, with the error's class (ActiveJob::DeserializationError for
   # a record that is gone).
   def self.perform_parsed_from(job, jid)
+    begin
+      perform_popped(job, jid)
+    rescue StandardError => e
+      note_failure(failed_class(e), e.message)
+    end
+  end
+
+  def self.failed_class(e)
+    e.is_a?(ActiveJob::DeserializationError) ? "ActiveJob::DeserializationError" : e.class.name.to_s
+  end
+
+  # Not noted as text: the worker's retry hooks take the error itself.
+  def self.perform_popped(job, jid)
     name = job["job_class"].to_s
     begin
       if JobRegistry.perform(name, job["arguments"])
@@ -323,12 +336,8 @@ module ActiveJob
         PERFORM_DISCARDED
       elsif handler > 0 && jid != "" && retry_job(job, jid, JobRegistry.retry_rule(handler))
         PERFORM_RETRIED
-      elsif !e.is_a?(StandardError)
-        raise e
-      elsif gone
-        note_failure("ActiveJob::DeserializationError", e.message)
       else
-        note_failure(e.class.name.to_s, e.message)
+        raise e
       end
     end
   end

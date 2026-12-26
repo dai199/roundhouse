@@ -21,6 +21,9 @@
 #   retry_in_nil      - the block returns nil: Sidekiq's default delay
 #   exhausted         - retry: 1, an exhausted block that reads msg["args"]
 #   exhausted_not_dead- retry: 0, dead: false, an exhausted block
+#   job_*             - the same blocks on ActiveJob jobs (oracle_active_jobs.rb),
+#                       which also needs activejob 8.1
+#   script_error      - an error outside StandardError
 require "json"
 require "rbconfig"
 require "tmpdir"
@@ -32,7 +35,7 @@ DIR = File.expand_path(__dir__)
 WORK = Dir.mktmpdir("sidekiq-native-run-oracle")
 LOG = File.join(WORK, "server.log")
 ENV["ORACLE_LOG"] = File.join(WORK, "client.log")
-require_relative "oracle_jobs"
+require_relative "oracle_active_jobs"
 Sidekiq.configure_client do |config|
   config.redis = { url: URL }
   config.logger.level = Logger::WARN
@@ -60,7 +63,8 @@ end
 # The delay each scenario's block chooses for a retry count; nil when
 # the block isn't consulted or falls back to count**4 + 15.
 BLOCK_DELAY = {
-  "RetryInWorker" => ->(count) { (count**4) + 15 + (count * 10) }
+  "RetryInWorker" => ->(count) { (count**4) + 15 + (count * 10) },
+  "RetryInJob" => ->(count) { (count**4) + 15 + (count * 10) }
 }.freeze
 
 $checks = []
@@ -72,11 +76,12 @@ rescorer = Thread.new do
       env = JSON.parse(raw)
       count = env["retry_count"]
       at = (env["retried_at"] || env["failed_at"]) / 1000.0
-      base = (BLOCK_DELAY[env["class"]] || ->(c) { (c**4) + 15 }).call(count)
+      name = env["wrapped"] || env["class"]
+      base = (BLOCK_DELAY[name] || ->(c) { (c**4) + 15 }).call(count)
       jitter = score - at - base
       ok = jitter > -1 && jitter < 10 * (count + 1) + 1
-      raise "#{env["class"]} retry #{count}: score is at + #{(score - at).round(2)}, expected #{base} + rand(#{10 * (count + 1)})" unless ok
-      $checks << "#{env["class"]} retry_count #{count}: score = failed + #{base} + rand(#{10 * (count + 1)})"
+      raise "#{name} retry #{count}: score is at + #{(score - at).round(2)}, expected #{base} + rand(#{10 * (count + 1)})" unless ok
+      $checks << "#{name} retry_count #{count}: score = failed + #{base} + rand(#{10 * (count + 1)})"
       redis("ZADD", "retry", "XX", (now - 1).to_s, raw)
     end
     sleep 0.05
@@ -90,7 +95,7 @@ File.write(config, "poll_interval_average: 1\n")
 bin = Gem.bin_path("sidekiq", "sidekiq", "8.1.7")
 out = File.join(WORK, "server.out")
 PID = Process.spawn({ "ORACLE_LOG" => LOG, "REDIS_URL" => URL },
-  RbConfig.ruby, bin, "-r", File.join(DIR, "oracle_jobs.rb"), "-C", config,
+  RbConfig.ruby, bin, "-r", File.join(DIR, "oracle_active_jobs.rb"), "-C", config,
   "-q", "default", "-c", "1", "-t", "1", out: out, err: out)
 at_exit { Process.kill("KILL", PID) rescue nil }
 
@@ -109,6 +114,7 @@ def mask_native(raw)
     raise "#{k} not fresh ms" unless fresh_ms?(env[k])
     env[k] = "<ms>"
   end
+  env["args"] = ["<ActiveJob payload>"] if env.key?("wrapped")
   env["error_backtrace"] = "<compressed backtrace>" if env.key?("error_backtrace")
   env
 end
@@ -163,6 +169,50 @@ end
 scenario("exhausted_not_dead") do
   ExhaustedNotDeadWorker.perform_async(43)
   wait_for("exhausted_not_dead block") { ran.size == 1 }
+end
+def failed?(name)
+  trips_since(0).any? { |t| t["commands"].any? { |c| c[0].casecmp?("brpop") } && t["reply"].to_s.include?(name) }
+end
+
+scenario("job_retry_in") do
+  RetryInJob.perform_later(1)
+  wait_for("job_retry_in dead") { redis("ZCARD", "dead") == 1 }
+end
+scenario("job_retry_in_kill") do
+  RetryInKillJob.perform_later(1)
+  wait_for("job_retry_in_kill dead") { redis("ZCARD", "dead") == 1 }
+end
+scenario("job_retry_in_discard") do
+  RetryInDiscardJob.perform_later(1)
+  wait_for("job_retry_in_discard to fail") { failed?("RetryInDiscardJob") }
+end
+scenario("job_retry_in_nil") do
+  RetryInNilJob.perform_later(1)
+  wait_for("job_retry_in_nil dead") { redis("ZCARD", "dead") == 1 }
+end
+scenario("job_exhausted") do
+  ExhaustedJob.perform_later(42)
+  wait_for("job_exhausted dead") { redis("ZCARD", "dead") == 1 && ran.size == 1 }
+end
+scenario("job_exhausted_not_dead") do
+  ExhaustedNotDeadJob.perform_later(43)
+  wait_for("job_exhausted_not_dead block") { ran.size == 1 }
+end
+scenario("job_inherited") do
+  HookChildJob.perform_later(44)
+  wait_for("job_inherited block") { ran.size == 1 }
+end
+scenario("job_hook_raises") do
+  HookRaisesJob.perform_later(45)
+  wait_for("job_hook_raises dead") { redis("ZCARD", "dead") == 1 }
+end
+scenario("job_script_error") do
+  ScriptErrorJob.perform_later(46)
+  wait_for("job_script_error block") { ran.size == 1 }
+end
+scenario("script_error") do
+  ScriptErrorWorker.perform_async(47)
+  wait_for("script_error block") { ran.size == 1 }
 end
 
 Process.kill("TERM", PID)
