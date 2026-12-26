@@ -24888,6 +24888,10 @@ mod url_options_hash_local_app;
 mod url_options_hash_local;
 #[path = "support/as_json_keyword_call_app.rs"]
 mod as_json_keyword_call_app;
+#[path = "support/json_nullable_strings_app.rs"]
+mod json_nullable_strings_app;
+#[path = "emit_and_run/json_nullable_strings.rs"]
+mod json_nullable_strings;
 #[path = "support/json_render_writer_escape_app.rs"]
 mod json_render_writer_escape_app;
 #[path = "emit_and_run/as_json_keyword_call.rs"]
