@@ -62,7 +62,12 @@ fn rewrite(
     let Ty::Class { id: model, .. } = &**elem else { return };
     // A relation's `create` is Relation#create whatever the model
     // defines; a model class's is Rails' unless the app defines its own.
-    let on_relation = matches!(recv.as_ref().and_then(|r| r.ty.as_ref()), Some(Ty::Relation { .. }));
+    // An association reader is typed as the Array of its records, and no Array answers `create`.
+    let on_relation = match recv.as_ref().and_then(|r| r.ty.as_ref()) {
+        Some(Ty::Relation { .. }) => true,
+        Some(Ty::Array { elem }) => matches!(&**elem, Ty::Class { id, .. } if id == model) && models.contains(model),
+        _ => false,
+    };
     let on_model = match recv.as_ref().map(|r| (&*r.node, r.ty.as_ref())) {
         // The implicit (or `self`) receiver of one of the model's class methods.
         None | Some((ExprNode::SelfRef, _)) => owner == Some(model),
