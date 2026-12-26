@@ -727,7 +727,7 @@ fn declares_autosave(sources: &[crate::span::SourceFile], span: crate::span::Spa
 
 /// The declaration at `span`'s `key:` option: `Some(true)` for a `true`
 /// literal, `Some(false)` for any other value, `None` when it isn't given.
-fn declared_option(sources: &[crate::span::SourceFile], span: crate::span::Span, key: &str) -> Option<bool> {
+pub(crate) fn declared_option(sources: &[crate::span::SourceFile], span: crate::span::Span, key: &str) -> Option<bool> {
     let file = (span.file.0 as usize).checked_sub(1).and_then(|i| sources.get(i))?;
     let text = file.text.get(span.start as usize..span.end as usize)?;
     let result = ruby_prism::parse(text.as_bytes());

@@ -10,6 +10,7 @@ ActiveRecord::Schema.define(version: 1) do
     t.integer "backup_id"
     t.string "shop_code"
     t.integer "maker_id"
+    t.integer "unsaved_id"
   end
   create_table "labels", force: :cascade do |t|
     t.string "text"

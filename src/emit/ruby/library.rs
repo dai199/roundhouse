@@ -6421,7 +6421,8 @@ fn names_a_builder(sources: &[crate::span::SourceFile], name: &str) -> bool {
         // `"build_#{kind}"`, `"build_" + kind`, `"build_%s"`.
         let made = ["#{", "\"", "'", "%s"].map(|rest| format!("{prefix}{rest}"));
         sources.iter().any(|source| {
-            made.iter().any(|name| source.text.contains(name))
+            // Not the end of a longer word (chatwoot's `"snapshot_build_#{result}"`).
+            made.iter().any(|name| source.text.match_indices(name).any(|(at, _)| !source.text[..at].ends_with(word)))
                 || source.text.match_indices(&built).any(|(at, _)| {
                     !source.text[at + built.len()..].starts_with(word) && !source.text[..at].ends_with(word)
                 })
@@ -6434,16 +6435,18 @@ pub(crate) fn apply_belongs_to_autosave(lcs: &mut [LibraryClass], app: &App) {
 
     for lc in lcs.iter_mut() {
         let Some(model) = app.models.iter().find(|m| m.name == lc.name) else { continue };
-        let names: Vec<(Symbol, Symbol)> = model
-            .associations()
-            .filter_map(|a| match a {
+        let names: Vec<(Symbol, Symbol, bool)> = model
+            .spanned_associations()
+            .filter_map(|(span, a)| match a {
                 Association::BelongsTo { name, foreign_key, .. } => {
-                    Some((name.clone(), foreign_key.clone()))
+                    // `autosave: false`: the target is held, and never saved for the owner.
+                    let saves = crate::ingest::nested_attributes::declared_option(&app.sources, span, "autosave") != Some(false);
+                    Some((name.clone(), foreign_key.clone(), saves))
                 }
                 _ => None,
             })
             .collect();
-        for (name, fk) in names {
+        for (name, fk, saves) in names {
             let writer = Symbol::from(format!("{}=", name.as_str()));
             let Some(w) = lc
                 .methods
@@ -6498,8 +6501,10 @@ pub(crate) fn apply_belongs_to_autosave(lcs: &mut [LibraryClass], app: &App) {
             let skips_marked = [format!("__autosave_{}_save", name.as_str()), format!("__nested_{}_save", name.as_str())]
                 .iter()
                 .any(|hook| lc.methods.iter().any(|m| m.name.as_str() == hook));
-            lc.methods.push(autosave_method(&lc.name, &name, &fk, &key, keyed_switch || sequence, skips_marked));
-            fold_autosave_call_into_hook(&mut lc.methods, &lc.name, &name);
+            if saves {
+                lc.methods.push(autosave_method(&lc.name, &name, &fk, &key, keyed_switch || sequence, skips_marked));
+                fold_autosave_call_into_hook(&mut lc.methods, &lc.name, &name);
+            }
             guard_default_on_reader(&mut lc.methods, &name, &fk);
             route_init_through_writer(lc, &name, &fk);
         }

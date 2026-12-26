@@ -16,6 +16,8 @@ ActiveRecord::RecordInvalid: Validation failed: Name can't be blank
 ["K-4", "k"]
 [900, true, "own id"]
 [nil, true, true]
+["n", true, false, 5000, false]
+[true, false, nil, true, "c"]
 ["m & co", true, "Trade::Maker", "m & co"]
 ["shop", "backup"]
 ["shop"]
