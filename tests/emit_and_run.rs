@@ -124,6 +124,10 @@ mod view_defs;
 mod prepended_form_app;
 #[path = "emit_and_run/prepended_form.rs"]
 mod prepended_form;
+#[path = "support/local_object_defs_app.rs"]
+mod local_object_defs_app;
+#[path = "emit_and_run/local_object_defs.rs"]
+mod local_object_defs;
 #[path = "support/form_choice_fields_app.rs"]
 mod form_choice_fields_app;
 #[path = "emit_and_run/form_choice_fields.rs"]

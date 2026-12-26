@@ -226,6 +226,7 @@ pub mod ivar_yield_helpers;
 mod computed_partials;
 mod yield_partials;
 mod form_partial_record;
+mod local_object_defs;
 mod view_defs;
 mod form_record_lists;
 pub mod time_tag;
