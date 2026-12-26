@@ -23,6 +23,12 @@ const ACCOUNT: &str = r##"class Account < ApplicationRecord
     [account.errors.to_json, account.errors.messages.to_json, account.errors.full_messages.to_json]
   end
 
+  def self.nothing_given
+    account = new
+    account.valid?
+    account.errors.full_messages
+  end
+
   def forget_password
     self.password = nil
     [password_digest, valid?]
@@ -45,6 +51,7 @@ same "errors as JSON", Account.written("toolong", "no"), [
   "[\"Name is too long (maximum is 5 characters)\",\"Email is invalid\"]",
 ]
 same "no errors as JSON", Account.written("ok", "a@b"), ["{}", "{}", "[]"]
+same "in the order declared", Account.nothing_given, ["Password can't be blank", "Name can't be blank", "Email is invalid"]
 account = Account.create!(name: "Al", email: "a@b", password: "secret")
 same "a blank password", account.blank_password, false
 same "a nil password", account.forget_password, [nil, false]

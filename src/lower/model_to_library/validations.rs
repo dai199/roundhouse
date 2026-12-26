@@ -49,6 +49,7 @@ pub(super) fn push_validate_method(
     let has_persisted = !super::markers::is_active_model_only(model);
 
     // Unprepended validations and belongs_to checks keep declaration order.
+    let mut password_checked = false;
     for item in model.validation_order() {
         let span = item.span();
         match item {
@@ -353,11 +354,15 @@ pub(super) fn push_validate_method(
                     stmts.push(check);
                 }
             }
+            // Among the others where it stands, as Rails lists its errors. Every attribute's at the first, which names them all.
+            crate::dialect::ModelBodyItem::Unknown { expr, .. }
+                if !std::mem::replace(&mut password_checked, password_checked || declares_secure_password(expr)) && password_checked =>
+            {
+                stmts.extend(secure_password_checks(model));
+            }
             _ => {}
         }
     }
-
-    stmts.extend(secure_password_checks(model));
 
     // An ActiveModel class with no rule still has `errors`: `errors.add`
     // in its own methods needs the same surface a validating one gets.
@@ -465,16 +470,20 @@ fn secure_password_checks(model: &Model) -> Vec<Expr> {
     out
 }
 
+fn declares_secure_password(expr: &Expr) -> bool {
+    matches!(&*expr.node, ExprNode::Send { recv: None, method, .. } if method.as_str() == "has_secure_password")
+}
+
 /// `has_secure_password` without `validations: false`.
 fn secure_password_validates(model: &Model) -> bool {
     use crate::dialect::ModelBodyItem;
     let mut declared = false;
     for item in &model.body {
         let ModelBodyItem::Unknown { expr, .. } = item else { continue };
-        let ExprNode::Send { recv: None, method, args, .. } = &*expr.node else { continue };
-        if method.as_str() != "has_secure_password" {
+        if !declares_secure_password(expr) {
             continue;
         }
+        let ExprNode::Send { args, .. } = &*expr.node else { continue };
         declared = true;
         let off = args.iter().any(|a| matches!(&*a.node, ExprNode::Hash { entries, .. }
             if entries.iter().any(|(k, v)|
