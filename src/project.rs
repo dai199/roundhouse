@@ -2983,8 +2983,8 @@ fn report_rust_session(app: &App, target: BuildTarget) {
     }
     let mut found = Vec::new();
     let controllers: crate::det::HashSet<&crate::ident::ClassId> = app.controllers.iter().map(|c| &c.name).collect();
-    crate::lower::for_each_sided_hook_body_ref(app, &mut |owner, side, body| {
-        if side != Some(crate::dialect::MethodReceiver::Class) && owner.is_some_and(|o| controllers.contains(o)) {
+    crate::lower::for_each_owned_hook_body_ref(app, &mut |owner, body| {
+        if owner.is_some_and(|o| controllers.contains(o)) {
             reads(body, &mut found);
         }
     });
@@ -3705,7 +3705,7 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
             || app.library_classes.iter().any(|class| class.methods.iter().any(|method| method.name.as_str() == name))
             || app.controllers.iter().any(|controller| controller.actions().any(|action| action.name.as_str() == name))
     };
-    let kernel: Vec<&str> = ["Rational", "Integer", "Float", "throw", "catch", "update_attribute", "attribute_in_database", "attribute_present?", "increment!", "decrement!", "mark_for_destruction", "marked_for_destruction?", "create_or_find_by", "create_or_find_by!", "cache_page", "expire_page", "page_cache_directory", "view_context"]
+    let kernel: Vec<&str> = ["Rational", "Integer", "Float", "throw", "catch", "update_attribute", "attribute_in_database", "attribute_present?", "increment!", "decrement!", "mark_for_destruction", "marked_for_destruction?", "create_or_find_by", "create_or_find_by!", "find_by_sql", "cache_page", "expire_page", "page_cache_directory", "view_context"]
         .into_iter()
         .filter(|name| !defines(name))
         .collect();
@@ -3795,6 +3795,7 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
                 (_, "attribute_present?") if kernel.contains(&"attribute_present?") => Some("ActiveRecord::Base#attribute_present?"),
                 (_, "create_or_find_by") if kernel.contains(&"create_or_find_by") => Some("ActiveRecord::Relation#create_or_find_by"),
                 (_, "create_or_find_by!") if kernel.contains(&"create_or_find_by!") => Some("ActiveRecord::Relation#create_or_find_by!"),
+                (_, "find_by_sql") if kernel.contains(&"find_by_sql") => Some("ActiveRecord::Base.find_by_sql"),
                 // Not filtered by what the app defines: the model's own `_run_x_callbacks` is the generated chain, built on yield and catch.
                 (_, name) if name.starts_with("_run_") && name.ends_with("_callbacks") => Some("ActiveRecord::Base#run_callbacks"),
                 // The page cache is runtime/spinel/action_controller_page_caching.rb, which only the ruby family and spinel load.
@@ -8383,7 +8384,7 @@ fn apply_app_initializers(files: &mut [(String, String)], app: &App, target: Req
         // Both lines are in `Main.start`, the body of the server's entry.
         RequireTarget::Spinel => &[
             ("main.rb", "      SidekiqWorker.cli(argv)", false),
-            ("main.rb", "    Thread.new do", true),
+            ("main.rb", "    Main.start_background(true) unless workers > 1", true),
             ("test/test_helper.rb", "class TestSkipped < Exception", false),
         ],
         RequireTarget::RubyFamily => &[
@@ -20282,7 +20283,7 @@ mod tests {
         let server = &start[at(start, "\n    Main.configure_default_adapter!\n")..];
         assert!(!server.contains(not_serving), "{server}");
         assert!(at(server, "\n    ActiveJob.register_drain\n") < at(server, &format!("\n    {serving}\n")));
-        assert!(at(server, &format!("\n    {serving}\n")) < at(server, "\n    Thread.new do\n      Main.job_loop\n"));
+        assert!(at(server, &format!("\n    {serving}\n")) < at(server, "\n    Main.start_background(true)"));
 
         let overlay = "runtime/spinel/scaffold/ruby_overlay";
         let mut ruby: Vec<(String, String)> = ["main.rb", "config.ru", "sidekiq.rb"]

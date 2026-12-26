@@ -1186,7 +1186,20 @@ fn real_blog_session_locals_run() {
 
   def self.converted(store)
     raw = store[:visits]
+    raw.clone
     raw.to_s
+  end
+
+  def self.loud(store)
+    raw = store[:visits]
+    if raw
+      if raw.length > 2
+        raw = store[:visits]
+      end
+      raw.upcase
+    else
+      "none"
+    end
   end
 
   def self.again(store)
@@ -1203,7 +1216,7 @@ fn real_blog_session_locals_run() {
 end
 "##;
     let signature = "(ActionDispatch::Session store) -> String";
-    let rbs = format!("module Probe\n  def self.seen: {signature}\n  def self.shout: {signature}\n  def self.shown: {signature}\n  def self.converted: {signature}\n  def self.again: {signature}\nend\n");
+    let rbs = format!("module Probe\n  def self.seen: {signature}\n  def self.shout: {signature}\n  def self.shown: {signature}\n  def self.converted: {signature}\n  def self.loud: {signature}\n  def self.again: {signature}\nend\n");
     let methods = roundhouse::runtime_src::parse_methods_with_rbs(source, &rbs).expect("parse");
     let module = roundhouse::emit::rust::emit_runtime_module(&methods).expect("emit");
     let (emitted, errors) = emit_and_run::real_blog().emit(roundhouse::project::BuildTarget::Rust);
@@ -1212,10 +1225,10 @@ end
 #[test]
 fn session_locals() {
     let mut store = Session::new();
-    let ask = |s: &Session| [seen(s.clone()), shout(s.clone()), shown(s.clone()), converted(s.clone()), again(s.clone())].join(" ");
-    assert_eq!(ask(&store), "never none <>  none");
+    let ask = |s: &Session| [seen(s.clone()), shout(s.clone()), shown(s.clone()), converted(s.clone()), again(s.clone()), loud(s.clone())].join(" ");
+    assert_eq!(ask(&store), "never none <>  none none");
     store.set("visits", "twice".to_string());
-    assert_eq!(ask(&store), "twice TWICE/twice <twice> twice []");
+    assert_eq!(ask(&store), "twice TWICE/twice <twice> twice [] TWICE");
 }
 "##;
     std::fs::write(emitted.join("src/session_probe.rs"), format!("use crate::session::Session;\n{module}{test}")).expect("write probe");

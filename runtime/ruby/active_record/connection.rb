@@ -2564,6 +2564,10 @@ module ActiveRecord
       all.order(*parts)
     end
 
+    def self.in_order_of(column, values, filter: true)
+      all.in_order_of(column, values, filter: filter)
+    end
+
     def self.pick(*cols)
       all.pick(*cols)
     end
@@ -2664,6 +2668,16 @@ module ActiveRecord
       # Through a local, as `Relation#load_records` explains.
       adapter = ActiveRecord.adapter
       adapter.each_row(sql) { |row| records << instantiate(row) }
+      records
+    end
+
+    # The rows a SQL statement answers, as records. An Array is the statement and the values of its `?` or `:name`.
+    def self.find_by_sql(sql)
+      text = sql.is_a?(Array) ? ActiveRecord::Relation.new(self, false).substitute_binds(sql[0].to_s, sql.drop(1)) : sql.to_s
+      records = []
+      adapter = ActiveRecord.adapter
+      adapter.each_row(text) { |row| records << instantiate(row) }
+      records.each { |record| yield record } if block_given?
       records
     end
 

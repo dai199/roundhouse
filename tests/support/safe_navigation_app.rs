@@ -272,6 +272,6 @@ pub fn unwritable_app() -> emit_and_run::Overlay {
 
 /// An element read whose target answers no nil for a missing one, and an assignment that goes through nothing.
 pub fn element_app() -> emit_and_run::Overlay {
-    with("\n  def sizes\n    [title.length]\n  end\n\n  def first_size\n    sizes.first&.to_s\n  end\n\n  def words\n    [\"a\", \"b\"]\n  end\n\n  def second_word\n    words[1]&.upcase\n  end\n\n  def counted(key)\n    count = 0\n    key.nil? ? nil : (count += 1)\n    count\n  end\n")
-        .write("sig/app/models/article.rbs", "class Article < ApplicationRecord\n  def sizes: () -> Array[Integer]\n  def first_size: () -> String?\n  def words: () -> Array[String]\n  def second_word: () -> String?\n  def counted: (String? key) -> Integer\nend\n")
+    with("\n  def sizes\n    [title.length]\n  end\n\n  def first_size\n    sizes.first&.to_s\n  end\n\n  def words\n    [\"a\", \"b\"]\n  end\n\n  def second_word\n    words[1]&.upcase\n  end\n\n  def some_words(given)\n    given ? [\"a\"] : nil\n  end\n\n  def called_word\n    some_words(true)&.[](0)\n  end\n\n  def held_word\n    list = words\n    list&.[](0)\n  end\n\n  def called_local\n    list = some_words(true)\n    list&.[](0)\n  end\n\n  def counted(key)\n    count = 0\n    key.nil? ? nil : (count += 1)\n    count\n  end\n")
+        .write("sig/app/models/article.rbs", "class Article < ApplicationRecord\n  def sizes: () -> Array[Integer]\n  def first_size: () -> String?\n  def words: () -> Array[String]\n  def second_word: () -> String?\n  def some_words: (bool given) -> Array[String]?\n  def called_word: () -> String?\n  def called_local: () -> String?\n  def held_word: () -> String\n  def counted: (String? key) -> Integer\nend\n")
 }
