@@ -25091,6 +25091,8 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "emit_and_run/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/safe_navigation_on_false_app.rs"]
+mod safe_navigation_on_false_app;
 #[path = "support/relation_past_array_app.rs"]
 mod relation_past_array_app;
 #[path = "emit_and_run/relation_past_array.rs"]

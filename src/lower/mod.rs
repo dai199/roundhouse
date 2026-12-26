@@ -108,6 +108,7 @@ pub mod dead_default;
 pub mod errors_add;
 pub mod errors_full_messages;
 pub mod errors_safe_nav;
+mod safe_nav_false;
 pub mod human_attribute_name;
 pub mod i18n_translate;
 pub mod assoc_attr_key;
@@ -834,8 +835,10 @@ const POST_ANALYZE_PASS_ORDER: &[(&str, &[&str])] = &[
     // so every target (Spinel, Rust, TypeScript, …) emits a concrete regex
     // rather than an undefined `EMAIL_REGEXP` identifier.
     ("stdlib_regexp_consts", &[]),
+    // Not earlier: the passes above match `a&.b` as `a && a.b`.
+    ("safe_nav_false", &["stdlib_regexp_consts"]),
     // Last: the passes above read a condition as the app wrote it.
-    ("condition_assign", &["stdlib_regexp_consts"]),
+    ("condition_assign", &["safe_nav_false"]),
 ];
 
 /// True iff `POST_ANALYZE_PASS_ORDER` is a valid topological order —
@@ -1299,6 +1302,8 @@ pub(crate) fn apply_post_analyze_lowerings_for(
     ran!("respond_to");
     lower_stdlib_regexp_consts(app);
     ran!("stdlib_regexp_consts");
+    safe_nav_false::apply(app);
+    ran!("safe_nav_false");
     condition_assign::apply(app, target);
     ran!("condition_assign");
     #[cfg(debug_assertions)]

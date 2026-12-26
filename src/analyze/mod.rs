@@ -97,7 +97,7 @@ use render::{
     collect_dynamic_render_ivars, content_partial_view_name,
     extract_partial_render_sites, is_layout_view_name, is_partial_view_name,
 };
-pub(crate) use body::union_of;
+pub(crate) use body::{never_falsy, union_of};
 pub(crate) use body::rebound_names;
 pub use preload::{missing_preload_report, PreloadCoverage};
 

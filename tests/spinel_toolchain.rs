@@ -1699,6 +1699,10 @@ mod temporal_column_default;
 mod haml_attributes_app;
 #[path = "spinel_toolchain/haml_attributes.rs"]
 mod haml_attributes;
+#[path = "support/safe_navigation_on_false_app.rs"]
+mod safe_navigation_on_false_app;
+#[path = "spinel_toolchain/safe_navigation_on_false.rs"]
+mod safe_navigation_on_false;
 #[path = "support/relation_past_array_app.rs"]
 mod relation_past_array_app;
 #[path = "spinel_toolchain/relation_past_array.rs"]

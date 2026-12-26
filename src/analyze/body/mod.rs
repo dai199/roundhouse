@@ -3043,7 +3043,7 @@ impl<'a> BodyTyper<'a> {
                 Ty::Str
             }
 
-            ExprNode::BoolOp { left, op, right, .. } => {
+            ExprNode::BoolOp { left, op, right, surface } => {
                 let lt = self.analyze_expr(left, ctx);
                 // Short-circuit narrowing: when the right arm runs,
                 // the left arm has already produced a value that
@@ -3139,7 +3139,13 @@ impl<'a> BodyTyper<'a> {
                     // `params[:id] && params[:id].to_i` (which is how `&.`
                     // reads) is `Integer | nil`, not `String | Integer | nil`
                     // -- a String is never the falsy value that stopped it.
-                    match falsy_part(&lt) {
+                    let stopped = if crate::expr::is_safe_navigation(*op, *surface, left) {
+                        // Not `falsy_part` of the whole: `a&.b` calls `b` on `false` (#620).
+                        without_false(&lt)
+                    } else {
+                        Some(lt)
+                    };
+                    match stopped.as_ref().and_then(falsy_part) {
                         Some(f) => f,
                         None => return rt,
                     }
@@ -9746,6 +9752,21 @@ pub(super) fn class_object_boolop_ty(left: &Expr, op: crate::expr::BoolOpKind, r
     })
 }
 
+fn without_false(ty: &Ty) -> Option<Ty> {
+    match ty {
+        Ty::Bool => None,
+        Ty::Union { variants } => {
+            let kept: Vec<Ty> = variants.iter().filter_map(without_false).collect();
+            match kept.len() {
+                0 => None,
+                1 => kept.into_iter().next(),
+                _ => Some(Ty::Union { variants: kept.into() }),
+            }
+        }
+        t => Some(t.clone()),
+    }
+}
+
 /// The arms of `ty` a falsy value can come from -- `nil`, `false`, and
 /// anything not known to be truthy. `None` when there are none.
 fn falsy_part(ty: &Ty) -> Option<Ty> {
@@ -9816,7 +9837,7 @@ pub(crate) fn or_assigned_locals(body: &Expr) -> crate::det::HashSet<Symbol> {
 /// A whitelist, not a blacklist: `Untyped`, `Var` and anything else the
 /// enum grows must fall through to the union, because being wrong here
 /// drops a real arm from a real type.
-fn never_falsy(ty: &Ty) -> bool {
+pub(crate) fn never_falsy(ty: &Ty) -> bool {
     match ty {
         Ty::Int
         | Ty::Float

@@ -12508,15 +12508,16 @@ fn const_fold_expr(
                 ExprNode::Lit { value: crate::expr::Literal::Str { value: out } },
             )))
         }
-        // `nil&.x` / `false&.x` (Ruby's only safe-nav-guarded values) —
+        // `nil&.x` (Ruby's only safe-nav-guarded value) —
         // `ingest::expr` desugars `a&.b` to `a && a.b` (or
         // `(tmp = a) && tmp.b` for a non-plain-read receiver), so a
-        // literal-nil/false left operand already means the right-hand
+        // literal-nil left operand already means the right-hand
         // call never ran; short-circuit the same way here rather than
         // fold into a call on nil.
-        ExprNode::BoolOp { op: BoolOpKind::And, left, right, .. } => {
+        ExprNode::BoolOp { op: op @ BoolOpKind::And, surface, left, right } => {
             let l = const_fold_expr(left, env, consumed_spans)?;
-            if !l.is_truthy() {
+            let is_false = matches!(&l, FoldedValue::Lit(e) if matches!(&*e.node, ExprNode::Lit { value: crate::expr::Literal::Bool { value: false } }));
+            if !l.is_truthy() && !(is_false && crate::expr::is_safe_navigation(*op, *surface, left)) {
                 return Some(l);
             }
             const_fold_expr(right, env, consumed_spans)
