@@ -259,6 +259,10 @@ mod message_translations;
 mod has_one_replace_app;
 #[path = "emit_and_run/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/belongs_to_default_app.rs"]
+mod belongs_to_default_app;
+#[path = "emit_and_run/belongs_to_default.rs"]
+mod belongs_to_default;
 #[path = "support/account_errors_app.rs"]
 mod account_errors_app;
 #[path = "emit_and_run/account_errors.rs"]

@@ -7123,6 +7123,7 @@ fn unrolled_association(expr: &Expr, owner: &ClassId) -> Option<crate::dialect::
                 .unwrap_or_else(|| Symbol::from(format!("{name_str}_id"))),
             foreign_key_explicit,
             optional: optional.unwrap_or(false),
+            optional_unwritten: optional.is_none(),
             polymorphic: polymorphic.unwrap_or(false),
             polymorphic_targets: Vec::new(),
             default: None,
@@ -7595,6 +7596,10 @@ fn parse_association(
                         .and_then(|l| l.body())
                         .and_then(|b| ingest_expr(&b, file).ok());
                 }
+                "required" if method == "belongs_to" => {
+                    let value = single_parenthesized(&value).unwrap_or(value);
+                    optional = Some(!bool_value(&value).unwrap_or_else(|| value.as_nil_node().is_none()))
+                }
                 // Options that change what Rails does and that nothing here
                 // models: reported rather than dropped silently.
                 "index_errors" | "counter_cache" | "validate" | "required" | "before_add" | "after_add"
@@ -7744,6 +7749,7 @@ fn parse_association(
                 .unwrap_or_else(|| Symbol::from(format!("{name_str}_id"))),
             foreign_key_explicit,
             optional: optional.unwrap_or(false),
+            optional_unwritten: optional.is_none(),
             polymorphic: polymorphic.unwrap_or(false),
             // Filled by `resolve_polymorphic_targets` once every
             // model's inverse `as:` declarations are ingested.

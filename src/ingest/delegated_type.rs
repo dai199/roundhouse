@@ -48,7 +48,7 @@ struct Declaration {
     foreign_key: Symbol,
     foreign_type: Symbol,
     primary_key: Symbol,
-    optional: bool,
+    optional: Option<bool>,
     touch: Option<crate::dialect::Touch>,
     default: Option<Expr>,
     dependent_destroy: bool,
@@ -79,7 +79,7 @@ fn parse_declaration(
     let mut foreign_key = format!("{role}_id");
     let mut foreign_type = format!("{role}_type");
     let mut primary_key = "id".to_string();
-    let mut optional = false;
+    let mut optional = None;
     let mut touch = None;
     let mut default = None;
     let mut dependent = None::<crate::dialect::Dependent>;
@@ -117,7 +117,7 @@ fn parse_declaration(
                     primary_key = s;
                 }
                 "optional" => {
-                    optional = bool_value(&value).unwrap_or(false);
+                    optional = Some(bool_value(&value).unwrap_or(false));
                 }
                 "touch" => {
                     touch = match bool_value(&value) {
@@ -257,7 +257,8 @@ fn expand(decl: Declaration, leading_comments: &[Comment]) -> Vec<ModelBodyItem>
             target: ClassId(Symbol::from(crate::naming::camelize(decl.role.as_str()))),
             foreign_key: decl.foreign_key.clone(),
             foreign_key_explicit: false,
-            optional: decl.optional,
+            optional: decl.optional.unwrap_or(false),
+            optional_unwritten: decl.optional.is_none(),
             polymorphic: true,
             polymorphic_targets: targets,
             default: decl.default,
