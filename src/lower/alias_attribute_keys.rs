@@ -71,7 +71,7 @@ pub(super) const LISTS: &[&str] = &["order", "reorder", "pluck", "pick", "select
 const CALCULATIONS: &[&str] = &["minimum", "maximum", "sum", "average", "count"];
 /// Chain links that answer a relation of their receiver's model.
 pub(super) const RELATIONS: &[&str] = &[
-    "where", "not", "rewhere", "order", "reorder", "select", "group", "all", "limit", "offset", "distinct", "unscope",
+    "where", "not", "rewhere", "in_order_of", "order", "reorder", "select", "group", "all", "limit", "offset", "distinct", "unscope",
     "includes", "joins", "left_joins", "preload", "eager_load",
 ];
 /// Calls on a record whose first argument names an attribute.
