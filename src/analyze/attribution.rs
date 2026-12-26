@@ -280,6 +280,9 @@ impl<'a> AttributionCtx<'a> {
         for m in &app.models {
             let bodies: Vec<&Expr> = m
                 .methods()
+                // Not one roundhouse wrote for a declaration, whose span is that declaration's (a concern's, often) or of
+                // no source at all (file 0).
+                .filter(|me| !me.name_span.is_synthetic() && me.name_span.file != FileId(0))
                 .map(|me| &me.body)
                 .chain(m.scopes().map(|s| &s.body))
                 .collect();
@@ -864,6 +867,36 @@ mod tests {
         );
         assert!(diags[0].message.contains("SingletonClassNode"));
         assert_eq!(diags[1].severity, Severity::Error);
+    }
+
+    /// A method generated for a concern's `has_one` stands first in the model's body, at the concern's span.
+    #[test]
+    fn a_generated_method_does_not_say_where_its_model_is_written() {
+        let source = "class Owner < ApplicationRecord\n  def written = 1\n  def own = 2\nend\n";
+        let mut model = crate::ingest::ingest_model(source.as_bytes(), "app/models/owner.rb", &crate::schema::Schema::default(), &Default::default())
+            .expect("the model ingests")
+            .expect("a model");
+        let mut app = App::new();
+        for path in ["app/models/owner.rb", "app/models/concerns/ownable.rb"] {
+            app.sources.push(crate::span::SourceFile { path: path.to_string(), text: source.to_string() });
+        }
+        let gaps = vec![IngestError::Unsupported { file: "app/models/owner.rb".to_string(), message: "gap".to_string() }];
+        let own = crate::span::Span { file: FileId(1), start: 0, end: 1 };
+        // A has_one's hook at the concern's span, and `validate: true`'s, whose text no source holds.
+        let generated = [
+            (crate::span::Span { file: FileId(2), start: 0, end: 1 }, crate::span::Span::synthetic()),
+            (crate::span::Span { file: FileId(0), start: 4, end: 9 }, crate::span::Span { file: FileId(0), start: 4, end: 9 }),
+        ];
+        for (body, name) in generated {
+            for (at, item) in model.body.iter_mut().enumerate() {
+                let crate::dialect::ModelBodyItem::Method { method, .. } = item else { continue };
+                (method.body.span, method.name_span) = if at == 0 { (body, name) } else { (own, own) };
+            }
+            app.models = vec![model.clone()];
+            // Not the severity of a call on it: the gap file declares the class, which answers for a receiver by itself.
+            let tainted = AttributionCtx::build(&app, &gaps).tainted_classes;
+            assert_eq!(tainted.get(&ClassId(Symbol::from("Owner"))).copied(), Some("app/models/owner.rb"));
+        }
     }
 
     #[test]
