@@ -863,6 +863,10 @@ mod library_concern_included_include;
 mod concern_define_loop_contract;
 #[path = "spinel_toolchain/concern_define_loop.rs"]
 mod concern_define_loop;
+#[path = "support/serializable_resource_scope_app.rs"]
+mod serializable_resource_scope_app;
+#[path = "spinel_toolchain/serializable_resource_scope.rs"]
+mod serializable_resource_scope;
 #[path = "support/active_model_serializer.rs"]
 mod active_model_serializer_app;
 #[path = "spinel_toolchain/active_model_serializer.rs"]

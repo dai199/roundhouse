@@ -435,15 +435,20 @@ fn a_serializable_resource_read_with_as_json_is_rewritten() {
 }
 
 /// The forms the rewrite leaves to the gem stay a use of its class:
-/// `to_json`, another option, a resource kept in a local, and a
+/// `to_json`, an option outside the subset, a resource kept in a local, and a
 /// serializer written by a shorter name than its own.
 #[test]
 fn a_serializable_resource_the_rewrite_leaves_is_refused() {
     let resource = "ActiveModelSerializers::SerializableResource.new(@article, serializer: ArticleSerializer";
     for (body, needle) in [
         (format!("{resource}).to_json"), "article_card.rb:7"),
-        (format!("{resource}, scope: nil).as_json"), "article_card.rb:7"),
-        (format!("{resource}, adapter: :json).as_json"), "article_card.rb:7"),
+        (format!("{resource}, adapter: :json_api).as_json"), "article_card.rb:7"),
+        (format!("{resource}, adapter: nil).as_json"), "article_card.rb:7"),
+        (format!("{resource}, root: \"thing\").as_json"), "article_card.rb:7"),
+        (format!("{resource}, scope: \"ann\", scope_name: @article.title).as_json"), "article_card.rb:7"),
+        (format!("{resource}, scope: \"ann\", scope: \"bob\").as_json"), "article_card.rb:7"),
+        // The gem reads the scope for the attribute it shares its name with.
+        (format!("{resource}, scope: \"ann\", scope_name: :title).as_json"), "article_card.rb:7"),
         (format!("resource = {resource})\n    resource.as_json"), "article_card.rb:7"),
         (format!("{resource}).as_json(include: [])"), "article_card.rb:7"),
     ] {
@@ -514,6 +519,39 @@ fn a_serializable_resource_of_a_current_user_reader_is_refused() {
             if message.contains("used at app/models/article_card.rb:7 other than through `render json:`"))),
         "{gaps:?}"
     );
+}
+
+/// The gem defines the reader `scope_name:` names on that one instance:
+/// a serializer that calls it raises NameError at a site naming another
+/// or none, and in a render under the default `:current_user`. Lowered,
+/// the class would answer there, so any such mix is refused.
+#[test]
+fn a_scope_name_every_use_does_not_give_is_refused() {
+    let resource = "ActiveModelSerializers::SerializableResource.new(@article, serializer: ArticleSerializer, scope: \"ann\"";
+    let plain = "class ArticlesController < ApplicationController\n  def show\n    head :ok\n  end\nend\n";
+    for (reader, controller, names, refused) in [
+        ("current_user", CONTROLLER, &[", scope_name: :current_user"][..], false),
+        ("current_user", plain, &[", scope_name: :current_user", ""], true),
+        ("current_user", plain, &[", scope_name: :current_admin"], true),
+        ("current_admin", plain, &[", scope_name: :current_admin"], false),
+        ("current_admin", plain, &[", scope_name: :current_admin", ", scope_name: \"current_admin\""], false),
+        ("current_admin", plain, &[", scope_name: :current_admin", ""], true),
+        ("current_admin", CONTROLLER, &[", scope_name: :current_admin"], true),
+    ] {
+        let serializer = format!("class ArticleSerializer < ActiveModel::Serializer\n  attributes :id\n  attribute(:viewer) {{ {reader} }}\nend\n");
+        let reads: String = names.iter().enumerate().map(|(i, n)| format!("\n  def read{i}\n    {resource}{n}).as_json\n  end\n")).collect();
+        let card = format!("class ArticleCard\n  def initialize(article)\n    @article = article\n  end\n{reads}end\n");
+        let mut files = tree(&serializer, controller);
+        files.insert(PathBuf::from("app/models/article_card.rb"), card.into_bytes());
+        survey::activate();
+        let result = ingest_app_from_tree(files);
+        let gaps = survey::drain();
+        let app = result.expect("survey ingest recovers");
+        let used = gaps.iter().any(|g| matches!(g, IngestError::Unsupported { message, .. } if message.contains("other than through `render json:`")));
+        assert_eq!(used, refused, "{reader} {names:?}: {gaps:?}");
+        let class = app.library_classes.iter().find(|c| c.name.0.as_str() == "ArticleSerializer").expect("class");
+        assert_eq!(class.methods.iter().any(|m| m.name.as_str() == reader), !refused, "{reader} {names:?}");
+    }
 }
 
 const SCOPE_ONLY: &str = "class ArticleSerializer < ActiveModel::Serializer\n  attributes :id\n  attribute(:scoped) { scope }\nend\n";

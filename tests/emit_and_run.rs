@@ -23835,6 +23835,8 @@ mod library_concern_included_include;
 mod param_default_constant_rooting;
 #[path = "emit_and_run/compiled_rooted_constants.rs"]
 mod compiled_rooted_constants;
+#[path = "support/serializable_resource_scope_app.rs"]
+mod serializable_resource_scope_app;
 #[path = "emit_and_run/serializable_resource_as_json.rs"]
 mod serializable_resource_as_json;
 #[path = "emit_and_run/belongs_to_target.rs"]

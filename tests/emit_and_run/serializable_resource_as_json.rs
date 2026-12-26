@@ -5,6 +5,7 @@
 //! reads them), with the serializer lowered and no gem.
 
 use super::emit_and_run;
+use super::serializable_resource_scope_app as resource_scope;
 
 fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
@@ -37,6 +38,21 @@ fn a_serializable_resource_as_json_reads_the_serializers_hash() {
 fn a_serializable_resource_as_json_emits_for_spinel() {
     let (_emitted, errors) = app().emit(roundhouse::project::BuildTarget::Spinel);
     assert!(errors.is_empty(), "{errors:#?}");
+}
+
+/// `scope:`, `scope_name:` and the attributes and json adapters.
+#[test]
+fn a_serializable_resource_passes_its_scope() {
+    let run = resource_scope::overlay().run_ruby(resource_scope::ASSERTIONS);
+    run.assert_passes();
+    assert!(run.stdout.contains("resource scope OK"), "stdout:\n{}\nstderr:\n{}", run.stdout, run.stderr);
+}
+
+/// The json adapter's root is a computed key, an error where the target can't write one.
+#[test]
+fn a_json_rooted_resource_is_an_error_off_the_ruby_family() {
+    let (_, errors) = resource_scope::overlay().emit(roundhouse::project::BuildTarget::Python);
+    assert!(errors.iter().any(|e| e.contains("SerializableResource under `adapter: :json`")), "{errors:#?}");
 }
 
 /// `serializer: ::ArticleSerializer` inside `module Api`, where
