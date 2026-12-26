@@ -433,9 +433,12 @@ fn real_blog_safe_navigation_runs() {
     for app in [safe_navigation_app::app(), safe_navigation_app::writes_app()] {
         let (emitted, errors) = app.emit(roundhouse::project::BuildTarget::Kotlin);
         assert!(errors.is_empty(), "{errors:?}");
-        let output = Command::new("gradle")
-            .args(["--no-daemon", "--console=plain", "test", "--tests", "*ArticleTest"])
-            .current_dir(&*emitted)
+        let mut gradle = Command::new("gradle");
+        gradle.args(["--no-daemon", "--console=plain", "test", "--tests", "*ArticleTest"]).current_dir(&*emitted);
+        if let Ok(home) = std::env::var("KOTLIN_JAVA_HOME") {
+            gradle.env("JAVA_HOME", home);
+        }
+        let output = gradle
             .output()
             .expect("run gradle test");
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

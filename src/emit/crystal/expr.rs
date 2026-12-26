@@ -588,7 +588,8 @@ fn emit_node(n: &ExprNode) -> String {
             if args.is_empty() && block.is_none() && matches!(method.as_str(), "first" | "last") && let Some(r) = recv
                 && matches!(r.ty, Some(crate::ty::Ty::Array { .. }))
             {
-                return format!("{}.{method}?", emit_expr(r));
+                let recv_s = if needs_recv_parens(r) { format!("({})", emit_expr(r)) } else { emit_expr(r) };
+                return format!("{recv_s}.{method}?");
             }
             // `<Class>.new({k: v, ...})` / `<Class>.create({k: v, ...})`
             // — user-test idiom (`Comment.new({article_id: x, ...})`)

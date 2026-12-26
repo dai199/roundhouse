@@ -9,6 +9,12 @@ const TONE: &str = "class Tone
     3
   end
 
+  def self.items
+    @items ||= [\"x\"]
+  end
+
+  def self.label_2 = \"q\"
+
   def self.keep(value)
     @shade = value
     @shade
@@ -36,6 +42,17 @@ const HUE: &str = "class Hue < Tone
     \"none\"
   end
 
+  def self.items
+    [\"y\"]
+  end
+
+  def self.apart
+    @class_label = \"one\"
+    @label = \"two\"
+    @label_2 = \"three\"
+    \"#{@class_label}/#{@label}/#{@label_2}\"
+  end
+
   def self.count
     @count ||= 1 + size
   end
@@ -46,10 +63,10 @@ const HUE: &str = "class Hue < Tone
 end
 ";
 
-pub const CALLS: &[&str] = &["Hue.paint", "Hue.painted", "Hue.grow", "Hue.keep(\"kept\")", "Hue.shade", "Hue.count", "Hue.count", "Tone.label"];
+pub const CALLS: &[&str] = &["Hue.paint", "Hue.painted", "Hue.grow", "Hue.keep(\"kept\")", "Hue.shade", "Hue.count", "Hue.count", "Tone.label", "Tone.items.length", "Hue.apart"];
 
 /// CRuby's answers to `CALLS`.
-pub const ANSWERS: &str = "p c 3/8 kept none 4 4 p";
+pub const ANSWERS: &str = "p c 3/8 kept none 4 4 p 1 one/two/three";
 
 pub fn app() -> Overlay {
     emit_and_run::real_blog().write("app/models/tone.rb", TONE).write("app/models/hue.rb", HUE)

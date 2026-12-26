@@ -63,8 +63,10 @@ fn a_superclass_nothing_defines_is_an_error() {
     assert!(errors.iter().any(|e| e.contains("`Badge` inherits from `Vendor::Panel`")), "{errors:#?}");
     let defined = app().write("app/lib/vendor/panel.rb", "module Vendor\n  class Panel\n  end\nend\n").check_errors();
     assert!(defined.is_empty(), "{defined:#?}");
-    let socket = emit_and_run::real_blog().write("app/lib/listener.rb", "class Listener < TCPServer\nend\n").check_errors();
-    assert!(!socket.iter().any(|e| e.contains("inherits from")), "{socket:#?}");
+    emit_and_run::real_blog()
+        .write("app/lib/listener.rb", "require \"socket\"\n\nclass Listener < TCPServer\nend\n")
+        .run_ruby("raise unless Listener.superclass == TCPServer\n")
+        .assert_passes();
     let own = emit_and_run::real_blog().write("app/lib/badge.rb", "class Badge < Inner\n  class Inner\n  end\nend\n").check_errors();
     assert!(own.iter().any(|e| e.contains("`Badge` inherits from `Inner`")), "{own:#?}");
     let ruby = emit_and_run::real_blog().write("app/lib/odd.rb", "module Odd\n  class Failure < StandardError\n  end\n\n  class Loud < Failure\n  end\n\n  class Log < Logger\n  end\nend\n").check_errors();

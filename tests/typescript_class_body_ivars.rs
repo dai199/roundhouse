@@ -126,7 +126,7 @@ fn a_class_side_ivar_leaves_the_name_to_an_inherited_class_method() {
     let (emitted, errors) = class_side_ivars_app::app().emit(BuildTarget::Typescript);
     assert!(errors.is_empty(), "{errors:?}");
     let hue = std::fs::read_to_string(emitted.join("app/models/hue.ts")).expect("hue.ts");
-    assert!(hue.contains("this.class_label = \"c\";") && hue.contains("return this.label();"), "{hue}");
+    assert!(hue.contains("this.class_label_2 = \"c\";") && hue.contains("return this.label();"), "{hue}");
     assert!(!hue.contains("static declare label"), "{hue}");
     // No method shares this one's name but its own memo, which the field stands for.
     assert!(hue.contains("static memo: string = \"m\";"), "{hue}");

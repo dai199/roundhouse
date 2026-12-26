@@ -4289,6 +4289,20 @@ fn bind_let(ctx: &EmitCtx, name: &str, value: &Expr) -> String {
         crate::emit::diagnostics::push(d);
     }
     ctx.declared.borrow_mut().insert(name_s.clone());
+    if name.starts_with(crate::expr::SAFE_NAV_TEMP) {
+        if let ExprNode::Send { recv: Some(r), method, args, .. } = &*value.node
+            && args.is_empty()
+            && matches!(method.as_str(), "first" | "last")
+            && matches!(r.ty.as_ref(), Some(Ty::Array { elem }) if matches!(&**elem, Ty::Int | Ty::Float | Ty::Bool))
+        {
+            let why = "an empty Array answers 0 or false here, which is not nil";
+            crate::emit::diagnostics::report_unsupported(value.span, "go2", "`&.` on an Array's first or last", why);
+        }
+        // Not a present String, whose nil test is a constant: the empty one stands for nil here.
+        if !column && !plain_index && value.ty.as_ref().is_some_and(|t| matches!(t, Ty::Union { .. }) && t.is_stringish()) {
+            return format!("{name_s} := {value_s}");
+        }
+    }
     let repr = match value.ty.as_ref() {
         _ if column => OptionalRepr::Pointer,
         Some(t @ Ty::Union { .. }) if t.is_stringish() || plain_index => OptionalRepr::Present,

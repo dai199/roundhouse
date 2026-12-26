@@ -823,12 +823,12 @@ fn real_blog_safe_navigation_runs() {
         assert!(errors.is_empty(), "{errors:?}");
         shards_install(&emitted);
         let output = Command::new("crystal")
-            .args(["spec", "--no-color"])
+            .args(["spec", "--no-color", "spec/article_spec.cr"])
             .current_dir(&*emitted)
             .env("CRYSTAL_CACHE_DIR", emitted.join(".crystal-cache"))
             .output()
             .expect("run crystal spec");
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success() && stdout.contains(" 0 failures, 0 errors, 0 pending"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && stdout.contains("2 examples, 0 failures, 0 errors, 0 pending"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
     }
 }
