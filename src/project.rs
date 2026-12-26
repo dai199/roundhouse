@@ -2983,8 +2983,8 @@ fn report_rust_session(app: &App, target: BuildTarget) {
     }
     let mut found = Vec::new();
     let controllers: crate::det::HashSet<&crate::ident::ClassId> = app.controllers.iter().map(|c| &c.name).collect();
-    crate::lower::for_each_sided_hook_body_ref(app, &mut |owner, side, body| {
-        if side != Some(crate::dialect::MethodReceiver::Class) && owner.is_some_and(|o| controllers.contains(o)) {
+    crate::lower::for_each_owned_hook_body_ref(app, &mut |owner, body| {
+        if owner.is_some_and(|o| controllers.contains(o)) {
             reads(body, &mut found);
         }
     });

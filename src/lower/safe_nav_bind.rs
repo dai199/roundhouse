@@ -162,6 +162,7 @@ impl Pass {
         }
         let name = nav.name(span);
         let mut call = nav.call;
+        self.check_index(&call);
         let value = match (nav.bound, nav.read) {
             (Some((_, value)), _) => value,
             (None, Some(read)) => {
@@ -174,7 +175,6 @@ impl Pass {
         };
         self.check_receiver(value.ty.as_ref().unwrap_or(&Ty::Untyped), span);
         self.check_index(&value);
-        self.check_index(&call);
         guarded(&name, value, call, absent, ty, span)
     }
 
