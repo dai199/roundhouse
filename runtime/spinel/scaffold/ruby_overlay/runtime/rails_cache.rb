@@ -76,6 +76,9 @@ module Rails
     DATA_DECONSTRUCT_KEYS = defined?(::Data) ? ::Data.instance_method(:deconstruct_keys) : nil
     DATA_INITIALIZE = defined?(::Data) ? ::Data.instance_method(:initialize) : nil
     DATA_NEW_PARAMS = [[:rest]].freeze
+    # Not any frozen part: under about eight Strings or `Data` in it, Marshal copies the whole faster than the walk in Ruby
+    # rebuilds the one `Data` around it (200 small ones took 87 ms to read with Marshal and 432 ms with the walk).
+    MIN_SHARED_NODES = 16
 
     # Wrapper for deeply-immutable values (primitives, frozen Strings/SafeStrings/
     # Times/Dates, deeply frozen plain Arrays/Hashes/Data) returned zero-copy on read.
@@ -300,8 +303,8 @@ module Rails
       # without a copy while `read` still dups. Deeply immutable graphs
       # (including plain `Data` instances) avoid Marshal and read zero-copy;
       # plain mutable Array/Hash graphs and mixed `Data` graphs carrying
-      # deeply immutable container/`Data` subtrees copy directly without
-      # Marshal; mutable `Data` without frozen subtrees, Struct, records, and
+      # large deeply immutable subtrees copy directly without
+      # Marshal; mutable `Data` without a large frozen subtree, Struct, records, and
       # custom classes stay on Marshal (Marshal copies them in C faster than a
       # Ruby walk).
       encoded = encode(value)
@@ -698,7 +701,7 @@ module Rails
     # - ImmutableBox: deeply frozen/primitive value (including plain Data)
     #   returned zero-copy.
     # - CopyBox: acyclic plain Ruby graph (Array/Hash/String/Time/Date, plus
-    #   plain Data holding deeply immutable container/Data subtrees) copied on
+    #   plain Data holding a large deeply immutable subtree) copied on
     #   write and on read (preserving DAG identity and sharing immutable
     #   subtrees zero-copy).
     # - 1-elem Array: Marshal'd payload for mutable Data without frozen
@@ -952,21 +955,19 @@ module Rails
         visiting[val] = true
         fields = DATA_DECONSTRUCT.bind_call(val)
         all_imm = true
-        has_imm_subtree = false
+        shared_nodes = 0
         i = 0
         n = fields.length
         bytes_acc[0] += (n <= 3 ? 40 : 40 + n * 8) if bytes_acc
         while i < n
           f = fields[i]
+          left = budget[0]
           st = classify_plain_graph(f, depth + 1, visiting, states, budget, bytes_acc)
           if st == 0
             visiting.delete(val)
             return 0
           end
-          if st == 2 && (((f.instance_of?(Array) || f.instance_of?(Hash)) && !f.empty?) ||
-                         (DATA_DECONSTRUCT && KERNEL_IS_A.bind_call(f, ::Data)))
-            has_imm_subtree = true
-          end
+          shared_nodes += left - budget[0] if st == 2
           all_imm = false if st != 2
           i += 1
         end
@@ -976,7 +977,7 @@ module Rails
           return 2
         end
         klass = KERNEL_CLASS.bind_call(val)
-        if has_imm_subtree && plain_data_reconstructible?(klass)
+        if shared_nodes >= MIN_SHARED_NODES && plain_data_reconstructible?(klass)
           states[val] = 1
           return 1
         end
