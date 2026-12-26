@@ -243,6 +243,10 @@ mod rails_cache_entries;
 mod habtm_app;
 #[path = "emit_and_run/habtm.rs"]
 mod habtm;
+#[path = "support/condition_forms_app.rs"]
+mod condition_forms_app;
+#[path = "emit_and_run/condition_forms.rs"]
+mod condition_forms;
 #[path = "support/collection_writes_app.rs"]
 mod collection_writes_app;
 #[path = "emit_and_run/collection_writes.rs"]
@@ -251,6 +255,10 @@ mod collection_writes;
 mod has_one_replace_app;
 #[path = "emit_and_run/has_one_replace.rs"]
 mod has_one_replace;
+#[path = "support/account_errors_app.rs"]
+mod account_errors_app;
+#[path = "emit_and_run/account_errors.rs"]
+mod account_errors;
 #[path = "support/autosave_order_app.rs"]
 mod autosave_order_app;
 #[path = "emit_and_run/autosave_order.rs"]
