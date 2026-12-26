@@ -38,6 +38,7 @@ const POST: &str = r##"class Post < ApplicationRecord
   has_many :notes, -> { order(:name) }
   has_many :lines, dependent: :destroy
   has_many :logs, as: :subject
+  accepts_nested_attributes_for :lines
 
   def append(label)
     labels << label
@@ -122,6 +123,11 @@ const POST: &str = r##"class Post < ApplicationRecord
     [save, Line.count]
   end
 
+  def built_errors
+    lines.build(name: "")
+    [valid?, errors.full_messages, save]
+  end
+
   def delete_logs
     logs.delete_all
     Log.pluck(:subject_id, :subject_type)
@@ -147,6 +153,7 @@ end
 
 const LINE: &str = r##"class Line < ApplicationRecord
   belongs_to :post
+  validates :name, presence: true
   after_destroy { Log.create!(name: "gone") }
 end
 "##;
@@ -196,6 +203,7 @@ same "clear", fresh.clear_notes, [2, 0]
 same "delete, dependent destroy", fresh.delete_line(Line.find(1)), [1, 1, [2]]
 same "clear, dependent destroy", fresh.clear_lines, [0, 0, 0]
 same "delete one built", fresh.drop_built, [true, 2]
+same "a built one's errors", Post.new(name: "Z").built_errors, [false, ["Lines name can't be blank"], false]
 same "delete_all, polymorphic", fresh.delete_logs, [[nil, nil]]
 puts "collection writes passed"
 "##;
