@@ -1,4 +1,4 @@
-use super::untyped_return_app::{PREFS_SCRIPT, app};
+use super::untyped_return_app::{PREFS_SCRIPT, SCALAR_SCRIPT, app};
 use roundhouse::project::BuildTarget;
 
 fn declared(target: BuildTarget, file: &str) -> String {
@@ -30,4 +30,18 @@ fn a_return_with_an_untyped_path_is_declared_untyped() {
     let run = app().run_ruby(PREFS_SCRIPT);
     run.assert_passes();
     assert!(run.stdout.contains("untyped returns passed"));
+}
+
+/// The Integer hash one caller passes typed every arm, and the declared `Integer?` had Spinel read "101" as 101.
+#[test]
+fn a_return_one_caller_types_and_another_does_not_is_declared_untyped() {
+    for target in [BuildTarget::Spinel, BuildTarget::Ruby] {
+        let rbs = declared(target, "narrow.rbs");
+        assert!(rbs.contains("def scalar_value: (untyped any_value) -> untyped"), "{target:?}:\n{rbs}");
+        // `HashWithIndifferentAccess` is a Hash, so `is_a?(Hash)` does not leave the Integer hash alone.
+        assert!(rbs.lines().any(|l| l.contains("def self.hash_value:") && l.ends_with("-> untyped")), "{target:?}:\n{rbs}");
+    }
+    let run = app().run_ruby(SCALAR_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("scalar arms passed"));
 }
