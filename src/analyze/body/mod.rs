@@ -4549,11 +4549,13 @@ impl<'a> BodyTyper<'a> {
                     return Ty::Str;
                 }
                 if matches!(recv_ty.as_ref(), Some(Ty::Class { args: model, .. }) if !model.is_empty())
-                    && crate::lower::view::wraps_field_errors(method.as_str())
+                    && (crate::lower::view::wraps_field_errors(method.as_str()) || method.as_str() == "collection_check_boxes")
                     && crate::expr::ExprCold::diagnostic(&expr.cold).is_none()
                 {
                     let catalog = self.i18n.map_or(crate::i18n::Catalog::rails_default(), |c| c);
-                    if let Some(file) = &catalog.field_error_proc {
+                    if let Some(file) = &catalog.field_error_proc
+                        && !(catalog.field_error_proc_compiled && crate::ingest::field_error_proc::handles(method.as_str(), args, block.is_some()))
+                    {
                         crate::expr::ExprCold::set_diagnostic(&mut expr.cold, Some(crate::diagnostic::DiagnosticKind::Unsupported {
                             target: None,
                             construct: Symbol::from("field_with_errors"),

@@ -1656,6 +1656,35 @@ fn report_counted_words(app: &App, target: BuildTarget) {
     }
 }
 
+/// A form field given to the app's compiled `field_error_proc`, which has been run on the ruby family and Spinel only.
+fn report_own_field_error_proc(app: &App, target: BuildTarget) {
+    use crate::expr::ExprNode;
+    let catalog = app.i18n.or_rails_default();
+    let Some(file) = catalog.field_error_proc.as_deref().filter(|_| catalog.field_error_proc_compiled) else { return };
+    if matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel | BuildTarget::Futamura) {
+        return;
+    }
+    for v in &app.views {
+        walk_exprs(&v.body, &mut |e| {
+            let ExprNode::Send { recv: Some(recv), method, .. } = &*e.node else { return };
+            let on_a_model = matches!(recv.ty.as_ref(), Some(crate::ty::Ty::Class { args, .. }) if !args.is_empty());
+            if !on_a_model || !(crate::lower::view::wraps_field_errors(method.as_str()) || method.as_str() == "collection_check_boxes") {
+                return;
+            }
+            let mut d = crate::diagnostic::Diagnostic::unsupported(
+                e.span,
+                Some(crate::ident::Symbol::from(target.as_str())),
+                "field_with_errors",
+                format!("`{method}` renders through the `field_error_proc` {file} sets, which is modeled on the ruby family and Spinel only"),
+            );
+            if app.unreachable_views.contains(&v.name) {
+                d.severity = crate::diagnostic::Severity::Warning;
+            }
+            emit::diagnostics::push(d);
+        });
+    }
+}
+
 /// `db/seeds.rb`'s own helpers (`def auction(…)` at the top of the
 /// script), lifted into the `Seeds` module beside `Seeds.run`
 /// (`ingest::seed_helpers`). Measured on the ruby family and Spinel;
@@ -4885,6 +4914,7 @@ fn target_files_inner(
     reject_model_name_collisions(app, target)?;
     report_datetime_local_reads(app, target);
     report_counted_words(app, target);
+    report_own_field_error_proc(app, target);
     report_roda_form_fields(app, target);
     report_tzinfo_reads(app, target);
     report_seed_helpers(app, target);

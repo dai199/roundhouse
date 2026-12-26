@@ -56,6 +56,9 @@ pub struct Catalog {
     /// app replaces Rails' `field_with_errors` wrapper.
     #[serde(default)]
     pub field_error_proc: Option<String>,
+    /// Whether that proc is compiled (`ingest::field_error_proc`), so a field with errors is handed to it.
+    #[serde(default)]
+    pub field_error_proc_compiled: bool,
     /// `config.i18n.available_locales`, this locale among them; empty
     /// when the app has only its default locale.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1754,7 +1757,11 @@ impl FormI18n {
         self.model_for_parameter(object_name).is_some()
     }
 
-    /// The app's own `field_error_proc`, which this wrapper does not model.
+    pub fn field_error_proc_compiled(&self) -> bool {
+        self.catalog.field_error_proc_compiled
+    }
+
+    /// The file that sets the app's own `field_error_proc`, compiled or not.
     pub fn field_error_proc(&self) -> Option<&str> {
         self.catalog.field_error_proc.as_deref()
     }

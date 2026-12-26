@@ -3723,7 +3723,11 @@ end
     let (available, fallbacks, available_unknown) = locale_settings(vfs, dir, &catalog.locale, &files);
     catalog.load_locales(available, fallbacks, &gem_files, &mut files);
     catalog.available_unknown = available_unknown;
-    catalog.field_error_proc = field_error_proc_file(vfs, dir);
+    let field_error_procs = field_error_proc_files(vfs, dir);
+    if let [only] = field_error_procs.as_slice() {
+        catalog.field_error_proc_compiled = super::field_error_proc::install(vfs, dir, only, &mut app);
+    }
+    catalog.field_error_proc = field_error_procs.into_iter().next();
     catalog.escape_js_separators = read_escape_js_separators(vfs, dir);
     let customize_full = read_i18n_customize_full_message(vfs, dir);
     catalog.customize_full_message = customize_full;
@@ -22589,8 +22593,8 @@ fn missing_policy<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> crate::i18n::MissingP
     policy
 }
 
-/// The config file that sets `field_error_proc`, wherever Rails reads it from.
-fn field_error_proc_file<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> Option<String> {
+/// The config files that set `field_error_proc`, wherever Rails reads it from.
+fn field_error_proc_files<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> Vec<String> {
     let mut files = vec![dir.join("config/application.rb")];
     for sub in ["config/environments", "config/initializers"] {
         let d = dir.join(sub);
@@ -22598,15 +22602,15 @@ fn field_error_proc_file<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> Option<String>
         found.sort();
         files.extend(found.into_iter().filter(|p| p.extension().is_some_and(|e| e == "rb")));
     }
-    files.into_iter().find(|path| {
-        vfs.read_to_string(path)
-            .is_ok_and(|source| source.lines().any(assigns_field_error_proc))
-    })
-    .map(|p| p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().into_owned())
+    files
+        .into_iter()
+        .filter(|path| vfs.read_to_string(path).is_ok_and(|source| source.lines().any(assigns_field_error_proc)))
+        .map(|p| p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().into_owned())
+        .collect()
 }
 
 /// `….field_error_proc = …`, and not a line that only mentions the name.
-fn assigns_field_error_proc(line: &str) -> bool {
+pub(super) fn assigns_field_error_proc(line: &str) -> bool {
     let code = line.split('#').next().unwrap_or("");
     code.match_indices(".field_error_proc").any(|(at, name)| {
         let rest = code[at + name.len()..].trim_start();

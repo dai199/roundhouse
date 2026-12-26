@@ -2924,13 +2924,13 @@ fn a_field_with_errors_renders_inside_field_with_errors_on_spinel() {
     field_with_errors_app().run_spinel(FIELD_WITH_ERRORS).assert_passes();
 }
 
-/// An app that replaces `field_error_proc` keeps its form fields as errors.
+/// An app whose own `field_error_proc` is not compiled keeps its form fields as errors.
 #[test]
 fn a_custom_field_error_proc_stays_an_error() {
     let (_emitted, errors) = emit_and_run::real_blog()
         .write(
             "config/initializers/field_error_proc.rb",
-            "Rails.application.config.action_view.field_error_proc = proc { |html_tag, _instance| html_tag }\n",
+            "Rails.application.config.action_view.field_error_proc = proc { |html_tag, instance| instance.object ? html_tag : html_tag }\n",
         )
         .emit(roundhouse::project::BuildTarget::Ruby);
     assert!(errors.iter().any(|e| e.contains("field_error_proc")), "{errors:?}");
@@ -17560,10 +17560,14 @@ mod string_to_d;
 mod helper_text_methods;
 #[path = "support/render_to_string_html_app.rs"]
 mod render_to_string_html_app;
+#[path = "support/own_field_error_proc_app.rs"]
+mod own_field_error_proc_app;
 #[path = "support/app_plurals_app.rs"]
 mod app_plurals_app;
 #[path = "emit_and_run/render_to_string_html.rs"]
 mod render_to_string_html;
+#[path = "emit_and_run/own_field_error_proc.rs"]
+mod own_field_error_proc;
 #[path = "emit_and_run/pluralize_words.rs"]
 mod pluralize_words;
 #[path = "emit_and_run/javascript_include_tag_extname.rs"]
