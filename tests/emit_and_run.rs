@@ -12552,22 +12552,15 @@ fn human_attribute_name_runs() {
         .assert_passes();
 }
 
-/// #140 bound `form_with builder: X`'s block param to `X`, which took a
-/// custom builder's own helpers from errors to clean. But the emitted
-/// tree cannot load `X` (no runtime `ActionView::Helpers::FormBuilder`
-/// to subclass), and the view calls `form.marker_field` on a `form`
-/// that no longer exists, because lowering expands the stock builder
-/// inline. Passing needs a builder the emitted view can call; until
-/// then, the honest state is an error in `check`.
+/// A form's own builder runs its helpers at request time, by `content_tag` and by Rails' `tag` builder (#148).
 #[test]
-#[ignore = "check is clean but the emitted tree fails to load: no runtime FormBuilder, and the inlined form has no builder object (#148)"]
 fn a_custom_form_builder_runs() {
     emit_and_run::real_blog()
         .write(
             "app/helpers/custom_form_builder.rb",
             "class CustomFormBuilder < ActionView::Helpers::FormBuilder\n  \
                def marker_field(name)\n    \
-                 @template.content_tag(:span, name.to_s, class: \"builder-marker\")\n  \
+                 @template.content_tag(:span, name.to_s, class: \"builder-marker\") + @template.tag.b(name.to_s)\n  \
                end\n\
              end\n",
         )

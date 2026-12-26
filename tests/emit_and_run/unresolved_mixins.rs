@@ -54,3 +54,15 @@ fn a_rooted_mixin_is_looked_up_at_the_top_level() {
     assert!(matches!(warnings.as_slice(), [w] if w.starts_with("`extend ::NearFmt` in `Meter`")), "{warnings:#?}");
     app().run_ruby("raise \"rooted\" unless [Meter.top, Scale.top] == [\"top\", \"top\"]\n").assert_passes();
 }
+
+/// #141: a superclass nothing defines stops the class from loading, so `check` says so.
+#[test]
+fn a_superclass_nothing_defines_is_an_error() {
+    let app = || emit_and_run::real_blog().write("app/components/badge.rb", "class Badge < Vendor::Panel\nend\n");
+    let errors = app().check_errors();
+    assert!(errors.iter().any(|e| e.contains("`Badge` inherits from `Vendor::Panel`")), "{errors:#?}");
+    let defined = app().write("app/lib/vendor/panel.rb", "module Vendor\n  class Panel\n  end\nend\n").check_errors();
+    assert!(defined.is_empty(), "{defined:#?}");
+    let ruby = emit_and_run::real_blog().write("app/lib/odd.rb", "module Odd\n  class Failure < StandardError\n  end\n\n  class Loud < Failure\n  end\n\n  class Log < Logger\n  end\nend\n").check_errors();
+    assert!(ruby.is_empty(), "{ruby:#?}");
+}
