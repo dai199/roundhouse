@@ -356,8 +356,9 @@ pub(super) fn push_validate_method(
             }
             // Among the others where it stands, as Rails lists its errors. Every attribute's at the first, which names them all.
             crate::dialect::ModelBodyItem::Unknown { expr, .. }
-                if !std::mem::replace(&mut password_checked, password_checked || declares_secure_password(expr)) && password_checked =>
+                if !password_checked && declares_secure_password(expr) =>
             {
+                password_checked = true;
                 stmts.extend(secure_password_checks(model));
             }
             _ => {}
