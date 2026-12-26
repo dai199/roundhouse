@@ -4373,6 +4373,7 @@ end
     }
     // After the late splice too, which can bring a concern's validations.
     super::message_translations::write_messages(&mut app);
+    super::belongs_to_default::apply(&mut app, belongs_to_required_by_default(vfs, dir));
     // After every association splice, the late one above included: the
     // splice rehomes a defaulted key first.
     resolve_inverse_foreign_keys(&mut app);
@@ -19495,6 +19496,7 @@ pub(super) fn load_defaults_version(line: &str) -> Option<f64> {
     let version: String = rest
         .trim()
         .trim_start_matches('(')
+        .trim_start()
         .trim_matches(|c| c == '"' || c == '\'')
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.')
@@ -20300,6 +20302,12 @@ fn read_remove_hidden_field_autocomplete<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -
 
 /// A boolean framework default `config.load_defaults` `since` or later turns on, which an explicit `config.<key> = …`
 /// (application, production or an initializer) overrides.
+/// `config.active_record.belongs_to_required_by_default`, on with `load_defaults` 5.0. On too for an app with no
+/// `config/application.rb`, as the runtime's defaults are 8.1's.
+fn belongs_to_required_by_default<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool {
+    !vfs.exists(&dir.join("config/application.rb")) || read_framework_default(vfs, dir, "active_record.belongs_to_required_by_default", 5.0)
+}
+
 fn read_framework_default<V: Vfs + ?Sized>(vfs: &V, dir: &Path, key: &str, since: f64) -> bool {
     // Not a trailing comment's assignment (`config.eager_load = true# config.action_view.… = false`).
     let code = |line: &str| -> String {
@@ -20341,8 +20349,11 @@ fn read_framework_default<V: Vfs + ?Sized>(vfs: &V, dir: &Path, key: &str, since
     for (at, line) in files.iter().enumerate().flat_map(|(at, lines)| lines.iter().map(move |l| (at, l))) {
         if at == 0
             && has_application
-            && let Some(v) = load_defaults_version(line)
+            && line.starts_with("config.load_defaults")
         {
+            // `config.load_defaults Rails::VERSION::STRING.to_f` is a current one. Another that is worked out at boot is not known.
+            let current = || line.contains("Rails::VERSION").then_some(f64::INFINITY);
+            let Some(v) = load_defaults_version(line).or_else(current) else { continue };
             // Not `on = v >= since`: older defaults never assign the setting, so an explicit one ahead of them stands.
             if v >= since {
                 on = true;
