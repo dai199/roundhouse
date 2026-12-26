@@ -174,9 +174,11 @@ impl Tree {
 
     fn source(&self, base: &str) -> String {
         let Tree { model, table, hierarchy, hierarchy_table, parent, .. } = self;
+        // Quoted: either may be a word of SQL's own.
+        let (rows, nodes) = (format!("\\\"{hierarchy_table}\\\""), format!("\\\"{table}\\\""));
         let ordered = self.order.as_ref().map(|o| format!(".order(\"{o}\")")).unwrap_or_default();
         let children_order = self.order.as_ref().map(|o| format!(" -> {{ order(\"{o}\") }},")).unwrap_or_default();
-        let by_generation = format!("Arel.sql(\"{hierarchy_table}.generations ASC\")");
+        let by_generation = format!("Arel.sql(\"{rows}.generations ASC\")");
         let and_order = self.order.as_ref().map(|o| format!(", \"{o}\"")).unwrap_or_default();
         let dependent = self.dependent.as_ref().map(|d| format!(", dependent: :{d}")).unwrap_or_default();
         let touch = if self.touch { ", touch: true" } else { "" };
@@ -203,12 +205,12 @@ impl Tree {
   has_many :descendant_hierarchies, -> {{ order({by_generation}) }}, class_name: "::{hierarchy}", foreign_key: "ancestor_id"
   has_many :self_and_descendants, -> {{ order({by_generation}{and_order}) }}, through: :descendant_hierarchies, source: :descendant
   scope :roots, -> {{ where({parent}: nil){ordered} }}
-  scope :leaves, -> {{ joins("INNER JOIN (SELECT ancestor_id FROM {hierarchy_table} GROUP BY ancestor_id HAVING MAX(generations) = 0) leaves ON {table}.id = leaves.ancestor_id"){ordered} }}
+  scope :leaves, -> {{ joins("INNER JOIN (SELECT ancestor_id FROM {rows} GROUP BY ancestor_id HAVING MAX(generations) = 0) leaves ON {nodes}.id = leaves.ancestor_id"){ordered} }}
   def self.root
     roots.first
   end
   def self.rebuild!
-    ::{hierarchy}.connection.execute("DELETE FROM {hierarchy_table} WHERE ancestor_id NOT IN (SELECT id FROM {table}) OR descendant_id NOT IN (SELECT id FROM {table})")
+    ::{hierarchy}.connection.execute("DELETE FROM {rows} WHERE ancestor_id NOT IN (SELECT id FROM {nodes}) OR descendant_id NOT IN (SELECT id FROM {nodes})")
     roots.each {{ |node| node.rebuild! }}
     nil
   end
@@ -308,13 +310,13 @@ impl Tree {
     ::{hierarchy}.create!(ancestor: self, descendant: self, generations: 0)
     unless root?
       db = ::{hierarchy}.connection
-      db.execute("INSERT INTO {hierarchy_table} (ancestor_id, descendant_id, generations) SELECT x.ancestor_id, #{{db.quote(id)}}, x.generations + 1 FROM {hierarchy_table} x WHERE x.descendant_id = #{{db.quote({parent})}}")
+      db.execute("INSERT INTO {rows} (ancestor_id, descendant_id, generations) SELECT x.ancestor_id, #{{db.quote(id)}}, x.generations + 1 FROM {rows} x WHERE x.descendant_id = #{{db.quote({parent})}}")
     end
     children.each {{ |node| node.rebuild! }}
   end
   def delete_hierarchy_references
     db = ::{hierarchy}.connection
-    db.execute("DELETE FROM {hierarchy_table} WHERE descendant_id IN (SELECT descendant_id FROM (SELECT descendant_id FROM {hierarchy_table} WHERE ancestor_id = #{{db.quote(id)}} OR descendant_id = #{{db.quote(id)}}) x)")
+    db.execute("DELETE FROM {rows} WHERE descendant_id IN (SELECT descendant_id FROM (SELECT descendant_id FROM {rows} WHERE ancestor_id = #{{db.quote(id)}} OR descendant_id = #{{db.quote(id)}}) x)")
   end
 "#
         );
