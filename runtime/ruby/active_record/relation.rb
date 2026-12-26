@@ -1034,7 +1034,8 @@ module ActiveRecord
     def rewhere(conditions)
       columns = conditions.keys.map { |name| name.to_s }
       # A nested or qualified name is recorded by its column; a Range's condition, by none.
-      Relation.new(@model).where(conditions).where_columns.each { |names| columns.concat(names) }
+      # Not a relation of the model's own scope, whose conditions would go with them.
+      Relation.new(@model, false).where(conditions).where_columns.each { |names| columns.concat(names) }
       unscope(where: columns).where(conditions)
     end
 

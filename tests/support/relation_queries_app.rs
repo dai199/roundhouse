@@ -13,6 +13,7 @@ const SCHEMA: &str = r##"ActiveRecord::Schema[8.1].define(version: 1) do
   end
   create_table "shelves", force: :cascade do |t|
     t.string "label"
+    t.boolean "hidden", default: false
   end
 end
 "##;
@@ -44,7 +45,7 @@ const GADGET: &str = r##"class Gadget < ApplicationRecord
 end
 "##;
 
-const SHELF: &str = "class Shelf < ApplicationRecord\n  has_many :gadgets\n\n  def mean = gadgets.average(:size).to_f\n\n  def reversed = gadgets.reverse_order.map(&:id)\nend\n";
+const SHELF: &str = "class Shelf < ApplicationRecord\n  has_many :gadgets\n  default_scope { where(hidden: false) }\n\n  def self.relabeled = where(label: \"s\").rewhere(label: \"t\").pluck(:label, :hidden)\n\n  def mean = gadgets.average(:size).to_f\n\n  def reversed = gadgets.reverse_order.map(&:id)\nend\n";
 
 pub const SCRIPT: &str = r##"shelf = Shelf.create!(label: "s")
 [["a", 1, true, shelf.id], ["b", 2, true, nil], ["c", 3, false, shelf.id], ["d", 3, true, nil]].each do |name, size, live, shelf_id|
@@ -59,6 +60,9 @@ want.each_with_index { |value, i| raise "#{i}: want #{value.inspect}, got #{got[
 raise "toggled #{Gadget.toggled(1)}" unless Gadget.toggled(2) == [[false, true], false, false]
 raise "mean #{shelf.mean}" unless shelf.mean == 2.0
 raise "reversed #{shelf.reversed}" unless shelf.reversed == [3, 1]
+Shelf.create!(label: "t")
+Shelf.create!(label: "t", hidden: true)
+raise "relabeled #{Shelf.relabeled}" unless Shelf.relabeled == [["t", false]]
 puts "relation queries passed"
 "##;
 

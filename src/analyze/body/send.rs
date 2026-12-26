@@ -482,7 +482,7 @@ impl<'a> BodyTyper<'a> {
         };
         let value_ty = self.classes().get(model)?.attributes.fields.get(&column)?.clone();
         if method.as_str() == "average" {
-            if super::ClassInfo::source_class_method(self.classes(), model, method) {
+            if matches!(recv_ty, Some(Ty::Class { .. })) && super::ClassInfo::source_class_method(self.classes(), model, method) {
                 return None;
             }
             // Not a grouped one, which no runtime computes: `diagnose_grouped_calculations` reports it.
