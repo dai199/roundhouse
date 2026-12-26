@@ -3876,7 +3876,7 @@ fn queries_association(method: &Symbol, args: &[Expr], block: Option<&Expr>, ass
         || (block.is_none()
             && matches!(
                 method.as_str(),
-                "offset" | "limit" | "order" | "reorder" | "reverse_order" | "rewhere" | "joins" | "left_outer_joins"
+                "offset" | "limit" | "order" | "reorder" | "reverse_order" | "rewhere" | "in_order_of" | "joins" | "left_outer_joins"
                     | "left_joins" | "includes" | "preload" | "eager_load" | "references" | "group"
                     | "having" | "merge" | "unscope"
                     // Array's `load` is private (Kernel#load), so
