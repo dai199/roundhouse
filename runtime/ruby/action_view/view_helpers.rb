@@ -2685,6 +2685,13 @@ module ActionView
       tokens.join(" ")
     end
 
+    # Not without the "_" for an empty value: Haml 7.5.1 leaves out nil and false alone.
+    def self.haml_id(static_id, value)
+      text = value.to_s
+      return static_id if value.nil? || text == "false"
+      static_id + "_" + text
+    end
+
     # Rails ActionView's `BOOLEAN_ATTRIBUTES`, verbatim — the attributes
     # whose presence alone is the value. The compile-time attribute
     # loops carry the same list in `attr_parts::is_boolean_attr`, and

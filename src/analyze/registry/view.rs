@@ -431,7 +431,7 @@ pub(crate) const VIEW_HELPERS: &[&str] = &[
     // Our own HAML lowering's shortcut-class merge helper
     // (`.g{ class: k }` → `render_attrs({ class: haml_class("g", k)
     // })`, see src/haml.rs) — renders the merged class string.
-    "haml_class",
+    "haml_class", "haml_id",
     // dom / rendering / capture
     "dom_id", "dom_class", "render", "render_to_string", "capture",
     "content_for", "provide", "escape_javascript", "j",

@@ -400,7 +400,7 @@ impl Compiler {
                 // merges into a hash `class:` value (see below).
                 let mut body = body.clone();
                 if !head.classes.is_empty() {
-                    match find_top_level_class_pair(&body) {
+                    match find_top_level_pair(&body, "class") {
                         Some(value_range) => {
                             let static_classes = head.classes.join(" ");
                             let value_text = &body[value_range.0..value_range.1];
@@ -452,15 +452,27 @@ impl Compiler {
                     }
                 }
                 if let Some(id) = &head.id {
-                    if !body.contains("id:") {
-                        shortcuts.push_str(&format!("id: {id:?}, "));
+                    match find_top_level_pair(&body, "id") {
+                        Some(range) => match classify_class_value(&body[range.0..range.1]) {
+                            ClassValue::Scalar(v) => body = splice(&body, range, &format!("haml_id({id:?}, {v})")),
+                            ClassValue::ArrayLiteral(elems) => {
+                                let merged = elems.iter().fold(format!("{id:?}"), |merged, e| format!("haml_id({merged}, {e})"));
+                                body = splice(&body, range, &merged);
+                            }
+                            ClassValue::NonLiteralArray => crate::ingest::survey::record(&crate::ingest::IngestError::Unsupported {
+                                file: String::new(),
+                                message: "haml id shortcut + hash id: non-literal array not supported".into(),
+                            }),
+                        },
+                        None => shortcuts.push_str(&format!("id: {id:?}, ")),
                     }
                 }
                 // The `{…}` body is either hash-literal contents (`a: 1, b: 2`)
                 // or a bare hash expression (`%tag{ html_attributes }`); the
                 // latter must NOT be wrapped in `{ }`.
                 let hash_expr = if looks_like_hash_pairs(&body) {
-                    format!("{{ {shortcuts}{body} }}")
+                    let pairs = format!("{shortcuts}{body}");
+                    format!("{{ {} }}", sorted_pairs(&pairs, false).unwrap_or(pairs))
                 } else if shortcuts.is_empty() {
                     body.clone()
                 } else {
@@ -679,7 +691,7 @@ fn normalize_hash_key(key_text: &str) -> Option<String> {
     None
 }
 
-/// Find the top-level `class:` pair in a `{…}` hash-literal body — any
+/// Find the top-level pair of `name` in a `{…}` hash-literal body, for `class` any
 /// of `class:`, `:class =>`, `'class' =>`, `"class" =>`. Scans top-level
 /// COMMA groups first, then each group's own key/value separator, so a
 /// prior key's NESTED hash (`data: { class: … }`) sits at depth 1 inside
@@ -687,7 +699,7 @@ fn normalize_hash_key(key_text: &str) -> Option<String> {
 /// `subclass:` normalizes to `"subclass"` (its colon is the first
 /// separator for THAT pair's whole key), not `"class"`. Returns the
 /// trimmed byte range of the pair's VALUE.
-fn find_top_level_class_pair(body: &str) -> Option<(usize, usize)> {
+fn find_top_level_pair(body: &str, name: &str) -> Option<(usize, usize)> {
     for (start, end) in top_level_group_ranges(body) {
         let group = &body[start..end];
         let Some((sep_start, sep_end)) = find_top_level_separator(group) else {
@@ -696,11 +708,44 @@ fn find_top_level_class_pair(body: &str) -> Option<(usize, usize)> {
             continue;
         };
         let key = &group[..sep_start];
-        if normalize_hash_key(key).as_deref() == Some("class") {
+        if normalize_hash_key(key).as_deref() == Some(name) {
             return Some(trim_range(body, start + sep_end, end));
         }
     }
     None
+}
+
+/// The pairs in the order Haml writes and evaluates them, by name, a literal `data:` / `aria:` Hash's too. `None` where
+/// they are so already, or a key is not known here (`**opts`, `key => 1`), which Haml sorts as it renders.
+fn sorted_pairs(body: &str, nested: bool) -> Option<String> {
+    let mut pairs = Vec::new();
+    let mut reordered = false;
+    for (start, end) in top_level_group_ranges(body) {
+        let group = body[start..end].trim();
+        if group.is_empty() {
+            continue;
+        }
+        let (at, value_at) = find_top_level_separator(group)?;
+        let key = group[..at].trim();
+        let quoted = key.starts_with([':', '\'', '"']);
+        if key.contains("#{") || (!quoted && group[at..value_at].contains("=>")) {
+            return None;
+        }
+        // Not dasherized at the top level, where Haml writes the name as given.
+        let name = normalize_hash_key(key).map(|n| if nested { n.replace('_', "-") } else { n })?;
+        let value = group[value_at..].trim();
+        let inner = matches!(name.as_str(), "data" | "aria")
+            .then(|| value.strip_prefix('{')?.strip_suffix('}'))
+            .flatten()
+            .filter(|_| !nested && bracket_spans_whole(value))
+            .and_then(|inner| sorted_pairs(inner, true));
+        reordered |= inner.is_some();
+        let text = inner.map_or_else(|| group.to_string(), |inner| format!("{} {{ {inner} }}", &group[..value_at]));
+        pairs.push((name, text));
+    }
+    reordered |= !pairs.is_sorted_by(|a, b| a.0 <= b.0);
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    reordered.then(|| pairs.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join(", "))
 }
 
 fn top_level_group_ranges(body: &str) -> Vec<(usize, usize)> {
@@ -997,7 +1042,7 @@ mod tests {
     #[test]
     fn attribute_hash_via_render_attrs() {
         let (ruby, _) = compile_haml_mapped("%a{href: url, data: { id: x }} link\n");
-        assert!(ruby.contains("render_attrs({ href: url, data: { id: x } })"), "got:\n{ruby}");
+        assert!(ruby.contains("render_attrs({ data: { id: x }, href: url })"), "got:\n{ruby}");
         assert!(ruby.contains("_buf = _buf + \"<a\""));
     }
 

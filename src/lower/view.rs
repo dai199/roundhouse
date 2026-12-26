@@ -187,6 +187,8 @@ pub enum ViewHelperKind<'a> {
     /// `static_classes` is the folded `.class` shortcuts, `value` the
     /// hash `class:`'s own (scalar) value.
     HamlClass { static_classes: &'a Expr, value: &'a Expr },
+    /// `haml_id(static, value)`: the `#id` shortcut's (`#g{ id: k }`).
+    HamlId { static_id: &'a Expr, value: &'a Expr },
     /// `<%= pluralize(count, "word" [, "words"]) %>`.
     Pluralize { count: &'a Expr, word: &'a Expr, plural: Option<&'a Expr> },
     /// `<%= truncate(text [, opts]) %>`.
@@ -972,6 +974,7 @@ pub fn classify_view_helper<'a>(
             static_classes: &args[0],
             value: &args[1],
         }),
+        ("haml_id", 2) => Some(ViewHelperKind::HamlId { static_id: &args[0], value: &args[1] }),
         ("dom_id", 1) => Some(ViewHelperKind::DomId {
             record: &args[0],
             prefix: None,
