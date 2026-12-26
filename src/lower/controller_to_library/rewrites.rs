@@ -1193,7 +1193,14 @@ pub(super) fn rewrite_render_to_views(
                             // "application/json"`, the writer's text.
                             "json" => {
                                 // Not encoded again: Rails' json renderer sends a String as it is (`json.to_json unless json.kind_of?(String)`); `json_render_encode`'s other callers encode one.
-                                let mut encoded = if matches!(v.ty.as_ref(), Some(Ty::Str)) { v.clone() } else { json_render_body(v, jsonp) };
+                                let options = serialization_options(entries);
+                                let mut encoded = match &options {
+                                    Some(options) if matches!(v.ty.as_ref(), Some(Ty::Str)) => crate::lower::as_json_poro::evaluated_once(options, |_| v.clone()),
+                                    // Not by the answer's type: a String an `as_json` returns is quoted, where a String rendered is the body.
+                                    Some(options) => json_render_body_as(&crate::lower::as_json_poro::as_json_with(v, options), jsonp, may_be_str(v.ty.as_ref())),
+                                    None if matches!(v.ty.as_ref(), Some(Ty::Str)) => v.clone(),
+                                    None => json_render_body(v, jsonp),
+                                };
                                 if jsonp {
                                     encoded = Expr::new(v.span, ExprNode::Send {
                                         recv: Some(Expr::new(v.span, ExprNode::Const { path: vec![Symbol::from("JsonBuilder")] })),
@@ -1203,6 +1210,8 @@ pub(super) fn rewrite_render_to_views(
                                 }
                                 body = Some((encoded, Some(if jsonp { "text/javascript" } else { JSON_RESPONSE_TYPE })))
                             }
+                            // Not the runtime `render`'s: it takes none, and the CRuby one dropped `except:`, sending the column.
+                            "only" | "except" | "methods" | "include" if winner == "json" => {}
                             // The flattener's dispatch marker, read by
                             // `render_kwargs_have_format` above.
                             "format" => {}
@@ -2663,8 +2672,20 @@ fn refuse_serializer_options(rest: &mut Vec<(Expr, Expr)>) {
     crate::emit::diagnostics::push(d);
 }
 
+/// The `only:`/`except:`/`methods:`/`include:` of a `render json:`, as the Hash its value's `as_json` takes.
+fn serialization_options(entries: &[(Expr, Expr)]) -> Option<Expr> {
+    let is_one = |k: &Expr| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if matches!(value.as_str(), "only" | "except" | "methods" | "include"));
+    let given: Vec<(Expr, Expr)> = entries.iter().filter(|(k, _)| is_one(k)).cloned().collect();
+    let span = given.first()?.0.span;
+    Some(Expr::new(span, ExprNode::Hash { entries: given, kwargs: true }))
+}
+
 /// `json_render_encode`, with a value that may be a String at run time sent as it is (`JsonRender.body`).
 fn json_render_body(value: &Expr, jsonp: bool) -> Expr {
+    json_render_body_as(value, jsonp, may_be_str(value.ty.as_ref()))
+}
+
+fn json_render_body_as(value: &Expr, jsonp: bool, may_be_text: bool) -> Expr {
     let mut encoded = json_render_encode(value);
     if let ExprNode::Send { method, .. } = &mut *encoded.node
         && method.as_str() == "encode_escaped"
@@ -2679,7 +2700,7 @@ fn json_render_body(value: &Expr, jsonp: bool) -> Expr {
             args.push(Expr::new(value.span, ExprNode::Lit { value: Literal::Bool { value: true } }));
         }
     }
-    if may_be_str(value.ty.as_ref())
+    if may_be_text
         && let ExprNode::Send { method, .. } = &mut *encoded.node
         && method.as_str() == "encode"
     {

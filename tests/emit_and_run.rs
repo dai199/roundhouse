@@ -24912,6 +24912,10 @@ mod url_options_hash_local_app;
 mod url_options_hash_local;
 #[path = "support/as_json_keyword_call_app.rs"]
 mod as_json_keyword_call_app;
+#[path = "support/render_json_options_app.rs"]
+mod render_json_options_app;
+#[path = "emit_and_run/render_json_options.rs"]
+mod render_json_options;
 #[path = "support/json_nullable_strings_app.rs"]
 mod json_nullable_strings_app;
 #[path = "emit_and_run/json_nullable_strings.rs"]
