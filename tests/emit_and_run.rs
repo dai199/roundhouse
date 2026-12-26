@@ -243,6 +243,10 @@ mod rails_cache_entries;
 mod habtm_app;
 #[path = "emit_and_run/habtm.rs"]
 mod habtm;
+#[path = "support/condition_forms_app.rs"]
+mod condition_forms_app;
+#[path = "emit_and_run/condition_forms.rs"]
+mod condition_forms;
 #[path = "support/collection_writes_app.rs"]
 mod collection_writes_app;
 #[path = "emit_and_run/collection_writes.rs"]
