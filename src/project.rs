@@ -2949,6 +2949,50 @@ fn report_optimistic_locking(app: &App, target: BuildTarget) {
     }
 }
 
+/// Not the emitted calls alone: the store is YAML text, and no strict target's runtime reads or writes it (#1265).
+fn report_typed_store(app: &App, target: BuildTarget) {
+    if matches!(target, BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel | BuildTarget::Blog | BuildTarget::Roda | BuildTarget::Futamura) {
+        return;
+    }
+    for model in &app.models {
+        for (span, column) in crate::lower::typed_store::declarations(model) {
+            emit::diagnostics::report_unsupported(
+                span,
+                target.as_str(),
+                "typed_store",
+                format!("the store on `{column}` is YAML text, which the {} runtime does not read or write", target.as_str()),
+            );
+        }
+    }
+}
+
+/// Not `flash` too, which the Rust runtime carries in its cookie (#530).
+fn report_rust_session(app: &App, target: BuildTarget) {
+    if target != BuildTarget::Rust {
+        return;
+    }
+    fn reads(e: &crate::expr::Expr, out: &mut Vec<crate::span::Span>) {
+        if let crate::expr::ExprNode::Send { recv, method, args, block: None, .. } = &*e.node
+            && method.as_str() == "session"
+            && args.is_empty()
+            && recv.as_ref().is_none_or(|r| matches!(&*r.node, crate::expr::ExprNode::SelfRef))
+        {
+            out.push(e.span);
+        }
+        e.node.for_each_child(&mut |c| reads(c, out));
+    }
+    let mut found = Vec::new();
+    let controllers: crate::det::HashSet<&crate::ident::ClassId> = app.controllers.iter().map(|c| &c.name).collect();
+    crate::lower::for_each_sided_hook_body_ref(app, &mut |owner, side, body| {
+        if side != Some(crate::dialect::MethodReceiver::Class) && owner.is_some_and(|o| controllers.contains(o)) {
+            reads(body, &mut found);
+        }
+    });
+    for span in found {
+        emit::diagnostics::report_unsupported(span, target.as_str(), "session", "a controller on this target is given no session, and no cookie carries one");
+    }
+}
+
 /// The S3 client on a target whose tree has none.
 fn report_aws_s3(app: &App, target: BuildTarget) {
     if matches!(target, BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel) {
@@ -4985,6 +5029,8 @@ fn target_files_inner(
     report_activerecord_import(app, target);
     report_paperclip(app, target);
     report_aws_s3(app, target);
+    report_typed_store(app, target);
+    report_rust_session(app, target);
     report_controller_layouts(app, target);
     // Snapshot the optional measurement override at the target boundary. The
     // lowerers receive a value; they never consult process-global environment.

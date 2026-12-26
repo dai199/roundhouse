@@ -135,6 +135,19 @@ pub(crate) fn typed_store_decls(
     out
 }
 
+pub(crate) fn declarations(model: &Model) -> Vec<(crate::span::Span, Symbol)> {
+    model
+        .body
+        .iter()
+        .filter_map(|item| match item {
+            ModelBodyItem::Unknown { expr, .. } => {
+                typed_store_decls(std::slice::from_ref(item)).into_iter().next().map(|(column, _)| (expr.span, column))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Synthesize the per-attribute accessor methods for every
 /// `typed_store` declaration on `model`, into the shared model
 /// lowering (all targets — the shared home of what used to be the

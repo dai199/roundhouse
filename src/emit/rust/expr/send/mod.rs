@@ -18,6 +18,7 @@ pub(super) use coerce::{cast_via_value_for_union, coerce_arg_for_field_ty, time_
 use coerce::coerce_arg_for_class_method;
 use dispatch::external_class_method_param_tys;
 use index::try_recv_typed_method;
+pub(in crate::emit::rust) use index::rust_emits_session_or_flash_get;
 use ops::{
     try_array_push, try_binary_operator, try_constructor_field_assign,
     try_stdlib_class_method, try_string_append, try_unary_not,
@@ -244,6 +245,7 @@ pub(super) fn emit_send(
         // from their declared type; anything else keeps the plain
         // `to_string` bridge it had before.
         let recv_is_option = match &*r.node {
+            ExprNode::Let { .. } => super::literal::is_held_as_option(r) && r.ty.as_ref().is_some_and(super::util::is_option_ty),
             // Field table — authoritative for the struct's own slots.
             ExprNode::Ivar { name } => super::ivar_field_ty(name.as_str())
                 .map(|t| super::util::is_option_ty(&t))

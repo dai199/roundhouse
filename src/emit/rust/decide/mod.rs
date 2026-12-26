@@ -23,6 +23,7 @@
 pub mod bits;
 mod last_use;
 mod parens;
+mod session_locals;
 pub mod str_color;
 
 use crate::dialect::LibraryClass;
@@ -37,6 +38,7 @@ use crate::dialect::LibraryClass;
 /// independent bit family; ordering doesn't matter today because no
 /// two concerns share a bit. New stages append calls here.
 pub fn decide_classes(classes: &mut [LibraryClass]) {
+    session_locals::stamp(classes);
     parens::stamp(classes);
     last_use::stamp(classes);
 }

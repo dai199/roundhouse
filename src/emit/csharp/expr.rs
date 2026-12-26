@@ -1886,6 +1886,7 @@ fn emit_send(
                 );
             }
             "!" => return format!("!({rs})"),
+            "to_s" if matches!(r.ty.as_ref(), Some(crate::ty::Ty::Bool)) => return format!("(Convert.ToBoolean({rs}) ? \"true\" : \"false\")"),
             "to_s" => return format!("(Convert.ToString({rs}) ?? \"\")"),
             // A Symbol is its string here, as in the TypeScript, Kotlin, Swift and Crystal emitters.
             "to_sym" if matches!(r.ty.as_ref(), Some(crate::ty::Ty::Str | crate::ty::Ty::Sym)) => return rs,

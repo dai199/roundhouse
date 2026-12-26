@@ -21,6 +21,9 @@ mod scratch;
 #[path = "support/emit_and_run.rs"]
 #[allow(dead_code)]
 mod emit_and_run;
+#[path = "support/safe_navigation_app.rs"]
+#[allow(dead_code)]
+mod safe_navigation_app;
 #[path = "support/false_or_default_app.rs"]
 #[allow(dead_code)]
 mod false_or_default_app;
@@ -421,4 +424,25 @@ fn methods_named_as_accessors_run() {
         c.processAction("show")
         if (!c.body.toString().contains("<p>lp</p>")) throw AssertionError("show: ${c.body}")
 "#);
+}
+
+/// #938: `&.` on a receiver that is no plain read, and a write through one, answer as Rails 8.1.4 does (`safe_navigation_app`).
+#[test]
+#[ignore]
+fn real_blog_safe_navigation_runs() {
+    for app in [safe_navigation_app::app(), safe_navigation_app::writes_app()] {
+        let (emitted, errors) = app.emit(roundhouse::project::BuildTarget::Kotlin);
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut gradle = Command::new("gradle");
+        gradle.args(["--no-daemon", "--console=plain", "test", "--tests", "*ArticleTest"]).current_dir(&*emitted);
+        if let Ok(home) = std::env::var("KOTLIN_JAVA_HOME") {
+            gradle.env("JAVA_HOME", home);
+        }
+        let output = gradle
+            .output()
+            .expect("run gradle test");
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let report = std::fs::read_to_string(emitted.join("build/test-results/test/TEST-roundhouse.ArticleTest.xml")).expect("test report");
+        assert_eq!(parse_testsuite_count(&report), 2, "{report}");
+    }
 }

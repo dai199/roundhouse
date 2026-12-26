@@ -21,6 +21,9 @@ mod emit_and_run;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/safe_navigation_app.rs"]
+#[allow(dead_code)]
+mod safe_navigation_app;
 #[path = "support/record_time_iso8601_app.rs"]
 #[allow(dead_code)]
 mod record_time_iso8601_app;
@@ -994,4 +997,21 @@ fn real_blog_record_time_iso8601_renders() {
         .expect("run python unittest");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success() && stderr.contains("Ran 1 test"), "{}\n{stderr}", String::from_utf8_lossy(&output.stdout));
+}
+
+/// #938: `&.` on a receiver that is no plain read, and a write through one, answer as Rails 8.1.4 does (`safe_navigation_app`).
+#[test]
+#[ignore]
+fn real_blog_safe_navigation_runs() {
+    for app in [safe_navigation_app::app(), safe_navigation_app::writes_app()] {
+        let (emitted, errors) = app.emit(roundhouse::project::BuildTarget::Python);
+        assert!(errors.is_empty(), "{errors:?}");
+        let output = Command::new("python3")
+            .args(["-m", "unittest", "tests.test_article"])
+            .current_dir(&*emitted)
+            .output()
+            .expect("run python3");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && stderr.contains("Ran 2 tests"), "{}\n{stderr}", String::from_utf8_lossy(&output.stdout));
+    }
 }

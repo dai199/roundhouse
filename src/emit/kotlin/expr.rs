@@ -1390,7 +1390,11 @@ fn emit_string_interp(parts: &[InterpPart]) -> String {
             expr_open: "${",
             expr_close: "}",
         },
-        emit_expr,
+        // Not the bare value: Kotlin writes a null as `null`, where Ruby's nil writes nothing.
+        |e| match &e.ty {
+            Some(crate::ty::Ty::Union { variants }) if variants.contains(&crate::ty::Ty::Nil) => format!("({}) ?: \"\"", emit_expr(e)),
+            _ => emit_expr(e),
+        },
         escape_str,
     )
 }

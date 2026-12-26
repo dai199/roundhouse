@@ -364,6 +364,11 @@ fn structural(arg: &Expr, models: &[Model], env: &Env) -> Result<String, Unresol
             let (left, right) = nil_guarded(arg).ok_or(Unresolved::Unknown)?;
             resolve(right, models, &safe_nav_env(left, models, env))
         }
+        // Not the `&&` alone: `safe_nav_bind` writes a `Let` on a strict target.
+        ExprNode::Let { name, value, body, .. } => {
+            let (_, right) = nil_guarded(body).ok_or(Unresolved::Unknown)?;
+            resolve(right, models, &bound_env(name, value, models, env))
+        }
         ExprNode::Send { recv: Some(recv), method, args, block: None, .. } => {
             if let ExprNode::Const { path } = &*recv.node {
                 let name = path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::");
@@ -396,15 +401,20 @@ fn nil_guarded(e: &Expr) -> Option<(&Expr, &Expr)> {
 /// `env` with the temporary a safe navigation binds on its left side
 /// (`(__safe_nav = a) && __safe_nav.b`), bound to `a`'s model.
 fn safe_nav_env(left: &Expr, models: &[Model], env: &Env) -> Env {
+    match &*left.node {
+        ExprNode::Assign { target: LValue::Var { name, .. }, value } => bound_env(name, value, models, env),
+        _ => env.clone(),
+    }
+}
+
+fn bound_env(name: &Symbol, value: &Expr, models: &[Model], env: &Env) -> Env {
     let mut env = env.clone();
-    if let ExprNode::Assign { target: LValue::Var { name, .. }, value } = &*left.node {
-        match resolve(value, models, &env) {
-            Ok(m) => {
-                env.insert(name.clone(), m);
-            }
-            Err(_) => {
-                env.remove(name);
-            }
+    match resolve(value, models, &env) {
+        Ok(m) => {
+            env.insert(name.clone(), m);
+        }
+        Err(_) => {
+            env.remove(name);
         }
     }
     env
@@ -458,6 +468,10 @@ fn element_model(coll: &Expr, models: &[Model], env: &Env) -> Option<String> {
         ExprNode::If { .. } => {
             let (left, right) = nil_guarded(coll)?;
             element_model(right, models, &safe_nav_env(left, models, env))
+        }
+        ExprNode::Let { name, value, body, .. } => {
+            let (_, right) = nil_guarded(body)?;
+            element_model(right, models, &bound_env(name, value, models, env))
         }
         ExprNode::Send { recv: None, method, args, block: None, .. } if args.is_empty() => {
             plural_model(method, models)

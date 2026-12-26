@@ -16,7 +16,7 @@ use control::{emit_bool_op, emit_case, emit_if, emit_return, emit_seq, emit_whil
 use literal::{attach_block, emit_array, emit_closure, emit_hash, emit_string_interp};
 pub(super) use literal::emit_literal;
 use send::{cast_via_value_for_union, coerce_arg_for_field_ty, emit_send};
-pub(super) use send::{coerce_arg_for_param_ty, value_container_literal};
+pub(super) use send::{coerce_arg_for_param_ty, rust_emits_session_or_flash_get, value_container_literal};
 pub(super) use util::sanitize_ident;
 use util::{indent, is_copy_ty, is_option_of, peel_nil, value_narrowing_coercion};
 
@@ -1425,13 +1425,17 @@ fn emit_expr_inner(e: &Expr) -> String {
         // Not reported: the struct literal a constructor ends in already starts every field the parent's `initialize` would
         ExprNode::Super { .. } if current_emit_ctx().map(|c| c.in_constructor.get()).unwrap_or(false) => String::new(),
         ExprNode::Let { name, value, body, .. } => {
-            let value_s = emit_expr(value);
+            let mut value_s = emit_expr(value);
+            // Not moved out of `self`: the binding reads the field, which the method still holds.
+            if matches!(&*value.node, ExprNode::Ivar { .. }) && !value_s.ends_with(".clone()") {
+                value_s.push_str(".clone()");
+            }
             let name_s = name.as_str().to_string();
             if let Some(ty) = value.ty.clone() {
                 mark_local_var_ty(&name_s, ty);
             }
             declare_var(name_s.clone());
-            let body_s = emit_expr(body);
+            let body_s = control::emit_nil_guard(name, body).unwrap_or_else(|| emit_expr(body));
             format!("{{ let {name_s} = {value_s}; {body_s} }}")
         }
         ExprNode::BeginRescue { body, rescues, else_branch: None, ensure: Some(en), .. }

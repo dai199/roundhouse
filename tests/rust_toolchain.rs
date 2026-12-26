@@ -28,6 +28,9 @@ mod emit_and_run;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/safe_navigation_app.rs"]
+#[allow(dead_code)]
+mod safe_navigation_app;
 #[path = "support/record_time_iso8601_app.rs"]
 #[allow(dead_code)]
 mod record_time_iso8601_app;
@@ -1147,4 +1150,87 @@ fn real_blog_record_time_iso8601_renders() {
         .expect("run cargo test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && stdout.contains("content_tag_renders ... ok"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// #938: `&.` on a receiver that is no plain read answers as Rails 8.1.4 does (`safe_navigation_app`).
+#[test]
+#[ignore]
+fn real_blog_safe_navigation_runs() {
+    let (emitted, errors) = safe_navigation_app::app().emit(roundhouse::project::BuildTarget::Rust);
+    assert!(errors.is_empty(), "{errors:?}");
+    let output = Command::new("cargo").args(["test", "safe_navigation"]).current_dir(&*emitted).output().expect("run cargo test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("2 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// #530: a session read kept in a local is asked for nil, converted and called as the String or nil it is.
+#[test]
+#[ignore]
+fn real_blog_session_locals_run() {
+    let source = r##"module Probe
+  def self.seen(store)
+    raw = store[:visits]
+    raw.nil? ? "never" : raw.to_s
+  end
+
+  def self.shout(store)
+    raw = store[:visits]
+    return "none" if raw.nil?
+    "#{raw.upcase}/#{raw}"
+  end
+
+  def self.shown(store)
+    raw = store[:visits]
+    "<#{raw}>"
+  end
+
+  def self.converted(store)
+    raw = store[:visits]
+    raw.to_s
+  end
+
+  def self.again(store)
+    raw = store[:visits]
+    if raw
+      if raw.length > 2
+        raw = store[:missing]
+      end
+      "[#{raw}]"
+    else
+      "none"
+    end
+  end
+end
+"##;
+    let signature = "(ActionDispatch::Session store) -> String";
+    let rbs = format!("module Probe\n  def self.seen: {signature}\n  def self.shout: {signature}\n  def self.shown: {signature}\n  def self.converted: {signature}\n  def self.again: {signature}\nend\n");
+    let methods = roundhouse::runtime_src::parse_methods_with_rbs(source, &rbs).expect("parse");
+    let module = roundhouse::emit::rust::emit_runtime_module(&methods).expect("emit");
+    let (emitted, errors) = emit_and_run::real_blog().emit(roundhouse::project::BuildTarget::Rust);
+    assert!(errors.is_empty(), "{errors:?}");
+    let test = r##"
+#[test]
+fn session_locals() {
+    let mut store = Session::new();
+    let ask = |s: &Session| [seen(s.clone()), shout(s.clone()), shown(s.clone()), converted(s.clone()), again(s.clone())].join(" ");
+    assert_eq!(ask(&store), "never none <>  none");
+    store.set("visits", "twice".to_string());
+    assert_eq!(ask(&store), "twice TWICE/twice <twice> twice []");
+}
+"##;
+    std::fs::write(emitted.join("src/session_probe.rs"), format!("use crate::session::Session;\n{module}{test}")).expect("write probe");
+    let lib = emitted.join("src/lib.rs");
+    let root = std::fs::read_to_string(&lib).expect("lib.rs");
+    std::fs::write(&lib, format!("{root}\n#[cfg(test)]\nmod session_probe;\n")).expect("write lib.rs");
+    let output = Command::new("cargo").args(["test", "session_locals"]).current_dir(&*emitted).output().expect("run cargo test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("session_locals ... ok"), "{module}\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn a_controllers_session_is_reported() {
+    let (_, errors) = emit_and_run::real_blog()
+        .edit("app/controllers/articles_controller.rb", "  def index\n", "  def index\n    @seen = session[:seen]\n")
+        .emit(roundhouse::project::BuildTarget::Rust);
+    assert!(errors.iter().any(|e| e.contains("session not supported (rust)")), "{errors:?}");
 }

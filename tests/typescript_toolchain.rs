@@ -37,6 +37,12 @@ mod emit_and_run;
 #[path = "support/app_helpers_app.rs"]
 #[allow(dead_code)]
 mod app_helpers_app;
+#[path = "support/class_side_ivars_app.rs"]
+#[allow(dead_code)]
+mod class_side_ivars_app;
+#[path = "support/safe_navigation_app.rs"]
+#[allow(dead_code)]
+mod safe_navigation_app;
 #[path = "support/record_time_iso8601_app.rs"]
 #[allow(dead_code)]
 mod record_time_iso8601_app;
@@ -1260,4 +1266,40 @@ fn real_blog_record_time_iso8601_renders() {
         .expect("run tsx --test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && stdout.contains("pass 1"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// #938: `&.` on a receiver that is no plain read, and a write through one, answer as Rails 8.1.4 does (`safe_navigation_app`).
+#[test]
+#[ignore]
+fn real_blog_safe_navigation_runs() {
+    for app in [safe_navigation_app::app(), safe_navigation_app::writes_app()] {
+        let (emitted, errors) = app.emit(roundhouse::project::BuildTarget::Typescript);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_tsc_passes("real-blog with safe navigation", &emitted);
+        assert_node_test_passes("real-blog with safe navigation", &emitted);
+    }
+}
+
+/// #1266: a class-side ivar and a class method of one name stay two members, as CRuby keeps them (`class_side_ivars_app`).
+#[test]
+#[ignore]
+fn real_blog_class_side_ivars_run_under_tsx() {
+    let (emitted, errors) = class_side_ivars_app::app().emit(roundhouse::project::BuildTarget::Typescript);
+    assert!(errors.is_empty(), "{errors:?}");
+    let calls: Vec<String> =
+        class_side_ivars_app::CALLS.iter().map(|c| match c.strip_suffix(".length") {
+            Some(list) => format!("{list}().length"),
+            None if c.ends_with(')') => c.to_string(),
+            None => format!("{c}()"),
+        }).collect();
+    let out = run_under_tsx(
+        &emitted,
+        &format!(
+            "import {{ Hue }} from \"./app/models/hue.js\";\nimport {{ Tone }} from \"./app/models/tone.js\";\nconsole.log([{}].join(\" \"));\n",
+            calls.join(", ")
+        ),
+    );
+    assert_eq!(out, class_side_ivars_app::ANSWERS);
+    std::fs::remove_file(emitted.join("check.ts")).unwrap();
+    assert_tsc_passes("real-blog with class-side ivars", &emitted);
 }
