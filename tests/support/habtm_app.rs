@@ -19,6 +19,17 @@ end
 
 const POST: &str = r##"class Post < ApplicationRecord
   has_and_belongs_to_many :tags
+  has_and_belongs_to_many :a_tags, -> { where(name: "a") }, class_name: "Tag", join_table: "posts_tags"
+
+  def destroy_tag(tag)
+    tags.destroy(tag)
+    [reload.tags.size, Tag.count]
+  end
+
+  def destroy_tags
+    tags.destroy_all
+    [reload.tags.size, Tag.count]
+  end
 
   def add(tag)
     tags << tag
@@ -88,12 +99,16 @@ same "includes", Post.tag_names, [["a"], []]
 same "the other side", Tag.find(1).posts.map(&:id), [1]
 Post.find(1).destroy
 same "destroyed with its owner", Tag.find(1).posts.count, 0
+same "destroy", fresh.destroy_tag(Tag.find(1)), [0, 2]
+same "destroy_all", fresh.destroy_tags, [0, 2]
+fresh.add(Tag.find(2))
+same "scoped", Post.find(1).a_tags.map(&:name), ["a"]
 puts "habtm passed"
 "##;
 
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::empty_app()
-        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n")
+        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\n  before_save { self.name = name.strip }\nend\n")
         .write("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\nend\n")
         .write("config/routes.rb", "Rails.application.routes.draw do\nend\n")
         .write("db/schema.rb", SCHEMA)

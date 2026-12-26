@@ -35,6 +35,7 @@ end
 const POST: &str = r##"class Post < ApplicationRecord
   has_many :links
   has_many :labels, through: :links
+  has_many :kept_labels, through: :links, source: :label, dependent: :destroy
   has_many :notes, -> { order(:name) }
   has_many :lines, dependent: :destroy
   has_many :logs, as: :subject
@@ -123,6 +124,49 @@ const POST: &str = r##"class Post < ApplicationRecord
     [save, Line.count]
   end
 
+  def delete_ids(ids)
+    notes.delete(*ids)
+    notes.map(&:id)
+  end
+
+  def delete_note_ids
+    notes.delete(1, 2)
+    notes.map(&:id)
+  end
+
+  def destroy_other(id)
+    lines.destroy(Integer(id))
+  rescue ActiveRecord::RecordNotFound
+    Line.count
+  end
+
+  def cleared
+    [labels.clear.empty?, notes.clear.to_a]
+  end
+
+  def drop_staged
+    label = labels.build(name: "s")
+    labels.delete(label)
+    [save, Label.count, Link.count]
+  end
+
+  def bulk_kept
+    kept_labels.delete_all
+    [Link.count, Log.where(name: "unlinked").count]
+  end
+
+  def delete_kept(label)
+    kept_labels.delete(label)
+    [Link.count, Log.where(name: "unlinked").count]
+  end
+
+  def replace_failing
+    self.labels = [Label.new(name: "")]
+    "saved"
+  rescue ActiveRecord::RecordInvalid => e
+    [e.message, Link.count]
+  end
+
   def built_errors
     lines.build(name: "")
     [valid?, errors.full_messages, save]
@@ -137,12 +181,14 @@ end
 
 const LABEL: &str = r##"class Label < ApplicationRecord
   has_many :links
+  validates :name, presence: true
 end
 "##;
 
 const LINK: &str = r##"class Link < ApplicationRecord
   belongs_to :post
   belongs_to :label
+  after_destroy { Log.create!(name: "unlinked") }
 end
 "##;
 
@@ -205,6 +251,16 @@ same "clear, dependent destroy", fresh.clear_lines, [0, 0, 0]
 same "delete one built", fresh.drop_built, [true, 2]
 same "a built one's errors", Post.new(name: "Z").built_errors, [false, ["Lines name can't be blank"], false]
 same "delete_all, polymorphic", fresh.delete_logs, [[nil, nil]]
+same "delete by ids", fresh.delete_ids([2]), [1]
+same "delete two ids", fresh.delete_note_ids, []
+fresh
+other = Post.create!(id: 2, name: "O")
+same "destroy another's by id", other.destroy_other("1"), 2
+same "clear answers the association", fresh.cleared, [true, []]
+same "delete one staged", fresh.drop_staged, [true, 2, 1]
+same "delete_all, through dependent destroy", fresh.bulk_kept, [0, 0]
+same "delete, through dependent destroy", fresh.delete_kept(Label.find(1)), [0, 1]
+same "a replacement that fails", fresh.replace_failing, ["Validation failed: Name can't be blank", 1]
 puts "collection writes passed"
 "##;
 

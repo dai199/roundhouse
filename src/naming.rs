@@ -628,9 +628,21 @@ pub fn habtm_join_table(owner_class: &str, target_plural_sym: &str) -> String {
     format!("{first}_{}", &second[shared..])
 }
 
+/// Sequel's default, which keeps a shared prefix in both names.
+pub fn sequel_join_table(owner_class: &str, target_plural_sym: &str) -> String {
+    let a = pluralize_snake(owner_class);
+    let b = target_plural_sym.to_string();
+    if a < b { format!("{a}_{b}") } else { format!("{b}_{a}") }
+}
+
 #[cfg(test)]
 mod habtm_join_table_tests {
-    use super::habtm_join_table;
+    use super::{habtm_join_table, sequel_join_table};
+
+    #[test]
+    fn sequel_joins_the_whole_names() {
+        assert_eq!(sequel_join_table("WebHook", "web_hook_event_types"), "web_hook_event_types_web_hooks");
+    }
 
     #[test]
     fn a_shared_prefix_is_written_once_as_rails_does() {

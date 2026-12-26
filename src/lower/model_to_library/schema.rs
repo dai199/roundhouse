@@ -1276,7 +1276,7 @@ pub(super) fn push_schema_methods(
     // def []=(name, value); case name; when :col then @col = value; ...; end; end
     methods.push(synth_index_write(owner, table, model, runtime_relation));
     if runtime_relation == super::RuntimeRelation::Present {
-        methods.push(synth_mass_attribute_writer(model, table));
+        methods.push(synth_mass_attribute_writer(model, table, through_joins));
     }
 
     // def update(attrs) / update!(attrs) — Rails-shaped: an attribute
@@ -7541,7 +7541,7 @@ fn mass_assigned_column(model: &Model, col: &Column, value: Expr) -> Option<(Str
     Some((setter, argument))
 }
 
-fn synth_mass_attribute_writer(model: &Model, table: &Table) -> MethodDef {
+fn synth_mass_attribute_writer(model: &Model, table: &Table, through_joins: &super::associations::ThroughJoins) -> MethodDef {
     let name = Symbol::from("name");
     let value = Symbol::from("value");
     let raw = || with_ty(var_ref(value.clone()), Ty::Untyped);
@@ -7573,6 +7573,11 @@ fn synth_mass_attribute_writer(model: &Model, table: &Table) -> MethodDef {
         if !private {
             writes.push((field, send(self_ref(), &setter, vec![raw()])));
         }
+    }
+    // `update(tag_ids: [...])`.
+    for field in super::associations::through_ids_writer_fields(model, through_joins, super::RuntimeRelation::Present) {
+        let setter = format!("{}=", field.as_str());
+        writes.push((field, send(self_ref(), &setter, vec![raw()])));
     }
     for name in autosaved_has_ones(model, super::RuntimeRelation::Present) {
         let setter = format!("{}=", name.as_str());

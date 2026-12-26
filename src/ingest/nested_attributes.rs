@@ -347,7 +347,7 @@ pub(super) fn humanize(name: &str) -> String {
 /// messages it has added).
 pub(super) fn copied_errors(name: &str, human: &str, skip_inverse: &str) -> String {
     format!(
-        "      child.errors.each do |error|\n        attribute = error.attribute.to_s\n{skip_inverse}        full = \"{human} \" + attribute.tr(\"_\", \" \") + \" \" + error.message\n        next if added.include?(full)\n        added << full\n        errors << full\n        error_details << ActiveRecord::ErrorDetail.new(\"{name}.\" + attribute, error.type.to_s, error.message, full, true, true)\n      end\n"
+        "      child.errors.each do |error|\n        attribute = error.attribute.to_s\n{skip_inverse}        full = \"{human} \" + attribute.tr(\"_\", \" \") + \" \" + error.message\n        next if added.include?(full)\n        added << full\n        errors << full\n        error_details << ActiveRecord::ErrorDetail.new(\"{name}.\" + attribute, error.type.to_s, error.message, full, !error.type.is_a?(String), true)\n      end\n"
     )
 }
 
@@ -458,7 +458,7 @@ fn source(target: &Target) -> String {
         };
         // Whatever `id` the entry has, or none; a record just built is assigned to below.
         let find_there = if *update_only {
-            format!("    if built.nil? && !new_record?\n      there = {name}\n      id = there.id unless there.nil?\n    end\n")
+            format!("    id = nil unless built.nil?\n    if built.nil? && !new_record?\n      there = {name}\n      id = there.id unless there.nil?\n    end\n")
         } else {
             String::new()
         };

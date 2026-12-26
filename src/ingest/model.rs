@@ -7708,6 +7708,7 @@ fn parse_association(
             join_table: join_table
                 .map(|s| Symbol::from(s.as_str()))
                 .unwrap_or_else(|| Symbol::from(default_habtm_table(owner, name_str.as_str()))),
+            scope,
         }),
         _ => None,
     }

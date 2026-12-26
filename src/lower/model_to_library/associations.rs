@@ -390,6 +390,7 @@ pub(super) fn push_association_methods(
                                     source_type,
                                     // No `id`: the rows cannot be destroyed one by one.
                                     models.iter().find(|m| &m.name == join_class).is_some_and(|m| !m.attributes.fields.is_empty() && !m.attributes.fields.contains_key(&Symbol::from("id")) && m.primary_key.is_none()),
+                                    runtime_relation,
                                 ));
                                 super::markers::fold_into_or_push(
                                     methods,
@@ -2673,6 +2674,7 @@ fn synth_through_sync(
     owner_as: Option<&Symbol>,
     source_type: Option<(&Symbol, &ClassId, &Symbol)>,
     keyless: bool,
+    runtime_relation: super::RuntimeRelation,
 ) -> MethodDef {
     use crate::ident::VarId;
 
@@ -2836,6 +2838,13 @@ fn synth_through_sync(
         },
     );
 
+    // Ahead of the rows it replaces, which stay when a new target cannot be saved, as Rails' `replace` leaves them.
+    let save_first = (runtime_relation == super::RuntimeRelation::Present).then(|| {
+        let src = format!(
+            "def sync\n  @{name}_stale = false\n  @{name}_loaded = false\n  @{name}_cache.each {{ |__new| __new.save! if __new.new_record? }}\n  @{name}_loaded = true\nend\n"
+        );
+        crate::runtime_src::parse_methods(&src).ok()?.pop().map(|m| m.body)
+    }).flatten();
     let clear_stale = Expr::new(
         Span::synthetic(),
         ExprNode::Assign {
@@ -2850,7 +2859,7 @@ fn synth_through_sync(
         Span::synthetic(),
         ExprNode::If {
             cond: Expr::new(Span::synthetic(), ExprNode::Ivar { name: stale_ivar }),
-            then_branch: seq(vec![clear_stale, delete_all, insert_all]),
+            then_branch: seq(save_first.into_iter().chain([clear_stale, delete_all, insert_all]).collect()),
             else_branch: nil_lit(),
         },
     );

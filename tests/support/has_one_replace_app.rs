@@ -33,6 +33,10 @@ const MEMBER: &str = r##"class Member < ApplicationRecord
 
   attr_reader :noted
 
+  def locker
+    super || build_locker(code: "own")
+  end
+
   def give_badge(code)
     build_badge(code: code)
   end
@@ -70,6 +74,15 @@ member.save!
 same "saved once", Badge.count, 1
 member.give_badge(nil)
 same "an invalid one", [member.save, Badge.count], [true, 0]
+
+retried = Member.create!(name: "Re")
+badge = retried.give_badge(nil)
+retried.save
+badge.code = "late"
+retried.save
+same "saved once it is valid", Badge.where(member_id: retried.id).pluck(:code), ["late"]
+same "a reader that builds", [member.locker.code, member.locker.new_record?], ["own", true]
+member = Member.find(member.id)
 
 first = member.create_locker!(code: "x")
 second = member.create_locker!(code: "y")

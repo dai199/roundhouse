@@ -687,6 +687,9 @@ pub enum Association {
         name: Symbol,
         target: ClassId,
         join_table: Symbol,
+        /// See `HasMany::scope`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<Expr>,
     },
 }
 

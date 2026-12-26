@@ -24,14 +24,19 @@ pub(crate) const DESTROY: &str = "__destroy_from_";
 pub(crate) const DELETE_ALL: &str = "__delete_all_from_";
 pub(crate) const DESTROY_ALL: &str = "__destroy_all_from_";
 pub(crate) const APPEND: &str = "__append_to_";
-pub(crate) const ALL: [&str; 5] = [DELETE, DESTROY, DELETE_ALL, DESTROY_ALL, APPEND];
+pub(crate) const CLEAR: &str = "__clear_from_";
+/// `delete` and `destroy` given ids, which Rails looks up in the association.
+pub(crate) const DELETE_IDS: &str = "__delete_ids_from_";
+pub(crate) const DESTROY_IDS: &str = "__destroy_ids_from_";
+pub(crate) const ALL: [&str; 8] = [DELETE, DESTROY, DELETE_ALL, DESTROY_ALL, APPEND, CLEAR, DELETE_IDS, DESTROY_IDS];
 
 /// The generated method a call on an association goes to.
 pub(crate) fn method_for(call: &str, args: usize) -> Option<&'static str> {
     match (call, args) {
         ("delete", 1..) => Some(DELETE),
         ("destroy", 1..) => Some(DESTROY),
-        ("delete_all" | "clear", 0) => Some(DELETE_ALL),
+        ("delete_all", 0) => Some(DELETE_ALL),
+        ("clear", 0) => Some(CLEAR),
         ("destroy_all", 0) => Some(DESTROY_ALL),
         ("<<", 1) => Some(APPEND),
         _ => None,
@@ -138,8 +143,18 @@ fn direct(model: &Model, assoc: &Association, target: &Model) -> Option<String> 
     Some(format!(
         "  def {DELETE}{n}(records)\n    rows = records.reject {{ |record| record.new_record? }}\n    unless rows.empty?\n{remove}    end\n{drop}    @{n}_loaded = false\n    records\n  end\n\n  \
          def {DESTROY}{n}(records)\n    {owner}.transaction do\n      records.each {{ |record| record.destroy! unless record.new_record? }}\n    end\n{drop}    @{n}_loaded = false\n    records\n  end\n\n  \
-         def {DELETE_ALL}{n}\n{drop_all}    @{n}_loaded = false\n    return 0 if new_record?\n    removed = {all}.{bulk}\n{count}    removed\n  end\n"
+         def {DELETE_ALL}{n}\n{drop_all}    @{n}_loaded = false\n    return 0 if new_record?\n    removed = {all}.{bulk}\n{count}    removed\n  end\n\n{}",
+        shared(n)
     ))
+}
+
+/// The methods written over the others. `clear` answers the association, where `delete_all` counts.
+fn shared(n: &Symbol) -> String {
+    format!(
+        "  def {CLEAR}{n}\n    {DELETE_ALL}{n}\n    {n}\n  end\n\n  \
+         def {DELETE_IDS}{n}(ids)\n    {DELETE}{n}({n}.find(ids))\n  end\n\n  \
+         def {DESTROY_IDS}{n}(ids)\n    {DESTROY}{n}({n}.find(ids))\n  end\n"
+    )
 }
 
 /// The source of the methods of a `through:` has_many: the rows of the join go, or come.
@@ -153,29 +168,44 @@ fn through(model: &Model, snapshot: &[Model], assoc: &Association, target: &Mode
         None => (String::new(), String::new()),
     };
     let rows = format!("{j}.where({owner_fk}: id{typed}, {source_fk}: ids)");
-    let mut counts = String::new();
-    if let Some(column) = counter(join_model, &source_fk) {
-        counts.push_str(&format!("      ids.each {{ |one| {t}.update_counters(one, {column}: -1) }}\n"));
-    }
+    // What each record counts of the join falls when its row goes or no longer names it; the owner's, only when the row goes.
+    let source_count = match counter(join_model, &source_fk) {
+        Some(column) => format!("      ids.each {{ |one| {t}.update_counters(one, {column}: -1) }}\n"),
+        None => String::new(),
+    };
+    let mut counts = source_count.clone();
     if let Some(column) = counter(join_model, &owner_fk) {
         counts.push_str(&format!("      increment!(:{column}, -removed) unless removed == 0\n"));
     }
-    let remove = match dependent {
-        Dependent::Destroy => format!("      {rows}.destroy_all\n"),
-        Dependent::Nullify => format!("      {rows}.update_all({source_fk}: nil)\n"),
+    let bulk = match dependent {
+        Dependent::Nullify => format!("      {rows}.update_all({source_fk}: nil)\n{source_count}"),
         _ => format!("      removed = {rows}.delete_all\n{counts}"),
     };
+    // A row with no `id` cannot be destroyed by itself, and has no callbacks of the app's to run.
+    let keyless = !join_model.attributes.fields.is_empty()
+        && !join_model.attributes.fields.contains_key(&Symbol::from("id"))
+        && join_model.primary_key.is_none();
+    let destroyed = if keyless { bulk.clone() } else { format!("      {rows}.destroy_all\n") };
+    let remove = if matches!(dependent, Dependent::Destroy) { destroyed.clone() } else { bulk.clone() };
+    // What `build` staged leaves with the others, or the next save would write it (`ingest::has_many_hold`).
+    let staged = if model.methods().any(|m| m.name.as_str() == format!("__build_{n}")) {
+        format!("      @__built_{n} = @__built_{n}.reject {{ |one| records.any? {{ |record| record.equal?(one) }} }} unless @__built_{n}.nil?\n")
+    } else {
+        String::new()
+    };
+    let unstage_all = if staged.is_empty() { String::new() } else { format!("    @__built_{n} = nil\n") };
     let method = |prefix: &str, remove: &str| {
         format!(
-            "  def {prefix}{n}(records)\n    if new_record?\n      self.{n} = {n}.to_a.reject {{ |one| records.any? {{ |record| record.equal?(one) || (!record.new_record? && record.id == one.id) }} }}\n    else\n      ids = records.map {{ |record| record.id }}\n{remove}      @{n}_loaded = false\n      @{hop}_loaded = false\n    end\n    records\n  end\n\n"
+            "  def {prefix}{n}(records)\n    if new_record?\n      self.{n} = {n}.to_a.reject {{ |one| records.any? {{ |record| record.equal?(one) || (!record.new_record? && record.id == one.id) }} }}\n    else\n      ids = records.reject {{ |record| record.new_record? }}.map {{ |record| record.id }}\n{remove}{staged}      @{n}_loaded = false\n      @{hop}_loaded = false\n    end\n    records\n  end\n\n"
         )
     };
     let delete = method(DELETE, &remove);
-    let destroy = method(DESTROY, &format!("      {rows}.destroy_all\n"));
+    let destroy = method(DESTROY, &destroyed);
     Some(format!(
-        "{delete}{destroy}  def {DELETE_ALL}{n}\n    records = {n}.to_a\n    {DELETE}{n}(records)\n    records.length\n  end\n\n  \
-         def {DESTROY_ALL}{n}\n    {DESTROY}{n}({n}.to_a)\n  end\n\n  \
-         def {APPEND}{n}(records)\n    if new_record?\n      self.{n} = {n}.to_a + records\n      return {n}.to_a\n    end\n    saved = true\n    {owner}.transaction do\n      records.each do |record|\n        if (record.new_record? || record.changed?) && !record.save\n          saved = false\n        else\n          join = {j}.new\n          join.{owner_fk} = id\n{set_type}          join.{source_fk} = record.id\n          join.save!\n        end\n      end\n      raise ActiveRecord::Rollback unless saved\n    end\n    @{n}_loaded = false\n    @{hop}_loaded = false\n    return nil unless saved\n    {n}.to_a\n  end\n"
+        "{delete}{destroy}  def {DELETE_ALL}{n}\n    records = {n}.to_a\n{unstage_all}    if new_record?\n      self.{n} = []\n    else\n      ids = records.map {{ |record| record.id }}\n{bulk}      @{n}_loaded = false\n      @{hop}_loaded = false\n    end\n    records.length\n  end\n\n  \
+         def {DESTROY_ALL}{n}\n    removed = {DESTROY}{n}({n}.to_a)\n{unstage_all}    removed\n  end\n\n  \
+         def {APPEND}{n}(records)\n    if new_record?\n      self.{n} = {n}.to_a + records\n      return {n}.to_a\n    end\n    saved = true\n    {owner}.transaction do\n      records.each do |record|\n        if (record.new_record? || record.changed?) && !record.save\n          saved = false\n        else\n          join = {j}.new\n          join.{owner_fk} = id\n{set_type}          join.{source_fk} = record.id\n          join.save!\n        end\n      end\n      raise ActiveRecord::Rollback unless saved\n    end\n    @{n}_loaded = false\n    @{hop}_loaded = false\n    return nil unless saved\n    {n}.to_a\n  end\n\n{}",
+        shared(n)
     ))
 }
 
@@ -212,7 +242,11 @@ pub(crate) fn expand(app: &mut App) {
             let wanted = |method: &str| {
                 let has = |prefix: &'static str| called.contains(&(n.to_string(), prefix));
                 has_prefix(method, n).is_some_and(|prefix| {
-                    has(prefix) || (prefix == DELETE && has(DELETE_ALL) && hop.is_some()) || (prefix == DESTROY && has(DESTROY_ALL))
+                    has(prefix)
+                        || (prefix == DELETE_IDS && has(DELETE))
+                        || (prefix == DESTROY_IDS && has(DESTROY))
+                        || (prefix == DELETE_ALL && has(CLEAR))
+                        || (prefix == DESTROY && has(DESTROY_ALL))
                 })
             };
             items.retain(|item| matches!(item, ModelBodyItem::Method { method, .. } if wanted(method.name.as_str())));
@@ -222,10 +256,16 @@ pub(crate) fn expand(app: &mut App) {
                 let ModelBodyItem::Method { method, .. } = item else { continue };
                 let ret = match has_prefix(method.name.as_str(), n) {
                     Some(DELETE_ALL) => Ty::Int,
+                    // The reader's own.
+                    Some(CLEAR) => Ty::Untyped,
                     Some(APPEND) => Ty::Union { variants: vec![records.clone(), Ty::Nil].into() },
                     _ => records.clone(),
                 };
-                let params = method.params.iter().map(|p| Param { name: p.name.clone(), ty: records.clone().into(), kind: ParamKind::Required }).collect::<Vec<_>>();
+                let given = match has_prefix(method.name.as_str(), n) {
+                    Some(DELETE_IDS | DESTROY_IDS) => Ty::Array { elem: Ty::Untyped.into() },
+                    _ => records.clone(),
+                };
+                let params = method.params.iter().map(|p| Param { name: p.name.clone(), ty: given.clone().into(), kind: ParamKind::Required }).collect::<Vec<_>>();
                 signatures.push((
                     model.name.clone(),
                     method.name.clone(),

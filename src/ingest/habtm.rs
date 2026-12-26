@@ -2,7 +2,7 @@
 //! table's rows, a has_many of those, and the `through:` has_many the app reads.
 //!
 //! ```ruby
-//! class Post::HABTM_Tags < ApplicationRecord
+//! class Post::HABTM_Tags < ActiveRecord::Base
 //!   self.table_name = "posts_tags"
 //!   belongs_to :left_side, class_name: "Post", foreign_key: :post_id, optional: true
 //!   belongs_to :tag, class_name: "Tag", foreign_key: :tag_id, optional: true
@@ -28,7 +28,7 @@ pub(crate) fn expand(app: &mut App) {
         while at < model.body.len() {
             let index = at;
             at += 1;
-            let ModelBodyItem::Association { assoc: Association::HasAndBelongsToMany { name, target, join_table }, .. } = &model.body[index] else {
+            let ModelBodyItem::Association { assoc: Association::HasAndBelongsToMany { name, target, join_table, scope }, .. } = &model.body[index] else {
                 continue;
             };
             if !names.contains(target) {
@@ -48,7 +48,7 @@ pub(crate) fn expand(app: &mut App) {
             sides.sort();
             let middle = sides.join("_").replace("::", "_");
             let source = format!(
-                "class {join} < ApplicationRecord\n  self.table_name = \"{join_table}\"\n  belongs_to :left_side, class_name: \"{owner}\", foreign_key: :{left}, optional: true\n  belongs_to :{one}, class_name: \"{t}\", foreign_key: :{right}, optional: true\nend\n"
+                "class {join} < ActiveRecord::Base\n  self.table_name = \"{join_table}\"\n  belongs_to :left_side, class_name: \"{owner}\", foreign_key: :{left}, optional: true\n  belongs_to :{one}, class_name: \"{t}\", foreign_key: :{right}, optional: true\nend\n"
             );
             let (parsed, diagnostics) =
                 super::prism::scope(|| super::model::ingest_model(source.as_bytes(), "<has_and_belongs_to_many>", &app.schema, &Default::default()));
@@ -60,10 +60,14 @@ pub(crate) fn expand(app: &mut App) {
             if !diagnostics.is_empty() || items.len() != 2 {
                 continue;
             }
+            let scope = scope.clone();
             let span = model.body[index].span();
             let items = items.into_iter().map(|mut item| {
-                if let ModelBodyItem::Association { span: own, .. } = &mut item {
+                if let ModelBodyItem::Association { span: own, assoc, .. } = &mut item {
                     *own = span;
+                    if let Association::HasMany { through: Some(_), scope: narrowed, .. } = assoc {
+                        *narrowed = scope.clone();
+                    }
                 }
                 item
             });

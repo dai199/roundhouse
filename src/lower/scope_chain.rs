@@ -4460,20 +4460,20 @@ fn written_owner(owner: &Expr, assoc: &Symbol, ctx: &Ctx) -> Option<ClassId> {
     assoc_read_target(owner, assoc, ctx.assocs).and_then(|(owner, _, _)| owner)
 }
 
-/// The records `delete`, `destroy` or `<<` is given, as a list. An id stands for its record, as in Rails.
-fn written_records(arg: &Expr, target: Option<&ClassId>) -> Expr {
+/// Is `arg` an id, or a splat of them, by its type? Not a list of ids, which Rails refuses (`AssociationTypeMismatch`).
+fn names_ids(arg: &Expr) -> bool {
     use crate::ty::Ty;
-    if let Some(target) = target
-        && matches!(arg.ty.as_ref(), Some(Ty::Int | Ty::Str))
-    {
-        let found = syn(
-            arg.span,
-            ExprNode::Send { recv: Some(const_expr(arg.span, target)), method: Symbol::from("find"), args: vec![arg.clone()], block: None, parenthesized: true },
-        );
-        return syn(arg.span, ExprNode::Array { elements: vec![found], style: Default::default() });
-    }
     if let ExprNode::Splat { value } = &*arg.node {
-        return written_records(value, None);
+        return matches!(value.ty.as_ref(), Some(Ty::Array { elem }) if matches!(&**elem, Ty::Int | Ty::Str));
+    }
+    matches!(arg.ty.as_ref(), Some(Ty::Int | Ty::Str))
+}
+
+/// What `delete`, `destroy` or `<<` is given, as a list.
+fn written_records(arg: &Expr) -> Expr {
+    use crate::ty::Ty;
+    if let ExprNode::Splat { value } = &*arg.node {
+        return written_records(value);
     }
     pushed_records(arg).unwrap_or_else(|| {
         let mut list = syn(arg.span, ExprNode::Array { elements: vec![arg.clone()], style: Default::default() });
@@ -7303,13 +7303,20 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                     && let Some(owner) = written_owner(ir, aname, ctx)
                     && ctx.assocs.has_many_writes.contains(&(owner.clone(), aname.clone(), prefix))
                 {
+                    use crate::ingest::collection_writes::{DELETE, DELETE_IDS, DESTROY, DESTROY_IDS};
+                    // Ids are looked up in the association, as Rails does: one of another owner's record is not found.
+                    let prefix = match prefix {
+                        DELETE if args.iter().all(names_ids) => DELETE_IDS,
+                        DESTROY if args.iter().all(names_ids) => DESTROY_IDS,
+                        other => other,
+                    };
                     let args = match args.as_slice() {
                         [] => vec![],
-                        [one] => vec![written_records(one, ctx.assocs.assoc_target.get(&(owner, aname.clone())))],
+                        [one] => vec![written_records(one)],
                         _ => {
                             let mut list = syn(span, ExprNode::Array { elements: args.clone(), style: Default::default() });
                             list.ty = args[0].ty.clone().map(|ty| crate::ty::Ty::Array { elem: ty.into() });
-                            vec![written_records(&list, None)]
+                            vec![written_records(&list)]
                         }
                     };
                     *expr = put(span, Some(ir.clone()), Symbol::from(format!("{prefix}{aname}")), args, None, true);
