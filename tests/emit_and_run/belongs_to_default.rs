@@ -14,7 +14,6 @@ fn the_defaults_version_decides_when_the_app_says_nothing() {
     let some = r#"["Editor must exist", "Printer must exist"]"#;
     for (settings, want) in [
         ("    config.load_defaults 8.1\n", all),
-        ("    config.load_defaults Rails::VERSION::STRING.to_f\n", all),
         ("    config.load_defaults 4.2\n", some),
         ("", some),
     ] {

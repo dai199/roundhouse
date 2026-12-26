@@ -242,7 +242,6 @@ fn required_belongs_to(
     let Some(Association::BelongsTo {
         foreign_key,
         optional: false,
-        optional_unwritten: false,
         polymorphic: false,
         ..
     }) = model.associations().find(|a| a.name() == assoc)
