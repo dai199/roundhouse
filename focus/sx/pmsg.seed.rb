@@ -1,0 +1,1 @@
+PmItem.delete_all
