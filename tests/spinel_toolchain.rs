@@ -2024,6 +2024,10 @@ mod permitted_lists;
 mod permit_constants_app;
 #[path = "spinel_toolchain/permit_constants.rs"]
 mod permit_constants;
+#[path = "support/request_variant_app.rs"]
+mod request_variant_app;
+#[path = "spinel_toolchain/request_variant.rs"]
+mod request_variant;
 #[path = "support/controller_response_forms_app.rs"]
 mod controller_response_forms_app;
 #[path = "spinel_toolchain/controller_response_forms.rs"]

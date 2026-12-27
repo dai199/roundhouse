@@ -3938,6 +3938,7 @@ end
     });
     skip_non_locale_segments(&mut app, &lone_segments, implicit.as_deref())?;
     super::locale_templates::merge(&mut app, implicit.as_deref());
+    super::variant_templates::merge(&mut app);
 
     // `sig/**/*.rbs` — user-authored RBS sidecars for app code the
     // Rails conventions can't fully type on their own. Recursively
@@ -14518,6 +14519,7 @@ fn walk_erb<V: Vfs + ?Sized>(
                 // `<action>_css`, same naming answer.
                 if stem.ends_with(".html")
                     || !stem.contains('.')
+                    || format.is_some_and(|f| super::variant_templates::variant_of(f).is_some())
                     || matches!(
                         format,
                         Some("turbo_stream" | "svg" | "text" | "json" | "js" | "pdf" | "csv" | "txt" | "css" | "md")

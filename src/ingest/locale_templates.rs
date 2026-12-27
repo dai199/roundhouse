@@ -37,7 +37,7 @@
 //! build's locales lack (an unset `available_locales` takes gems' and
 //! Rails' own locale files too). A template for a locale Rails never
 //! makes available is never picked, there as here. (A request variant,
-//! `show.html+phone.erb`, is not ingested at all.)
+//! `show.html+phone.erb`, is `variant_templates`'.)
 
 use crate::app::App;
 use crate::det::HashMap;
@@ -314,7 +314,7 @@ fn choose(app: &App, members: &[Member], implicit: Option<&[String]>) -> Result<
 
 /// A template's statements between its `_buf = ""` and its closing
 /// `_buf`, the shape every text template compiles to.
-fn inner(view: &View) -> Result<Expr, String> {
+pub(super) fn inner(view: &View) -> Result<Expr, String> {
     let ExprNode::Seq { exprs } = &*view.body.node else { return Err(handler_refusal(view)) };
     let opens = exprs.first().is_some_and(|e| matches!(&*e.node,
         ExprNode::Assign { target: LValue::Var { name, .. }, value }

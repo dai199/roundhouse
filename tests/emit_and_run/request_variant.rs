@@ -1,82 +1,35 @@
-//! `request.variant = :sym` (or an Array of Symbols) and `request.variant`
-//! answer as ActionDispatch's MimeNegotiation does: the reader is an
-//! ActiveSupport::ArrayInquirer (`phone?`, `any?` with a Symbol or a
-//! String, `to_a`), and anything but Symbols raises ArgumentError.
-//! Ignored as a fork spec until the compiler does; the test passes
-//! unchanged in the generated blog on Rails 8.1.4 (`bin/rails test`).
+//! The templates of `request_variant_app`.
 
-use super::emit_and_run;
+use super::request_variant_app;
 
-const FILE: &str = "test/controllers/kiosks_controller_test.rb";
+#[test]
+fn a_request_variant_picks_the_template() {
+    request_variant_app::app().run_test(request_variant_app::TEST).assert_passes();
+}
 
-fn app() -> emit_and_run::Overlay {
-    emit_and_run::real_blog()
+/// Only the Ruby family's request has a variant.
+#[test]
+fn a_strict_target_reports_the_variant() {
+    let (_emitted, errors) = request_variant_app::app().emit(roundhouse::project::BuildTarget::Rust);
+    assert!(errors.iter().any(|e| e.contains("request variant template")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("ActionDispatch::Request reader")), "{errors:?}");
+}
+
+#[test]
+fn an_arm_per_variant_is_reported() {
+    let (_emitted, errors) = request_variant_app::app()
         .edit(
-            "config/routes.rb",
-            "  root \"articles#index\"\n",
-            "  root \"articles#index\"\n  get \"/kiosk\", to: \"kiosks#show\"\n",
+            "app/controllers/portals_controller.rb",
+            "    @who = \"ann\"\n",
+            "    @who = \"ann\"\n    respond_to do |format|\n      format.html do |html|\n        html.plain { head :ok }\n      end\n      format.json { head :ok }\n    end\n",
         )
-        .write(
-            "app/controllers/kiosks_controller.rb",
-            r#"class KiosksController < ApplicationController
-  before_action :pick_variant
-
-  def show
-    variant = request.variant
-    render plain: [variant.phone?, variant.tablet?, variant.any?(:tablet), variant.any?("phone"), variant.to_a.inspect, @rejected].join("|")
-  end
-
-  private
-
-  def pick_variant
-    case request.headers["X-Screen"]
-    when "small"
-      request.variant = :phone
-    when "both"
-      request.variant = [:tablet, :phone]
-    end
-    begin
-      request.variant = "watch" if request.headers["X-Screen"] == "text"
-      @rejected = "kept"
-    rescue ArgumentError
-      @rejected = "rejected"
-    end
-  end
-end
-"#,
-        )
-        .write(
-            FILE,
-            r#"require "test_helper"
-
-class KiosksControllerTest < ActionDispatch::IntegrationTest
-  test "one variant" do
-    get "/kiosk", headers: { "X-Screen" => "small" }
-    assert_equal "true|false|false|true|[:phone]|kept", response.body
-  end
-
-  test "a list of variants" do
-    get "/kiosk", headers: { "X-Screen" => "both" }
-    assert_equal "true|true|true|true|[:tablet, :phone]|kept", response.body
-  end
-
-  test "no variant, and a String refused" do
-    get "/kiosk", headers: { "X-Screen" => "text" }
-    assert_equal "false|false|false|false|[]|rejected", response.body
-  end
-end
-"#,
-        )
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.iter().any(|e| e.contains("per request variant")), "{errors:?}");
 }
 
 #[test]
-#[ignore = "fork spec: controller tests"]
-fn request_variant_is_an_array_inquirer() {
-    app().run_test(FILE).assert_passes();
-}
-
-#[test]
-#[ignore = "fork spec: controller tests"]
-fn request_variant_is_an_array_inquirer_on_spinel() {
-    app().run_spin_test("test/kiosks_controller_test.rb").assert_passes();
+fn a_variant_without_the_plain_template_is_reported() {
+    let errors =
+        request_variant_app::app().write("app/views/portals/only.html+plain.erb", "<p>only</p>").check_errors();
+    assert!(errors.iter().any(|e| e.contains("`portals/only` has templates for request variants")), "{errors:?}");
 }

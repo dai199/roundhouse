@@ -239,6 +239,29 @@ fn rewrite(e: &mut Expr, names: &[Symbol], own: Option<&Symbol>) {
     }
 }
 
+/// `request.variant.phone?` is `ActiveSupport::ArrayInquirer`'s `method_missing`: whether the list has it.
+pub(super) fn name_request_variant(app: &mut App) {
+    fn walk(e: &mut Expr) {
+        e.node.for_each_child_mut(&mut |c| walk(c));
+        let span = e.span;
+        let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &mut *e.node else { return };
+        let of_the_request = matches!(&*recv.node, ExprNode::Send { recv: Some(request), method, args, .. }
+            if method.as_str() == "variant" && args.is_empty()
+                && matches!(&*request.node, ExprNode::Send { recv: None, method, args, .. } if method.as_str() == "request" && args.is_empty()));
+        let Some(name) = method.as_str().strip_suffix('?').map(str::to_string) else { return };
+        if of_the_request && args.is_empty() && !matches!(name.as_str(), "any" | "empty" | "present" | "blank" | "nil" | "none" | "one" | "frozen") {
+            *method = Symbol::from("include?");
+            args.push(Expr::new(span, ExprNode::Lit { value: Literal::Sym { value: Symbol::from(name.as_str()) } }));
+        }
+    }
+    for body in app.controllers.iter_mut().flat_map(bodies_mut) {
+        walk(body);
+    }
+    for view in &mut app.views {
+        walk(&mut view.body);
+    }
+}
+
 /// `request.method` is `Object#method` where the runtime's request is not the Rack one, and `client_method` the verb it means.
 pub(super) fn name_request_method(app: &mut App) {
     fn walk(e: &mut Expr) {

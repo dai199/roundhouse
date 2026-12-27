@@ -281,6 +281,8 @@ pub(in crate::analyze) fn register(
                 for (m, ty) in methods {
                     cls.class_methods.entry(m.clone()).or_insert_with(|| ty.clone());
                 }
+                // runtime/spinel/action_dispatch_request_reads.rb's; the other targets refuse it.
+                cls.class_methods.insert(Symbol::from("requested_variant"), Ty::Str);
             }
         }
     }
