@@ -552,6 +552,26 @@ pub(super) fn ingest_app_file_beside(
     file: &str,
     model: &str,
 ) -> IngestResult<(Vec<LibraryClass>, Vec<(Symbol, Expr)>)> {
+    ingest_file_beside(source, file, model, true)
+}
+
+/// [`ingest_library_classes_beside`] for a source-gem `lib` file that promoted
+/// a sibling model, preserving file-level constants in the same host class as
+/// `ingest_library_classes` would have placed them.
+pub(super) fn ingest_gem_file_beside(
+    source: &[u8],
+    file: &str,
+    model: &str,
+) -> IngestResult<(Vec<LibraryClass>, Vec<(Symbol, Expr)>)> {
+    ingest_file_beside(source, file, model, false)
+}
+
+fn ingest_file_beside(
+    source: &[u8],
+    file: &str,
+    model: &str,
+    for_app: bool,
+) -> IngestResult<(Vec<LibraryClass>, Vec<(Symbol, Expr)>)> {
     let beside = ingest_library_classes_beside(source, file, model)?;
     let result = super::prism::parse_silent(source);
     let root = result.node();
@@ -565,9 +585,27 @@ pub(super) fn ingest_app_file_beside(
     if written.is_empty() {
         return Ok((beside, Vec::new()));
     }
-    let (Ok(nested), Ok(mut classes)) =
-        (ingest_nested_library_classes(source, file, model), ingest_app_library_classes(source, file))
-    else {
+    // Run auxiliary full-file and nested scans inside an isolated
+    // `inherited_alias::capturing` scope when the caller is capturing, so
+    // aliases inside the model class (which the model path handles) do not
+    // leak into the caller's capture list and strip sibling helpers at
+    // settlement time. The `beside` scan above already captured aliases for
+    // the sibling classes themselves.
+    let run_isolated = |f: &dyn Fn() -> IngestResult<Vec<LibraryClass>>| -> IngestResult<Vec<LibraryClass>> {
+        if super::inherited_alias::is_capturing() {
+            super::inherited_alias::capturing(f).0
+        } else {
+            f()
+        }
+    };
+    let mut classes = run_isolated(&|| {
+        if for_app {
+            ingest_app_library_classes(source, file)
+        } else {
+            ingest_library_classes(source, file)
+        }
+    })?;
+    let Ok(nested) = run_isolated(&|| ingest_nested_library_classes(source, file, model)) else {
         return Ok((beside, Vec::new()));
     };
     let hoisted = classes
@@ -8195,6 +8233,109 @@ fn writes_prepended_block(root: &ruby_prism::Node<'_>) -> bool {
     })
 }
 
+pub(super) fn is_model_class(
+    scope: &[String],
+    nesting: &[String],
+    class: &ruby_prism::ClassNode<'_>,
+    bases: &ModelBases,
+) -> bool {
+    let parent_path = bases.resolve_class_superclass(scope, nesting, class);
+    match parent_path.as_deref() {
+        // Resolved through the app's own bases, not against two
+        // literals: `Gauge < PkgRecord < ApplicationRecord` is a model.
+        Some(p) if bases.contains(p) => true,
+        // A subclass of a concrete model a gem defines (maybe's `Setting < RailsSettings::Base`): a model, on its table.
+        // Not the app's own (single-table inheritance has its own path), only a gem's.
+        Some(p) if bases.is_gem_concrete_model(p) => true,
+        // A superclass-less class that `include`s the ActiveModel
+        // validation surface (lobsters' Search) is a tableless model:
+        // the model path lowers its `validates` DSL and synthesizes
+        // `valid?`/`errors`; the library-class path would drop them.
+        None if includes_active_model(class) => true,
+        // A subclass of a tableless model is one too (`record_tableless`).
+        Some(_)
+            if class
+                .superclass()
+                .and_then(|n| constant_path_of(&n))
+                .is_some_and(|p| {
+                    bases
+                        .resolve_tableless(&superclass_enclosing(nesting, class), &p)
+                        .is_some()
+                }) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The file's model class when the file declares one, even if a non-model helper
+/// class (e.g. a custom `ActiveModel::Type::Value` subtype) precedes a single
+/// concrete model in the same file (`app/models` or source-gem files). Falls
+/// back to sibling discovery only when:
+/// - the file contains exactly one distinct non-abstract model identity (repeated
+///   openings of the same model count as one);
+/// - the model is not nested inside a non-wrapper helper class; and
+/// - no earlier non-model opening in the file shares the same class name (which
+///   `model_reopen::merged` would not fold back in).
+pub(super) fn primary_model_class_with_nesting<'pr>(
+    root: &ruby_prism::Node<'pr>,
+    bases: &ModelBases,
+) -> Option<(Vec<String>, Vec<String>, ruby_prism::ClassNode<'pr>)> {
+    if let Some((scope, nesting, class)) = super::util::primary_class_with_nesting(root)
+        && is_model_class(&scope, &nesting, &class, bases)
+    {
+        return Some((scope, nesting, class));
+    }
+    let all = super::util::find_all_classes_with_nesting(root);
+    let non_wrapper_spans: Vec<(usize, usize)> = all
+        .iter()
+        .filter(|(_, _, class)| !super::util::is_namespace_wrapper(class))
+        .map(|(_, _, class)| {
+            let loc = class.location();
+            (loc.start_offset(), loc.end_offset())
+        })
+        .collect();
+    let qualified_name = |scope: &[String], class: &ruby_prism::ClassNode<'_>| -> Option<String> {
+        let mut full = scope.to_vec();
+        full.extend(class_name_path(class)?);
+        Some(full.join("::"))
+    };
+    let all_names: Vec<(usize, Option<String>)> = all
+        .iter()
+        .map(|(scope, _, class)| (class.location().start_offset(), qualified_name(scope, class)))
+        .collect();
+    let mut selected: Option<(String, usize, Vec<String>, Vec<String>, ruby_prism::ClassNode<'pr>)> = None;
+    for (scope, nesting, class) in all {
+        let loc = class.location();
+        let nested_in_real_class = non_wrapper_spans
+            .iter()
+            .any(|&(start, end)| start < loc.start_offset() && loc.end_offset() <= end);
+        if nested_in_real_class || !is_model_class(&scope, &nesting, &class, bases) {
+            continue;
+        }
+        let Some(full_name) = qualified_name(&scope, &class) else { continue };
+        if bases.is_abstract(&full_name, &class) {
+            continue;
+        }
+        match &selected {
+            None => selected = Some((full_name, loc.start_offset(), scope, nesting, class)),
+            Some((existing, _, _, _, _)) if *existing == full_name => {}
+            Some(_) => return None,
+        }
+    }
+    let (full_name, first_offset, scope, nesting, class) = selected?;
+    // Do not promote when an earlier non-model opening in the same file has the same name:
+    // `model_reopen::merged` only merges subsequent openings and beside-class ingestion skips `full_name`.
+    let has_earlier_same_name = all_names
+        .iter()
+        .any(|(offset, name)| *offset < first_offset && name.as_deref() == Some(full_name.as_str()));
+    if has_earlier_same_name {
+        return None;
+    }
+    Some((scope, nesting, class))
+}
+
 /// What a file's primary class is, wherever the file lives: a model on the
 /// model path, or a library class. `None` is a file with no class to ask
 /// (a bare constant), which only `app/models` itself says is a model's.
@@ -8203,6 +8344,17 @@ fn writes_prepended_block(root: &ruby_prism::Node<'_>) -> bool {
 /// `lib/`: Rails asks what a class descends from and includes, not which
 /// directory holds it.
 pub fn classify_class_file(source: &[u8], bases: &ModelBases) -> Option<ClassKind> {
+    classify_class_file_inner(source, bases, false)
+}
+
+/// Like [`classify_class_file`], also promoting a single concrete sibling model
+/// declared after a helper class in the same file (for `app/models` and source
+/// gem files, leaving app `lib/` support files to primary-class classification).
+pub(super) fn classify_class_file_with_siblings(source: &[u8], bases: &ModelBases) -> Option<ClassKind> {
+    classify_class_file_inner(source, bases, true)
+}
+
+fn classify_class_file_inner(source: &[u8], bases: &ModelBases, allow_sibling_model: bool) -> Option<ClassKind> {
     let result = parse(source);
     let root = result.node();
     let Some((scope, nesting, class)) = super::util::primary_class_with_nesting(&root) else {
@@ -8237,35 +8389,13 @@ pub fn classify_class_file(source: &[u8], bases: &ModelBases) -> Option<ClassKin
         });
         return writes_constants.then_some(ClassKind::LibraryClass);
     };
-    let parent_path = bases.resolve_class_superclass(&scope, &nesting, &class);
-
-    Some(match parent_path.as_deref() {
-        // Resolved through the app's own bases, not against two
-        // literals: `Gauge < PkgRecord < ApplicationRecord` is a model.
-        Some(p) if bases.contains(p) => ClassKind::Model,
-        // A subclass of a concrete model a gem defines (maybe's `Setting < RailsSettings::Base`): a model, on its table.
-        // Not the app's own (single-table inheritance has its own path), only a gem's.
-        Some(p) if bases.is_gem_concrete_model(p) => ClassKind::Model,
-        // A superclass-less class that `include`s the ActiveModel
-        // validation surface (lobsters' Search) is a tableless model:
-        // the model path lowers its `validates` DSL and synthesizes
-        // `valid?`/`errors`; the library-class path would drop them.
-        None if includes_active_model(&class) => ClassKind::Model,
-        // A subclass of a tableless model is one too (`record_tableless`).
-        Some(_)
-            if class
-                .superclass()
-                .and_then(|n| constant_path_of(&n))
-                .is_some_and(|p| {
-                    bases
-                        .resolve_tableless(&superclass_enclosing(&nesting, &class), &p)
-                        .is_some()
-                }) =>
-        {
-            ClassKind::Model
-        }
-        _ => ClassKind::LibraryClass,
-    })
+    if is_model_class(&scope, &nesting, &class, bases)
+        || (allow_sibling_model && primary_model_class_with_nesting(&root, bases).is_some())
+    {
+        Some(ClassKind::Model)
+    } else {
+        Some(ClassKind::LibraryClass)
+    }
 }
 
 /// `def initialize` in the class body.
@@ -10870,4 +11000,221 @@ fn hoist_block_constants(lc: &mut LibraryClass, constants: Vec<super::data_facto
     }
     crate::class_body::record(lc);
     Ok(())
+}
+
+#[cfg(test)]
+mod multi_class_model_tests {
+    use super::*;
+
+    #[test]
+    fn classifies_sibling_model_after_helper_class_in_same_file() {
+        let src = br#"
+module Tracking
+  class CustomType < ActiveModel::Type::Value
+    def cast(v)
+      v.to_s
+    end
+  end
+
+  class Entry < ::ActiveRecord::Base
+    validates :action, presence: true
+  end
+end
+"#;
+        let bases = ModelBases::new();
+        assert_eq!(classify_class_file(src, &bases), Some(ClassKind::LibraryClass));
+        assert_eq!(classify_class_file_with_siblings(src, &bases), Some(ClassKind::Model));
+        let parsed = parse(src);
+        let (scope, _, class) = primary_model_class_with_nesting(&parsed.node(), &bases).expect("finds sibling model");
+        assert_eq!(scope, vec!["Tracking".to_string()]);
+        assert_eq!(class_name_path(&class), Some(vec!["Entry".to_string()]));
+        let beside = ingest_library_classes_beside(src, "lib/tracking/entry.rb", "Tracking::Entry")
+            .expect("beside helper classes");
+        let names: Vec<&str> = beside.iter().map(|c| c.name.0.as_str()).collect();
+        assert_eq!(names, vec!["Tracking::CustomType"]);
+    }
+
+    #[test]
+    fn promotes_model_opened_twice_after_helper_class() {
+        let src = br#"
+module Tracking
+  class CustomType < ActiveModel::Type::Value
+  end
+
+  class Entry < ::ActiveRecord::Base
+  end
+
+  class Entry < ::ActiveRecord::Base
+    def label; "entry"; end
+  end
+end
+"#;
+        let bases = ModelBases::new();
+        assert_eq!(classify_class_file_with_siblings(src, &bases), Some(ClassKind::Model));
+    }
+
+    #[test]
+    fn keeps_library_classification_for_earlier_same_name_opening_or_abstract_sibling() {
+        let reopened = br#"
+class Form
+  def greeting
+    "hi"
+  end
+end
+class Form
+  include ActiveModel::Model
+end
+"#;
+        let bases = ModelBases::new();
+        assert_eq!(classify_class_file_with_siblings(reopened, &bases), Some(ClassKind::LibraryClass));
+        let parsed = parse(reopened);
+        assert!(primary_model_class_with_nesting(&parsed.node(), &bases).is_none());
+
+        let abstract_sib = br#"
+class Helper
+end
+class MidRecord < ApplicationRecord
+  self.abstract_class = true
+end
+"#;
+        assert_eq!(classify_class_file_with_siblings(abstract_sib, &bases), Some(ClassKind::LibraryClass));
+    }
+
+    #[test]
+    fn leaves_file_with_two_sibling_models_to_primary_classification() {
+        let src = br#"
+module Tracking
+  class Helper < Object
+  end
+
+  class FirstEntry < ::ActiveRecord::Base
+  end
+
+  class SecondEntry < ::ActiveRecord::Base
+  end
+end
+"#;
+        let bases = ModelBases::new();
+        assert_eq!(classify_class_file_with_siblings(src, &bases), Some(ClassKind::LibraryClass));
+    }
+
+    #[test]
+    fn does_not_promote_model_nested_inside_non_wrapper_class() {
+        let src = br#"
+class Wrapper
+  def helper
+    1
+  end
+
+  class NestedEntry < ::ActiveRecord::Base
+  end
+end
+"#;
+        let bases = ModelBases::new();
+        assert_eq!(classify_class_file_with_siblings(src, &bases), Some(ClassKind::LibraryClass));
+        let parsed = parse(src);
+        assert!(primary_model_class_with_nesting(&parsed.node(), &bases).is_none());
+    }
+
+    #[test]
+    fn promoted_sibling_model_keeps_repeated_helper_openings_and_sibling_concerns() {
+        let tree: std::collections::HashMap<std::path::PathBuf, Vec<u8>> = [
+            (
+                "db/schema.rb",
+                "ActiveRecord::Schema.define do\n  create_table \"entries\" do |t|\n    t.string \"name\"\n  end\n  create_table \"items\" do |t|\n    t.string \"name\"\n  end\nend\n",
+            ),
+            (
+                "app/models/application_record.rb",
+                "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n",
+            ),
+            (
+                "app/models/entry.rb",
+                "class Helper\n  def first\n    1\n  end\nend\n\nclass Helper\n  def second\n    2\n  end\nend\n\nmodule Rules\n  extend ActiveSupport::Concern\n  included do\n    validates :name, presence: true\n  end\nend\n\nclass Entry < ApplicationRecord\nend\n",
+            ),
+            (
+                "app/models/item.rb",
+                "class Item < ApplicationRecord\n  include Rules\nend\n",
+            ),
+            ("config/routes.rb", "Rails.application.routes.draw do\nend\n"),
+        ]
+        .into_iter()
+        .map(|(p, c)| (std::path::PathBuf::from(p), c.as_bytes().to_vec()))
+        .collect();
+        let app = crate::ingest::ingest_app_from_tree(tree).expect("ingest");
+        assert!(app.models.iter().any(|m| m.name.0.as_str() == "Entry"));
+        let helper_methods: Vec<&str> = app
+            .library_classes
+            .iter()
+            .filter(|c| c.name.0.as_str() == "Helper")
+            .flat_map(|c| c.methods.iter().map(|m| m.name.as_str()))
+            .collect();
+        assert!(helper_methods.contains(&"first"), "{helper_methods:?}");
+        assert!(helper_methods.contains(&"second"), "{helper_methods:?}");
+        assert!(
+            app.concern_model_items
+                .get(&ClassId(Symbol::from("Rules")))
+                .is_some_and(|items| !items.is_empty()),
+            "expected Rules concern metadata to be registered"
+        );
+    }
+
+    #[test]
+    fn gem_file_beside_preserves_file_level_constants_on_helper() {
+        let src = br#"
+LIMIT = 3
+
+class Helper
+  def self.limit
+    LIMIT
+  end
+end
+
+class Entry < ::ActiveRecord::Base
+  alias live? published?
+end
+"#;
+        let (res, captured_aliases) = crate::ingest::inherited_alias::capturing(|| {
+            ingest_gem_file_beside(src, "lib/sample/entry.rb", "Entry")
+        });
+        let (classes, hoisted) = res.expect("gem beside");
+        assert!(
+            captured_aliases.is_empty(),
+            "model aliases must not leak from auxiliary full-file scan: {captured_aliases:?}"
+        );
+        assert!(hoisted.is_empty(), "{hoisted:?}");
+        let helper = classes.iter().find(|c| c.name.0.as_str() == "Helper").expect("Helper class");
+        assert!(
+            helper.constants.iter().any(|(name, _)| name.as_str() == "LIMIT"),
+            "expected LIMIT on Helper, got {:?}",
+            helper.constants.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn promoted_sibling_model_records_nested_concern_filters() {
+        let tree: std::collections::HashMap<std::path::PathBuf, Vec<u8>> = [
+            (
+                "db/schema.rb",
+                "ActiveRecord::Schema.define do\n  create_table \"entries\" do |t|\n    t.string \"name\"\n  end\nend\n",
+            ),
+            (
+                "app/models/application_record.rb",
+                "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n",
+            ),
+            (
+                "app/models/entry.rb",
+                "class Helper\n  def ping\n    1\n  end\nend\n\nclass Entry < ApplicationRecord\n  module Guard\n    extend ActiveSupport::Concern\n    included do\n      before_action :check_entry\n    end\n  end\nend\n",
+            ),
+            ("config/routes.rb", "Rails.application.routes.draw do\nend\n"),
+        ]
+        .into_iter()
+        .map(|(p, c)| (std::path::PathBuf::from(p), c.as_bytes().to_vec()))
+        .collect();
+        let app = crate::ingest::ingest_app_from_tree(tree).expect("ingest");
+        assert!(
+            app.concern_filters.contains_key(&ClassId(Symbol::from("Entry::Guard"))),
+            "expected nested concern Entry::Guard filters to be recorded, got {:?}",
+            app.concern_filters.keys().collect::<Vec<_>>()
+        );
+    }
 }

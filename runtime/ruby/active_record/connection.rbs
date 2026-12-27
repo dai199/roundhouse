@@ -371,8 +371,8 @@ module ActiveRecord
     def _restrict_dependent_destroy_error: (String _assoc_name, String kind, String human_record) -> nil
     def touch: () -> bool
     def _touch_unnoted: () -> bool
-    def touch_written_for_child: () -> bool
-    def touch_written: () -> bool
+    def touch_written_for_child: (Array[String] names) -> bool
+    def touch_written: (Array[String] names) -> bool
     def _note_touched: () -> nil
     def _note_touch_saved: (untyped before) -> nil
     @__touch_owner: Base?

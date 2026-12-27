@@ -1,15 +1,16 @@
 //! Rails' record methods that take a COLUMN NAME, rewritten at the call
 //! site where that name is a literal:
 //!
-//!   touch :connected_at            -> self.connected_at = ActiveSupport.db_now; touch_written
+//!   touch :connected_at            -> self.connected_at = ActiveSupport.db_now; touch_written(["connected_at"])
 //!   increment!(:connections, touch: true)
-//!                                  -> self.connections = self.connections + 1; touch_written
+//!                                  -> self.connections = self.connections + 1; touch_written(["connections"])
 //!   decrement!(:connections, touch: true)
-//!                                  -> self.connections = self.connections - 1; touch_written
+//!                                  -> self.connections = self.connections - 1; touch_written(["connections"])
 //!
-//! `touch_written` is `Base#touch` writing the whole row, so the
-//! column assigned in front of it reaches the database; the bare
-//! `touch` writes `updated_at` alone, as Rails' does.
+//! `touch_written` writes the columns it is given with `updated_at`,
+//! and leaves another pending change pending, as Rails does (a strict
+//! target, with no Dirty state, writes the row); the bare `touch`
+//! writes `updated_at` alone.
 //!
 //! Rails' `touch(*names)` stamps the named columns along with
 //! `updated_at`. The shared runtime's `touch` is NO-ARG on purpose:
@@ -43,6 +44,18 @@ use crate::ident::Symbol;
 
 pub fn apply_column_ops_lowering(app: &mut App) {
     super::for_each_model_body(app, &mut rewrite_stmt);
+}
+
+/// The columns a call wrote, for `touch_written`.
+pub(crate) fn column_names(span: crate::span::Span, names: &[Symbol]) -> Expr {
+    let text = |name: &Symbol| {
+        let mut lit = Expr::new(span, ExprNode::Lit { value: Literal::Str { value: name.as_str().to_string() } });
+        lit.ty = Some(crate::ty::Ty::Str);
+        lit
+    };
+    let mut list = Expr::new(span, ExprNode::Array { elements: names.iter().map(text).collect(), style: Default::default() });
+    list.ty = Some(crate::ty::Ty::Array { elem: crate::ty::Ty::Str.into() });
+    list
 }
 
 fn rewrite_stmt(e: &mut Expr) {
@@ -124,15 +137,13 @@ fn rewrite_stmt(e: &mut Expr) {
             parenthesized: false,
         },
     );
-    // `touch_written` stamps `updated_at` and writes the row, so the
-    // column write above reaches it (the bare `touch` writes only the
-    // timestamp).
+    // Not the bare `touch`, which writes only the timestamp.
     let touch = Expr::new(
         span,
         ExprNode::Send {
             recv: None,
             method: Symbol::from("touch_written"),
-            args: vec![],
+            args: vec![column_names(span, std::slice::from_ref(&column))],
             block: None,
             parenthesized: false,
         },

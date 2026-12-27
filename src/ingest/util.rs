@@ -248,7 +248,7 @@ pub(super) fn primary_class_with_nesting<'pr>(
     Some(primary)
 }
 
-fn is_namespace_wrapper(class: &ruby_prism::ClassNode<'_>) -> bool {
+pub(super) fn is_namespace_wrapper(class: &ruby_prism::ClassNode<'_>) -> bool {
     if class.superclass().is_some() {
         return false;
     }

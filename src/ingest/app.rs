@@ -26,12 +26,13 @@ use super::fixture::ingest_fixture_file;
 use super::jbuilder::ingest_jbuilder;
 use super::library_class::{
     ClassKind, ConcernClassMethodSpans, ConcernEnumDecl, classify_class_file,
-    ingest_concern_class_method_spans, ingest_concern_filters,
-    ingest_concern_included_redefs, ingest_concern_model_items_with_constants,
-    ingest_helper_method_names, ingest_library_classes, ingest_nested_library_classes,
+    classify_class_file_with_siblings, ingest_concern_class_method_spans,
+    ingest_concern_filters, ingest_concern_included_redefs,
+    ingest_concern_model_items_with_constants, ingest_helper_method_names,
+    ingest_library_classes, ingest_nested_library_classes,
     ingest_rails_application_singleton_methods,
 };
-use super::model::ingest_model_with_enum_constants;
+use super::model::{ingest_model_with_enum_constants, ingest_model_with_enum_constants_and_siblings};
 use super::routes::{EngineRouteSource, RouteHelperSource, ingest_route_file, merge_route_files};
 use super::schema::{
     ingest_migration_with_generated_expression_dialect, ingest_schema_with_generated_expression_dialect,
@@ -1442,10 +1443,11 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
         for entry in read_rb_files(vfs, &models_dir)? {
             let Some(source) = read_or_ledger(vfs, &entry)? else { continue };
             let path_str = entry.display().to_string();
-            match classify_class_file(&source, &model_bases) {
+            let promoted_sibling = classify_class_file(&source, &model_bases) != Some(ClassKind::Model);
+            match classify_class_file_with_siblings(&source, &model_bases) {
                 Some(ClassKind::Model) | None => {
                     if let Some(maybe_model) =
-                        unwrap_or_record(ingest_model_with_enum_constants(
+                        unwrap_or_record(ingest_model_with_enum_constants_and_siblings(
                             &source, &path_str, &app.schema, &table_prefixes, &base_prefixes, &enum_constants,
                             &model_bases,
                         ))?
@@ -1463,13 +1465,18 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                             let nested = unwrap_or_record(ingest_nested_library_classes(&source, &path_str, outer.0.as_str()))?;
                             // A refusal survey mode records: the value classes
                             // the model walk left to that walk register alone.
+                            let mut seen_names: crate::det::HashSet<crate::ident::ClassId> =
+                                crate::det::HashSet::default();
                             if nested.is_none() {
-                                app.library_classes.extend(super::library_class::ingest_model_value_classes(
+                                let values = super::library_class::ingest_model_value_classes(
                                     &source,
                                     &path_str,
                                     outer.0.as_str(),
-                                ));
+                                );
+                                seen_names.extend(values.iter().map(|c| c.name.clone()));
+                                app.library_classes.extend(values);
                             }
+                            let had_nested = nested.is_some();
                             if let Some(mut classes) = nested {
                                 append_marker_concerns(&mut classes, &source, &path_str);
                                 let nested = nested_under(&source, &outer, classes);
@@ -1487,7 +1494,58 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                                     .into_iter()
                                     .filter(|(id, _)| nested.iter().any(|class| class.name == *id)),
                                 );
+                                seen_names.extend(nested.iter().map(|c| c.name.clone()));
                                 app.library_classes.extend(nested);
+                            }
+                            if promoted_sibling {
+                                // Record all concern filters in the promoted file once (including nested
+                                // concerns such as `Entry::Guard`) just as the LibraryClass route did.
+                                record_concern_filters(&mut app, ingest_concern_filters(&source, &path_str), |_| true);
+                                if let Ok((mut beside, constants)) =
+                                    super::library_class::ingest_app_file_beside(&source, &path_str, outer.0.as_str())
+                                {
+                                    if let Some(model) = app.models.last_mut() {
+                                        model.body.splice(
+                                            0..0,
+                                            constants.into_iter().map(|(name, value)| file_constant_item(name, value)),
+                                        );
+                                    }
+                                    // Exclude only declarations already supplied by the nested/value walks so
+                                    // repeated openings of the same helper class in `beside` stay intact.
+                                    beside.retain(|c| !seen_names.contains(&c.name));
+                                    if !beside.is_empty() {
+                                        append_marker_concerns(&mut beside, &source, &path_str);
+                                        let beside_names: crate::det::HashSet<crate::ident::ClassId> =
+                                            beside.iter().map(|c| c.name.clone()).collect();
+                                        let scan =
+                                            ingest_concern_model_items_with_constants(
+                                                &source, &path_str, &enum_constants,
+                                            );
+                                        if !had_nested {
+                                            for (id, name) in ingest_concern_included_redefs(&source, &path_str) {
+                                                app.concern_included_redefs.entry(id).or_default().push(name);
+                                            }
+                                        }
+                                        concern_enums.extend(
+                                            append_concern_items(&mut app, scan, |id| beside_names.contains(id))
+                                                .into_iter()
+                                                .filter(|(id, _)| beside_names.contains(id)),
+                                        );
+                                        let conditional: crate::det::HashSet<crate::ident::ClassId> = beside
+                                            .iter()
+                                            .flat_map(|c| c.conditional_definitions.iter().flat_map(|d| d.declared_names()))
+                                            .cloned()
+                                            .collect();
+                                        let unconditional: Vec<crate::ident::ClassId> = beside
+                                            .iter()
+                                            .map(|c| c.name.clone())
+                                            .filter(|name| !conditional.contains(name))
+                                            .collect();
+                                        app.library_class_files.push((path_str.clone(), unconditional));
+                                        app.library_classes.extend(beside);
+                                        sti_validations.extend(super::sti_validations::harvest(&source, &path_str));
+                                    }
+                                }
                             }
                         }
                     }
@@ -1660,11 +1718,26 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             // `None` — a file with no class, a bare module — stays a
             // library class here, unlike under `app/models` where the
             // directory itself is the app saying what the file is.
-            if classify_class_file(&source, &model_bases) == Some(ClassKind::Model) {
-                match ingest_model_with_enum_constants(
-                    &source, &path_str, &app.schema, &table_prefixes, &base_prefixes, &enum_constants,
-                    &model_bases,
-                ) {
+            let is_gem_lib = gem_libs.iter().any(|lib| entry.starts_with(lib));
+            let promoted_sibling = is_gem_lib && classify_class_file(&source, &model_bases) != Some(ClassKind::Model);
+            let kind = if is_gem_lib {
+                classify_class_file_with_siblings(&source, &model_bases)
+            } else {
+                classify_class_file(&source, &model_bases)
+            };
+            if kind == Some(ClassKind::Model) {
+                let model_res = if is_gem_lib {
+                    ingest_model_with_enum_constants_and_siblings(
+                        &source, &path_str, &app.schema, &table_prefixes, &base_prefixes, &enum_constants,
+                        &model_bases,
+                    )
+                } else {
+                    ingest_model_with_enum_constants(
+                        &source, &path_str, &app.schema, &table_prefixes, &base_prefixes, &enum_constants,
+                        &model_bases,
+                    )
+                };
+                match model_res {
                     Ok(Some(mut model)) => {
                         super::model::unroot_framework_mixins(&mut model);
                         let outer = model.name.clone();
@@ -1693,9 +1766,13 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
                         // takes the file's program out with it, as
                         // the program would name the refused class.
                         let (beside, aliases) = super::inherited_alias::capturing(|| {
-                            if gem_libs.iter().any(|lib| entry.starts_with(lib)) {
-                                super::library_class::ingest_library_classes_beside(&source, &path_str, outer.0.as_str())
-                                    .map(|classes| (classes, Vec::new()))
+                            if is_gem_lib {
+                                if promoted_sibling {
+                                    super::library_class::ingest_gem_file_beside(&source, &path_str, outer.0.as_str())
+                                } else {
+                                    super::library_class::ingest_library_classes_beside(&source, &path_str, outer.0.as_str())
+                                        .map(|classes| (classes, Vec::new()))
+                                }
                             } else {
                                 super::library_class::ingest_app_file_beside(&source, &path_str, outer.0.as_str())
                             }
