@@ -3433,8 +3433,62 @@ module ActiveRecord
   class Connection
     ForeignKeyDefinition = Struct.new(:from_table, :to_table, :column, :primary_key, :on_delete, :on_update) unless const_defined?(:ForeignKeyDefinition)
 
+    def postgresql_adapter?
+      defined?(Db) && Db.respond_to?(:adapter_name) && Db.adapter_name.to_s == "postgresql"
+    end
+
+    def pg_truthy?(val)
+      val == true || val == 1 || val.to_s == "t" || val.to_s == "true" || val.to_s == "1"
+    end
+
+    def pg_unquote_ident(ident)
+      text = ident.to_s.strip
+      if text.length >= 2 && text.start_with?('"') && text.end_with?('"')
+        text[1..-2].gsub('""', '"')
+      else
+        text
+      end
+    end
+
+    def pg_table_filter(table, class_alias = "c", namespace_alias = "n")
+      raw = table.to_s.strip
+      if (m = raw.match(/\A(?:"((?:[^"]|"")+)"|([^."]+))\.(?:"((?:[^"]|"")+)"|([^."]+))\z/))
+        schema = m[1] ? m[1].gsub('""', '"') : m[2]
+        rel = m[3] ? m[3].gsub('""', '"') : m[4]
+        "#{namespace_alias}.nspname = #{quote(schema)} AND #{class_alias}.relname = #{quote(rel)}"
+      else
+        "#{class_alias}.relname = #{quote(pg_unquote_ident(raw))} AND pg_catalog.pg_table_is_visible(#{class_alias}.oid)"
+      end
+    end
+
     def tables
+      if postgresql_adapter?
+        return select_rows(
+          "SELECT c.relname FROM pg_catalog.pg_class c " \
+          "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " \
+          "WHERE c.relkind IN ('r', 'p') AND n.nspname = ANY(current_schemas(false)) " \
+          "AND pg_catalog.pg_table_is_visible(c.oid) " \
+          "ORDER BY c.relname"
+        ).map { |row| row[0].to_s }
+      end
       select_rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map { |row| row[0].to_s }
+    end
+
+    alias_method :__rh_shared_data_source_exists?, :data_source_exists? if method_defined?(:data_source_exists?)
+
+    def data_source_exists?(name)
+      if postgresql_adapter?
+        return !select_value(
+          "SELECT 1 FROM pg_catalog.pg_class c " \
+          "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " \
+          "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND #{pg_table_filter(name)} LIMIT 1"
+        ).nil?
+      end
+      if respond_to?(:__rh_shared_data_source_exists?, true)
+        __rh_shared_data_source_exists?(name)
+      else
+        !select_value("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = #{quote(name.to_s)}").nil?
+      end
     end
 
     def open_transactions
@@ -3467,11 +3521,53 @@ module ActiveRecord
     end
 
     def foreign_keys(table)
+      if postgresql_adapter?
+        rows = select_rows(
+          "SELECT con.oid, t2.relname, a1.attname, a2.attname, con.confdeltype, con.confupdtype " \
+          "FROM pg_catalog.pg_constraint con " \
+          "JOIN pg_catalog.pg_class t1 ON t1.oid = con.conrelid " \
+          "JOIN pg_catalog.pg_namespace n1 ON n1.oid = t1.relnamespace " \
+          "JOIN pg_catalog.pg_class t2 ON t2.oid = con.confrelid " \
+          "JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS cols(att1, att2, ord) ON true " \
+          "JOIN pg_catalog.pg_attribute a1 ON a1.attrelid = con.conrelid AND a1.attnum = cols.att1 " \
+          "JOIN pg_catalog.pg_attribute a2 ON a2.attrelid = con.confrelid AND a2.attnum = cols.att2 " \
+          "WHERE con.contype = 'f' AND #{pg_table_filter(table, 't1', 'n1')} " \
+          "ORDER BY con.conname, cols.ord"
+        )
+        grouped = {}
+        rows.each do |row|
+          oid = row[0]
+          entry = (grouped[oid] ||= [row[1].to_s, [], [], row[4].to_s, row[5].to_s])
+          entry[1] << row[2].to_s
+          entry[2] << row[3].to_s
+        end
+        return grouped.values.map do |to_table, cols, pks, del_code, upd_code|
+          col_val = cols.length == 1 ? cols[0] : cols
+          pk_val = pks.length == 1 ? pks[0] : pks
+          ForeignKeyDefinition.new(
+            table.to_s,
+            to_table,
+            col_val,
+            pk_val,
+            normalize_pg_fk_action(del_code),
+            normalize_pg_fk_action(upd_code)
+          )
+        end
+      end
       rows = select_rows("PRAGMA foreign_key_list(#{quote(table.to_s)})")
       rows.map do |row|
         on_del = normalize_fk_action(row[6])
         on_upd = normalize_fk_action(row[5])
         ForeignKeyDefinition.new(table.to_s, row[2].to_s, row[3].to_s, row[4].to_s, on_del, on_upd)
+      end
+    end
+
+    def normalize_pg_fk_action(code)
+      case code.to_s
+      when "c" then :cascade
+      when "n" then :nullify
+      when "r" then :restrict
+      else nil
       end
     end
 

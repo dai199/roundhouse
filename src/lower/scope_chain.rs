@@ -4582,6 +4582,7 @@ fn thread_rel(mut args: Vec<Expr>, rel: Expr, leading: Option<&Vec<Param>>, span
     // `kwargs` flag has to go, or the emitter renders it bare and Ruby
     // reads keywords ahead of the `__rel` positional.
     let takes_keywords = has_rest || leading.map_or(true, |ps| ps.iter().any(|p| p.keyword));
+    let is_erased_kw_splat = |e: &Expr| e.decisions & crate::expr::ERASED_KEYWORD_SPLAT != 0;
     let kwargs_tail = match args.last() {
         Some(e) if matches!(&*e.node, ExprNode::Hash { kwargs: true, .. }) => {
             if takes_keywords {
@@ -4590,6 +4591,30 @@ fn thread_rel(mut args: Vec<Expr>, rel: Expr, leading: Option<&Vec<Param>>, span
                 let tail = args.pop().expect("matched last");
                 let ExprNode::Hash { entries, .. } = &*tail.node else { unreachable!() };
                 args.push(syn(tail.span, ExprNode::Hash { entries: entries.clone(), kwargs: false }));
+                None
+            }
+        }
+        Some(e)
+            if matches!(
+                &*e.node,
+                ExprNode::KeywordSplat { .. }
+                    | ExprNode::ForwardKeywords
+                    | ExprNode::ForwardKeywordsWithPairs { .. }
+            ) || is_erased_kw_splat(e) =>
+        {
+            if takes_keywords {
+                args.pop()
+            } else {
+                let mut tail = args.pop().expect("matched last");
+                let s = tail.span;
+                let nil = syn(s, ExprNode::Lit { value: Literal::Nil });
+                if is_erased_kw_splat(&tail) {
+                    tail.decisions &= !crate::expr::ERASED_KEYWORD_SPLAT;
+                    let splat = syn(s, ExprNode::KeywordSplat { value: tail });
+                    args.push(syn(s, ExprNode::Hash { entries: vec![(splat, nil)], kwargs: false }));
+                } else {
+                    args.push(syn(s, ExprNode::Hash { entries: vec![(tail, nil)], kwargs: false }));
+                }
                 None
             }
         }
@@ -4607,11 +4632,29 @@ fn thread_rel(mut args: Vec<Expr>, rel: Expr, leading: Option<&Vec<Param>>, span
         // `Widget.those_tagged(nil, __rel: Widget.active)`.
         let rel_key = syn(span, ExprNode::Lit { value: Literal::Sym { value: Symbol::from("__rel") } });
         let mut entries: Vec<(Expr, Expr)> = match kwargs_tail {
-            Some(tail) => {
-                let ExprNode::Hash { entries, .. } = *tail.node else {
-                    unreachable!("kwargs_tail is always a kwargs Hash")
-                };
-                entries
+            Some(mut tail) => {
+                if is_erased_kw_splat(&tail) {
+                    let s = tail.span;
+                    tail.decisions &= !crate::expr::ERASED_KEYWORD_SPLAT;
+                    let splat = syn(s, ExprNode::KeywordSplat { value: tail });
+                    let nil = syn(s, ExprNode::Lit { value: Literal::Nil });
+                    vec![(splat, nil)]
+                } else {
+                    match *tail.node {
+                        ExprNode::Hash { entries, .. } => entries,
+                        ExprNode::KeywordSplat { .. } | ExprNode::ForwardKeywords => {
+                            let nil = syn(tail.span, ExprNode::Lit { value: Literal::Nil });
+                            vec![(tail, nil)]
+                        }
+                        ExprNode::ForwardKeywordsWithPairs { mut entries } => {
+                            let fwd = syn(tail.span, ExprNode::ForwardKeywords);
+                            let nil = syn(tail.span, ExprNode::Lit { value: Literal::Nil });
+                            entries.push((fwd, nil));
+                            entries
+                        }
+                        _ => unreachable!("kwargs_tail is always a kwargs Hash or keyword splat"),
+                    }
+                }
             }
             None => Vec::new(),
         };
@@ -8997,6 +9040,17 @@ mod tests {
         let entries = kwargs_entries(&out[1]);
         assert_eq!(entries.len(), 2, "limit: AND __rel: in the same hash: {entries:?}");
         assert!(entries.iter().any(is_rel_kwarg), "entries {entries:?}");
+    }
+
+    #[test]
+    fn thread_rel_places_erased_keyword_splat_after_rel() {
+        let leading = vec![Param::keyword(Symbol::from("position"), None)];
+        let mut splat = Expr::new(span(), ExprNode::Var { id: VarId(0), name: Symbol::from("dims") });
+        splat.decisions |= crate::expr::ERASED_KEYWORD_SPLAT;
+        let out = thread_rel(vec![splat], rel_marker(), Some(&leading), span());
+        assert_eq!(out.len(), 2, "rel positional first, keyword splat second: {out:?}");
+        assert!(matches!(&*out[0].node, ExprNode::Var { name, .. } if name.as_str() == "__rel"));
+        assert!(out[1].decisions & crate::expr::ERASED_KEYWORD_SPLAT != 0);
     }
 
     // ---- lower_relation_args ----------------------------------------

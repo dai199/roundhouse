@@ -571,7 +571,34 @@ impl<'a> Eval<'a> {
                     }
                 };
                 let yields_other = |name: &str| self.lookup_in("Devise", name, MethodReceiver::Class, &mut HashSet::default()).is_some_and(|(def, _)| super::gem_hooks::yields_another_object(&def.body));
-                let confined = super::gem_hooks::confined_writes(&self.known, self.calls.last().map(|c| (c.0.as_str(), c.1.as_str())), e, &devise, &writer, &yields_other);
+                let subconfig_writer = |reader: &str, setter: &str| -> Option<String> {
+                    let (def, _) = self.lookup_in("Devise", reader, MethodReceiver::Class, &mut HashSet::default())?;
+                    let cvar = cvar_reader(&def)?;
+                    let holder = Holder::Class("Devise".to_string());
+                    let last_unsure = self
+                        .unsure
+                        .get(&holder)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(p, _)| glob(p, cvar.as_str()))
+                        .map(|(_, t)| *t)
+                        .max();
+                    let written = self.written.get(&(holder, cvar.clone())).copied().unwrap_or(0);
+                    if last_unsure.is_some_and(|u| u > written) {
+                        return None;
+                    }
+                    let Val::Class(target) = self.cvars.get(&("Devise".to_string(), cvar))? else {
+                        return None;
+                    };
+                    if target == "Devise"
+                        || self.answers_missing(target)
+                        || self.lookup_in(target, setter, MethodReceiver::Class, &mut HashSet::default()).is_some()
+                    {
+                        return None;
+                    }
+                    Some(target.clone())
+                };
+                let confined = super::gem_hooks::confined_writes(&self.known, self.calls.last().map(|c| (c.0.as_str(), c.1.as_str())), e, &devise, &writer, &yields_other, &subconfig_writer);
                 let Some(writes) = confined.or_else(|| self.may_write_with(e, &owner, side, &mut HashSet::default(), &frame.locals)) else {
                     return Err(format!("{why}, in a statement whose writes are not known"));
                 };
@@ -4386,7 +4413,41 @@ mod tests {
     fn setup_writes(source: &str, yields_other: &dyn Fn(&str) -> bool) -> Option<HashSet<(String, bool, String)>> {
         let known: HashSet<String> = ["Devise".to_string()].into_iter().collect();
         let devise: HashSet<Symbol> = HashSet::default();
-        super::super::gem_hooks::confined_writes(&known, Some(("Devise", "setup")), &statement(source), &devise, &|_| None, yields_other)
+        super::super::gem_hooks::confined_writes(&known, Some(("Devise", "setup")), &statement(source), &devise, &|_| None, yields_other, &|_, _| None)
+    }
+
+    #[test]
+    fn devise_responder_status_writes_leave_parent_controller_known() {
+        let tree: std::collections::HashMap<std::path::PathBuf, Vec<u8>> = [
+            ("db/schema.rb", "ActiveRecord::Schema.define do\nend\n"),
+            ("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\nend\n"),
+            ("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\nend\n"),
+            (
+                "lib/devise.rb",
+                "module Devise\n  module Controllers\n    class Responder\n    end\n  end\n  @@responder = Devise::Controllers::Responder\n  def self.responder\n    @@responder\n  end\n  def self.responder=(v)\n    @@responder = v\n  end\n  @@parent_controller = \"ApplicationController\"\n  def self.parent_controller\n    @@parent_controller\n  end\n  def self.parent_controller=(v)\n    @@parent_controller = v\n  end\n  def self.setup\n    yield self\n  end\nend\n",
+            ),
+            (
+                "config/initializers/devise.rb",
+                "Devise.setup do |config|\n  config.responder.error_status = :unprocessable_content\n  config.responder.redirect_status = :see_other\nend\n",
+            ),
+            ("config/routes.rb", "Rails.application.routes.draw do\nend\n"),
+        ]
+        .into_iter()
+        .map(|(p, c)| (std::path::PathBuf::from(p), c.as_bytes().to_vec()))
+        .collect();
+        let app = crate::ingest::ingest_app_from_tree(tree).expect("ingest");
+        let inits = vec![statement(
+            "Devise.setup do |config|\n  config.responder.error_status = :unprocessable_content\n  config.responder.redirect_status = :see_other\nend\n",
+        )];
+        let ans = Eval::new(&app).answer(&statement("Devise.parent_controller.constantize\n"), &inits);
+        assert_eq!(ans.as_deref(), Ok("ApplicationController"));
+
+        // Reassigning `config.responder = Devise` must not treat `Devise` as a separate subconfig.
+        let alias_inits = vec![statement(
+            "Devise.setup do |config|\n  config.responder = Devise\n  config.responder.unknown_mutator = :x\nend\n",
+        )];
+        let alias_ans = Eval::new(&app).answer(&statement("Devise.parent_controller.constantize\n"), &alias_inits);
+        assert!(alias_ans.is_err(), "aliasing responder to Devise must poison Devise settings: {alias_ans:?}");
     }
 
     /// A block handed another object writes none of Devise's settings through it.

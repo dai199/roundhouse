@@ -113,7 +113,20 @@ module ActiveRecord
     end
 
     def column_names(table)
+      if postgresql_adapter?
+        return select_rows(
+          "SELECT a.attname FROM pg_catalog.pg_attribute a " \
+          "JOIN pg_catalog.pg_class c ON a.attrelid = c.oid " \
+          "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid " \
+          "WHERE #{pg_table_filter(table)} AND a.attnum > 0 AND NOT a.attisdropped " \
+          "ORDER BY a.attnum"
+        ).map { |row| row[0].to_s }
+      end
       select_rows("PRAGMA table_info(#{quote(table.to_s)})").map { |row| row[1].to_s }
+    end
+
+    def column_exists?(table, column)
+      column_names(table).include?(column.to_s)
     end
 
     def self.parse_column_default(raw)
@@ -127,8 +140,40 @@ module ActiveRecord
       text
     end
 
+    def self.parse_pg_column_default(raw)
+      return nil if raw.nil?
+      text = raw.to_s.strip
+      return nil if text.empty? || text.start_with?("nextval(") || text.match?(/\ANULL(?:::.*)?\z/i)
+      if (m = text.match(/\A'((?:[^']|'')*)'(?:::[\w\s\[\]\."]+)?\z/))
+        return m[1].gsub("''", "'")
+      end
+      if (m = text.match(/\A\(?(-?\d+(?:\.\d+)?)\)?(?:::[\w\s\[\]\."]+)?\z/))
+        return m[1]
+      end
+      return "true" if text.casecmp?("true")
+      return "false" if text.casecmp?("false")
+      nil
+    end
+
     def columns(table)
       table_str = table.to_s
+      if postgresql_adapter?
+        return select_rows(
+          "SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) " \
+          "FROM pg_catalog.pg_attribute a " \
+          "JOIN pg_catalog.pg_class c ON a.attrelid = c.oid " \
+          "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid " \
+          "LEFT JOIN pg_catalog.pg_attrdef ad ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum " \
+          "WHERE #{pg_table_filter(table_str)} AND a.attnum > 0 AND NOT a.attisdropped " \
+          "ORDER BY a.attnum"
+        ).map do |row|
+          col_name = row[0].to_s
+          sql_type = row[1].to_s
+          col = ActiveRecord::Column.new(col_name, sql_type, !pg_truthy?(row[2]))
+          col.instance_variable_set(:@default, Connection.parse_pg_column_default(row[3]))
+          col
+        end
+      end
       schema_types = schema_column_types_for_table(table_str)
       select_rows("PRAGMA table_info(#{quote(table_str)})").map do |row|
         col_name = row[1].to_s
@@ -151,6 +196,54 @@ module ActiveRecord
 
     def indexes(table)
       table_str = table.to_s
+      if postgresql_adapter?
+        rows = select_rows(
+          "SELECT i.relname, ix.indisunique, am.amname, " \
+          "pg_catalog.pg_get_expr(ix.indpred, ix.indrelid), " \
+          "pg_catalog.pg_get_indexdef(ix.indexrelid), " \
+          "pg_catalog.array_to_json(ARRAY(" \
+          "SELECT COALESCE(a.attname, '') " \
+          "FROM unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) " \
+          "LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum " \
+          "WHERE k.ord <= ix.indnkeyatts " \
+          "ORDER BY k.ord))::text, " \
+          "pg_catalog.array_to_json(ARRAY(" \
+          "SELECT o.opt " \
+          "FROM unnest(ix.indoption::int2[]) WITH ORDINALITY AS o(opt, ord) " \
+          "WHERE o.ord <= ix.indnkeyatts " \
+          "ORDER BY o.ord))::text " \
+          "FROM pg_catalog.pg_index ix " \
+          "JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid " \
+          "JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid " \
+          "JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace " \
+          "JOIN pg_catalog.pg_am am ON am.oid = i.relam " \
+          "WHERE #{pg_table_filter(table_str, 't', 'n')} AND NOT ix.indisprimary AND ix.indisvalid " \
+          "ORDER BY i.relname"
+        )
+        return rows.map do |row|
+          idx_name = row[0].to_s
+          unique = pg_truthy?(row[1])
+          using = row[2] ? row[2].to_sym : nil
+          where_clause = row[3].nil? ? nil : row[3].to_s
+          ddl = row[4].to_s
+          col_names = row[5] ? JSON.parse(row[5].to_s) : []
+          opt_ints = row[6] ? JSON.parse(row[6].to_s).map(&:to_i) : []
+          has_expr = col_names.any?(&:empty?)
+          cols = if has_expr
+            extract_index_expression_from_ddl(ddl) || col_names.reject(&:empty?)
+          else
+            col_names
+          end
+          orders = {}
+          unless has_expr
+            col_names.each_with_index do |cname, idx|
+              orders[cname] = :desc if (opt_ints[idx].to_i & 1) != 0
+            end
+            orders = :desc if !orders.empty? && orders.length == cols.length
+          end
+          IndexDefinition.new(table_str, idx_name, unique, cols, where_clause, orders, using)
+        end
+      end
       ddl_by_name = {}
       select_rows("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = #{quote(table_str)} AND sql IS NOT NULL").each do |row|
         ddl_by_name[row[0].to_s] = row[1].to_s
@@ -997,7 +1090,7 @@ module ActiveRecord
     end
 
     def extract_index_expression_from_ddl(ddl)
-      m = ddl.match(/\bON\s+(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(]+)\s*\(/i)
+      m = ddl.match(/\bON\s+(?:(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(.]+)\.)?(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(]+)(?:\s+USING\s+\w+)?\s*\(/i)
       return nil unless m
       open_idx = m.end(0) - 1
       close_idx = matching_paren_index(ddl, open_idx)

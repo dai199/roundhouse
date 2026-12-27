@@ -1135,3 +1135,8 @@ module ActionDispatch
     end
   end
 end
+
+begin
+  require "net/smtp"
+rescue LoadError
+end

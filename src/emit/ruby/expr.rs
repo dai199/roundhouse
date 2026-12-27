@@ -1460,7 +1460,9 @@ fn emit_hash(entries: &[(Expr, Expr)], kwargs: bool) -> String {
             // Values go through `emit_arg`: a modifier-if value
             // (`open: true if cond`, often from a `cond ? x : nil` ternary)
             // needs the same parenthesization as a positional argument.
-            if let ExprNode::Lit { value: Literal::Sym { value } } = &*k.node {
+            if matches!(&*k.node, ExprNode::KeywordSplat { .. } | ExprNode::ForwardKeywords) {
+                emit_expr(k)
+            } else if let ExprNode::Lit { value: Literal::Sym { value } } = &*k.node {
                 let name = value.as_str();
                 if is_simple_ident(name) {
                     format!("{name}: {}", emit_arg(v))
@@ -3023,6 +3025,29 @@ end"#;
             ExprNode::Hash { entries: vec![(lit_sym("open"), val)], kwargs: false },
         );
         assert_eq!(emit_expr(&hash), r#"{ open: ("y" if cond?) }"#);
+    }
+
+    #[test]
+    fn hash_keyword_splat_and_forward_keywords_omit_rocket_nil() {
+        let nil = Expr::new(Span::default(), ExprNode::Lit { value: Literal::Nil });
+        let splat = Expr::new(
+            Span::default(),
+            ExprNode::KeywordSplat {
+                value: Expr::new(Span::default(), ExprNode::Var { id: crate::ident::VarId(0), name: Symbol::from("opts") }),
+            },
+        );
+        let one = Expr::new(Span::default(), ExprNode::Lit { value: Literal::Int { value: 1 } });
+        let hash = Expr::new(
+            Span::default(),
+            ExprNode::Hash { entries: vec![(lit_sym("a"), one), (splat, nil.clone())], kwargs: false },
+        );
+        assert_eq!(emit_expr(&hash), "{ a: 1, **opts }");
+        let fwd = Expr::new(Span::default(), ExprNode::ForwardKeywords);
+        let fwd_hash = Expr::new(
+            Span::default(),
+            ExprNode::Hash { entries: vec![(fwd, nil)], kwargs: false },
+        );
+        assert_eq!(emit_expr(&fwd_hash), "{ ** }");
     }
 
     #[test]

@@ -1971,6 +1971,10 @@ mod response_values;
 mod insert_all_partial_index_app;
 #[path = "spinel_toolchain/insert_all_partial_index.rs"]
 mod insert_all_partial_index;
+#[path = "support/unverified_request_app.rs"]
+mod unverified_request_app;
+#[path = "spinel_toolchain/unverified_request.rs"]
+mod unverified_request;
 #[path = "support/concurrent_mutable_struct_app.rs"]
 mod concurrent_mutable_struct_app;
 #[path = "spinel_toolchain/concurrent_mutable_struct.rs"]

@@ -2068,7 +2068,7 @@ fn proven_registry_classes(
         saw_dynamic_reflection: false,
     };
 
-    let mut scan_expr = |expr: &Expr, scope: &str, in_owner: bool, in_boot: bool, value_used: bool| {
+    let mut scan_expr = |expr: &Expr, scope: &LexicalScope, in_owner: bool, in_boot: bool, value_used: bool| {
         if !state.sound {
             return;
         }
@@ -2076,91 +2076,101 @@ fn proven_registry_classes(
     };
 
     for c in &app.library_classes {
-        let scope = c.name.0.as_str();
-        let in_owner = scope == owner || extended_modules.contains(scope);
+        let name = c.name.0.as_str();
+        let scope = LexicalScope::for_library_class(c);
+        let in_owner = name == owner || extended_modules.contains(name);
         for m in &c.methods {
             for p in &m.params {
                 if let Some(def) = &p.default {
-                    scan_expr(def, scope, in_owner, false, true);
+                    scan_expr(def, &scope, in_owner, false, true);
                 }
             }
             let ptr = &m.body as *const Expr;
             if reader_bodies.contains(&ptr) || registrar_bodies.contains(&ptr) {
                 continue;
             }
-            scan_expr(&m.body, scope, in_owner, false, true);
+            scan_expr(&m.body, &scope, in_owner, false, true);
         }
         for e in c.calls() {
-            scan_expr(e, scope, in_owner, false, false);
+            scan_expr(e, &scope, in_owner, false, false);
         }
         for e in c.ran.variables() {
-            scan_expr(e, scope, in_owner, false, true);
+            scan_expr(e, &scope, in_owner, false, true);
         }
         for (_, e) in &c.constants {
-            scan_expr(e, scope, in_owner, false, true);
+            scan_expr(e, &scope, in_owner, false, true);
         }
     }
     for model in &app.models {
-        let scope = model.name.0.as_str();
+        let scope = LexicalScope::for_name_only(model.name.0.as_str());
         for item in &model.body {
             match item {
                 crate::dialect::ModelBodyItem::Method { method, .. } => {
                     for p in &method.params {
                         if let Some(def) = &p.default {
-                            scan_expr(def, scope, false, false, true);
+                            scan_expr(def, &scope, false, false, true);
                         }
                     }
-                    scan_expr(&method.body, scope, false, false, true);
+                    scan_expr(&method.body, &scope, false, false, true);
                 }
-                crate::dialect::ModelBodyItem::Unknown { expr, .. } => scan_expr(expr, scope, false, false, false),
+                crate::dialect::ModelBodyItem::Scope { scope: model_scope, .. } => {
+                    for p in &model_scope.params {
+                        if let Some(def) = &p.default {
+                            scan_expr(def, &scope, false, false, true);
+                        }
+                    }
+                    scan_expr(&model_scope.body, &scope, false, false, true);
+                }
+                crate::dialect::ModelBodyItem::Unknown { expr, .. } => scan_expr(expr, &scope, false, false, false),
                 _ => {}
             }
         }
     }
     for ctrl in &app.controllers {
-        let scope = ctrl.name.0.as_str();
+        let scope = LexicalScope::for_name_only(ctrl.name.0.as_str());
         for item in &ctrl.body {
             match item {
                 crate::dialect::ControllerBodyItem::Action { action, .. } => {
                     for (_, def) in &action.opt_params {
-                        scan_expr(def, scope, false, false, true);
+                        scan_expr(def, &scope, false, false, true);
                     }
                     for (_, def) in &action.kw_params {
                         if let Some(def) = def {
-                            scan_expr(def, scope, false, false, true);
+                            scan_expr(def, &scope, false, false, true);
                         }
                     }
-                    scan_expr(&action.body, scope, false, false, true);
+                    scan_expr(&action.body, &scope, false, false, true);
                 }
                 crate::dialect::ControllerBodyItem::ClassMethod { method, .. } => {
                     for p in &method.params {
                         if let Some(def) = &p.default {
-                            scan_expr(def, scope, false, false, true);
+                            scan_expr(def, &scope, false, false, true);
                         }
                     }
-                    scan_expr(&method.body, scope, false, false, true);
+                    scan_expr(&method.body, &scope, false, false, true);
                 }
-                crate::dialect::ControllerBodyItem::ClassIvarInit { expr, .. } => scan_expr(expr, scope, false, false, true),
-                crate::dialect::ControllerBodyItem::Unknown { expr, .. } => scan_expr(expr, scope, false, false, false),
+                crate::dialect::ControllerBodyItem::ClassIvarInit { expr, .. } => scan_expr(expr, &scope, false, false, true),
+                crate::dialect::ControllerBodyItem::Unknown { expr, .. } => scan_expr(expr, &scope, false, false, false),
                 _ => {}
             }
         }
     }
+    let top_level = LexicalScope::top_level();
     for fp in &app.file_programs {
         for item in &fp.items {
             if let crate::app::ProgramItem::Statement(e) = item {
-                scan_expr(e, "", false, true, false);
+                scan_expr(e, &top_level, false, true, false);
             }
         }
     }
     for e in &app.boot_program {
-        scan_expr(e, "", false, true, false);
+        scan_expr(e, &top_level, false, true, false);
     }
     for e in extra_boot {
-        scan_expr(e, "", false, true, false);
+        scan_expr(e, &top_level, false, true, false);
     }
     if let Some(seeds) = &app.seeds {
-        scan_expr(seeds, "", false, true, false);
+        scan_expr(seeds, &top_level, false, true, false);
     }
 
     if state.saw_dynamic_reflection && state.owner_escaped {
@@ -2170,8 +2180,59 @@ fn proven_registry_classes(
     state.sound.then_some(state.proven)
 }
 
+enum LexicalScope {
+    /// Exact Ruby lexical nesting (outermost first, innermost last), e.g.
+    /// `["Demo", "Demo::Caller"]` for `module Demo; class Caller`, or
+    /// `["Demo::Caller"]` for compact `class Demo::Caller`, or `[]` at top level.
+    Exact(Vec<String>),
+    /// Full constant name when opened lexical segments are unavailable (models,
+    /// controllers, or repeated-segment names): the innermost scope is opened,
+    /// and any intermediate prefix match declines the proof conservatively.
+    UnknownNesting(String),
+}
+
+impl LexicalScope {
+    fn top_level() -> Self {
+        Self::Exact(Vec::new())
+    }
+
+    fn for_library_class(lc: &crate::dialect::LibraryClass) -> Self {
+        let full = lc.name.0.as_str().trim_start_matches("::");
+        if full.is_empty() {
+            return Self::top_level();
+        }
+        let segs: Vec<&str> = full.split("::").collect();
+        if segs.len() == 1 {
+            return Self::Exact(vec![full.to_string()]);
+        }
+        let mut distinct = crate::det::HashSet::default();
+        if segs.iter().any(|s| !distinct.insert(*s)) {
+            return Self::UnknownNesting(full.to_string());
+        }
+        let mut opened = Vec::with_capacity(segs.len());
+        for i in 1..segs.len() {
+            if !lc.unopened_name_segments.iter().any(|u| u.as_str() == segs[i]) {
+                opened.push(segs[..i].join("::"));
+            }
+        }
+        opened.push(full.to_string());
+        Self::Exact(opened)
+    }
+
+    fn for_name_only(name: &str) -> Self {
+        let full = name.trim_start_matches("::");
+        if full.is_empty() {
+            Self::top_level()
+        } else if !full.contains("::") {
+            Self::Exact(vec![full.to_string()])
+        } else {
+            Self::UnknownNesting(full.to_string())
+        }
+    }
+}
+
 fn resolve_const_in_scope(
-    scope: &str,
+    scope: &LexicalScope,
     path: &[crate::ident::Symbol],
     known_classes: &crate::det::HashSet<&str>,
 ) -> Option<String> {
@@ -2185,19 +2246,34 @@ fn resolve_const_in_scope(
     if rel.is_empty() {
         return None;
     }
-    if !rooted && !scope.is_empty() {
-        let mut prefix: Vec<&str> = scope.split("::").collect();
-        loop {
-            let candidate = if prefix.is_empty() { rel.clone() } else { format!("{}::{rel}", prefix.join("::")) };
-            if known_classes.contains(candidate.as_str()) {
-                return Some(candidate);
+    if rooted {
+        return known_classes.contains(rel.as_str()).then_some(rel);
+    }
+    match scope {
+        LexicalScope::Exact(nesting) => {
+            for prefix in nesting.iter().rev() {
+                let candidate = format!("{prefix}::{rel}");
+                if known_classes.contains(candidate.as_str()) {
+                    return Some(candidate);
+                }
             }
-            if prefix.pop().is_none() {
-                break;
+            known_classes.contains(rel.as_str()).then_some(rel)
+        }
+        LexicalScope::UnknownNesting(full) => {
+            let innermost = format!("{full}::{rel}");
+            if known_classes.contains(innermost.as_str()) {
+                return Some(innermost);
             }
+            let segs: Vec<&str> = full.split("::").collect();
+            for i in 1..segs.len() {
+                let candidate = format!("{}::{rel}", segs[..i].join("::"));
+                if known_classes.contains(candidate.as_str()) {
+                    return None;
+                }
+            }
+            known_classes.contains(rel.as_str()).then_some(rel)
         }
     }
-    known_classes.contains(rel.as_str()).then_some(rel)
 }
 
 fn collect_extended_modules(
@@ -2208,6 +2284,7 @@ fn collect_extended_modules(
     let mut extended: crate::det::HashSet<String> = crate::det::HashSet::default();
     let mut queue: Vec<String> = Vec::new();
     for c in app.library_classes.iter().filter(|c| c.name.0.as_str() == owner) {
+        let c_scope = LexicalScope::for_library_class(c);
         for call in c.calls() {
             let ExprNode::Send { recv: None, method, args, block: None, .. } = &*call.node else {
                 continue;
@@ -2219,7 +2296,7 @@ fn collect_extended_modules(
                 let ExprNode::Const { path } = &*arg.node else {
                     return None;
                 };
-                if let Some(resolved) = resolve_const_in_scope(owner, path, known_classes)
+                if let Some(resolved) = resolve_const_in_scope(&c_scope, path, known_classes)
                     && extended.insert(resolved.clone())
                 {
                     queue.push(resolved);
@@ -2371,7 +2448,7 @@ fn is_param_forwarding_registrar(
 
 fn const_class_name<'a>(
     expr: &Expr,
-    scope: &str,
+    scope: &LexicalScope,
     known_classes: &crate::det::HashSet<&'a str>,
 ) -> Option<String> {
     let ExprNode::Const { path } = &*expr.node else { return None };
@@ -2427,7 +2504,7 @@ fn is_eval_method(name: &str) -> bool {
 fn scan_registry_usage(
     expr: &Expr,
     ctx: &RegistryScanCtx<'_>,
-    scope: &str,
+    scope: &LexicalScope,
     in_owner: bool,
     in_boot: bool,
     value_used: bool,
@@ -2642,7 +2719,7 @@ fn scan_registry_usage(
                         matches!(&*r.node, ExprNode::Const { path } if !const_path_matches_owner(path, ctx.owner_segs))
                     });
                     if targets_owner || (in_boot && !non_owner_const) {
-                        scan_registry_usage(b, ctx, ctx.owner, true, in_boot, true, false, state);
+                        scan_registry_usage(b, ctx, scope, true, in_boot, true, false, state);
                     } else {
                         if !non_owner_const && mentions_registry_or_reflection(b, ctx.reader_name, ctx.ivars) {
                             state.saw_dynamic_reflection = true;
@@ -2955,5 +3032,87 @@ end
             "",
         );
         assert!(!extends_the_route_dsl(&app_eval, &call4, &[]));
+    }
+
+    #[test]
+    fn registry_proof_handles_model_scopes_compact_lexical_nesting_and_class_eval_scope() {
+        // 1. Model scope body registering a bad router must be scanned.
+        let (mut app_scope, call_scope) = base_registry_app("", "");
+        let model_src = "class Widget < ApplicationRecord\n  scope :register_extension, -> {\n    Demo::Routes.register_routes(Demo::Bad)\n    all\n  }\nend\n";
+        let model = crate::ingest::model::ingest_model(
+            model_src.as_bytes(),
+            "app/models/widget.rb",
+            &app_scope.schema,
+            &Default::default(),
+        )
+        .unwrap()
+        .unwrap();
+        app_scope.models.push(model);
+        assert!(!extends_the_route_dsl(&app_scope, &call_scope, &[]));
+
+        // 2. Compact `class Demo::Caller` selects `::Bad`, NOT `Demo::Bad`.
+        let compact_src = r#"
+module Bad
+  def self.install!
+    @initialized = true
+  end
+end
+module Demo
+  module GoodOnly
+    def self.install!
+      ActionDispatch::Routing::Mapper.include(Demo::Helper)
+    end
+  end
+end
+class Demo::Caller
+  def self.register
+    Demo::Routes.register_routes(Bad)
+    nil
+  end
+end
+"#;
+        let (mut app_compact, call_compact) = base_registry_app(compact_src, "");
+        // Make Demo::Bad benign so only selecting ::Bad fails the proof.
+        let benign_methods = app_compact
+            .library_classes
+            .iter()
+            .find(|x| x.name.0.as_str() == "Demo::GoodOnly")
+            .unwrap()
+            .methods
+            .clone();
+        for c in &mut app_compact.library_classes {
+            if c.name.0.as_str() == "Demo::Bad" {
+                c.methods = benign_methods.clone();
+            }
+        }
+        assert!(!extends_the_route_dsl(&app_compact, &call_compact, &[]));
+
+        // 3. `Demo::Routes.class_eval` changes `self` (in_owner) without changing lexical scope.
+        let eval_scope_src = r#"
+module Demo
+  class Routes
+    module Bad
+      def self.install!
+        ActionDispatch::Routing::Mapper.include(Demo::Helper)
+      end
+    end
+  end
+end
+class HelperEval
+  module Bad
+    def self.install!
+      @initialized = true
+    end
+  end
+  def self.run
+    Demo::Routes.class_eval do
+      registered_routes << Bad
+      nil
+    end
+  end
+end
+"#;
+        let (app_eval_scope, call_eval_scope) = base_registry_app(eval_scope_src, "");
+        assert!(!extends_the_route_dsl(&app_eval_scope, &call_eval_scope, &[]));
     }
 }

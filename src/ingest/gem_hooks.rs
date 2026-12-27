@@ -891,6 +891,7 @@ pub(super) fn confined_writes(
     devise: &HashSet<crate::ident::Symbol>,
     writer: &dyn Fn(&str) -> Option<Result<String, ()>>,
     yields_other: &dyn Fn(&str) -> bool,
+    subconfig_writer: &dyn Fn(&str, &str) -> Option<String>,
 ) -> Option<HashSet<(String, bool, String)>> {
     // `set_omniauth_path_prefix!(path_prefix)` in Devise's OmniAuth routes: it checks or sets OmniAuth's `config.path_prefix` (a
     // `Singleton` whose defaults build a logger and an AuthHash), and nothing the routes read.
@@ -926,6 +927,7 @@ pub(super) fn confined_writes(
         known: &'a HashSet<String>,
         writer: &'a dyn Fn(&str) -> Option<Result<String, ()>>,
         yields_other: &'a dyn Fn(&str) -> bool,
+        subconfig_writer: &'a dyn Fn(&str, &str) -> Option<String>,
         out: HashSet<(String, bool, String)>,
         general: bool,
         /// Locals the statement itself assigns, from what bounds it (`cas_options = {}`): calls on them reach nothing of the app's.
@@ -938,6 +940,15 @@ pub(super) fn confined_writes(
                 ExprNode::Const { path } => path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).eq(["Devise"]),
                 _ => false,
             }
+        }
+        fn devise_subconfig_target(&self, recv: &Expr, setter: &str) -> Option<String> {
+            let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &*recv.node else {
+                return None;
+            };
+            if !args.is_empty() || !self.is_devise_recv(r) {
+                return None;
+            }
+            (self.subconfig_writer)(method.as_str(), setter)
         }
         fn safe(&self, r: &Expr) -> bool {
             match &*r.node {
@@ -980,6 +991,22 @@ pub(super) fn confined_writes(
                         }
                         _ => self.general = true,
                     }
+                    return;
+                }
+                ExprNode::Assign { target: LValue::Attr { recv, name }, value }
+                    if let Some(target) = self.devise_subconfig_target(recv, &format!("{}=", name.as_str())) =>
+                {
+                    self.out.insert((target, true, "*".into()));
+                    self.visit(value);
+                    return;
+                }
+                ExprNode::Send { recv: Some(recv), method, args, block: None, .. }
+                    if method.as_str().ends_with('=')
+                        && args.len() == 1
+                        && let Some(target) = self.devise_subconfig_target(recv, method.as_str()) =>
+                {
+                    self.out.insert((target, true, "*".into()));
+                    self.visit(&args[0]);
                     return;
                 }
                 ExprNode::Send { recv: Some(r), method, args, block, .. } if self.is_devise_recv(r) => {
@@ -1041,7 +1068,7 @@ pub(super) fn confined_writes(
             e.node.for_each_child(&mut |c| self.visit(c));
         }
     }
-    let mut walk = Walk { devise: &devise, known, writer, yields_other, out: HashSet::default(), general: false, fresh: HashSet::default() };
+    let mut walk = Walk { devise: &devise, known, writer, yields_other, subconfig_writer, out: HashSet::default(), general: false, fresh: HashSet::default() };
     walk.visit(written);
     (!walk.general).then_some(walk.out)
 }

@@ -60,8 +60,9 @@ pub fn lower_thread_mattr(app: &mut crate::App) {
     }
     let mut parent_of: crate::det::HashMap<String, String> = crate::det::HashMap::default();
     for (owner, raw_parent) in raw_parents {
-        if let Some(resolved) = resolve_parent(&owner, &raw_parent, &known_owners) {
-            parent_of.entry(owner).or_insert(resolved);
+        let canonical = raw_parent.trim_start_matches("::");
+        if known_owners.contains(canonical) {
+            parent_of.entry(owner).or_insert_with(|| canonical.to_string());
         }
     }
 
@@ -190,33 +191,6 @@ pub fn lower_thread_mattr(app: &mut crate::App) {
         model.body = new_body;
     }
     app.library_classes.extend(states);
-}
-
-fn resolve_parent(
-    owner: &str,
-    raw_parent: &str,
-    known_owners: &crate::det::HashSet<String>,
-) -> Option<String> {
-    let trimmed = raw_parent.trim_start_matches("::");
-    // The name is resolved before this pass, so one that is known as it stands is that class.
-    if !raw_parent.starts_with("::") && !known_owners.contains(trimmed) {
-        let mut prefix: Vec<&str> = owner.split("::").collect();
-        prefix.pop();
-        loop {
-            let cand = if prefix.is_empty() {
-                trimmed.to_string()
-            } else {
-                format!("{}::{trimmed}", prefix.join("::"))
-            };
-            if known_owners.contains(&cand) {
-                return Some(cand);
-            }
-            if prefix.pop().is_none() {
-                break;
-            }
-        }
-    }
-    known_owners.contains(trimmed).then(|| trimmed.to_string())
 }
 
 fn root_owner_for(
@@ -437,5 +411,54 @@ mod tests {
         assert!(child.contains("def self.mode=(value)\n    __thread_state_Parent.mode = value"));
         assert!(child.contains("def self.trace\n    __thread_state_Child.trace"));
         assert!(child.contains("def trace\n    self.class.trace"));
+    }
+
+    #[test]
+    fn lower_thread_mattr_uses_resolved_superclass_without_rescoping() {
+        let src = "\
+class Base
+  thread_mattr_accessor :mode
+end
+module N
+  class Base
+    thread_mattr_accessor :mode
+  end
+end
+class N::Child < ::Base
+  thread_mattr_accessor :mode
+end
+";
+        let mut app = crate::App::new();
+        app.library_classes =
+            crate::ingest::ingest_library_classes(src.as_bytes(), "probe.rb").unwrap();
+        // Simulate `written_names::resolve` storing canonical `Base` without leading `::`.
+        let child = app
+            .library_classes
+            .iter_mut()
+            .find(|c| c.name.0.as_str() == "N::Child")
+            .unwrap();
+        child.parent = Some(crate::ident::ClassId(crate::ident::Symbol::from("Base")));
+
+        lower_thread_mattr(&mut app);
+
+        let child = app
+            .library_classes
+            .iter()
+            .find(|c| c.name.0.as_str() == "N::Child")
+            .unwrap();
+        let mode_reader = child
+            .methods
+            .iter()
+            .find(|m| m.receiver == crate::dialect::MethodReceiver::Class && m.name.as_str() == "mode")
+            .expect("generated class reader");
+        let rendered = crate::emit::ruby::emit_expr(&mode_reader.body);
+        assert!(
+            rendered.contains("__thread_state_Base"),
+            "expected canonical superclass state helper, got: {rendered}"
+        );
+        assert!(
+            !rendered.contains("__thread_state_N_Base"),
+            "must not re-scope canonical superclass into owner namespace: {rendered}"
+        );
     }
 }
