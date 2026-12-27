@@ -1,0 +1,13 @@
+MsItem.new(name: "long").tap(&:valid?).errors.full_messages
+MsItem.new(kind: "z").tap(&:valid?).errors.full_messages
+MsItem.new(size: 2).tap(&:valid?).errors.full_messages
+MsItem.new(code: "x").tap(&:valid?).errors.full_messages
+(i = MsItem.new; i.errors.add(:name, :too_long, count: 9); i.errors.full_messages)
+(i = MsItem.new; i.errors.add(:name, :too_long, message: "limit %{count}", count: 9); i.errors.full_messages)
+(i = MsItem.new; i.errors.add(:name, "limit %{count}", count: 9); i.errors.full_messages)
+(i = MsItem.new; i.errors.add(:base, :invalid, message: "bad %{thing}", thing: "luck"); i.errors.full_messages)
+(i = MsItem.new; i.errors.add(:name, :taken, value: "v"); i.errors.full_messages)
+(i = MsItem.new; i.errors.add(:name, :too_long, message: "%{attribute} of %{model}"); i.errors.full_messages)
+MsItem.new.errors.generate_message(:name, :too_long, count: 4)
+MsItem.new.errors.generate_message(:name, :too_long, message: "custom %{count}", count: 4)
+MsItem.new.errors.generate_message(:name, :invalid, message: "custom %{value}", value: "v")
