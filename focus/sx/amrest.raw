@@ -1,0 +1,125 @@
+AxSetup.bad.errors.full_messages
+AxSetup.bad.errors.messages
+AxSetup.bad.errors.to_hash
+AxSetup.bad.errors.to_hash(true)
+AxSetup.bad.errors.as_json
+AxSetup.bad.errors.to_json
+AxSetup.bad.errors.as_json(full_messages: true)
+AxSetup.bad.errors.details
+AxSetup.bad.errors.count
+AxSetup.bad.errors.size
+AxSetup.bad.errors.attribute_names
+AxSetup.bad.errors.keys rescue "none"
+AxSetup.bad.errors[:name]
+AxSetup.bad.errors["name"]
+AxSetup.bad.errors.include?(:name)
+AxSetup.bad.errors.key?(:age)
+AxSetup.bad.errors.added?(:name, :too_long, count: 5)
+AxSetup.bad.errors.added?(:name, :blank)
+AxSetup.bad.errors.of_kind?(:name, :too_long)
+AxSetup.bad.errors.of_kind?(:email, :invalid)
+AxSetup.bad.errors.where(:name).map(&:message)
+AxSetup.bad.errors.where(:name, :too_long).size
+AxSetup.bad.errors.full_messages_for(:name)
+AxSetup.bad.errors.messages_for(:name)
+AxSetup.bad.errors.full_message(:name, "is odd")
+AxSetup.bad.errors.generate_message(:name, :blank)
+AxSetup.bad.errors.group_by_attribute.keys
+AxSetup.bad.errors.first.full_message
+AxSetup.bad.errors.first.type
+AxSetup.bad.errors.first.options
+AxSetup.bad.errors.map(&:attribute)
+AxSetup.bad.errors.to_a.first
+AxSetup.bad.errors.any?
+AxSetup.bad.errors.empty?
+AxSetup.bad.errors.blank?
+(u = AxSetup.bad; u.errors.delete(:name); u.errors.attribute_names)
+(u = AxSetup.bad; u.errors.delete(:name, :blank); u.errors.attribute_names)
+(u = AxSetup.bad; u.errors.clear; u.errors.count)
+(u = AxUser.new; u.errors.add(:base, "b"); u.errors.add(:name, :taken, message: "used"); [u.errors.messages, u.errors.details, u.errors.full_messages])
+(u = AxUser.new; u.errors.add(:name, :too_short, count: 3); u.errors.full_messages)
+(u = AxUser.new; u.errors.add(:name); u.errors.full_messages)
+(u = AxUser.new; u.errors.add(:name, "x", strict: true))
+(u = AxUser.new; v = AxSetup.bad; u.errors.merge!(v.errors); u.errors.attribute_names)
+(u = AxUser.new; v = AxSetup.bad; u.errors.import(v.errors.first); u.errors.full_messages)
+(u = AxUser.new; v = AxSetup.bad; u.errors.copy!(v.errors); u.errors.count)
+AxUser.new(name: "bad", password: "x").tap(&:valid?).errors.full_messages
+AxUser.new(name: "ok", kind: "odd", password: "x").tap(&:valid?).errors.full_messages
+AxUser.new(name: "ok", kind: "adult", age: 3, password: "x").tap(&:valid?).errors.full_messages
+AxUser.new(name: "ok", kind: "kid", password: "x").valid?
+(begin; AxUser.new.validate!; rescue ActiveRecord::RecordInvalid => e; e.message; end)
+AxUser.new(name: "ok", password: "x").validate!
+AxUser.new(name: "ok", password: "x").validate
+(begin; AxDto.new.validate!; rescue ActiveModel::ValidationError => e; [e.message, e.model.class.name]; end)
+AxUser.new(name: "ok").tap(&:valid?).errors.full_messages
+AxUser.new(name: "ok", password: "a", password_confirmation: "b").tap(&:valid?).errors.full_messages
+AxUser.new(name: "ok", password: "a" * 73).tap(&:valid?).errors.full_messages
+AxUser.new(name: "ok", password: "").tap(&:valid?).errors.full_messages
+(AxUser.find(1).authenticate("secret") ? "yes" : "no")
+AxUser.find(1).authenticate("nope")
+AxUser.find(1).authenticate_password("secret").id
+AxUser.authenticate_by(email: "a@x", password: "secret").id
+AxUser.authenticate_by(email: "a@x", password: "nope")
+AxUser.authenticate_by(email: "zz", password: "nope")
+AxUser.authenticate_by(email: "a@x", password: "")
+AxUser.authenticate_by(email: "a@x")
+AxUser.authenticate_by(password: "x")
+(u = AxUser.find(1); u.update!(password: "new"); [u.authenticate("secret"), u.authenticate("new").id, u.password])
+(u = AxUser.find(1); u.password = nil; u.password_digest)
+AxUser.find(1).password_salt.class.name
+(u = AxUser.find(1); u.update(password: "n", password_challenge: "wrong"); u.errors.full_messages)
+(u = AxUser.find(1); u.update(password: "n", password_challenge: "secret"))
+(u = AxUser.create!(name: "t", password: "p"); [u.auth_token.length, u.api_key.length])
+(u = AxUser.find(1); a = u.auth_token; u.regenerate_auth_token; [a != u.auth_token, u.reload.auth_token.length])
+(u = AxUser.find(1); t = u.password_reset_token; AxUser.find_by_password_reset_token(t).id)
+AxUser.find_by_password_reset_token("junk")
+(u = AxUser.find(1); t = u.password_reset_token; u.update!(password: "z"); AxUser.find_by_password_reset_token(t))
+AxUser.find(1).serializable_hash(only: [:id, :name])
+AxUser.find(1).serializable_hash(except: [:created_at, :updated_at, :password_digest, :api_key])
+AxUser.find(1).as_json(only: :name, methods: :password_reset_token_expires_in) rescue "x"
+AxUser.find(1).as_json(only: [:name], root: true)
+AxUser.find(1).to_json(only: [:id, :name])
+AxDto.new(title: "t", on: "1", day: "2026-01-02", ratio: "1.5").attributes
+AxDto.new(title: "t").serializable_hash
+AxDto.new(title: "t").serializable_hash(only: [:title])
+AxDto.new(title: "t").serializable_hash(except: ["title"])
+AxDto.new(title: "t").serializable_hash(only: :title, methods: [:loud])
+AxDto.new(title: "t").as_json
+AxDto.new(title: "t").as_json(only: [:title], root: true)
+AxDto.new(title: "t", day: "2026-01-02", at: "2026-01-02 03:04:05").to_json
+AxDto.new.from_json('{"title":"j","count":"7"}').attributes
+AxDto.new(count: 1).tap(&:valid?).errors.full_messages
+AxDto.attribute_names
+AxDto.attribute_types["count"].type
+(d = AxDto.new; d.count = "9"; [d.count, d.count_before_type_cast]) rescue "x"
+(d = AxDto.new; d.assign_attributes(title: "a", count: 3); [d.title, d.count])
+AxDto.new(nope: 1)
+AxPlain.new("n", 3).serializable_hash
+AxPlain.new("n", 3).serializable_hash(only: "size")
+AxPlain.new("n", 3).serializable_hash(except: :size)
+AxUser.validators.size
+AxUser.validators_on(:name).map { |v| v.class.name }
+AxUser.find(1).to_key
+AxUser.new.to_key
+AxUser.find(1).to_model.id
+AxDto.new.to_key
+AxDto.new.persisted?
+AxDto.new.to_param
+AxUser.find(1).to_partial_path
+AxDto.new.to_partial_path
+AxDto.model_name.human
+ActiveModel::Type::Boolean.new.cast("0")
+ActiveModel::Type::Boolean.new.cast("")
+ActiveModel::Type::Boolean.new.cast("off")
+ActiveModel::Type::Boolean.new.cast("yes")
+ActiveModel::Type::Integer.new.cast("12abc")
+ActiveModel::Type::Integer.new.cast(3.7)
+ActiveModel::Type::Integer.new.cast(true)
+ActiveModel::Type::String.new.cast(5)
+ActiveModel::Type::String.new.cast(true)
+ActiveModel::Type::Float.new.cast("1.5x")
+ActiveModel::Type::Date.new.cast("2026-02-03")
+ActiveModel::Type::Date.new.cast("junk")
+ActiveModel::Type::DateTime.new.cast("2026-02-03 04:05")
+ActiveModel::Type::Decimal.new.cast("1.25").to_s
+ActiveModel::Type.lookup(:integer).cast("4")
