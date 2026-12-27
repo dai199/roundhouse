@@ -1,0 +1,11 @@
+{ a: "x\u2028y\u2029<" }.to_json
+"x\u2028y".to_json
+["x\u2028"].to_json
+ActiveSupport::JSON.encode({ a: "\u2028<" })
+{ "\u2028" => 1 }.to_json
+ERB::Util.json_escape("\u2028<a>&")
+Set.new([1, "<"]).to_json
+{ a: Set.new([1]) }.to_json
+Struct.new(:a, :b).new(1, "x").to_json
+{ s: Struct.new(:a).new("<") }.to_json
+JSON.generate({ a: "\u2028<" })

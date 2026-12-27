@@ -1,0 +1,78 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          gem install --no-document rails -v 8.1.4
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack
+      - run: cargo build --bin roundhouse
+      - run: |
+          for f in ; do echo "## $f"; x=cmp; case $f in helpers*|xss*|slots*) x=views;; esac; bash focus/sx/$x.sh $PWD/target/debug/roundhouse $f; done
+  test:
+    if: ${{ '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+      # The gems CI's unit jobs have, beside the build: without them devise, warden, solid_queue and others fail here only.
+      - run: |
+          if [ -f scripts/ci-unit-gems.sh ]; then
+            (sudo apt-get install -y -q libvips42 imagemagick > /dev/null 2>&1 || true; bash scripts/ci-unit-gems.sh) > gems.log 2>&1 & G=$!
+          else
+            (gem install --no-document rails -v 8.1.4; gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack) > gems.log 2>&1 & G=$!
+          fi
+          cargo test --no-run 
+          wait $G || { tail -20 gems.log; echo "gems incomplete"; }
+      # No target may match nothing: a wrong name or filter is a pass otherwise.
+      - run: |
+          set -o pipefail
+          cargo test --no-fail-fast  --  2>&1 | tee test.log
+          grep -E "^test result" test.log
+          ! grep -q "^running 0 tests" test.log || { echo "a target ran 0 tests"; exit 1; }
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    env:
+      RUSTFLAGS: --cfg roundhouse_test_bundle
+      ROUNDHOUSE_TEST_BUNDLE_ROOT: ${{ github.workspace }}
+      CARGO_PROFILE_TEST_SPLIT_DEBUGINFO: "off"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-nextest
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          sudo apt-get update -q; sudo apt-get install -qy libvips42 imagemagick > /dev/null
+          bash focus/unit-gems.sh
+      # Two need fixtures/store, a Rails app the upstream CI generates and runs them with.
+      - run: cargo nextest run --no-fail-fast --lib --bins --test all_tests --partition hash:${{ matrix.part }}/4 -E 'not (test(=cli_check::the_store_fixture_checks_clean) or test(=swift_owner_temp::a_local_that_tests_an_ivar_for_nil_stays_optional))'
