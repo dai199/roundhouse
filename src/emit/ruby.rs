@@ -2141,18 +2141,18 @@ fn emit_spinel_with_param_binds_inner(app: &App, param_binds: bool, cruby: bool)
             // match Ruby.
             let mut companion_block = String::new();
             if !lowered.inner_classes.is_empty() {
-                let inner_classes_scope: Option<Vec<LibraryClass>> = lowered
+                let extra_inner_classes: Vec<&LibraryClass> = lowered
                     .inner_classes
                     .iter()
                     .any(|c| c.name.0.as_str().contains("::"))
                     .then(|| {
-                        let mut combined = Vec::with_capacity(app.library_classes.len() + lowered.inner_classes.len() + 1);
-                        combined.extend(app.library_classes.iter().cloned());
-                        combined.push(lc_for_emit.clone());
-                        combined.extend(lowered.inner_classes.iter().cloned());
-                        combined
-                    });
-                let classes_for_inner = inner_classes_scope.as_deref().unwrap_or(&app.library_classes);
+                        std::iter::once(&lc_for_emit)
+                            .chain(lowered.inner_classes.iter())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let classes_for_inner =
+                    library::ClassScope::with_extra(&app.library_classes, &extra_inner_classes);
                 for inner in &lowered.inner_classes {
                     let inner_rb_path = PathBuf::from("test")
                         .join(format!("{}_inner.rb", test_file_stem(inner.name.0.as_str())));
