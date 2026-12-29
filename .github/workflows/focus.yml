@@ -1,0 +1,54 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          gem install --no-document rails -v 8.1.4
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack
+      - run: cargo build --bin roundhouse
+      - run: |
+          for f in ; do echo "## $f"; x=cmp; case $f in helpers*|xss*|slots*) x=views;; esac; bash focus/sx/$x.sh $PWD/target/debug/roundhouse $f; done
+  test:
+    if: ${{ '--lib --test emit_and_run --test assoc_create_with_attachment_concern --test concern_model_macros --test cruby_concern_super_form_with_blank_object_and_runtime --test cruby_errors_each_blob_upload_path_mtime_and_test_helpers --test cruby_concern_layout_attached_pending_sql_timing_signed_gid_params_delete_and_extreme --test cruby_collection_proxy_turbo_render_active_model_jobs_and_test_helpers --test cruby_concern_super_scope_visibility_logger_and_date_attr --test cruby_wave11_update_assoc_stringify_multiassign_after_action_render_and_test_helpers --test cruby_singleton_class_include_hash_pluck_and_test_helpers --test cruby_wave13_autosave_has_one_inverse_concern_attr_json_pluck_current_reset_broadcast_delta_route_hash_and_migrations --test gem_concern_dependency_wiring --test rails_test_helper_gem_sources --test test_helper_concerns --test test_helper_positional_splat_kwargs --test test_module_source_typing --test test_folder_helper_modules --test test_helper_context_default_kwargs --test test_helper_assert_match_and_support --test test_helper_returning_model_class --test test_helper_modules --test test_module_reassigned_ivar_respond_to --test test_helper_inherited_shadows_route ' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+      # The gems CI's unit jobs have, beside the build: without them devise, warden, solid_queue and others fail here only.
+      - run: |
+          if [ -f scripts/ci-unit-gems.sh ]; then
+            (sudo apt-get install -y -q libvips42 imagemagick > /dev/null 2>&1 || true; bash scripts/ci-unit-gems.sh) > gems.log 2>&1 & G=$!
+          else
+            (gem install --no-document rails -v 8.1.4; gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack) > gems.log 2>&1 & G=$!
+          fi
+          cargo test --no-run --lib --test emit_and_run --test assoc_create_with_attachment_concern --test concern_model_macros --test cruby_concern_super_form_with_blank_object_and_runtime --test cruby_errors_each_blob_upload_path_mtime_and_test_helpers --test cruby_concern_layout_attached_pending_sql_timing_signed_gid_params_delete_and_extreme --test cruby_collection_proxy_turbo_render_active_model_jobs_and_test_helpers --test cruby_concern_super_scope_visibility_logger_and_date_attr --test cruby_wave11_update_assoc_stringify_multiassign_after_action_render_and_test_helpers --test cruby_singleton_class_include_hash_pluck_and_test_helpers --test cruby_wave13_autosave_has_one_inverse_concern_attr_json_pluck_current_reset_broadcast_delta_route_hash_and_migrations --test gem_concern_dependency_wiring --test rails_test_helper_gem_sources --test test_helper_concerns --test test_helper_positional_splat_kwargs --test test_module_source_typing --test test_folder_helper_modules --test test_helper_context_default_kwargs --test test_helper_assert_match_and_support --test test_helper_returning_model_class --test test_helper_modules --test test_module_reassigned_ivar_respond_to --test test_helper_inherited_shadows_route 
+          wait $G || { tail -20 gems.log; echo "gems incomplete"; }
+      # No target may match nothing: a wrong name or filter is a pass otherwise.
+      - run: |
+          set -o pipefail
+          cargo test --no-fail-fast --lib --test emit_and_run --test assoc_create_with_attachment_concern --test concern_model_macros --test cruby_concern_super_form_with_blank_object_and_runtime --test cruby_errors_each_blob_upload_path_mtime_and_test_helpers --test cruby_concern_layout_attached_pending_sql_timing_signed_gid_params_delete_and_extreme --test cruby_collection_proxy_turbo_render_active_model_jobs_and_test_helpers --test cruby_concern_super_scope_visibility_logger_and_date_attr --test cruby_wave11_update_assoc_stringify_multiassign_after_action_render_and_test_helpers --test cruby_singleton_class_include_hash_pluck_and_test_helpers --test cruby_wave13_autosave_has_one_inverse_concern_attr_json_pluck_current_reset_broadcast_delta_route_hash_and_migrations --test gem_concern_dependency_wiring --test rails_test_helper_gem_sources --test test_helper_concerns --test test_helper_positional_splat_kwargs --test test_module_source_typing --test test_folder_helper_modules --test test_helper_context_default_kwargs --test test_helper_assert_match_and_support --test test_helper_returning_model_class --test test_helper_modules --test test_module_reassigned_ivar_respond_to --test test_helper_inherited_shadows_route  -- test_helper reopen test_case helper concern channel 2>&1 | tee test.log
+          grep -E "^test result" test.log
+          grep -qE "^running [1-9]" test.log || { echo "no test matches"; exit 1; }
+          ! grep -q "^running 0 tests" test.log || echo "::warning::some targets ran 0 tests"
