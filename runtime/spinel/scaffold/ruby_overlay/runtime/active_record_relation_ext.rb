@@ -2745,6 +2745,11 @@ module ActiveRecord
         _load.each(&block)
       end
 
+      def sole
+        return @_loaded_proxy.sole if @_loaded_proxy
+        _relation.sole
+      end
+
       def _held_unsaved_count
         return 0 unless @_assoc_owner
         unsaved_m = :"__held_#{@_assoc_name}_unsaved"
@@ -3033,6 +3038,17 @@ module ActiveRecord
       def freeze
         _relation
         super
+      end
+
+      def sole
+        if length == 0
+          model = _relation.model
+          raise ActiveRecord::RecordNotFound.new("Couldn't find #{model.name}", model.name, model.primary_key)
+        elsif length > 1
+          model = _relation.model
+          raise ActiveRecord::SoleRecordExceeded, "Wanted only one #{model.name}"
+        end
+        self[0]
       end
 
       # A copy shares the Relation, so a record written through one is seen by the other.

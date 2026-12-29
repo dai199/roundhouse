@@ -230,6 +230,9 @@ form:
   refused themselves;
 - methods the helper files define at the top level, for the examples
   that call them;
+- SimpleCov's setup, also behind an `if` or `unless` that reads `ENV`,
+  which changes no verdict, and `include` of `ActiveJob::TestHelper`,
+  which every emitted test has;
 - `RSpec::Matchers.define`, so a spec that uses the custom matcher is
   refused rather than misread.
 

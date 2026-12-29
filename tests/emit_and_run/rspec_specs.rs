@@ -261,6 +261,40 @@ fn every_after_hook_runs_when_one_raises() {
 
 // A group's own `tap` does not take the `after` hook's call: the raising hook still fails the example.
 #[test]
+fn a_helper_with_coverage_a_filtered_around_hook_and_the_job_helper_keeps_every_example() {
+    const SUPPORT: &str = r#"unless ENV["NO_COVERAGE"]
+  require "simplecov"
+  SimpleCov.start "rails"
+end
+
+RSpec.configure do |config|
+  config.around(:each, :i18n) { |example| example.run }
+  config.include(ActiveJob::TestHelper)
+end
+"#;
+    const SPEC_BODY: &str = r#"require "rails_helper"
+
+RSpec.describe Article, type: :model do
+  it "runs the jobs a block enqueues" do
+    assert_enqueued_jobs(1) { CountJob.perform_later }
+    expect(CountJob.runs).to eq(0)
+    perform_enqueued_jobs { CountJob.perform_later }
+    expect(CountJob.runs).to eq(1)
+  end
+end
+"#;
+    const JOB: &str = "class CountJob < ApplicationJob\n  @runs = 0\n\n  def self.runs\n    @runs\n  end\n\n  def self.count\n    @runs += 1\n  end\n\n  def perform\n    CountJob.count\n  end\nend\n";
+    let overlay = |spec: &str| {
+        app(SPEC).write("spec/support/setup.rb", SUPPORT).write("app/jobs/count_job.rb", JOB).write("spec/models/article_jobs_spec.rb", spec)
+    };
+    let file = "test/models/models_article_jobs_spec_test.rb";
+    overlay(SPEC_BODY).run_test(file).assert_passes();
+    let run = overlay(&SPEC_BODY.replacen("expect(CountJob.runs).to eq(1)", "expect(CountJob.runs).to eq(2)", 1)).run_test(file);
+    assert!(run.errors.is_empty(), "{:?}", run.errors);
+    assert!(!run.program_succeeded(), "a wrong count passed:\n{}\n{}", run.stdout, run.stderr);
+}
+
+#[test]
 fn a_group_tap_does_not_skip_an_after_hook() {
     let spec = SPEC.replacen(
         "  describe \"let\" do\n",

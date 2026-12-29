@@ -5215,9 +5215,12 @@ module ActiveRecord
         return rows[0]
       end
       prior_limit = @limit
-      @limit = sole_probe_limit(prior_limit)
-      rows = to_a
-      @limit = prior_limit
+      begin
+        @limit = sole_probe_limit(prior_limit)
+        rows = to_a
+      ensure
+        @limit = prior_limit
+      end
       unload_records
       raise RecordNotFound.new("Couldn't find #{@model.name}", @model.name, @model.primary_key) if rows.length == 0
       raise SoleRecordExceeded, "Wanted only one #{@model.name}" if rows.length > 1
@@ -5702,7 +5705,7 @@ module ActiveRecord
         "#{qcol} IN (#{val.to_subquery_sql})"
       elsif val.is_a?(Array)
         if own_column?(own) && holds_hash?(val) && integer_query_limit(own) == 0 && !integer_enum?(own)
-          return declared_integer?(own) ? integer_list_predicate(qcol, val, 8) : hash_list_predicate(col, qcol, val)
+          return declared_integer?(own) ? integer_list_predicate(qcol, record_keys(val), 8) : hash_list_predicate(col, qcol, val)
         end
         enum_column?(own) ? enum_list_predicate(own, qcol, val) : list_predicate(col, qcol, val)
       elsif val.is_a?(Range)
@@ -5758,6 +5761,10 @@ module ActiveRecord
 
     def holds_hash?(vals)
       vals.any? { |x| x.is_a?(Hash) }
+    end
+
+    def record_keys(vals)
+      vals.map { |x| x.is_a?(Base) ? record_key(x) : x }
     end
 
     # Rails' `IN` list, each value its own arm.
@@ -6106,11 +6113,9 @@ module ActiveRecord
     def enum_list_predicate(col, qcol, val)
       cast = []
       stored = []
-      val.each do |x|
+      record_keys(val).each do |x|
         if x.nil? || x.is_a?(Range)
           cast << x
-        elsif x.is_a?(Base)
-          stored << @model._enum_where_value(col, x._primary_key_value)
         else
           stored << @model._enum_where_value(col, x)
         end

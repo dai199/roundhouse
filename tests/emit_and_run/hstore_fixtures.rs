@@ -65,7 +65,7 @@ computed_tags:
     j: <%= "0a" + "12" %>
     k: '<%= { "a" => 1 }.to_json %>'
 exact_tags:
-  options: { a: <%= 1e15 %>, b: "<%= "x\u2028" + "y" %>", c: <%= "x\u2028" + "y" %>, d: <%= 1e15 * 2 %> }
+  options: { a: <%= 1e15 %>, b: "<%= "x\u2028" + "y" %>", c: <%= "x\u2028" + "y" %>, d: <%= 1e15 * 2 %>, e: "<%= "\u2028" + "x" %>k<%= "y" + "\u2029" %>", f: "k <%= "x\u2028y" + "\u2029" %>", g: '<%= "\u2028\u2029" + "x" %> k', h: "<%= "\u2028x" + "" %><%= "y\u2028" + "z" %>" }
 keys:
   options: { yes: 1, 1.50: 2.0 }
 base: &base
@@ -126,7 +126,7 @@ class LampTest < ActiveSupport::TestCase
   end
 
   test "an ERB tag's Float and line separator are kept" do
-    assert_equal({ "a" => "1.0e+15", "b" => "x\u2028y", "c" => "x\u2028y", "d" => "2.0e+15" }, lamps(:exact_tags).options)
+    assert_equal({ "a" => "1.0e+15", "b" => "x\u2028y", "c" => "x\u2028y", "d" => "2.0e+15", "e" => "\u2028xky\u2029", "f" => "k x\u2028y\u2029", "g" => "\u2028\u2029x k", "h" => "\u2028xy\u2028z" }, lamps(:exact_tags).options)
   end
 
   test "labels and merges" do
@@ -186,7 +186,8 @@ fn an_erb_tags_binary_text_is_utf_8() {
 /// Text whose reading the program does not know is an error, not the text.
 #[test]
 fn an_erb_tag_yaml_reads_as_another_value_is_an_error() {
-    for (tag, text) in [("{ a: <%= '01' + '2' %> }", "012"), ("{ a: <%= 'red, ' + 'blue' %> }", "red, blue"), (r#"{ a: "<%= 'a' + '\\n' %>" }"#, r"a\\n"), (r#"{ a: <%= 'a' + "\rb" %> }"#, r"a\rb")] {
+    for (tag, text) in [("{ a: <%= '01' + '2' %> }", "012"), ("{ a: <%= 'red, ' + 'blue' %> }", "red, blue"), (r#"{ a: "<%= 'a' + '\\n' %>" }"#, r"a\\n"), (r#"{ a: <%= 'a' + "\rb" %> }"#, r"a\rb"),
+        (r#"{ a: "k <%= "\u2028" + 'x' %>" }"#, r"\u2028x"), (r#"{ a: '<%= 'x' + "\u2028" %> k' }"#, r"x\u2028"), (r#"{ a: <%= "\u2028" + 'x' %> }"#, r"\u2028x")] {
         let run = empty_app()
             .write("db/schema.rb", SCHEMA)
             .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")

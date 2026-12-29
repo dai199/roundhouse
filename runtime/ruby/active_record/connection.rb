@@ -2848,9 +2848,11 @@ module ActiveRecord
     end
 
     # A value that is not text as the column's type casts it: 3.9 is 3 for an integer, 5 true for a boolean, a time its
-    # day for a date. A record stays itself (its key is written), and so does what a json column encodes.
+    # day for a date. A record stays itself (its key is written), and so does what a json column encodes. An integer
+    # column, an enum's or one `attribute` declares included, has nil for a Hash.
     def self._cast_written(column, value)
       return value if value.nil? || value.is_a?(Base)
+      return nil if value.is_a?(Hash) && schema_column_types[column] == :integer
       if schema_enum_columns.include?(column)
         return value.is_a?(Symbol) ? _enum_where_value(column.to_s, value) : value
       end

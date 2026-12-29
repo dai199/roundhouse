@@ -492,9 +492,17 @@ if defined?(ActionCable::Server)
 end
 
 # Loaded after `runtime/active_support_ext`: accept any Enumerable /
-# ActiveRecord::Result (not only indexable Arrays) in `ActiveSupport.sole`.
+# ActiveRecord::Result (not only indexable Arrays) in `ActiveSupport.sole`,
+# and delegate ActiveRecord relations / association proxies to `#sole` so
+# `owner.items.sole` probes `LIMIT 2` without loading the association cache
+# and raises `RecordNotFound` / `SoleRecordExceeded` just like Rails.
 module ActiveSupport
   def self.sole(list)
+    if (defined?(ActiveRecord::Relation) && list.is_a?(ActiveRecord::Relation)) ||
+       (defined?(ActiveRecord::Associations::UnloadedCollectionProxy) && list.is_a?(ActiveRecord::Associations::UnloadedCollectionProxy)) ||
+       (defined?(ActiveRecord::Associations::CollectionProxy) && list.is_a?(ActiveRecord::Associations::CollectionProxy))
+      return list.sole
+    end
     if list.respond_to?(:length) && list.respond_to?(:[])
       n = list.length
       raise "no item found" if n == 0

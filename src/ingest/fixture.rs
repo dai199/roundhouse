@@ -477,15 +477,26 @@ fn value_source(value: &serde_yaml_ng::Value, depth: usize, sources: &[String], 
 /// A scalar with ERB tags as the Ruby that answers what YAML reads there: the runtime's `fixture_scalar` reads the text,
 /// or refuses one that where it stands would be no scalar, or another.
 fn erb_source(text: &str, tag: &serde_yaml_ng::value::Tag, sources: &[String]) -> Option<String> {
-    let read = |text: &str, breaks: &str, quoted: bool| format!("RoundhouseJsonColumn.fixture_scalar({text}, {breaks:?}, {quoted})");
+    let read = |text: &str, breaks: &str, quoted: bool, (first, last): (bool, bool)| {
+        format!("RoundhouseJsonColumn.fixture_scalar({text}, {breaks:?}, {quoted}, {first}, {last})")
+    };
+    // YAML folds a line separator beside a blank, which another tag may write: at the start and at the end of a tag's text.
+    let folds = |idx: usize| {
+        let blank = |c: Option<char>| matches!(c, Some(' ' | '\t'));
+        text.split_once(&erb_slot(idx)).map_or((false, false), |(before, after)| {
+            let tag_before = (0..sources.len()).any(|other| before.ends_with(&erb_slot(other)));
+            (tag_before || blank(before.chars().next_back()), after.starts_with(ERB_SLOT) || blank(after.chars().next()))
+        })
+    };
     let quoted = |breaks: &str| {
-        let sources: Vec<String> = sources.iter().map(|source| read(&format!("({source}).to_s"), breaks, true)).collect();
+        let sources: Vec<String> =
+            sources.iter().enumerate().map(|(idx, source)| read(&format!("({source}).to_s"), breaks, true, folds(idx))).collect();
         interpolated_source(text, &sources)
     };
     if *tag == yaml::ERB_PLAIN {
-        Some(read(&interpolated_source(text, sources), "\u{2028}\u{2029}", false))
+        Some(read(&interpolated_source(text, sources), "\u{2028}\u{2029}", false, (true, true)))
     } else if *tag == yaml::ERB_IN_FLOW {
-        Some(read(&interpolated_source(text, sources), ",[]{}", false))
+        Some(read(&interpolated_source(text, sources), ",[]{}", false, (true, true)))
     } else if *tag == yaml::ERB_IN_SINGLE {
         Some(quoted("'"))
     } else if *tag == yaml::ERB_IN_DOUBLE {

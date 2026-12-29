@@ -2045,7 +2045,8 @@ module ActiveRecord
       scale = schema_decimal_scales[column.to_sym]
       return ActiveRecord.adapter.escape_value(ActiveSupport.cast_decimal_to_scale(value, scale)) unless scale.nil? || value.nil?
       return _written_text_sql(column.to_sym, value) if value.is_a?(String)
-      return ActiveRecord.adapter.escape_value(JSON.generate(value)) if (value.is_a?(Hash) || value.is_a?(Array)) && !schema_integer_query_limits.key?(column.to_sym)
+      json = value.is_a?(Array) || (value.is_a?(Hash) && schema_column_types[column.to_sym] != :integer)
+      return ActiveRecord.adapter.escape_value(JSON.generate(value)) if json && !schema_integer_query_limits.key?(column.to_sym)
       ActiveRecord.adapter.escape_value(_cast_written(column.to_sym, value))
     end
 
