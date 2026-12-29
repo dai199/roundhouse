@@ -1,0 +1,53 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          gem install --no-document rails -v 8.1.4
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack
+      - run: cargo build --bin roundhouse
+      - run: |
+          for f in ; do echo "## $f"; x=cmp; case $f in helpers*|xss*|slots*) x=views;; esac; bash focus/sx/$x.sh $PWD/target/debug/roundhouse $f; done
+  test:
+    if: ${{ '--test analyze --test and_return_lowering --test association_build_declaration --test before_action_last_write --test before_action_return_spinel --test blank_assignment_receiver --test class_body_macro_expansion --test concern_block_filter_macros --test concern_ivar_writers --test controller_app_ivar_names --test controller_runtime_rails_parity --test controller_surface_on_base --test controller_ivar_overlay_and_render_views --test cruby_active_model_super_safe_string_kwsplat_no_store_data_const_and_restrict --test core_ext_query_presence --test cruby_nokogiri_assert_select_redirect_back_attachment_image_and_notifications --test cruby_wave16_i18n_has_one_memo_normalizes_update_keys_view_blocks_splat_logger_attachables_and_filters --test cruby_wave19a_runtime_overlay_parity --test cruby_wave13_autosave_has_one_inverse_concern_attr_json_pluck_current_reset_broadcast_delta_route_hash_and_migrations --test cruby_wave21c_project_and_test_parity --test environment_flags --test emit_typescript --test emitted_require_graph --test framework_tests_kotlin --test futamura --test inlined_filter_halting --test lowered_ruby_emit --test lobsters_spinel_walls --test lower_controller --test partial_flash_from_caller --test records_to_relation_arg --test relation_builder_head_record_type --test redirect_controller_path_method --test request_query_parameters --test route_helper_id_projection --test respond_to_format_dispatch --test roda_ingest --test route_helper_naming --test route_helper_scalar_query_option --test route_param_call_site --test route_helper_record_reader --test route_helper_option_shapes --test route_helper_nilable_string_call_site --test route_helper_shadowing --test route_helper_query_params --test route_param_lowering --test route_param_untyped_chain --test routes_redirect_lowering --test spinel_compile_unblock_lowerings --test session_object --test spliced_concern_body_prune --test story_page_shapes --test subclass_template_hook --test undefined_filter_target  --test runtime_src_integration --test inference_on_spinel_blog_runtime --test inference_on_spinel_blog_runtime_with_rbs' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+      # The gems CI's unit jobs have, beside the build: without them devise, warden, solid_queue and others fail here only.
+      - run: |
+          if [ -f scripts/ci-unit-gems.sh ]; then
+            (sudo apt-get install -y -q libvips42 imagemagick > /dev/null 2>&1 || true; bash scripts/ci-unit-gems.sh) > gems.log 2>&1 & G=$!
+          else
+            (gem install --no-document rails -v 8.1.4; gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack) > gems.log 2>&1 & G=$!
+          fi
+          cargo test --no-run --test analyze --test and_return_lowering --test association_build_declaration --test before_action_last_write --test before_action_return_spinel --test blank_assignment_receiver --test class_body_macro_expansion --test concern_block_filter_macros --test concern_ivar_writers --test controller_app_ivar_names --test controller_runtime_rails_parity --test controller_surface_on_base --test controller_ivar_overlay_and_render_views --test cruby_active_model_super_safe_string_kwsplat_no_store_data_const_and_restrict --test core_ext_query_presence --test cruby_nokogiri_assert_select_redirect_back_attachment_image_and_notifications --test cruby_wave16_i18n_has_one_memo_normalizes_update_keys_view_blocks_splat_logger_attachables_and_filters --test cruby_wave19a_runtime_overlay_parity --test cruby_wave13_autosave_has_one_inverse_concern_attr_json_pluck_current_reset_broadcast_delta_route_hash_and_migrations --test cruby_wave21c_project_and_test_parity --test environment_flags --test emit_typescript --test emitted_require_graph --test framework_tests_kotlin --test futamura --test inlined_filter_halting --test lowered_ruby_emit --test lobsters_spinel_walls --test lower_controller --test partial_flash_from_caller --test records_to_relation_arg --test relation_builder_head_record_type --test redirect_controller_path_method --test request_query_parameters --test route_helper_id_projection --test respond_to_format_dispatch --test roda_ingest --test route_helper_naming --test route_helper_scalar_query_option --test route_param_call_site --test route_helper_record_reader --test route_helper_option_shapes --test route_helper_nilable_string_call_site --test route_helper_shadowing --test route_helper_query_params --test route_param_lowering --test route_param_untyped_chain --test routes_redirect_lowering --test spinel_compile_unblock_lowerings --test session_object --test spliced_concern_body_prune --test story_page_shapes --test subclass_template_hook --test undefined_filter_target  --test runtime_src_integration --test inference_on_spinel_blog_runtime --test inference_on_spinel_blog_runtime_with_rbs
+          wait $G || { tail -20 gems.log; echo "gems incomplete"; }
+      # No target may match nothing: a wrong name or filter is a pass otherwise.
+      - run: |
+          set -o pipefail
+          cargo test --no-fail-fast --test analyze --test and_return_lowering --test association_build_declaration --test before_action_last_write --test before_action_return_spinel --test blank_assignment_receiver --test class_body_macro_expansion --test concern_block_filter_macros --test concern_ivar_writers --test controller_app_ivar_names --test controller_runtime_rails_parity --test controller_surface_on_base --test controller_ivar_overlay_and_render_views --test cruby_active_model_super_safe_string_kwsplat_no_store_data_const_and_restrict --test core_ext_query_presence --test cruby_nokogiri_assert_select_redirect_back_attachment_image_and_notifications --test cruby_wave16_i18n_has_one_memo_normalizes_update_keys_view_blocks_splat_logger_attachables_and_filters --test cruby_wave19a_runtime_overlay_parity --test cruby_wave13_autosave_has_one_inverse_concern_attr_json_pluck_current_reset_broadcast_delta_route_hash_and_migrations --test cruby_wave21c_project_and_test_parity --test environment_flags --test emit_typescript --test emitted_require_graph --test framework_tests_kotlin --test futamura --test inlined_filter_halting --test lowered_ruby_emit --test lobsters_spinel_walls --test lower_controller --test partial_flash_from_caller --test records_to_relation_arg --test relation_builder_head_record_type --test redirect_controller_path_method --test request_query_parameters --test route_helper_id_projection --test respond_to_format_dispatch --test roda_ingest --test route_helper_naming --test route_helper_scalar_query_option --test route_param_call_site --test route_helper_record_reader --test route_helper_option_shapes --test route_helper_nilable_string_call_site --test route_helper_shadowing --test route_helper_query_params --test route_param_lowering --test route_param_untyped_chain --test routes_redirect_lowering --test spinel_compile_unblock_lowerings --test session_object --test spliced_concern_body_prune --test story_page_shapes --test subclass_template_hook --test undefined_filter_target  --test runtime_src_integration --test inference_on_spinel_blog_runtime --test inference_on_spinel_blog_runtime_with_rbs --  2>&1 | tee test.log
+          grep -E "^test result" test.log
+          ! grep -q "^running 0 tests" test.log || { echo "a target ran 0 tests"; exit 1; }
