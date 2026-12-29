@@ -1,0 +1,73 @@
+AsTeam.find(1).as_players.map(&:name)
+AsTeam.find(1).as_players.first.name
+AsTeam.find(1).as_players.last.name
+AsTeam.find(1).captain.name
+AsTeam.find(2).captain
+AsTeam.find(1).as_badges.map(&:code)
+AsTeam.find(1).as_tags.map(&:label)
+AsTeam.find(1).as_tag_ids
+AsTeam.find(1).as_players_count
+AsPlayer.find(1).as_team.name
+AsPlayer.find(1).team_name
+AsPlayer.find(3).team_name
+AsPlayer.find(3).as_team
+AsPlayer.find(1).as_badge.code
+AsPlayer.find(2).as_badge
+AsBadge.find(1).as_player.as_team.id
+AsTagging.find(1).taggable.name
+AsTagging.find(1).taggable_type
+AsTagging.where(taggable: AsTeam.find(1)).count
+AsNode.find(1).children.map(&:name)
+AsNode.find(3).parent.parent.name
+(p = AsPlayer.find(3); p.as_team = AsTeam.find(2); p.save!; [p.as_team_id, AsTeam.find(2).as_players_count])
+(p = AsPlayer.find(1); p.update!(as_team_id: 2); [AsTeam.find(1).as_players_count, AsTeam.find(2).as_players_count])
+(p = AsPlayer.find(1); p.as_team = nil; p.save!; [p.as_team_id, AsTeam.find(1).as_players_count])
+(t = AsTeam.find(1); t.as_players << AsPlayer.find(3); [t.as_players.size, AsPlayer.find(3).as_team_id])
+(t = AsTeam.find(1); t.as_players.create!(name: "Di", rank: 5); [t.as_players.size, t.reload.as_players_count])
+(t = AsTeam.find(1); t.as_players.delete(AsPlayer.find(1)); [t.as_players.map(&:id), AsPlayer.find(1).as_team_id])
+(t = AsTeam.find(1); t.as_players.destroy(AsPlayer.find(1)); [t.as_players.map(&:id), AsPlayer.exists?(1)])
+(t = AsTeam.find(1); t.as_player_ids = [3]; [t.reload.as_players.map(&:id), AsPlayer.find(1).as_team_id])
+(t = AsTeam.find(1); t.as_players = [AsPlayer.find(2), AsPlayer.find(3)]; t.reload.as_players.map(&:id))
+(t = AsTeam.find(1); t.as_players.clear; [t.as_players.to_a, AsPlayer.where(as_team_id: nil).count])
+(t = AsTeam.find(1); t.as_tags << AsTag.find(2); [t.as_tags.map(&:label).sort, AsTagging.count])
+(t = AsTeam.find(1); t.as_tags.delete(AsTag.find(1)); [t.as_tags.size, AsTagging.count])
+(t = AsTeam.find(1); t.as_tag_ids = [2]; [t.reload.as_tags.map(&:id), AsTagging.count])
+(t = AsTeam.find(1); t.destroy; [AsPlayer.find(1).as_team_id, AsTagging.count])
+(n = AsNode.find(1); n.destroy; AsNode.count)
+(g = AsTag.find(1); r = g.destroy; [r, g.errors.full_messages, AsTag.count])
+(p = AsPlayer.find(1); p.destroy; [AsBadge.count, AsTeam.find(1).as_players_count])
+(p = AsPlayer.find(2); b = p.build_as_badge(code: "n"); r = [b.new_record?, p.as_badge.code]; p.save!; r + [AsBadge.where(as_player_id: 2).count])
+(p = AsPlayer.find(2); p.create_as_badge!(code: "n"); AsBadge.where(as_player_id: 2).pluck(:code))
+(p = AsPlayer.find(1); p.create_as_badge!(code: "n"); AsBadge.pluck(:code))
+(p = AsPlayer.find(1); p.as_badge = nil; AsBadge.count)
+(t = AsTeam.new(name: "New", as_players_attributes: [{ name: "E", rank: 1 }, { name: "" }]); t.save!; [t.as_players.map(&:name), t.as_players.first.as_team_id == t.id])
+(t = AsTeam.find(1); t.update!(as_players_attributes: [{ id: 1, name: "Al2" }, { id: 2, _destroy: "1" }]); t.reload.as_players.map(&:name))
+(t = AsTeam.find(1); t.update(as_players_attributes: [{ id: 1, name: nil, rank: 9 }]); [t.errors.full_messages, t.valid?])
+(t = AsTeam.find(1); t.update!(as_players_attributes: { "0" => { name: "F", rank: 7 } }); t.reload.as_players.map(&:name))
+(t = AsTeam.find(1); t.update!(as_players_attributes: [{ id: 99, name: "Q" }]))
+(p = AsPlayer.find(1); p.update!(as_badge_attributes: { code: "upd" }); AsBadge.pluck(:id, :code))
+(t = AsTeam.new(name: "V"); t.as_players.build(name: nil); [t.valid?, t.errors.full_messages, t.save])
+(t = AsTeam.new(name: "V"); t.as_players.build(name: "ok"); [t.as_players.size, t.as_players.map(&:persisted?), t.save, t.as_players.map(&:persisted?)])
+(b = AsBadge.new(code: "z"); [b.valid?, b.errors.full_messages])
+(t = AsTeam.find(1); a = t.as_players.to_a; AsPlayer.create!(as_team_id: 1, name: "Late"); [t.as_players.size, t.as_players.reload.size, a.size])
+(t = AsTeam.includes(:as_players).find(1); [t.as_players.loaded?, AsTeam.find(1).as_players.loaded?])
+AsTeam.includes(as_players: :as_badge).order(:id).map { |t| t.as_players.map { |p| p.as_badge&.code } }
+AsTeam.joins(:as_players).where(as_players: { rank: 1 }).pluck(:name)
+AsTeam.left_joins(:as_players).group(:id).order(:id).count("as_players.id")
+AsPlayer.joins(as_team: :as_tags).pluck("as_players.name", "as_tags.label").sort
+AsPlayer.where(as_team: AsTeam.find(1)).count
+AsPlayer.where(as_team: nil).count
+AsPlayer.where.not(as_team: AsTeam.find(1)).count
+AsTeam.reflect_on_association(:as_players).macro
+AsTeam.reflect_on_all_associations(:has_one).map(&:name)
+AsPlayer.find(1).association(:as_team).loaded?
+(p = AsPlayer.find(1); p.as_team.name = "Chg"; [p.save, AsTeam.find(1).name])
+(n = AsNode.new(name: "a"); c = n.children.build(name: "b"); [c.parent.equal?(n), n.save!, c.parent_id == n.id])
+(t = AsTeam.find(1); [t.as_players.where(rank: 2).pluck(:name), t.as_players.find(2).name, t.as_players.any? { |p| p.rank == 1 }])
+(t = AsTeam.find(1); t.as_players.update_all(rank: 0); AsPlayer.where(rank: 0).count)
+(t = AsTeam.find(1); t.as_players.destroy_all; [AsPlayer.count, t.reload.as_players_count])
+(t = AsTeam.find(1); t.as_players.delete_all; [AsPlayer.count, AsPlayer.where(as_team_id: nil).count])
+AsTeam.reset_counters(1, :as_players)
+AsTeam.find(1).as_players.pluck(:rank).sum
+AsTeam.find(1).as_players.find_or_create_by!(name: "Al").id
+(t = AsTeam.find(1); q = t.as_players.find_or_initialize_by(name: "Zed"); [q.new_record?, q.as_team_id])
