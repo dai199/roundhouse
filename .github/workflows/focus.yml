@@ -1,0 +1,53 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          gem install --no-document rails -v 8.1.4
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack
+      - run: cargo build --bin roundhouse
+      - run: |
+          for f in ; do echo "## $f"; x=cmp; case $f in helpers*|xss*|slots*) x=views;; esac; bash focus/sx/$x.sh $PWD/target/debug/roundhouse $f; done
+  test:
+    if: ${{ '--lib --test emit_and_run --test jbuilder_action_without_ivar --test jbuilder_array_value_spinel --test jbuilder_array_value --test jbuilder_blank_block --test jbuilder_blank_element --test jbuilder_block_call --test jbuilder_cache_fragment --test jbuilder_cache_key_digest_collision --test jbuilder_cache_key_distinct_select_window --test jbuilder_cache_key_from_source_window --test jbuilder_cache_key_grouped_relation --test jbuilder_cache_key_helper_method --test jbuilder_cache_key_order_mutator_memo --test jbuilder_cache_key_record_in_key --test jbuilder_cache_key_relation_memo --test jbuilder_cache_key_version_precision --test jbuilder_cache_key_version_window --test jbuilder_cache_key_with_version --test jbuilder_collection_block --test jbuilder_collection_partial --test jbuilder_conditional_pairs --test jbuilder_config_time_zone --test jbuilder_dynamic_partial_forms --test jbuilder_dynamic_partial_spinel --test jbuilder_enum_and_temporal_pair --test jbuilder_explicit_params_local --test jbuilder_extract_attributes_spinel --test jbuilder_extract_attributes --test jbuilder_guarded_pairs --test jbuilder_helper_hoist_cross_format --test jbuilder_helper_hoist_cross_view --test jbuilder_ingest --test jbuilder_iso8601_view_param --test jbuilder_lowerer --test jbuilder_merge_attributes_override_spinel --test jbuilder_merge_attributes_override --test jbuilder_merge_attributes --test jbuilder_merge_untyped_spinel --test jbuilder_merge --test jbuilder_namespaced_view_temporal --test jbuilder_nested_conditional_array --test jbuilder_nested_if_array --test jbuilder_partial_ivars --test jbuilder_partial_locals --test jbuilder_partial_merge --test jbuilder_partial_record_closure --test jbuilder_partial_record --test jbuilder_presence_value --test jbuilder_raw_value --test jbuilder_template_locals --test jbuilder_unrecognised_call  --test json_builder_nested_values --test runtime_src_integration --test inference_on_spinel_blog_runtime --test inference_on_spinel_blog_runtime_with_rbs --test emitted_require_graph' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+      # The gems CI's unit jobs have, beside the build: without them devise, warden, solid_queue and others fail here only.
+      - run: |
+          if [ -f scripts/ci-unit-gems.sh ]; then
+            (sudo apt-get install -y -q libvips42 imagemagick > /dev/null 2>&1 || true; bash scripts/ci-unit-gems.sh) > gems.log 2>&1 & G=$!
+          else
+            (gem install --no-document rails -v 8.1.4; gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack) > gems.log 2>&1 & G=$!
+          fi
+          cargo test --no-run --lib --test emit_and_run --test jbuilder_action_without_ivar --test jbuilder_array_value_spinel --test jbuilder_array_value --test jbuilder_blank_block --test jbuilder_blank_element --test jbuilder_block_call --test jbuilder_cache_fragment --test jbuilder_cache_key_digest_collision --test jbuilder_cache_key_distinct_select_window --test jbuilder_cache_key_from_source_window --test jbuilder_cache_key_grouped_relation --test jbuilder_cache_key_helper_method --test jbuilder_cache_key_order_mutator_memo --test jbuilder_cache_key_record_in_key --test jbuilder_cache_key_relation_memo --test jbuilder_cache_key_version_precision --test jbuilder_cache_key_version_window --test jbuilder_cache_key_with_version --test jbuilder_collection_block --test jbuilder_collection_partial --test jbuilder_conditional_pairs --test jbuilder_config_time_zone --test jbuilder_dynamic_partial_forms --test jbuilder_dynamic_partial_spinel --test jbuilder_enum_and_temporal_pair --test jbuilder_explicit_params_local --test jbuilder_extract_attributes_spinel --test jbuilder_extract_attributes --test jbuilder_guarded_pairs --test jbuilder_helper_hoist_cross_format --test jbuilder_helper_hoist_cross_view --test jbuilder_ingest --test jbuilder_iso8601_view_param --test jbuilder_lowerer --test jbuilder_merge_attributes_override_spinel --test jbuilder_merge_attributes_override --test jbuilder_merge_attributes --test jbuilder_merge_untyped_spinel --test jbuilder_merge --test jbuilder_namespaced_view_temporal --test jbuilder_nested_conditional_array --test jbuilder_nested_if_array --test jbuilder_partial_ivars --test jbuilder_partial_locals --test jbuilder_partial_merge --test jbuilder_partial_record_closure --test jbuilder_partial_record --test jbuilder_presence_value --test jbuilder_raw_value --test jbuilder_template_locals --test jbuilder_unrecognised_call  --test json_builder_nested_values --test runtime_src_integration --test inference_on_spinel_blog_runtime --test inference_on_spinel_blog_runtime_with_rbs --test emitted_require_graph
+          wait $G || { tail -20 gems.log; echo "gems incomplete"; }
+      # No target may match nothing: a wrong name or filter is a pass otherwise.
+      - run: |
+          set -o pipefail
+          cargo test --no-fail-fast --lib --test emit_and_run --test jbuilder_action_without_ivar --test jbuilder_array_value_spinel --test jbuilder_array_value --test jbuilder_blank_block --test jbuilder_blank_element --test jbuilder_block_call --test jbuilder_cache_fragment --test jbuilder_cache_key_digest_collision --test jbuilder_cache_key_distinct_select_window --test jbuilder_cache_key_from_source_window --test jbuilder_cache_key_grouped_relation --test jbuilder_cache_key_helper_method --test jbuilder_cache_key_order_mutator_memo --test jbuilder_cache_key_record_in_key --test jbuilder_cache_key_relation_memo --test jbuilder_cache_key_version_precision --test jbuilder_cache_key_version_window --test jbuilder_cache_key_with_version --test jbuilder_collection_block --test jbuilder_collection_partial --test jbuilder_conditional_pairs --test jbuilder_config_time_zone --test jbuilder_dynamic_partial_forms --test jbuilder_dynamic_partial_spinel --test jbuilder_enum_and_temporal_pair --test jbuilder_explicit_params_local --test jbuilder_extract_attributes_spinel --test jbuilder_extract_attributes --test jbuilder_guarded_pairs --test jbuilder_helper_hoist_cross_format --test jbuilder_helper_hoist_cross_view --test jbuilder_ingest --test jbuilder_iso8601_view_param --test jbuilder_lowerer --test jbuilder_merge_attributes_override_spinel --test jbuilder_merge_attributes_override --test jbuilder_merge_attributes --test jbuilder_merge_untyped_spinel --test jbuilder_merge --test jbuilder_namespaced_view_temporal --test jbuilder_nested_conditional_array --test jbuilder_nested_if_array --test jbuilder_partial_ivars --test jbuilder_partial_locals --test jbuilder_partial_merge --test jbuilder_partial_record_closure --test jbuilder_partial_record --test jbuilder_presence_value --test jbuilder_raw_value --test jbuilder_template_locals --test jbuilder_unrecognised_call  --test json_builder_nested_values --test runtime_src_integration --test inference_on_spinel_blog_runtime --test inference_on_spinel_blog_runtime_with_rbs --test emitted_require_graph -- jbuilder delegate json merge pair unrecognised each_runtime runtime 2>&1 | tee test.log
+          grep -E "^test result" test.log
+          ! grep -q "^running 0 tests" test.log || { echo "a target ran 0 tests"; exit 1; }
