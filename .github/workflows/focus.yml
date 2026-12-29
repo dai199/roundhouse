@@ -1,0 +1,53 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          gem install --no-document rails -v 8.1.4
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack
+      - run: cargo build --bin roundhouse
+      - run: |
+          for f in ; do echo "## $f"; x=cmp; case $f in helpers*|xss*|slots*) x=views;; esac; bash focus/sx/$x.sh $PWD/target/debug/roundhouse $f; done
+  test:
+    if: ${{ '--test active_job_cruby_drain --test cache_control_header --test controller_layouts --test cruby_lina_rails81_parity --test cruby_perf_router_index_and_sqlite_temp_store --test cruby_wave19a_runtime_overlay_parity --test cruby_wave17_broadcast_locals_helper_ivars_view_blank_attachables_and_locate --test cruby_wave25_31_test_harness_parity --test default_url_options_path_params --test gem_controller_macros --test gzip_accept_without_split --test http_authentication --test jbuilder_explicit_params_local --test params_element_permit_indifferent --test params_element_permit_splat --test process_action_override --test plain_string_hash_key --test rate_limit_const_and_scope --test redirect_controller_path_method --test router_decode_copy --test request_filtered_parameters --test request_query_parameters --test route_helpers_without_routes --test route_helper_shadowing --test rust_toolchain --test url_options_recall --test view_helpers_local_assigns_tag_default_render  --test runtime_src_integration --test inference_on_spinel_blog_runtime --test inference_on_spinel_blog_runtime_with_rbs' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+      # The gems CI's unit jobs have, beside the build: without them devise, warden, solid_queue and others fail here only.
+      - run: |
+          if [ -f scripts/ci-unit-gems.sh ]; then
+            (sudo apt-get install -y -q libvips42 imagemagick > /dev/null 2>&1 || true; bash scripts/ci-unit-gems.sh) > gems.log 2>&1 & G=$!
+          else
+            (gem install --no-document rails -v 8.1.4; gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack) > gems.log 2>&1 & G=$!
+          fi
+          cargo test --no-run --test active_job_cruby_drain --test cache_control_header --test controller_layouts --test cruby_lina_rails81_parity --test cruby_perf_router_index_and_sqlite_temp_store --test cruby_wave19a_runtime_overlay_parity --test cruby_wave17_broadcast_locals_helper_ivars_view_blank_attachables_and_locate --test cruby_wave25_31_test_harness_parity --test default_url_options_path_params --test gem_controller_macros --test gzip_accept_without_split --test http_authentication --test jbuilder_explicit_params_local --test params_element_permit_indifferent --test params_element_permit_splat --test process_action_override --test plain_string_hash_key --test rate_limit_const_and_scope --test redirect_controller_path_method --test router_decode_copy --test request_filtered_parameters --test request_query_parameters --test route_helpers_without_routes --test route_helper_shadowing --test rust_toolchain --test url_options_recall --test view_helpers_local_assigns_tag_default_render  --test runtime_src_integration --test inference_on_spinel_blog_runtime --test inference_on_spinel_blog_runtime_with_rbs
+          wait $G || { tail -20 gems.log; echo "gems incomplete"; }
+      # No target may match nothing: a wrong name or filter is a pass otherwise.
+      - run: |
+          set -o pipefail
+          cargo test --no-fail-fast --test active_job_cruby_drain --test cache_control_header --test controller_layouts --test cruby_lina_rails81_parity --test cruby_perf_router_index_and_sqlite_temp_store --test cruby_wave19a_runtime_overlay_parity --test cruby_wave17_broadcast_locals_helper_ivars_view_blank_attachables_and_locate --test cruby_wave25_31_test_harness_parity --test default_url_options_path_params --test gem_controller_macros --test gzip_accept_without_split --test http_authentication --test jbuilder_explicit_params_local --test params_element_permit_indifferent --test params_element_permit_splat --test process_action_override --test plain_string_hash_key --test rate_limit_const_and_scope --test redirect_controller_path_method --test router_decode_copy --test request_filtered_parameters --test request_query_parameters --test route_helpers_without_routes --test route_helper_shadowing --test rust_toolchain --test url_options_recall --test view_helpers_local_assigns_tag_default_render  --test runtime_src_integration --test inference_on_spinel_blog_runtime --test inference_on_spinel_blog_runtime_with_rbs --  2>&1 | tee test.log
+          grep -E "^test result" test.log
+          ! grep -q "^running 0 tests" test.log || { echo "a target ran 0 tests"; exit 1; }
