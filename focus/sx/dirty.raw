@@ -1,0 +1,114 @@
+(i = DtItem.find(1); i.name = "z"; [i.changed?, i.changed, i.changes, i.name_was, i.name_changed?, i.name_change])
+(i = DtItem.find(1); i.name = "a"; [i.changed?, i.changes])
+(i = DtItem.find(1); i.update!(name: "z"); [i.saved_changes?, i.saved_change_to_name, i.saved_change_to_name?, i.name_before_last_save, i.name_previously_was, i.name_previously_changed?])
+(i = DtItem.find(1); i.update!(name: "z"); i.previous_changes.keys.sort)
+(i = DtItem.find(1); i.name = "z"; [i.will_save_change_to_name?, i.name_change_to_be_saved, i.name_in_database, i.has_changes_to_save?, i.changed_attribute_names_to_save, i.attributes_in_database])
+(i = DtItem.find(1); i.name = "z"; i.restore_attributes; [i.name, i.changed?])
+(i = DtItem.find(1); i.name = "z"; i.reload; [i.name, i.changed?])
+(i = DtItem.find(1); i.qty = "5"; [i.qty, i.qty_changed?(from: 1, to: 5), i.qty_changed?(to: 6)])
+(i = DtItem.find(1); i.qty = "1"; i.changed?)
+(i = DtItem.find(1); i.name_will_change!; i.changed?)
+(i = DtItem.find(1); i.name << "x"; [i.changed?, i.name])
+(i = DtItem.find(1); i.clear_changes_information; i.changed?)
+(i = DtItem.new(name: "q"); [i.changed.sort, i.new_record?, i.id_changed?])
+(i = DtItem.find(1); [i.status, i.draft?, i.live?, i.status_before_type_cast, i[:status], i.status_was])
+(i = DtItem.find(1); i.live!; [i.reload.status, DtItem.live.count, DtItem.not_live.count])
+(i = DtItem.find(1); i.status = "gone"; [i.gone?, i.status_change])
+(i = DtItem.find(1); i.status = 1; i.status)
+(i = DtItem.find(1); i.status = "bad")
+DtItem.new(status: :bad)
+DtItem.statuses
+DtItem.kinds
+(i = DtItem.find(2); [i.kind, i.kind_big?, i.kind_small?, DtItem.kind_big.count])
+(i = DtItem.find(1); i.kind_small!; [i.kind, DtItem.where(kind: "small").count, DtItem.where(kind: :small).count])
+DtItem.where(status: [:draft, "gone"]).order(:id).ids
+DtItem.where(status: 1).ids
+DtItem.where.not(status: :draft).order(:id).pluck(:status)
+DtItem.group(:status).count
+DtItem.order(:id).pluck(:id, :status, :kind)
+(i = DtItem.find(1); [i.color, i.size, i.settings.to_h])
+(i = DtItem.find(1); i.color = "blue"; [i.color_changed?, i.color_was, i.settings_changed?, i.save!, i.reload.color])
+(i = DtItem.find(1); i.settings[:extra] = 1; i.save!; DtItem.find(1).settings["extra"])
+(i = DtItem.find(1); i.update!(size: 4, color: nil); DtItem.find(1).settings.to_h)
+(i = DtItem.find(1); [i.note, i.level, i.level = "7", i.level, i.changed.sort])
+(i = DtItem.new(note: "m", level: "3"); [i.note, i.level])
+DtItem.new.attributes.keys.sort
+(i = DtItem.find(1); b = i.updated_at; i.touch; [i.updated_at > b, i.changed?, i.dt_box.reload.updated_at > b])
+(i = DtItem.find(1); i.touch(:done_at); [i.done_at == i.updated_at, i.reload.done_at.nil?])
+(i = DtItem.find(1); t = Time.utc(2026, 5, 6); i.touch(time: t); i.reload.updated_at)
+(b = DtBox.find(1); o = b.updated_at; DtItem.find(1).update!(name: "k"); b.reload.updated_at > o)
+(b = DtBox.find(1); b.touch(:seen_at, :created_at); b.seen_at == b.created_at)
+DtItem.where(id: [1, 2]).touch_all
+(DtItem.no_touching { DtItem.find(1).touch }; DtItem.find(1).updated_at)
+(i = DtItem.find(1).dup; [i.new_record?, i.id, i.name, i.created_at, i.color])
+(i = DtItem.find(1).dup; i.save!; [DtItem.count, i.id != 1, i.lock_version])
+(i = DtItem.find(1); c = i.clone; c.name = "same"; i.name)
+(DtItem.transaction { DtItem.create!(name: "t"); raise ActiveRecord::Rollback }; DtItem.count)
+(begin; DtItem.transaction { DtItem.create!(name: "t"); raise "x" }; rescue => e; [e.message, DtItem.count]; end)
+(DtItem.transaction { DtItem.create!(name: "t"); DtItem.transaction { DtItem.create!(name: "u"); raise ActiveRecord::Rollback } }; DtItem.count)
+(DtItem.transaction { DtItem.create!(name: "t"); DtItem.transaction(requires_new: true) { DtItem.create!(name: "u"); raise ActiveRecord::Rollback } }; DtItem.count)
+DtItem.transaction { 7 }
+(i = nil; DtItem.transaction { i = DtItem.create!(name: "t"); raise ActiveRecord::Rollback }; [i.id, i.new_record?, i.persisted?])
+(i = DtItem.find(1); DtItem.transaction { i.update!(name: "t"); raise ActiveRecord::Rollback }; [i.name, i.changed?, i.reload.name])
+(i = DtItem.find(1); r = i.with_lock { i.update!(qty: 9); :ok }; [r, i.reload.qty])
+(i = DtItem.find(1); i.lock!; i.name)
+DtItem.lock.find(1).name
+DtItem.where(id: 1).lock(true).first.name
+(a = DtItem.find(1); b = DtItem.find(1); a.update!(name: "x"); begin; b.update!(name: "y"); rescue ActiveRecord::StaleObjectError => e; e.message; end)
+DtItem.named("a").or(DtItem.many).order(:id).ids
+DtItem.where(name: "a").or(DtItem.where(name: "c")).order(:id).ids
+DtItem.many.merge(DtItem.live).ids
+DtItem.where(name: "a").merge(DtItem.where(name: "b")).ids
+DtBox.joins(:dt_items).merge(DtItem.live).pluck(:title)
+DtItem.live.where(qty: 2).exists?
+DtItem.includes(:dt_box).order(:id).map { |i| i.dt_box&.title }
+DtItem.eager_load(:dt_box).where(dt_boxes: { title: "A" }).order(:id).ids
+DtItem.includes(:dt_box).references(:dt_boxes).where("dt_boxes.title = 'A'").order(:id).ids
+DtBox.preload(:dt_items).order(:id).map { |b| b.dt_items.size }
+DtItem.find_or_create_by(name: "a").id
+(i = DtItem.find_or_create_by!(name: "new") { |x| x.qty = 8 }; [i.qty, i.persisted?])
+(i = DtItem.find_or_initialize_by(name: "new", qty: 4); [i.new_record?, i.name, i.qty])
+DtItem.create_with(qty: 6).find_or_create_by!(name: "cw").qty
+(DtItem.insert_all([{ name: "i1", qty: 1 }, { name: "i2", qty: 2 }]); DtItem.count)
+(DtItem.upsert_all([{ id: 1, name: "up", qty: 5 }]); [DtItem.find(1).name, DtItem.count])
+(DtItem.insert_all!([{ id: 1, name: "dup" }]))
+DtItem.group(:dt_box_id).having("COUNT(*) > 1").count
+DtItem.group(:dt_box_id).sum(:qty)
+DtItem.group(:dt_box_id).maximum(:qty)
+DtItem.find_by_sql("SELECT * FROM dt_items WHERE id = 2").map(&:name)
+DtItem.connection.select_values("SELECT name FROM dt_items ORDER BY id")
+DtItem.connection.select_value("SELECT COUNT(*) FROM dt_items")
+(i = DtItem.readonly.find(1); begin; i.update!(name: "r"); rescue => e; [e.class.name, i.readonly?]; end)
+(i = DtItem.find(1); i.readonly!; begin; i.save!; rescue => e; e.class.name; end)
+(i = DtItem.find(1); i.update_columns(name: "uc"); [i.changed?, i.reload.name, i.updated_at])
+(i = DtItem.find(1); i.update_column(:qty, 3); i.reload.qty)
+(i = DtItem.find(1); i.update_attribute(:name, ""); i.reload.name)
+(i = DtItem.find(1); i.increment!(:qty, 2); [i.qty, i.reload.qty])
+(i = DtItem.find(1); i.increment(:qty); [i.qty, i.changed?])
+DtItem.update_counters(1, qty: 3)
+(DtItem.where(id: 1).update_all("qty = qty + 1"); DtItem.find(1).qty)
+(DtItem.where(id: 1).update_all(["name = ?", "ua"]); DtItem.find(1).name)
+(i = DtItem.find(1); i.assign_attributes(name: "aa", qty: 2); [i.name, i.changed.sort])
+(i = DtItem.find(1); i.attributes = { name: "bb" }; i.name)
+(i = DtItem.find(1); i.destroy; [i.destroyed?, i.frozen?, i.persisted?, i.name])
+DtItem.destroy(1).name
+DtItem.delete(1)
+DtItem.destroy_by(name: "a").map(&:id)
+DtItem.delete_by(name: "a")
+(begin; DtItem.find(99); rescue ActiveRecord::RecordNotFound => e; [e.message, e.model, e.id, e.primary_key]; end)
+(begin; DtItem.find(1, 99); rescue ActiveRecord::RecordNotFound => e; e.message; end)
+(begin; DtItem.create!(name: ""); rescue ActiveRecord::RecordInvalid => e; [e.message, e.record.errors.count]; end)
+DtItem.find(1) == DtItem.find(1)
+[DtItem.find(1), DtItem.find(1)].uniq.size
+({ DtItem.find(1) => 1 }[DtItem.find(1)])
+DtItem.find(1).slice(:id, :name)
+DtItem.find(1).values_at(:id, :name)
+DtItem.find(1).as_json(only: [:id, :name])
+DtItem.find(1).has_attribute?(:name)
+DtItem.find(1).attribute_present?(:kind)
+DtItem.column_names.sort
+DtItem.columns_hash["qty"].type
+DtItem.attribute_names.sort
+DtItem.find(1).to_param
+DtItem.human_attribute_name(:qty)
+DtItem.new.becomes(DtItem).class.name
