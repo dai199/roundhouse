@@ -1,0 +1,83 @@
+name: focus
+on:
+  push:
+    branches: ["focus/**"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ '' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          gem install --no-document rails -v 8.1.4
+          gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack
+      - run: cargo build --bin roundhouse
+      - run: |
+          for f in ; do echo "## $f"; x=cmp; case $f in helpers*|xss*|slots*) x=views;; esac; bash focus/sx/$x.sh $PWD/target/debug/roundhouse $f; done
+  test:
+    if: ${{ '--lib --test emit_and_run --test as_json_poro --test as_json_shape --test compiler_tail_guard_return_respond_to_params_key_kwarg_and_local_partials --test controller_content_type_writer --test cruby_collection_proxy_turbo_render_active_model_jobs_and_test_helpers --test cruby_counter_cache_kwrest_assoc_nil_encrypted_json_and_params --test cruby_wave11_update_assoc_stringify_multiassign_after_action_render_and_test_helpers --test cruby_wave13_autosave_has_one_inverse_concern_attr_json_pluck_current_reset_broadcast_delta_route_hash_and_migrations --test css_format_agnostic_fallback --test rails_health_json --test render_json_primitives --test render_body_content_type --test render_json_declared_as_json --test render_json_encoder_spinel --test render_object_locals --test render_json_serializer_options --test render_keyword_options_and_template_locals --test render_relation_chain --test respond_to_negotiation_edges --test respond_to_edge_shapes --test responders_respond_to_macro --test respond_to_nested_arms --test respond_to_format_dispatch --test response_content_type --test svg_view_format --test test_module_reassigned_ivar_respond_to --test tiny_api --test turbo_stream_respond_to ' != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+      # The gems CI's unit jobs have, beside the build: without them devise, warden, solid_queue and others fail here only.
+      - run: |
+          if [ -f scripts/ci-unit-gems.sh ]; then
+            (sudo apt-get install -y -q libvips42 imagemagick > /dev/null 2>&1 || true; bash scripts/ci-unit-gems.sh) > gems.log 2>&1 & G=$!
+          else
+            (gem install --no-document rails -v 8.1.4; gem install --no-document rails-html-sanitizer sqlite3 bcrypt rack) > gems.log 2>&1 & G=$!
+          fi
+          cargo test --no-run --lib --test emit_and_run --test as_json_poro --test as_json_shape --test compiler_tail_guard_return_respond_to_params_key_kwarg_and_local_partials --test controller_content_type_writer --test cruby_collection_proxy_turbo_render_active_model_jobs_and_test_helpers --test cruby_counter_cache_kwrest_assoc_nil_encrypted_json_and_params --test cruby_wave11_update_assoc_stringify_multiassign_after_action_render_and_test_helpers --test cruby_wave13_autosave_has_one_inverse_concern_attr_json_pluck_current_reset_broadcast_delta_route_hash_and_migrations --test css_format_agnostic_fallback --test rails_health_json --test render_json_primitives --test render_body_content_type --test render_json_declared_as_json --test render_json_encoder_spinel --test render_object_locals --test render_json_serializer_options --test render_keyword_options_and_template_locals --test render_relation_chain --test respond_to_negotiation_edges --test respond_to_edge_shapes --test responders_respond_to_macro --test respond_to_nested_arms --test respond_to_format_dispatch --test response_content_type --test svg_view_format --test test_module_reassigned_ivar_respond_to --test tiny_api --test turbo_stream_respond_to 
+          wait $G || { tail -20 gems.log; echo "gems incomplete"; }
+      # No target may match nothing: a wrong name or filter is a pass otherwise.
+      - run: |
+          set -o pipefail
+          cargo test --no-fail-fast --lib --test emit_and_run --test as_json_poro --test as_json_shape --test compiler_tail_guard_return_respond_to_params_key_kwarg_and_local_partials --test controller_content_type_writer --test cruby_collection_proxy_turbo_render_active_model_jobs_and_test_helpers --test cruby_counter_cache_kwrest_assoc_nil_encrypted_json_and_params --test cruby_wave11_update_assoc_stringify_multiassign_after_action_render_and_test_helpers --test cruby_wave13_autosave_has_one_inverse_concern_attr_json_pluck_current_reset_broadcast_delta_route_hash_and_migrations --test css_format_agnostic_fallback --test rails_health_json --test render_json_primitives --test render_body_content_type --test render_json_declared_as_json --test render_json_encoder_spinel --test render_object_locals --test render_json_serializer_options --test render_keyword_options_and_template_locals --test render_relation_chain --test respond_to_negotiation_edges --test respond_to_edge_shapes --test responders_respond_to_macro --test respond_to_nested_arms --test respond_to_format_dispatch --test response_content_type --test svg_view_format --test test_module_reassigned_ivar_respond_to --test tiny_api --test turbo_stream_respond_to  -- respond format variant content_type arm json render 2>&1 | tee test.log
+          grep -E "^test result" test.log
+          grep -qE "^running [1-9]" test.log || { echo "no test matches"; exit 1; }
+          ! grep -q "^running 0 tests" test.log || echo "::warning::some targets ran 0 tests"
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0.9"
+      - id: spinel
+        uses: actions/cache@v6
+        with:
+          path: spinel-src
+          key: focus-spinel-d51d9c8d51f98849e32a895c0d405fa5b460d863
+      - if: steps.spinel.outputs.cache-hit != 'true'
+        run: |
+          rm -rf spinel-src; git init -q spinel-src; git -C spinel-src fetch -q --depth 1 https://github.com/matz/spinel d51d9c8d51f98849e32a895c0d405fa5b460d863; git -C spinel-src checkout -q FETCH_HEAD
+          make -C spinel-src deps > /dev/null; make -j4 -C spinel-src all > spinel.log 2>&1 || { tail -30 spinel.log; exit 1; }
+      - run: |
+          tar -xzf focus/real-blog.tar.gz -C fixtures
+          mkdir -p fixtures/real-blog/{log,tmp,storage}
+          (sudo apt-get install -y -q libjemalloc-dev libsqlite3-dev clang > /dev/null 2>&1 || true); gem install --no-document rails -v 8.1.4 > /dev/null
+      - run: |
+          set -o pipefail
+          export SPINEL="$PWD/spinel-src/spinel" PATH="$PWD/spinel-src/bin:$PWD/spinel-src:$PATH"
+          cargo test --no-fail-fast --test spinel_toolchain -- --ignored --test-threads 2 content_type respond_with format_arms 2>&1 | tee test.log
+          ! grep -q "^running 0 tests" test.log || { echo "no native test matches"; exit 1; }
