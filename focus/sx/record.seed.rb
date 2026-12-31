@@ -1,0 +1,8 @@
+[Review, Book, Author].each(&:delete_all)
+t = Time.utc(2026, 1, 2, 3, 4, 5)
+a = Author.create!(id: 1, name: "Ann", age: 40, created_at: t, updated_at: t); b = Author.create!(id: 2, name: "Bob", age: 30, active: false, created_at: t, updated_at: t); Author.create!(id: 3, name: "Cy", created_at: t, updated_at: t)
+Book.create!(id: 1, author_id: 1, title: "One", pages: 100, price: "9.50", status: 1, out_on: Date.new(2026, 1, 1), created_at: t, updated_at: t)
+Book.create!(id: 2, author_id: 1, title: "Two", pages: 250, price: "19.99", status: 0, created_at: t, updated_at: t)
+Book.create!(id: 3, author_id: 2, title: "Three", pages: 50, status: 1, out_on: Date.new(2025, 6, 1), created_at: t, updated_at: t)
+Book.create!(id: 4, title: "Four", pages: 10, price: "1", status: 2, created_at: t, updated_at: t)
+Review.create!(id: 1, book_id: 1, stars: 5, body: "good"); Review.create!(id: 2, book_id: 1, stars: 3); Review.create!(id: 3, book_id: 2, stars: 1, body: "bad")
