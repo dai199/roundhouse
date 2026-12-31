@@ -1,0 +1,22 @@
+CbLog.run { |l| CbPost.create!(title: "a") }
+CbLog.run { |l| CbPost.new.save }
+CbLog.run { |l| p = CbPost.create!(title: "a"); l.clear; p.update!(title: "b") }
+CbLog.run { |l| p = CbPost.create!(title: "a"); l.clear; p.save! }
+CbLog.run { |l| p = CbPost.create!(title: "a"); l.clear; p.destroy }
+CbLog.run { |l| p = CbPost.create!(title: "a"); l.clear; p.touch }
+CbLog.run { |l| p = CbPost.create!(title: "a"); l.clear; p.update_columns(title: "z") }
+CbLog.run { |l| p = CbPost.create!(title: "a"); l.clear; p.delete }
+CbLog.run { |l| CbPost.create(title: "stop") }
+CbLog.run { |l| p = CbPost.create!(title: "a"); l.clear; CbPost.find(p.id) }
+CbLog.run { |l| CbPost.new(title: "n") }
+CbLog.run { |l| CbPost.transaction { CbPost.create!(title: "a"); l << "in" } }
+CbLog.run { |l| CbPost.transaction { CbPost.create!(title: "a"); raise ActiveRecord::Rollback } }
+CbLog.run { |l| p = CbPost.create!(title: "a"); l.clear; p.cb_notes.create!(body: "x") }
+CbLog.run { |l| p = CbPost.create!(title: "a"); p.cb_notes.create!(body: "x"); l.clear; p.destroy }
+CbLog.run { |l| p = CbPost.new(title: "a"); p.cb_notes.build(body: "x"); p.save! }
+(p = CbPost.create!(title: "a"); p.cb_notes.create!(body: "x"); r = p.reload.cb_notes_count; p.destroy; r)
+(p = CbPost.create!(title: " Pad "); r = p.title; p.destroy; r)
+(p = CbPost.create!(title: "a"); r = [p.id_previously_changed?, p.title_previously_changed?, p.saved_change_to_title?]; p.destroy; r)
+(p = CbPost.create!(title: "a"); p.title = "b"; r = [p.will_save_change_to_title?, p.title_change_to_be_saved, p.title_in_database]; p.destroy; r)
+(CbPost.create!(title: "dup1", slug: "s"); q = CbPost.new(title: "x", slug: "s"); r = [q.valid?, q.errors.full_messages]; CbPost.delete_all; r)
+(q = CbPost.new(title: "x" * 50); q.valid?; q.errors.full_messages)
