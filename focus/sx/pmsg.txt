@@ -1,0 +1,6 @@
+PmItem.new.tap(&:valid?).errors[:name]
+PmItem.new.tap(&:valid?).errors[:kind]
+PmItem.new.tap(&:valid?).errors[:code]
+PmItem.new.tap(&:valid?).errors[:note]
+PmItem.new.tap(&:valid?).errors[:memo]
+PmItem.new.tap(&:valid?).errors[:extra]
