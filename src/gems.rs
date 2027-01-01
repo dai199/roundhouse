@@ -2947,9 +2947,10 @@ pub(crate) fn ported_runtime_constants() -> &'static crate::det::HashSet<String>
     NAMES.get_or_init(|| declared_runtime_constants(&["runtime/spinel", "runtime/ruby"]))
 }
 
-/// Is a modeled gem compiled from its source on Spinel where it is installed? One whose façade only raises.
+/// Is a modeled gem compiled from its source on Spinel where it is installed? One whose façade only raises, and jwt, which
+/// every other compiled target refuses (`lower::ruby_family_gems`).
 pub(crate) fn compiles_over_its_model(gem: &str) -> bool {
-    stub_facade_namespaces().contains(&namespace_of(gem))
+    gem == "jwt" || stub_facade_namespaces().contains(&namespace_of(gem))
 }
 
 /// Top-level namespaces whose façade in `runtime/ruby/gem_facades.rb`

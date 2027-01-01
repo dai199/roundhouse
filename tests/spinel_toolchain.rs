@@ -226,6 +226,10 @@ mod class_param_or_assign_app;
 mod class_param_or_assign;
 #[path = "spinel_toolchain/addressable.rs"]
 mod addressable;
+#[path = "support/jwt_gem.rs"]
+mod jwt_gem;
+#[path = "spinel_toolchain/jwt.rs"]
+mod jwt;
 #[path = "support/surfguard_app.rs"]
 mod surfguard_app;
 #[path = "spinel_toolchain/surfguard_policy.rs"]

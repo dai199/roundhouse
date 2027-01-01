@@ -1,4 +1,4 @@
-//! An app with jwt in its bundle, and what the gem itself answers to the same forms (`tests/jwt_forms.rb`).
+//! jwt compiled from its installed source, and what the gem itself answers to the same forms (`tests/jwt_forms.rb`).
 
 use super::emit_and_run;
 
