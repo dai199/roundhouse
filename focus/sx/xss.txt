@@ -1,0 +1,126 @@
+<% content_for :a1, @article.title %><%= content_for :a1 %>
+<% content_for(:a2) { @article.title } %><%= content_for :a2 %>
+<% content_for :a3 do %><%= @article.title %><% end %><%= content_for :a3 %>
+<% content_for :a4, @article.title if true %><%= content_for(:a4) || "none" %>
+<% content_for :a5, "x #{@article.title}" %><%= yield :a5 %>
+<% provide :a6, @article.title %><%= yield :a6 %>
+<% content_for :a7, @article.title %><% content_for :a7, "<i>" %><%= content_for :a7 %>
+<% content_for :a8, tag.b(@article.title) %><%= content_for :a8 %>
+<% content_for :a9, @article.title %><title><%= content_for?(:a9) ? yield(:a9) : "x" %></title>
+capture { @article.title }
+<% x = capture { @article.title } %><%= x %>
+capture { "x #{@article.title}" }
+capture { tag.b(@article.title) }
+<% x = capture do %><%= @article.title %><% end %><%= x + "<" %>
+<%= form_with(model: @article) do |f| %><%= f.label(:title, @article.title) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.label :title do %><%= @article.title %><% end %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.label(:title, @article.title, class: @article.title) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.submit(@article.title) %><%= f.button(@article.title) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.button do %><%= @article.title %><% end %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.text_field(:title, placeholder: @article.title, data: { x: @article.title }) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.select(:title, [@article.title], include_blank: @article.title) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.select(:title, [@article.title], prompt: @article.title) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.select(:title, options_for_select([[@article.title, "\"<"]], @article.title)) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.collection_select(:title, Article.all, :title, :title, include_blank: @article.title) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.radio_button(:title, @article.title) %><% end %>
+<%= form_with(model: @article, url: "/x?a=\"<", id: @article.title, class: @article.title) do |f| %><% end %>
+<%= form_with(model: @article, data: { x: @article.title }, html: { title: @article.title }) do |f| %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.hidden_field(:title, value: @article.title) %><%= f.text_area(:body, value: @article.title) %><% end %>
+<%= form_tag(@article.title, class: @article.title) do %><% end %>
+label_tag "a", @article.title
+label_tag @article.title
+submit_tag @article.title
+button_tag @article.title, title: @article.title
+button_to @article.title, "/x", class: @article.title
+<%= button_to "/x" do %><%= @article.title %><% end %>
+link_to @article.title, @article.title, title: @article.title
+<%= link_to @article do %><%= @article.title %><% end %>
+link_to "x", "/a", data: { confirm: @article.title }
+link_to_if false, @article.title, "/a"
+link_to_unless true, @article.title, "/a"
+mail_to @article.title
+mail_to "a@b", @article.title, subject: @article.title
+content_tag :p, @article.title, class: @article.title
+content_tag(:p) { @article.title }
+<%= content_tag :p do %><%= @article.title %><% end %>
+tag.p @article.title, title: @article.title
+tag.p { @article.title }
+tag.p "x", data: { x: @article.title, y: [@article.title], z: { a: @article.title } }
+tag.p "x", class: [@article.title, { @article.title => true }]
+image_tag "/a.png", alt: @article.title, title: @article.title
+image_tag @article.title
+simple_format @article.title
+simple_format @article.title, { class: @article.title }
+truncate @article.title, length: 5
+truncate(@article.title, length: 5) { @article.title }
+highlight @article.title, "b"
+highlight @article.title, @article.title
+excerpt @article.title, "b", radius: 2
+word_wrap @article.title, line_width: 3
+pluralize 2, @article.title
+cycle @article.title, "x"
+safe_join [@article.title, tag.b("x")], @article.title
+to_sentence [@article.title, "x"]
+to_sentence [@article.title, "x"], two_words_connector: @article.title
+number_to_currency 5, unit: @article.title
+number_to_currency 5, format: "%u<b>%n"
+number_with_delimiter 5000, delimiter: "<"
+number_to_human_size 5000, separator: "<", precision: 3
+number_to_phone 1235551234, extension: @article.title
+number_to_percentage 5, format: "%n<b>"
+time_ago_in_words Time.now
+options_for_select [@article.title]
+options_for_select [[@article.title, @article.title, { title: @article.title }]]
+options_from_collection_for_select Article.all, :title, :title
+grouped_options_for_select({ @article.title => [@article.title] })
+select_tag "a", options_for_select([@article.title]), prompt: @article.title, title: @article.title
+select_tag @article.title, ""
+text_field_tag @article.title, @article.title, placeholder: @article.title
+text_area_tag "a", @article.title
+hidden_field_tag "a", @article.title
+check_box_tag "a", @article.title
+radio_button_tag "a", @article.title
+<%= field_set_tag @article.title do %><% end %>
+t("no.key.#{@article.title}")
+t("no.key", default: @article.title)
+t("no.key", default: "x %{t}", t: @article.title)
+t("no.key_html", default: "x <b>%{t}</b>", t: @article.title)
+stylesheet_link_tag "/a.css", media: @article.title
+javascript_include_tag "/a.js", nonce: @article.title
+favicon_link_tag "/a.ico", title: @article.title
+auto_discovery_link_tag :rss, "/f", title: @article.title
+video_tag "/a.mp4", title: @article.title
+javascript_tag "x", title: @article.title
+"<b>".html_safe + @article.title
+"<b>".html_safe << @article.title
+"<b>".html_safe.concat(@article.title)
+"#{raw("<b>")}#{@article.title}"
+raw("<b>") + @article.title + raw("</b>")
+[raw("<b>"), @article.title].join
+raw("<b>%s</b>") % @article.title
+raw("a").gsub("a", @article.title)
+raw(@article.title).upcase
+raw("x").sub("x") { @article.title }
+raw("<b>") * 2 + "<"
+sanitize @article.title, tags: []
+strip_tags @article.title
+strip_tags "&lt;script&gt;"
+link_to(sanitize(@article.title), "/a")
+@article.title.presence || raw("<b>")
+@article.title.present? ? raw("<b>") : "x"
+(raw("<b>") if true).to_s + @article.title
+@article.title.to_s.html_safe? ? "y" : "n"
+{ a: @article.title }.to_json
+raw({ a: "</script>" }.to_json)
+tag.div data: { v: { a: @article.title }.to_json }
+@article.title.inspect
+dom_id(@article, @article.title)
+class_names(@article.title, "x")
+token_list(@article.title => true)
+j(@article.title)
+tag.input value: @article.title, name: @article.title
+tag(:input, value: @article.title)
+tag.public_send(:p, @article.title)
+url_for("/x?#{@article.title}")
+articles_path(q: @article.title)
+article_path(@article.title)
