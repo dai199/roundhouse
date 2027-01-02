@@ -1,0 +1,317 @@
+link_to "Show", @article
+link_to "Show", article_path(@article), class: "btn", id: "x"
+link_to @article.title, @article
+link_to("Del", @article, data: { turbo_method: :delete, turbo_confirm: "Sure?" })
+link_to("x", "/a?b=1&c=2")
+link_to(nil, "/a")
+<%= link_to "/a" do %>in<% end %>
+link_to_if(false, "x", "/a")
+link_to_unless(false, "x", "/a", class: "b")
+link_to "x", "/a", class: ["a", { b: true, c: false }]
+link_to "x", "/a", target: "_blank", rel: nil
+link_to "x", "/a", method: :delete
+button_to "Go", @article
+button_to "Go", @article, method: :delete
+button_to "Go", "/x", params: { a: 1, b: "<" }
+button_to "Go", "/x", form: { class: "f" }, class: "b", disabled: true
+button_to "Go", "/x", method: :get
+mail_to "a@b.c"
+mail_to "a@b.c", "Mail", subject: "Hi there", cc: "x@y.z"
+content_tag(:p, "a < b")
+content_tag(:p, "x", class: "a b", data: { foo_bar: 1, json: { a: 1 }, t: true, n: nil })
+content_tag(:p, "x", aria: { label: "l", hidden: true, list: [1, 2] })
+content_tag(:div, content_tag(:b, "x"), id: "d")
+content_tag(:p, nil)
+content_tag(:p, "x", { class: ["a", nil, "b"] })
+content_tag(:p, "x", hidden: true, disabled: false)
+tag.div("x", class: "c")
+tag.p "a & b"
+tag.br
+tag.input(type: "text", value: "a\"b", required: true)
+tag.div(data: { controller: "x", action: "click->x#y" })
+tag.span(class: { a: true, b: false })
+tag.my_element("x")
+tag.div { "in <b>" }
+tag(:br)
+tag(:img, src: "a.png", alt: nil)
+class_names("a", { b: true, c: false }, ["d", nil])
+token_list("a a", "b")
+image_tag("a.png")
+image_tag("/a.png", alt: "x", size: "10x20")
+image_tag("http://x.y/a.png", width: 5)
+simple_format("a\n\nb\nc")
+simple_format("<b>a</b><script>x</script>")
+simple_format("a", class: "c")
+simple_format("a", {}, wrapper_tag: "div")
+simple_format("")
+simple_format(nil)
+truncate("Once upon a time in a world far far away")
+truncate("Once upon a time in a world", length: 10)
+truncate("<b>bold</b> text here", length: 12)
+truncate("Once upon a time in a world", length: 17, separator: " ")
+truncate("Once upon a time", length: 8, omission: "…")
+truncate("<b>x</b>", escape: false)
+truncate(nil)
+pluralize(1, "person")
+pluralize(2, "person")
+pluralize(0, "article")
+pluralize(3, "man", "men")
+pluralize(3, "man", plural: "mans")
+pluralize("1.0", "x")
+pluralize(nil, "x")
+highlight("You searched for: rails", "rails")
+highlight("a rails b Rails", ["rails", "b"])
+highlight("a <b>x</b> rails", "rails", highlighter: '<em>\1</em>')
+highlight("text", "")
+excerpt("This is an example", "an", radius: 5)
+excerpt("This is an example", "zz")
+excerpt("This is also an example", "an", radius: 8, omission: "<chop> ")
+word_wrap("Once upon a time", line_width: 8)
+word_wrap("Once upon a time", line_width: 1)
+strip_tags("<b>a</b> <i>b")
+strip_links("<a href='x'>on</a> b")
+sanitize("<b onclick='x'>a</b><script>1</script>")
+sanitize("<a href='javascript:x'>a</a><i>b</i>", tags: %w[i])
+cycle("a", "b") + cycle("a", "b") + cycle("a", "b")
+cycle("a", "b", name: "n") + current_cycle("n")
+safe_join(["<a>", tag.b("x")], ", ")
+safe_join(["a", ["b", "<"]])
+to_sentence(["<a>", tag.b("x"), "c"])
+raw("<b>")
+h("<b>'\"&")
+number_to_currency(1234.5)
+number_to_currency(-1234.567, unit: "&pound;", separator: ",", delimiter: ".")
+number_to_currency(1234.5, precision: 0, format: "%n %u")
+number_to_currency("abc")
+number_to_currency(nil)
+number_with_delimiter(1234567.891)
+number_with_delimiter("1234", delimiter: " ")
+number_with_precision(111.2345, precision: 2)
+number_with_precision(13, precision: 5, significant: true)
+number_with_precision(1.50, precision: 3, strip_insignificant_zeros: true)
+number_to_percentage(100)
+number_to_percentage(99.555, precision: 1)
+number_to_percentage(1000, delimiter: ",", precision: 0)
+number_to_human(1234567)
+number_to_human(489939, precision: 2)
+number_to_human_size(1234567)
+number_to_human_size(123)
+number_to_human_size(1234567, precision: 2)
+number_to_phone(1235551234)
+number_to_phone(1235551234, area_code: true, extension: 5, country_code: 1)
+time_ago_in_words(3.minutes.ago)
+time_ago_in_words(3.days.ago)
+distance_of_time_in_words(0, 45)
+distance_of_time_in_words(0, 20, include_seconds: true)
+distance_of_time_in_words(Time.utc(2020, 1, 1), Time.utc(2021, 7, 1))
+distance_of_time_in_words(0, 5400)
+distance_of_time_in_words(0, 86400 * 40)
+time_tag(Time.utc(2026, 1, 2, 3, 4, 5))
+time_tag(Date.new(2026, 1, 2))
+time_tag(Time.utc(2026, 1, 2), "then", class: "c")
+time_tag(Date.new(2026, 1, 2), format: :short)
+text_field_tag("a")
+text_field_tag("a[b]", "v<", class: "c", placeholder: "p")
+text_area_tag("a", "x\ny<", size: "10x5")
+text_area_tag("a", nil, rows: 3)
+password_field_tag
+hidden_field_tag("a", 1)
+hidden_field_tag("a", "v", id: nil)
+check_box_tag("a")
+check_box_tag("a", "yes", true, class: "c")
+radio_button_tag("a", "b c")
+radio_button_tag("a", "x", true)
+submit_tag
+submit_tag "Go", class: "b", data: { disable_with: "…" }
+submit_tag "Go", name: nil, disabled: true
+button_tag
+button_tag "Go", type: "button", class: "b"
+<%= button_tag(name: "x", value: "1") do %>in<% end %>
+label_tag "user_name"
+label_tag "a[b]", "L", class: "c"
+label_tag nil, "L"
+select_tag "a", options_for_select([["A", 1], ["B", 2]], 2)
+select_tag "a", options_for_select(%w[x y]), include_blank: true
+select_tag "a", options_for_select(%w[x y]), prompt: "Pick <", multiple: true
+select_tag "a[]", "<option>1</option>".html_safe, id: "z", disabled: true
+options_for_select([["A", "a", { class: "c", data: { x: 1 } }], "b"], "b")
+options_for_select({ "A" => 1, "B" => 2 }, [1, 2])
+options_for_select(["a", "b", "c"], selected: "b", disabled: ["c"])
+options_for_select([1, 2, nil], nil)
+options_from_collection_for_select(Article.all, :id, :title)
+options_from_collection_for_select(Article.all, "id", "title", 1)
+grouped_options_for_select({ "G" => [["A", 1], "b"], "H" => ["c"] }, "c")
+grouped_options_for_select([["G", ["a"]]], nil, prompt: "P")
+option_groups_from_collection_for_select([], :a, :b, :c, :d)
+email_field_tag("e", "a@b")
+number_field_tag("n", 5, min: 1, max: 9, step: 2)
+number_field_tag("n", nil, in: 1..5)
+date_field_tag("d", Date.new(2026, 1, 2))
+search_field_tag("q", "x")
+telephone_field_tag("t")
+url_field_tag("u", "http://x")
+range_field_tag("r", 3, in: 1..5)
+color_field_tag("c", "#fff")
+file_field_tag("f", multiple: true, accept: "image/*")
+datetime_field_tag("d", "2026-01-02T03:04")
+<%= field_set_tag("Legend") do %>x<% end %>
+<%= field_set_tag do %>x<% end %>
+<%= form_tag("/x") do %>in<% end %>
+<%= form_tag("/x", method: :delete, class: "c", multipart: true) do %>in<% end %>
+<%= form_tag({ controller: "articles", action: "index" }, method: :get) do %>in<% end %>
+<%= form_with(url: "/x") do |f| %><%= f.text_field :a %><% end %>
+<%= form_with(url: "/x", method: :patch, scope: :s, id: "i") do |f| %><%= f.text_field(:a) %><%= f.submit %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.text_field(:title) %><%= f.text_area(:body, rows: 2) %><%= f.submit %><% end %>
+<%= form_with(model: Article.new) do |f| %><%= f.label(:title) %><%= f.text_field(:title) %><%= f.submit %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.label(:title, "T <", class: "c") %><%= f.check_box(:title) %><%= f.hidden_field(:id) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.select(:title, ["a", "b"], { include_blank: "none" }, class: "c") %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.select(:title, [["A", 1]], prompt: true) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.collection_select(:id, Article.all, :id, :title, prompt: "P") %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.radio_button(:title, "x") %><%= f.radio_button(:title, "A <b> & c") %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.number_field(:id, in: 1..5) %><%= f.email_field(:title) %><%= f.password_field(:title) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.date_field(:created_at) %><%= f.datetime_field(:created_at) %><%= f.time_field(:created_at) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.button %><%= f.button("B", class: "c") %><%= f.submit("S", class: "d") %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.check_box(:title, { class: "c", checked: true }, "y", "n") %><%= f.file_field(:title) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.month_field(:created_at) %><%= f.week_field(:created_at) %><%= f.color_field(:title) %><%= f.range_field(:id, min: 1) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.url_field(:title) %><%= f.search_field(:title) %><%= f.telephone_field(:title) %><% end %>
+<%= form_with(model: @article) do |f| %><%= f.fields_for(:comments, Comment.new) do |c| %><%= c.text_field(:commenter) %><% end %><% end %>
+<%= form_for(@article) do |f| %><%= f.text_field :title %><% end %>
+<%= form_for(Article.new, html: do %>class: "c" }) { |f| f.submit<% end %>
+dom_id(@article)
+dom_id(@article, :edit)
+dom_id(Article.new)
+dom_class(@article, :x)
+<%= capture do %>a <b><% end %>
+content_tag(:ul) { safe_join(%w[a b].map { |x| tag.li(x) }) }
+url_for(@article)
+url_for(controller: "articles", action: "index")
+url_for([@article, :comments])
+article_path(@article, format: :json, a: 1)
+articles_path(q: "a b", page: 2)
+articles_path(anchor: "x y")
+polymorphic_path(@article)
+polymorphic_path([:edit, @article])
+j("a'b\"c\n</script>")
+escape_javascript("`${x}`")
+json_escape({ a: "</script>" }.to_json)
+javascript_tag("alert(1)")
+<%= javascript_tag do %>x < 1<% end %>
+auto_discovery_link_tag(:rss, "/feed", title: "R")
+favicon_link_tag("/f.ico")
+javascript_include_tag("/a.js", defer: true)
+stylesheet_link_tag("/a.css", media: "print")
+preload_link_tag("/a.css")
+video_tag("/a.mp4", controls: true, size: "1x2")
+audio_tag("/a.mp3")
+current_page?("/x").to_s
+l(Date.new(2026, 1, 2))
+l(Time.utc(2026, 1, 2, 3, 4), format: :short)
+l(Date.new(2026, 1, 2), format: "%d/%m")
+t("no.such_key")
+t("no.such_key", default: "D")
+date_select("article", "created_at")
+select_year(2026, start_year: 2025, end_year: 2027)
+@article.created_at
+@article.id + 1
+nil
+[1, "<"]
+{ a: "<" }
+:sym
+1.5
+capture { "a <b>" }
+<% x = capture do %>a <%= @article.title %><% end %><%= x %>
+<% content_for(:zz) do %>q <b><% end %><%= content_for(:zz) %>
+<%= content_for?(:zz2) ? "y" : "n" %>
+<% content_for :zz3, "a <b>" %><%= content_for :zz3 %>
+<%= link_to @article do %><b><%= @article.title %></b><% end %>
+<%= button_to "/x", method: :delete do %><i>x</i><% end %>
+<%= label_tag "a" do %>x<% end %>
+<%= tag.div class: "x" do %><%= "<" %><% end %>
+button_to "Go", article_path(@article), method: :delete, data: { turbo_confirm: "?" }
+link_to "x", @article, data: { method: :delete }, remote: true
+link_to "x", "/a", data: { confirm: "?" }
+link_to "x", articles_path(q: "<")
+link_to "x", { controller: "articles", action: "index" }
+link_to raw("<b>x</b>"), "/a", title: "<"
+"#{@article.title}"
+@article.title + "<i>".html_safe
+"<i>".html_safe + @article.title
+"<i>".html_safe << "<b>"
+["<", "a"].join(", ").html_safe
+content_tag(:p, "a<".html_safe + "b<")
+simple_format(@article.title)
+truncate(@article.title, length: 6)
+raw(@article.title) + "<"
+sanitize(@article.title)
+@article.title.upcase
+@article.title.html_safe
+h(raw("<b>"))
+tag.p(raw("<b>"), title: raw("a<b"))
+content_tag("p", "x", title: "'\"<>&")
+image_tag("/a.png", alt: "\"<", data: { a: "<" })
+link_to "x", "javascript:alert(1)"
+<%== "<b>" %>
+<%= yield :nothing %>
+number_to_currency(1234.5, unit: "<")
+number_to_currency("<script>")
+number_with_delimiter("<script>")
+number_to_percentage("<b>")
+number_to_human("<b>")
+number_to_phone("<b>")
+number_with_precision("<b>")
+number_to_human_size("<b>")
+pluralize("<b>", "x")
+time_ago_in_words(Time.now + 10.days)
+t("a.b_html", default: "<b>%{x}</b>", x: "<")
+t("a.b", default: "%{x}", x: "<")
+cycle("<a>", "b")
+safe_join(["<a>"], "<br>")
+safe_join(["<a>"], raw("<br>"))
+to_sentence(["<a>", "b"])
+options_for_select(["<", "\""])
+select_tag "a", options_for_select([["<", "\"<"]])
+highlight("<script>a</script> b", "b")
+excerpt("<b>x</b> text", "text")
+word_wrap("<b> x y")
+mail_to "a@b.c", "<b>"
+mail_to "\"<a@b.c"
+content_tag(:p, "x", "data-a" => "\"")
+content_tag(:p, "x", data: { "a" => { b: "<\"" } })
+tag.a("x", href: "?a=1&b=2")
+javascript_tag("var a = '<'")
+j("</b>")
+url_for("/a?b=<")
+submit_tag "<"
+text_field_tag "a", raw("\"<")
+hidden_field_tag "a", "\"<"
+label_tag "a", "<b>"
+button_tag "<b>"
+field_set_tag "<b>"
+link_to "x", "/a", method: "post", rel: "me"
+link_to "x", "/a", method: :get
+link_to "x", "/a", "data-foo" => "1", "class" => "c"
+<%= link_to "/a", method: :put do %>x<% end %>
+<%= form_tag("/x", method: "patch") do %>in<% end %>
+<%= form_tag("/x", method: :get) do %>in<% end %>
+link_to "x", "/a", { method: :delete, class: "c" }
+link_to "x", "/a", method: nil
+link_to "x", "/a", "method" => "delete"
+link_to "x", "/a", method: :delete, rel: nil
+link_to "x", "/a", method: :delete, data: { turbo_method: :delete }
+link_to "x", "/a", method: :delete, **{ class: "k" }
+link_to "x", "/a", remote: false
+link_to_unless_current "x", "/a", method: :delete
+button_to "Go", @article, method: :post
+button_to "Go", @article, form: { class: "f" }
+<%= button_to @article, class: "c" do %>in<% end %>
+<%= form_tag("/x", "method" => "delete") do %>in<% end %>
+<%= form_tag("/x", method: "") do %>in<% end %>
+<%= form_with(model: @article) do |f| %><%= f.button(class: "c") %><%= f.button("") %><% end %>
+<%= form_with(url: "/x") do |f| %><%= f.button %><% end %>
+button_tag(class: "c")
+button_tag(nil)
+<% v = :get %><%= form_tag("/x", method: v) do %>in<% end %>
+<%= form_tag("/x", method: nil) do %>in<% end %>
+link_to "x", "/a", method: :delete, "data-method" => "put"
+link_to "x", "/a", method: false
+link_to "x", "/a", remote: true, "data-remote" => false
