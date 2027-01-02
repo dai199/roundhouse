@@ -19888,6 +19888,7 @@ fn defines_top_level_constant(src: &str, konst: &str) -> bool {
 /// Where a file reads the top-level `OpenURI`: at load time, or only inside method bodies.
 #[derive(Default)]
 struct OpenUriUses {
+    nested: bool,
     deferred: bool,
     load_time_use: bool,
     deferred_use: bool,
@@ -19898,6 +19899,18 @@ struct OpenUriUses {
 impl OpenUriUses {
     fn used(&mut self) {
         if self.deferred { self.deferred_use = true } else { self.load_time_use = true }
+    }
+
+    // A nested `module OpenURI` names another module, not the library's.
+    fn namespace(&mut self, name: &ruby_prism::Node<'_>, body: Option<ruby_prism::Node<'_>>) {
+        if !self.nested || name.as_constant_read_node().is_none() {
+            ruby_prism::Visit::visit(self, name);
+        }
+        let before = std::mem::replace(&mut self.nested, true);
+        if let Some(body) = body {
+            ruby_prism::Visit::visit(self, &body);
+        }
+        self.nested = before;
     }
 }
 
@@ -19917,10 +19930,16 @@ impl<'pr> ruby_prism::Visit<'pr> for OpenUriUses {
     }
 
     fn visit_class_node(&mut self, node: &ruby_prism::ClassNode<'pr>) {
-        if node.constant_path().as_constant_read_node().is_some_and(|c| c.name().as_slice() == b"OpenURI") {
-            self.own_class = true;
+        let name = node.constant_path();
+        self.own_class |= !self.nested && name.as_constant_read_node().is_some_and(|c| c.name().as_slice() == b"OpenURI");
+        if let Some(parent) = node.superclass() {
+            self.visit(&parent);
         }
-        ruby_prism::visit_class_node(self, node);
+        self.namespace(&name, node.body());
+    }
+
+    fn visit_module_node(&mut self, node: &ruby_prism::ModuleNode<'pr>) {
+        self.namespace(&node.constant_path(), node.body());
     }
 
     fn visit_def_node(&mut self, node: &ruby_prism::DefNode<'pr>) {
