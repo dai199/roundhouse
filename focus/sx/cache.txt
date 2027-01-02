@@ -1,0 +1,43 @@
+Rails.cache.write("a", 1)
+Rails.cache.read("a_missing")
+[Rails.cache.write("b", "x"), Rails.cache.read("b")]
+[Rails.cache.write("c", nil), Rails.cache.exist?("c")]
+Rails.cache.fetch("d") { 3 }
+[Rails.cache.fetch("e") { 1 }, Rails.cache.fetch("e") { 2 }]
+[Rails.cache.fetch("f") { nil }, Rails.cache.fetch("f") { 2 }]
+[Rails.cache.fetch("f2", skip_nil: true) { nil }, Rails.cache.fetch("f2") { 2 }]
+[Rails.cache.fetch("g") { 1 }, Rails.cache.fetch("g", force: true) { 2 }]
+[Rails.cache.write("h", 1), Rails.cache.delete("h"), Rails.cache.delete("h")]
+[Rails.cache.write("i", 1), Rails.cache.increment("i"), Rails.cache.increment("i", 5)]
+[Rails.cache.write("j", 10), Rails.cache.decrement("j"), Rails.cache.decrement("j", 4)]
+Rails.cache.increment("k_missing")
+[Rails.cache.write("l1", 1), Rails.cache.write("l2", 2), Rails.cache.read_multi("l1", "l2", "l3")]
+[Rails.cache.write_multi({ "m1" => 1, "m2" => 2 }), Rails.cache.read("m2")]
+Rails.cache.fetch_multi("n1", "n2") { |k| k + "!" }
+[Rails.cache.write("o1", 1), Rails.cache.delete_multi(["o1", "o2"])]
+[Rails.cache.write(["p", 1], "arr"), Rails.cache.read(["p", 1]), Rails.cache.read("p/1")]
+[Rails.cache.write(:q, "sym"), Rails.cache.read("q")]
+[Rails.cache.write({ a: 1, b: 2 }, "h"), Rails.cache.read("a=1/b=2")]
+[Rails.cache.write("r", "v", namespace: "ns"), Rails.cache.read("r"), Rails.cache.read("r", namespace: "ns")]
+[Rails.cache.write("s", "v", expires_in: 1.hour), Rails.cache.read("s")]
+[Rails.cache.write("t", "v", expires_in: 0.001), sleep(0.01), Rails.cache.read("t")].last
+[Rails.cache.write("u", { a: [1, 2] }), Rails.cache.read("u")]
+[Rails.cache.write("v", 1), Rails.cache.clear, Rails.cache.read("v")].last
+[Rails.cache.write("w1", 1), Rails.cache.delete_matched(/w\d/), Rails.cache.read("w1")].last
+[Rails.cache.write("x", 1, unless_exist: true), Rails.cache.write("x", 2, unless_exist: true), Rails.cache.read("x")]
+ActiveSupport::Cache.expand_cache_key(["a", 1, :b])
+ActiveSupport::Cache.expand_cache_key("a", "ns")
+ActiveSupport::Cache.expand_cache_key([["a", "b"], nil, true])
+[Rails.cache.write("y", "1"), Rails.cache.fetch("y", expires_in: 5.minutes) { "2" }].last
+[Rails.cache.fetch("z", version: 1) { "a" }, Rails.cache.fetch("z", version: 2) { "b" }]
+[Rails.cache.increment("aa"), Rails.cache.read("aa")]
+[Rails.cache.fetch("bb") { |k| k + "?" }, Rails.cache.read("bb")]
+[Rails.cache.fetch("cc", force: true) { "1" }, Rails.cache.fetch("cc", force: true) { "2" }, Rails.cache.read("cc")]
+[Rails.cache.fetch("dd", namespace: "n1") { "1" }, Rails.cache.fetch("dd", namespace: "n2") { "2" }]
+[Rails.cache.fetch(["ee", 1]) { "1" }, Rails.cache.read("ee/1"), Rails.cache.delete(["ee", 1]), Rails.cache.exist?("ee/1")]
+[Rails.cache.write("ff", "1", expires_at: 1.hour.ago), Rails.cache.read("ff")].last
+[Rails.cache.fetch("gg") { |_k, o| o.expires_in = -1; "1" }, Rails.cache.read("gg")]
+[Rails.cache.write("hh", "5"), Rails.cache.increment("hh", 2), Rails.cache.read("hh")].drop(1)
+[Rails.cache.write("ii", 1, version: 1), Rails.cache.read("ii", version: 2), Rails.cache.read("ii", version: 1)].drop(1)
+[Rails.cache.write("jj1", 1, namespace: "z"), Rails.cache.read_multi("jj1", namespace: "z"), Rails.cache.read_multi("jj1")].drop(1)
+[Rails.cache.write("kk", "x"), Rails.cache.write("kk", 5), Rails.cache.fetch("kk") { 5 }].last
