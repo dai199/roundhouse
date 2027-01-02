@@ -1,0 +1,18 @@
+DBox.new(size: 2).valid?
+(b = DBox.new(size: 3); b.valid?; b.errors.full_messages)
+(b = DBox.new(size: 3, kind: "strict"); b.valid?; b.errors.full_messages)
+(b = DBox.new(low: 3, high: 2); b.valid?; b.errors.full_messages)
+(b = DBox.new(low: 0, high: 2); b.valid?; b.errors.full_messages)
+(b = DBox.new(link: "http://x"); b.valid?)
+(b = DBox.new(link: "gopher://x"); b.valid?; b.errors.full_messages)
+(b = DBox.new(ftp: "ftp://x"); b.valid?)
+(b = DBox.new(ftp: "http://x"); b.valid?; b.errors.full_messages)
+(b = DBox.new(tag: "xa", nick: "xb"); b.valid?; b.errors.full_messages)
+(b = DBox.new(tag: "", nick: "none"); b.valid?; b.errors.full_messages)
+(b = DBox.new(kind: "odd"); b.valid?; b.errors.full_messages)
+(b = DBox.new(kind: "loose"); b.valid?)
+(b = DBox.new(size: 3); b.valid?; b.errors[:size])
+(b = DBox.new(low: 0, high: 2); b.valid?; b.errors.first.type)
+AEvenValidator.new(attributes: [:size]).kind
+AEvenValidator.kind
+DBox.new.valid?
