@@ -1,0 +1,197 @@
+Time.utc(2020, 1, 31, 10, 20, 30).beginning_of_day
+Time.utc(2020, 1, 31, 10, 20, 30).end_of_day
+Time.utc(2020, 1, 31, 10, 20, 30).middle_of_day
+Time.utc(2020, 1, 31, 10, 20, 30).beginning_of_hour
+Time.utc(2020, 1, 31, 10, 20, 30).end_of_hour
+Time.utc(2020, 1, 31, 10, 20, 30).beginning_of_minute
+Time.utc(2020, 1, 31, 10, 20, 30).end_of_minute
+Time.utc(2020, 1, 31, 10, 20, 30).beginning_of_week
+Time.utc(2020, 1, 31, 10, 20, 30).beginning_of_week(:sunday)
+Time.utc(2020, 1, 31, 10, 20, 30).end_of_week
+Time.utc(2020, 1, 31, 10, 20, 30).beginning_of_month
+Time.utc(2020, 1, 31, 10, 20, 30).end_of_month
+Time.utc(2020, 5, 31, 10, 20, 30).beginning_of_quarter
+Time.utc(2020, 5, 31, 10, 20, 30).end_of_quarter
+Time.utc(2020, 5, 31, 10, 20, 30).beginning_of_year
+Time.utc(2020, 5, 31, 10, 20, 30).end_of_year
+Time.utc(2020, 5, 31).quarter
+Time.utc(2020, 1, 31).next_month
+Time.utc(2020, 3, 31).prev_month
+Time.utc(2020, 3, 31).last_month
+Time.utc(2020, 2, 29).next_year
+Time.utc(2020, 2, 29).prev_year
+Time.utc(2020, 2, 29).last_year
+Time.utc(2020, 1, 31).next_week
+Time.utc(2020, 1, 31).next_week(:friday)
+Time.utc(2020, 1, 31).prev_week
+Time.utc(2020, 1, 31).last_week
+Time.utc(2020, 1, 31).next_day
+Time.utc(2020, 1, 31).next_day(3)
+Time.utc(2020, 1, 31).prev_day
+Time.utc(2020, 1, 31).tomorrow
+Time.utc(2020, 1, 31).yesterday
+Time.utc(2020, 1, 31).next_weekday
+Time.utc(2020, 2, 3).prev_weekday
+Time.utc(2020, 1, 31).next_quarter
+Time.utc(2020, 1, 31).prev_quarter
+Time.utc(2020, 1, 31).on_weekend?
+Time.utc(2020, 2, 1).on_weekend?
+Time.utc(2020, 1, 31).on_weekday?
+Time.utc(2020, 1, 31).monday
+Time.utc(2020, 1, 31).sunday
+Time.utc(2020, 1, 31).days_to_week_start
+Time.utc(2020, 1, 31).all_day
+Time.utc(2020, 1, 31).all_week
+Time.utc(2020, 1, 31).all_month
+Time.utc(2020, 1, 31).all_quarter
+Time.utc(2020, 1, 31).all_year
+Time.utc(2020, 1, 31).days_ago(3)
+Time.utc(2020, 1, 31).days_since(3)
+Time.utc(2020, 1, 31).weeks_ago(2)
+Time.utc(2020, 3, 31).months_ago(1)
+Time.utc(2020, 1, 31).months_since(1)
+Time.utc(2020, 2, 29).years_ago(1)
+Time.utc(2020, 2, 29).years_since(4)
+Time.utc(2020, 1, 31).ago(90)
+Time.utc(2020, 1, 31).since(90)
+Time.utc(2020, 1, 31).in(90)
+Time.utc(2020, 1, 31, 10).change(hour: 5)
+Time.utc(2020, 1, 31, 10, 20).change(min: 5)
+Time.utc(2020, 1, 31, 10, 20).change(day: 1, month: 2)
+Time.utc(2020, 1, 31, 10, 20).advance(months: 1)
+Time.utc(2020, 1, 31, 10, 20).advance(years: 1, days: -1, hours: 3)
+Time.utc(2020, 1, 31, 10, 20).advance(weeks: 2, minutes: 30)
+Time.utc(2020, 1, 31, 10, 20).seconds_since_midnight
+Time.utc(2020, 1, 31, 10, 20).seconds_until_end_of_day
+Time.utc(2020, 1, 31, 10, 20).before?(Time.utc(2021, 1, 1))
+Time.utc(2020, 1, 31, 10, 20).after?(Time.utc(2021, 1, 1))
+Time.utc(2020, 1, 31).past?
+Time.utc(2020, 1, 31).future?
+Time.utc(2020, 1, 31).today?
+Time.utc(2020, 1, 31, 10, 20).to_fs(:db)
+Time.utc(2020, 1, 31, 10, 20).to_fs(:short)
+Time.utc(2020, 1, 31, 10, 20).to_fs(:long)
+Time.utc(2020, 1, 31, 10, 20).to_fs(:number)
+Time.utc(2020, 1, 31, 10, 20).to_fs(:long_ordinal)
+Time.utc(2020, 1, 31, 10, 20).to_fs(:rfc822)
+Time.utc(2020, 1, 31, 10, 20).to_fs(:iso8601)
+Time.utc(2020, 1, 31, 10, 20).to_fs(:time)
+Time.utc(2020, 1, 31, 10, 20).to_fs
+Time.utc(2020, 1, 31, 10, 20).to_date
+Time.utc(2020, 1, 31, 10, 20) + 1.month
+Time.utc(2020, 1, 31, 10, 20) - 1.day
+Time.utc(2020, 1, 31, 10, 20) + 1.year + 2.hours
+Time.utc(2020, 2, 1) - Time.utc(2020, 1, 1)
+Time.days_in_month(2, 2020)
+Time.days_in_month(2, 2021)
+Time.days_in_year(2020)
+Date.new(2020, 1, 31).beginning_of_week
+Date.new(2020, 1, 31).end_of_week
+Date.new(2020, 1, 31).beginning_of_month
+Date.new(2020, 1, 31).end_of_month
+Date.new(2020, 5, 31).beginning_of_quarter
+Date.new(2020, 5, 31).end_of_quarter
+Date.new(2020, 5, 31).beginning_of_year
+Date.new(2020, 5, 31).end_of_year
+Date.new(2020, 5, 31).quarter
+Date.new(2020, 1, 31).beginning_of_day
+Date.new(2020, 1, 31).end_of_day
+Date.new(2020, 1, 31).next_month
+Date.new(2020, 3, 31).last_month
+Date.new(2020, 1, 31).next_week
+Date.new(2020, 1, 31).next_week(:friday)
+Date.new(2020, 1, 31).prev_week
+Date.new(2020, 1, 31).last_week
+Date.new(2020, 1, 31).last_year
+Date.new(2020, 1, 31).tomorrow
+Date.new(2020, 1, 31).yesterday
+Date.new(2020, 1, 31).next_weekday
+Date.new(2020, 2, 3).prev_weekday
+Date.new(2020, 1, 31).next_occurring(:monday)
+Date.new(2020, 1, 31).prev_occurring(:monday)
+Date.new(2020, 1, 31).on_weekend?
+Date.new(2020, 1, 31).all_week
+Date.new(2020, 1, 31).all_month
+Date.new(2020, 1, 31).all_day
+Date.new(2020, 1, 31).days_ago(3)
+Date.new(2020, 1, 31).months_since(1)
+Date.new(2020, 1, 31).weeks_since(1)
+Date.new(2020, 1, 31).years_ago(1)
+Date.new(2020, 1, 31).change(day: 1)
+Date.new(2020, 1, 31).advance(months: 1, days: 1)
+Date.new(2020, 1, 31).to_fs(:db)
+Date.new(2020, 1, 31).to_fs(:short)
+Date.new(2020, 1, 31).to_fs(:long)
+Date.new(2020, 1, 31).to_fs(:long_ordinal)
+Date.new(2020, 1, 31).to_fs(:rfc822)
+Date.new(2020, 1, 31).to_fs(:number)
+Date.new(2020, 1, 31).to_fs
+Date.new(2020, 1, 31).to_time.class
+Date.new(2020, 1, 31).in_time_zone.to_s
+Date.new(2020, 1, 31) + 1.month
+Date.new(2020, 1, 31) + 1.hour
+Date.new(2020, 1, 31) - 1.week
+Date.new(2020, 2, 1) - Date.new(2020, 1, 1)
+Date.new(2020, 1, 31).past?
+Date.new(2020, 1, 31).before?(Date.new(2020, 2, 1))
+Date.new(2020, 1, 31).monday
+Date.new(2020, 1, 31).sunday
+Date.new(2020, 1, 31).ago(60)
+Date.new(2020, 1, 31).since(60)
+1.day.to_i
+1.week.inspect
+(1.day + 2.hours).inspect
+(1.year + 1.month).inspect
+90.minutes.inspect
+1.month.to_i
+1.year.in_days
+90.minutes.in_hours
+36.hours.in_days
+2.weeks.in_seconds
+1.day == 24.hours
+1.day == 86400
+1.hour > 30.minutes
+(2.hours * 3).inspect
+(6.hours / 2).inspect
+(1.day - 1.hour).inspect
+-1.day.to_i
+1.day.iso8601
+(1.day + 2.hours + 30.minutes).iso8601
+ActiveSupport::Duration.parse("P1DT2H").inspect
+ActiveSupport::Duration.build(3661).inspect
+ActiveSupport::Duration.build(90061).parts
+1.day.parts
+2.5.hours.to_i
+1.5.days.inspect
+[1.day, 2.days].sum.inspect
+1.fortnight.inspect
+3.days.ago(Time.utc(2020, 1, 31))
+3.days.from_now(Time.utc(2020, 1, 31))
+1.month.since(Date.new(2020, 1, 31))
+2.months.before(Date.new(2020, 3, 31))
+1.week.after(Date.new(2020, 3, 31))
+Time.zone.local(2020, 1, 31, 10).to_s
+Time.zone.parse("2020-01-31 10:20").to_s
+Time.zone.at(0).to_s
+Time.zone.name
+Time.zone.parse("2020-01-31").beginning_of_month.to_s
+Time.zone.local(2020, 1, 31).to_date
+Time.zone.local(2020, 1, 31, 10, 20).iso8601
+Time.zone.local(2020, 1, 31, 10, 20).strftime("%Y/%m/%d %H:%M %Z")
+Time.zone.local(2020, 1, 31, 10, 20).in_time_zone("Tokyo").to_s
+Time.zone.local(2020, 1, 31, 10, 20).in_time_zone("America/New_York").strftime("%H:%M %Z %z")
+Time.utc(2020, 7, 1, 12).in_time_zone("Eastern Time (US & Canada)").to_s
+Time.utc(2020, 1, 31, 23).in_time_zone("Tokyo").to_date
+Time.utc(2020, 1, 31, 23).in_time_zone("Tokyo").beginning_of_day.to_s
+Time.utc(2020, 1, 31, 23).in_time_zone("Tokyo").utc.to_s
+Time.use_zone("Tokyo") { Time.zone.local(2020, 1, 31).to_s }
+Time.iso8601("2020-01-31T10:20:00Z").to_s
+"2020-01-31 10:20".in_time_zone.to_s
+Time.utc(2020, 1, 31, 10, 20).to_json
+Date.new(2020, 1, 31).to_json
+Time.utc(2020, 1, 31, 10, 20).as_json
+Time.at(1.5).utc.to_f
+Time.utc(2020, 1, 31).to_i
+Time.utc(2020, 1, 31, 10, 20, 30.5).round.to_s
+Time.utc(2020, 1, 31, 10, 20) <=> Time.utc(2020, 1, 31, 10, 21)
+Time.utc(2020, 1, 31).between?(Time.utc(2020, 1, 1), Time.utc(2020, 2, 1))
