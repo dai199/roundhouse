@@ -20312,7 +20312,16 @@ fn spin_shape(files: Vec<(String, String)>) -> Result<Vec<(String, String)>, Str
     // Nayuki's qrcodegen in carried C, byte-identical to the gem — and it
     // carries its encoder, so unlike ruby-vips it asks nothing of the
     // machine. Manifest below, git form (matz/spin-index#8).
-    let needs_rqrcode = files
+    // Not where the installed gem is compiled in from its source, which answers more than the package does.
+    // Told by a file of its core's: an app may reopen `RQRCode::QRCode` itself.
+    let compiles_rqrcode = files.iter().any(|(p, _)| p == "app/models/rqrcode_core/qrmath.rb");
+    if compiles_rqrcode {
+        if let Some((_, facade)) = files.iter_mut().find(|(p, _)| p == "runtime/rqrcode_facade.rb") {
+            *facade = "# rqrcode is compiled from its source, in app/models/rqrcode.\n".to_string();
+        }
+        files.retain(|(p, _)| p != "runtime/rqrcode_facade.rbs");
+    }
+    let needs_rqrcode = !compiles_rqrcode && files
         .iter()
         .any(|(p, c)| p.starts_with("app/") && p.ends_with(".rb") && c.contains("RQRCode::"));
     if needs_rqrcode {
@@ -24923,6 +24932,19 @@ mod tests {
             manifest.contains("rqrcode = { git = \"https://github.com/roundhouse-rb/spinel-rqrcode\""),
             "{manifest}"
         );
+
+        let uses = "class QrCodeController\n  def show\n    RQRCode::QRCode.new(url).as_svg\n  end\nend\n";
+        let beside = |path: &str| {
+            let mut files = tree(uses);
+            files.push((path.to_string(), "module RQRCode\nend\n".to_string()));
+            spin_shape(files).unwrap()
+        };
+        // An app's own reopening of the class still runs on the package; the gem's own source replaces it.
+        assert!(get(&beside("app/models/rqrcode/qrcode.rb"), "spin.toml").contains("rqrcode = { git"));
+        let compiled = beside("app/models/rqrcode_core/qrmath.rb");
+        assert!(!get(&compiled, "spin.toml").contains("rqrcode"));
+        assert!(!get(&compiled, "runtime/rqrcode_facade.rb").contains("require"));
+        assert!(!compiled.iter().any(|(p, _)| p.ends_with("rqrcode_facade.rbs")), "sidecar must drop");
 
         let without = spin_shape(tree("class QrCodeController\nend\n")).unwrap();
         assert!(get(&without, "runtime/rqrcode_facade.rb").contains("module RQRCode"));

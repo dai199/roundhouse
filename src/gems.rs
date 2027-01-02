@@ -1305,6 +1305,7 @@ pub const CHECKED: &[Checked] = {
         checked("rails-settings-cached",  "2.9.6",          Partly,  Untried, "`field` readers, writers and predicates"),
         checked("redis",                  "5.4.1",          Same,    Partly,  "Spinel: no TLS, unix socket, Sentinel or cluster; streams and geo only through `call`"),
         checked("redis-namespace",        "1.11.0",         Same,    Partly,  "Spinel: not over a ConnectionPool"),
+        checked("rqrcode",                "3.2.0",          Same,    Same,    "SVG, HTML, ANSI, PNG, modes and segments; on Spinel where the gem is installed, else SVG alone"),
         checked("rubyzip",                "2.4.1, 3.7.0",   Same,    Partly,  "Spinel: no encryption, ZIP64 writing, File.split or zip/filesystem"),
         checked("simple_form",            "5.4.1",          Partly,  Untried, "one form with its validations and setup"),
         checked("solid_cache",            "1.0.10",         Partly,  Partly,  "SQLite only; no shards, encryption or expiry_method: :job"),
@@ -3012,9 +3013,9 @@ pub(crate) fn ported_runtime_constants() -> &'static crate::det::HashSet<String>
     NAMES.get_or_init(|| declared_runtime_constants(&["runtime/spinel", "runtime/ruby"]))
 }
 
-/// Is a modeled gem compiled from its source on Spinel where it is installed? One whose façade only raises.
+/// Is a modeled gem compiled from its source on Spinel where it is installed? One whose façade only raises. And rqrcode, whose package answers SVG alone.
 pub(crate) fn compiles_over_its_model(gem: &str) -> bool {
-    stub_facade_namespaces().contains(&namespace_of(gem))
+    matches!(gem, "rqrcode" | "rqrcode_core") || stub_facade_namespaces().contains(&namespace_of(gem))
 }
 
 /// Top-level namespaces whose façade in `runtime/ruby/gem_facades.rb`

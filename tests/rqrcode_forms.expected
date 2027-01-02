@@ -1,0 +1,51 @@
+svg default: "30301 5b26d0cc1621dfbb"
+svg campfire: "30880 fceb6c33da76b469"
+svg lobsters: "28989 330f2a399ebc3d75"
+svg path: "2455 85b08a8ecb67ab5f"
+svg maybe: "2476 444a914398a4bfa1"
+svg offsets: "30386 b5bf91e5791c4834"
+svg not standalone: "30061 7bb518ae5edb5e62"
+svg current: "35026 32ed06cfe40f3391"
+svg hash color: "30883 895e6131e8631db9"
+html: "25359 9cdc1a320c981fc3"
+ansi: "6481 07b1e71064186c17"
+ansi opts: "872 23036fc2746ca7ee"
+to_s: "461 f45070fe501c8cad"
+to_s opts: "599 c1a39422b99aa387"
+modules: [21, 21, 236]
+qrcode: ["RQRCodeCore::QRCode", 1, 21, :mode_8bit_byte, :h]
+checked: [true, false]
+checked out: RQRCodeCore::QRCodeRunTimeError Invalid row/column pair: 99, 0
+level l: "649 5e2ef5631acaee34"
+level m: "869 4d8d40f7dc10babc"
+level q: "869 f91f381cf003c148"
+level h: "1121 2056eabd7e1b0c43"
+size 1: "461 48053e010d113b58"
+size 5: "1405 46cd2b823e6f4dbe"
+size 7: "2069 4a2b9453ff9b330d"
+size 10: "3305 82db97cb592bf842"
+size 27: "15749 cafa93f28ffabbe2"
+size 40: "31505 e042111143672b7c"
+max_size: RQRCodeCore::QRCodeRunTimeError Data length exceed maximum capacity of version 2
+bad level: RQRCodeCore::QRCodeArgumentError Unknown error correction level `:z`
+bad size: RQRCodeCore::QRCodeArgumentError Given size greater than maximum possible size of 40
+too long: RQRCodeCore::QRCodeRunTimeError Data length exceed maximum capacity of version 40
+too small: RQRCodeCore::QRCodeRunTimeError code length overflow. (412>72). (Try a larger size!)
+numeric: "461 72be7c05f60dbbf4"
+numeric mode: "461 72be7c05f60dbbf4"
+alnum: "649 d25e16be3631db05"
+alnum mode: "649 d25e16be3631db05"
+alnum bad: RQRCodeCore::QRCodeArgumentError Not a alpha numeric uppercase string `hello`
+utf8: "649 c8dc7ac711ff8611"
+empty: "461 b266586a83519d0d"
+nil: RQRCodeCore::QRCodeArgumentError data must be a String, QRSegment, or an Array
+int: RQRCodeCore::QRCodeArgumentError data must be a String, QRSegment, or an Array
+segments: "649 5e5f215e81d142a8"
+long: "11990 d43e5aad0ca1bf4d"
+png: "425 6f7d39eae07ddd6a"
+png discourse: "686 7c87f1226fca84c4"
+png module size: "328 b909819e7ba505b1"
+png color: "287 5708f045ce16099e"
+png transparent: "349 5dce2d656966e91c"
+png size: [90, 90, 4294967295, "ChunkyPNG::Image"]
+png data url: "322 fae508752f1be6c2"

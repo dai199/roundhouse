@@ -9,6 +9,11 @@ use crate::ident::{ClassId, Symbol};
 use crate::ty::Ty;
 
 pub(in crate::analyze) fn register(classes: &mut HashMap<ClassId, ClassInfo>) {
+    register_beside(classes, &Default::default());
+}
+
+/// [`register`], for an app that compiles `gem_classes` from their gems' source.
+pub(in crate::analyze) fn register_beside(classes: &mut HashMap<ClassId, ClassInfo>, gem_classes: &crate::det::HashSet<ClassId>) {
     // Rails singleton — `Rails.application` / `Rails.logger` /
     // `Rails.cache` / `Rails.env` / `Rails.root` are pervasive
     // call shapes in real Rails code. Each maps to a runtime
@@ -2827,6 +2832,10 @@ pub(in crate::analyze) fn register(classes: &mut HashMap<ClassId, ClassInfo>) {
     // Registered like the stdlib singletons — `or_insert`, so a
     // user class of the same name still wins.
     for gem in crate::catalog::GEM_CATALOG {
+        // Not over a class compiled from its source: `or_insert` yields only to the class's own methods, not its modules'.
+        if gem_classes.contains(&ClassId(Symbol::from(gem.name))) {
+            continue;
+        }
         let class_methods: Vec<(&str, Ty)> =
             gem.class_methods.iter().map(|(n, k)| (*n, k.to_ty())).collect();
         let instance_methods: Vec<(&str, Ty)> =

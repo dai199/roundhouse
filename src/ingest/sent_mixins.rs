@@ -1,8 +1,9 @@
 //! A class body's `send(:include, Shouty)`, read as `include Shouty`: `send` from Ruby 2.4's days, when `include` was
 //! private. Each reader of a class body asks for a call named `include`, and passed the `send` over.
+//! A file's own `Post.send :include, Shouty`, below its classes, is read as `Post.include Shouty` alike.
 //! The rest of the call is blanked, so every offset and line stays where the source has it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ruby_prism::{Node, Visit};
 
@@ -11,11 +12,14 @@ use super::prism_api::PrismLocation;
 use super::util::{constant_id_str, constant_path_of, on_self, symbol_value};
 use crate::vfs::Vfs;
 
-pub(super) fn expand<'a, V: Vfs + ?Sized>(inner: &'a V, dir: &Path) -> FactoryVfs<'a, V> {
+pub(super) fn expand<'a, V: Vfs + ?Sized>(inner: &'a V, dir: &Path, mounts: &[PathBuf]) -> FactoryVfs<'a, V> {
     let mut out = FactoryVfs { inner, files: Default::default(), hidden: Default::default() };
     let mut sources = Vec::new();
     collect_rb(inner, &dir.join("app"), &mut sources);
     collect_rb(inner, &dir.join("lib"), &mut sources);
+    for mount in mounts {
+        collect_rb(inner, mount, &mut sources);
+    }
     for (path, bytes) in sources {
         if let Some(read) = read(&bytes) {
             out.files.insert(path, read);
@@ -49,7 +53,7 @@ fn read(source: &[u8]) -> Option<Vec<u8>> {
 struct Sent<'a> {
     source: &'a [u8],
     /// Each call, and the parts of it that stay: the method's name and its modules, with what is between them.
-    kept: Vec<(std::ops::Range<usize>, [std::ops::Range<usize>; 2])>,
+    kept: Vec<(std::ops::Range<usize>, Vec<std::ops::Range<usize>>)>,
 }
 
 impl Sent<'_> {
@@ -65,9 +69,15 @@ impl Sent<'_> {
         if statements.body().iter().any(own) {
             return;
         }
+        self.sends(&statements, false);
+    }
+
+    /// Each such call among `statements`: on `self`, or at the file's own level on a constant.
+    fn sends(&mut self, statements: &ruby_prism::StatementsNode<'_>, at_top: bool) {
         for statement in statements.body().iter() {
             let Some(call) = statement.as_call_node() else { continue };
-            if !on_self(&call) || call.block().is_some() || !matches!(constant_id_str(&call.name()), "send" | "__send__" | "public_send") {
+            let on = call.receiver().filter(|r| at_top && constant_path_of(r).is_some());
+            if (if at_top { on.is_none() } else { !on_self(&call) }) || call.block().is_some() || !matches!(constant_id_str(&call.name()), "send" | "__send__" | "public_send") {
                 continue;
             }
             let args: Vec<Node<'_>> = call.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
@@ -87,12 +97,29 @@ impl Sent<'_> {
             if self.source[written.end..modules.end].contains(&b'#') || self.source[written.end..modules.start].contains(&b'\n') {
                 continue;
             }
-            self.kept.push((range(&statement), [written.start + 1..written.end, modules]));
+            // The constant, with the `.` after it.
+            let receiver = on.and_then(|_| call.call_operator_loc()).map(|dot| call.location().start_offset()..dot.end_offset());
+            self.kept.push((range(&statement), receiver.into_iter().chain([written.start + 1..written.end, modules]).collect()));
         }
     }
 }
 
 impl<'pr> Visit<'pr> for Sent<'_> {
+    fn visit_program_node(&mut self, node: &ruby_prism::ProgramNode<'pr>) {
+        struct Defines(bool);
+        impl<'pr> Visit<'pr> for Defines {
+            fn visit_def_node(&mut self, def: &ruby_prism::DefNode<'pr>) {
+                self.0 |= matches!(constant_id_str(&def.name()), "send" | "__send__" | "public_send");
+            }
+        }
+        // Not where the file gives some class a `send` of its own: it may be the receiver's.
+        let mut defines = Defines(false);
+        ruby_prism::visit_program_node(&mut defines, node);
+        if !defines.0 {
+            self.sends(&node.statements(), true);
+        }
+        ruby_prism::visit_program_node(self, node);
+    }
     fn visit_class_node(&mut self, node: &ruby_prism::ClassNode<'pr>) {
         self.body(node.body());
         ruby_prism::visit_class_node(self, node);
@@ -119,6 +146,16 @@ mod tests {
             let of = |call: &str| format!("module Outer\n  class Post < Base\n    {call}\n    def go = 1\n  end\nend\n");
             assert_eq!(read(&of(written)), Some(of(wanted)), "{written}");
         }
+    }
+
+    #[test]
+    fn a_mixin_sent_to_a_class_below_it_reads_as_the_call() {
+        let of = |call: &str| format!("module Outer\n  class Post\n  end\nend\n\n{call}\n");
+        assert_eq!(read(&of("Outer::Post.send :include, Outer::Ansi")), Some(of("Outer::Post.      include  Outer::Ansi")));
+        for call in ["post.send :include, A", "send :include, A", "Post&.send(:include, a)", "Post.send(:define_method, :include) { 1 }"] {
+            assert_eq!(read(&of(call)), None, "{call}");
+        }
+        assert_eq!(read("class Post\n  def self.send(*) = nil\nend\nPost.send :include, A\n"), None);
     }
 
     #[test]

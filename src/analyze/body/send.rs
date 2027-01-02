@@ -4559,6 +4559,8 @@ impl<'a> BodyTyper<'a> {
                 bigdecimal()
             }
             // Not the block form's receiver: without a block `n.times` is the Enumerator over 0...n (`8.times.map { … }`).
+            // With a block the receiver; without one the numbers, as `int_method` has it.
+            Some(Ty::Int) if block_ret.is_some() && matches!(method.as_str(), "upto" | "downto" | "step") => Ty::Int,
             Some(Ty::Int) if method.as_str() == "times" && block_ret.is_none() && args.is_empty() => {
                 Ty::Array { elem: std::sync::Arc::new(Ty::Int) }
             }

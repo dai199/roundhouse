@@ -23288,6 +23288,10 @@ mod request_mixin_gem;
 mod app_middleware;
 #[path = "support/addressable_gem.rs"]
 mod addressable_gem;
+#[path = "support/rqrcode_gem.rs"]
+mod rqrcode_gem;
+#[path = "emit_and_run/rqrcode.rs"]
+mod rqrcode;
 #[path = "emit_and_run/addressable.rs"]
 mod addressable;
 #[path = "support/jwt_gem.rs"]

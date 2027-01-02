@@ -999,7 +999,9 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     let mut path_gems = path_gem_dirs(&mount_vfs, dir);
     path_gems.extend(source_gems.iter().map(|gem| gem.mount.clone()));
     let source_vfs = PathGemVfs::new(&mount_vfs, dir, &path_gems);
-    let sent_vfs = super::sent_mixins::expand(&source_vfs, dir);
+    let mounts: Vec<PathBuf> = source_gems.iter().filter(|gem| gem.spinel_only).map(|gem| gem.mount.clone()).collect();
+    let body_vfs = super::gem_class_bodies::expand(&source_vfs, &mounts);
+    let sent_vfs = super::sent_mixins::expand(&body_vfs, dir, &mounts);
     let mut factory_vfs = super::module_factory::expand(&sent_vfs, dir);
     let dumped = named_schema.primary.is_some() || ["db/schema.rb", "db/structure.sql"].iter().any(|file| factory_vfs.exists(&dir.join(file)));
     let audits = super::audited::model_files(&factory_vfs, dir, lock.as_ref(), || {

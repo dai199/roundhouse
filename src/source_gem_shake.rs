@@ -361,6 +361,14 @@ fn mounted(app: &App, file: FileId) -> bool {
     })
 }
 
+/// The classes a gem compiled from its source writes.
+pub(crate) fn classes_from_source(app: &App) -> crate::det::HashSet<crate::ident::ClassId> {
+    if app.auto_source_gems.is_empty() {
+        return Default::default();
+    }
+    app.library_classes.iter().filter(|c| file_of_class(c).is_some_and(|f| mounted(app, f))).map(|c| c.name.clone()).collect()
+}
+
 /// The file `c` is written in: a class records no span of its own, so the first real file among its parts says.
 pub(crate) fn file_of_class(c: &LibraryClass) -> Option<FileId> {
     // The class's own header first: a macro the gem defines (parslet's `rule`) leaves its expanded methods' spans in the gem.

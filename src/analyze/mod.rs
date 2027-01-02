@@ -1491,7 +1491,7 @@ impl Analyzer {
 
         // Rails/Time/Date singletons, Ruby stdlib singletons, and the
         // gem-ecosystem catalog fold — see `registry::stdlib`.
-        registry::stdlib::register(&mut classes);
+        registry::stdlib::register_beside(&mut classes, &crate::source_gem_shake::classes_from_source(app));
 
         // ActionController::Base.helpers proxy + the hardcoded
         // ApplicationController surface (params/session/render, flash,

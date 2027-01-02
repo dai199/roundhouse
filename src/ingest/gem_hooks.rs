@@ -12,6 +12,18 @@ use super::configured_superclass::Val;
 /// What a gem's own predicate answers on Spinel, where its load-time branch asks: how jwt builds an RSA or EC key, and that RbNaCl is not loaded.
 pub(super) const SPINEL_ANSWERS: &[(&str, &str, bool)] = &[("JWT", "openssl_3?", true), ("JWT", "rbnacl?", false), ("JWT", "rbnacl_6_or_greater?", false)];
 
+/// What a gem computes from the width of an Integer, which Spinel's shift overflows at: rqrcode_core shifts `1` by a whole word. It gives the
+/// same codes at 32 bits, its own setting for a smaller word (`RQRCODE_CORE_ARCH_BITS`).
+const WORD_BITS: &[(&str, &[&str])] = &[("rqrcode_core/qrcode/qr_util.rb", &["1.size * 8", "num.size * 8"])];
+
+/// The text of a gem's file as the Spinel tree compiles it, where that is not as written.
+pub(super) fn spinel_text(path: &std::path::Path, source: &[u8]) -> Option<Vec<u8>> {
+    let (_, widths) = WORD_BITS.iter().find(|(file, _)| path.ends_with(file))?;
+    let text = std::str::from_utf8(source).ok()?;
+    let read = widths.iter().fold(text.to_string(), |text, width| text.replace(width, "32"));
+    (read != text).then(|| read.into_bytes())
+}
+
 /// A gem's class only one option of its calls reaches, and how an app writes that option or the class: jwt checks a token's certificate chain
 /// for `x5c:` alone, with the revocation lists Spinel's openssl has not.
 const BY_OPTION: &[(&str, &[&str])] = &[("JWT::X5cKeyFinder", &["x5c", "X5cKeyFinder"])];

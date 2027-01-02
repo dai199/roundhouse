@@ -265,15 +265,16 @@ pub const GEM_CATALOG: &[GemClass] = &[
             ("each", GemTy::Untyped),
         ],
     },
-    // RQRCode — QR-code rendering; the `as_*` methods serialize to a
-    // String in the requested format.
+    // RQRCode — QR-code rendering; `as_png` answers a ChunkyPNG::Image,
+    // the other `as_*` methods a String.
     GemClass {
         name: "RQRCode::QRCode",
         class_methods: &[],
         instance_methods: &[
             ("as_svg", GemTy::Str),
-            ("as_png", GemTy::Str),
+            ("as_png", GemTy::Untyped),
             ("as_ansi", GemTy::Str),
+            ("as_html", GemTy::Str),
         ],
     },
     // Nokogiri — HTML/XML parsing. The `HTML`/`XML` module methods
